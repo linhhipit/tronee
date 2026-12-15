@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, relative, sep } from 'node:path';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const approvalFile = '/etc/tronee-testing/foundation-browser.json';
@@ -18,7 +18,20 @@ function requireRootOwned(path: string) {
   }
 }
 
-export default function requireApprovedTesting() {
+export function validateEvidencePath(output: string, checkout: string, requireFresh = false) {
+  const parent = dirname(output);
+  const relation = relative(checkout, output);
+  if (resolve(output) !== output || realpathSync(parent) !== parent ||
+      !statSync(parent).isDirectory() || !(relation === '..' || relation.startsWith('..' + sep))) {
+    throw new Error('The evidence directory must be canonical and outside the product checkout.');
+  }
+  const entry = lstatSync(output, { throwIfNoEntry: false });
+  if (entry && (requireFresh || !entry.isDirectory() || entry.isSymbolicLink())) {
+    throw new Error('Use an unused per-run evidence path. Test workers may reuse the directory created by the runner.');
+  }
+}
+
+export default function requireApprovedTesting(requireFresh = false) {
   const binary = process.env.TRONEE_CHROMIUM_EXECUTABLE;
   const hash = process.env.TRONEE_CHROMIUM_SHA256;
   const origin = process.env.TRONEE_WEB_ORIGIN;
@@ -37,12 +50,7 @@ export default function requireApprovedTesting() {
       approval.origin !== origin || approval.evidenceDirectory !== output || approval.revision !== revision) {
     throw new Error('The Testing process configuration does not match the administrator approval.');
   }
-  const canonicalOutput = realpathSync(output);
-  const relation = relative(repository, canonicalOutput);
-  if (canonicalOutput !== output || !statSync(output).isDirectory() || readdirSync(output).length !== 0 ||
-      !(relation === '..' || relation.startsWith('..' + sep))) {
-    throw new Error('The evidence directory must be empty, canonical and outside the product checkout.');
-  }
+  validateEvidencePath(output, repository, requireFresh);
   if (createHash('sha256').update(readFileSync(binary)).digest('hex') !== hash) {
     throw new Error('Browser digest mismatch.');
   }

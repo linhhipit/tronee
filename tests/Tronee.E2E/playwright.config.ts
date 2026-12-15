@@ -6,7 +6,7 @@ if (runApprovedBrowser) requireApprovedTesting();
 
 export default defineConfig({
   testDir: './specs',
-  globalSetup: runApprovedBrowser ? undefined : './require-approved-testing.ts',
+  globalSetup: runApprovedBrowser ? undefined : './require-browser-opt-in.ts',
   forbidOnly: true,
   retries: 0,
   timeout: 30_000,
