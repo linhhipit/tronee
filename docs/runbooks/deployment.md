@@ -61,19 +61,19 @@ flight. Preserve Docker socket, sudo, firewall and AppArmor restrictions.
 
 ## Prepare a candidate
 
-1. Verify the authorized merge into protected `develop`. Record the PR and
+1. Verify the authorized merge into `develop`. Where server enforcement is unavailable, retain the Maintainer approval. Record the PR, independent exact-head review receipt, approved check set including workflow file identities, squash SHA and
    required checks on the final PR SHA, then verify all required CI runs on the
    integrated SHA. Use the current `develop` head as the release candidate.
 2. Once approved, the repository owner can place the workflow on the default
    branch so GitHub permits manual dispatch and set
    `TRONEE_DEV_RELEASE_PREPARATION=true`. The gate requires successful
    `develop` push runs and jobs for `ci.yml`, `e2e.yml`, `mobile-ci.yml`, and
-   `security.yml`. Keep the workflow list aligned with protected checks.
+   `security.yml`. Keep the workflow list aligned with the approved checks.
    Dispatch from `develop` with the full SHA. The gate checks the dispatch SHA,
    current branch head, associated merged PR, and the latest matching
    successful push run from the same repository for each configured workflow.
    The runner records the SHA and both manifest digests in its job summary. OCI
-   archives remain on the temporary runner. [GitHub manual workflow runs](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/manually-running-a-workflow)
+   archives remain on the temporary runner. A later local build is a separate artifact: approve and record the digest pair of the exact archives that will be published, rather than using the summary as build provenance. [GitHub manual workflow runs](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/manually-running-a-workflow)
 3. On an authorized, isolated build machine with a Buildx OCI-capable builder,
    run the same build locally from a reviewed checkout. Use the BuildKit pin in
    [the workflow](../../.github/workflows/deploy-dev.yml). The Docker build

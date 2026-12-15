@@ -85,7 +85,7 @@ src/Tronee.Web/src/
 | Hook | Đóng gói logic React nếu cần dùng lại hoặc giúp trang dễ đọc. Đặt tên diễn tả dữ liệu hoặc hành vi. |
 | `shared/` | Thành phần dùng được ở nhiều feature mà không phụ thuộc rule của riêng feature nào. Chuyển lên khi đã có caller thực tế và thống nhất được trách nhiệm chung. |
 
-Hướng import là `app → features → shared` hoặc nền HTTP/phiên hiện có. Các file cùng feature có thể import trực tiếp. Khi một feature cần UI hoặc thao tác của feature khác, dùng điểm vào được chủ feature công bố, như một component hay hàm API cụ thể. Core HTTP/phiên và `shared/` giữ độc lập với mã nghiệp vụ feature. Khi triển khai Auth, dùng một cơ chế điều phối phiên và một đường xử lý lỗi thống nhất.
+Hướng import là `app → features → shared` hoặc client HTTP của nền tảng hoặc cơ chế phiên khi được triển khai. Các file cùng feature có thể import trực tiếp. Khi một feature cần UI hoặc thao tác của feature khác, dùng điểm vào được chủ feature công bố, như một component hay hàm API cụ thể. Core HTTP/phiên và `shared/` giữ độc lập với mã nghiệp vụ feature. Khi triển khai Auth, dùng một cơ chế điều phối phiên và một đường xử lý lỗi thống nhất.
 
 Nguồn dữ liệu form nằm trong màn hình hoặc component sở hữu form. Dữ liệu do server quản lý được cập nhật từ phản hồi API hoặc đọc lại sau thao tác. Quyền, số tiền, trạng thái thanh toán và deadline hiển thị theo dữ liệu BE. Khi triển khai quản lý phiên, dùng session store chung cho phiên dùng toàn ứng dụng. Chỉ thêm state dùng toàn app khi nhiều nơi thực sự cần đọc và cập nhật cùng một trạng thái.
 

@@ -43,8 +43,7 @@ public sealed class InfrastructureFixtureTests
     public async Task SyntheticSmtpMessageCanBeRetrievedFromMailpit()
     {
         var baseUri = MailpitUri("TroneeFixtures__MailpitApi");
-        var peerValue = Environment.GetEnvironmentVariable("TroneeFixtures__MailpitPeerApi");
-        var peerUri = string.IsNullOrWhiteSpace(peerValue) ? null : MailpitUri("TroneeFixtures__MailpitPeerApi");
+        var peerUri = MailpitUri("TroneeFixtures__MailpitPeerApi");
         Assert.NotEqual(baseUri, peerUri);
         var host = Required("Smtp__Host");
         Assert.True(int.TryParse(Required("Smtp__Port"), out var port) && port is >= 1 and <= 65535);
@@ -69,10 +68,7 @@ public sealed class InfrastructureFixtureTests
         Assert.Equal(subject, saved!.RootElement.GetProperty("Subject").GetString());
         Assert.Equal(subject, saved.RootElement.GetProperty("Text").GetString()?.Trim());
 
-        if (peerUri is not null)
-        {
-            Assert.Null(await FindMailAsync(http, peerUri, subject, token));
-        }
+        Assert.Null(await FindMailAsync(http, peerUri, subject, token));
     }
 
     private static async Task AssertPostgresTransactionAsync(NpgsqlDataSource dataSource, CancellationToken token)
@@ -133,7 +129,8 @@ public sealed class InfrastructureFixtureTests
     {
         Assert.True(Uri.TryCreate(Required(key), UriKind.Absolute, out var uri) &&
             (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
-            string.IsNullOrEmpty(uri.UserInfo), $"Expected an HTTP(S) Mailpit origin in {key}.");
+            string.IsNullOrEmpty(uri.UserInfo) && uri.AbsolutePath == "/" &&
+            string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment), $"Expected an HTTP(S) Mailpit origin in {key}.");
         return uri;
     }
 

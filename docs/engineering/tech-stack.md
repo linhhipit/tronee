@@ -30,3 +30,9 @@ Lấy phiên bản chính xác từ `global.json`, `.node-version`, các lockfil
 | Phát hành | Các workflow CI được chuẩn bị cục bộ. CD Development trên Google Cloud VPS đi từ commit đã tích hợp vào `develop`, qua CI đúng SHA và dùng image bất biến theo digest. Kích hoạt cần phê duyệt riêng. [CI](../../.github/workflows/ci.yml) |
 
 Khi đề xuất thư viện hoặc dịch vụ mới, ghi tính năng cần nó, phiên bản hoặc hợp đồng dự kiến, chi phí vận hành nếu liên quan, dữ liệu giao cho bên ngoài, cách thử nghiệm và cách thu hồi thay đổi. Làm rõ quyết định có đổi nghiệp vụ, quyền hoặc dữ liệu nhạy cảm với đầu mối phù hợp trước khi khóa hợp đồng tích hợp.
+
+## 3. Điều kiện kỹ thuật cho các lần triển khai tính năng tương lai
+
+- Khi triển khai dữ liệu được bảo vệ bằng ASP.NET Core Data Protection, dùng key ring bền vững, chia sẻ giữa các instance theo môi trường và giới hạn quyền truy cập. Sao lưu cùng PostgreSQL. Diễn tập khôi phục trên Testing và xác nhận worker vẫn đọc được công việc mã hóa bằng khóa cũ trước khi phát hành.
+- Dùng HTTPS, proxy đáng tin, origin và secret riêng theo môi trường. Mọi SMTP thật cần môi trường, quyền cấp và xác minh riêng. Duyệt thứ tự migration và rollout theo [quy trình phát hành](development-workflow.md#7-phát-hành-và-khôi-phục).
+- Khi có outbox, theo dõi số công việc tồn, tuổi công việc cũ nhất và lỗi gần nhất. Khi có thanh toán, duy trì tham chiếu nội bộ và tham chiếu provider để đối soát theo luồng đã duyệt. Log chỉ giữ mã lỗi, trace và tham chiếu được phép chia sẻ.
