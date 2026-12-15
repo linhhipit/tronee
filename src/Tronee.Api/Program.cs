@@ -1,0 +1,104 @@
+using System.Diagnostics;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Tronee.Api.Infrastructure;
+using Tronee.Api.Technical;
+
+public static class Program
+{
+    public static void Main(string[] args) => CreateApplication(args).Run();
+
+    internal static WebApplication CreateApplication(string[] args, Action<WebApplicationBuilder>? configureBuilder = null)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        configureBuilder?.Invoke(builder);
+        var postgres = InfrastructureSettings.Postgres(builder.Configuration.GetConnectionString("Postgres"));
+        var redis = InfrastructureSettings.Redis(builder.Configuration.GetConnectionString("Redis"));
+        var smtp = InfrastructureSettings.Smtp(builder.Configuration.GetSection("Smtp"));
+        var allowedOrigins = InfrastructureSettings.CorsOrigins(builder.Configuration.GetSection("Cors:AllowedOrigins"));
+
+        builder.Logging.ClearProviders();
+        builder.Logging.AddJsonConsole(options =>
+        {
+            options.IncludeScopes = true;
+            options.UseUtcTimestamp = true;
+            options.TimestampFormat = "O";
+        });
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+
+        builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+        builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(15));
+        builder.Services.AddSingleton(smtp);
+        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgres.ConnectionString));
+        builder.Services.AddDbContext<TroneeDbContext>((services, options) =>
+            options.UseNpgsql(services.GetRequiredService<NpgsqlDataSource>(), database =>
+                database.SetPostgresVersion(17, 0)));
+        builder.Services.AddSingleton(_ => new RedisConnection(redis));
+
+        builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
+        {
+            if (allowedOrigins.Length > 0)
+            {
+                policy.WithOrigins(allowedOrigins).WithMethods("GET").AllowAnyHeader();
+            }
+        }));
+        builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
+            context.ProblemDetails.Extensions["traceId"] = RequestTrace.Id(context.HttpContext));
+        builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+        builder.Services.AddSingleton<HealthProbeMetrics>();
+        builder.Services.AddHealthChecks()
+            .AddCheck<PostgresHealthCheck>("postgres", tags: [HealthEndpoints.ReadyTag], timeout: HealthEndpoints.ProbeTimeout)
+            .AddCheck<RedisHealthCheck>("redis", tags: [HealthEndpoints.ReadyTag], timeout: HealthEndpoints.ProbeTimeout);
+        builder.Services.AddOpenApi();
+
+        var app = builder.Build();
+
+        app.UseRouting();
+        app.Use(async (context, next) =>
+        {
+            var traceId = RequestTrace.Id(context);
+            var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "(unmatched)";
+            using var scope = app.Logger.BeginScope(new Dictionary<string, object> { ["TraceId"] = traceId });
+            context.Response.OnStarting(() =>
+            {
+                context.Response.Headers["X-Trace-Id"] = traceId;
+                context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                return Task.CompletedTask;
+            });
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                await next(context);
+            }
+            finally
+            {
+                app.Logger.LogInformation("HTTP route {Route} completed with {StatusCode} in {ElapsedMs} ms",
+                    route, context.Response.StatusCode, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+        });
+
+        app.UseExceptionHandler(new ExceptionHandlerOptions
+        {
+            SuppressDiagnosticsCallback = _ => true
+        });
+        app.UseStatusCodePages(status => Results.Problem(
+            statusCode: status.HttpContext.Response.StatusCode,
+            extensions: new Dictionary<string, object?> { ["traceId"] = RequestTrace.Id(status.HttpContext) })
+            .ExecuteAsync(status.HttpContext));
+        if (!app.Environment.IsDevelopment() && !app.Environment.IsEnvironment("Testing"))
+        {
+            app.UseHsts();
+        }
+
+        app.UseCors();
+        app.MapTechnicalHealth();
+        if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
+        {
+            app.MapOpenApi();
+        }
+
+        return app;
+    }
+}
