@@ -1,0 +1,32 @@
+# Kiến trúc kỹ thuật và môi trường Tronee
+
+[Quy trình](development-workflow.md), [tổ chức code](code-organization.md), [luồng nghiệp vụ](../business-flow.md) và [schema đích](../database/tronee-mvp-schema.md) là tài liệu được đọc cùng nhau. Foundation là Greenfield. Tài liệu nghiệp vụ và thiết kế database xác định trạng thái đích, chưa có implementation sản phẩm.
+
+## 1. Nền tảng và công nghệ
+
+| Lớp | Baseline |
+| --- | --- |
+| API | C# và ASP.NET Core Minimal API .NET 10. EF Core 10 + Npgsql cho PostgreSQL 17 và StackExchange.Redis cho kết nối Redis 7.4. API chỉ cung cấp health và OpenAPI kỹ thuật. |
+| Web | React 19, TypeScript 5.9, Vite 7 và React Router 7. Ingress Development và Testing chuyển cùng origin tới API. |
+| Mobile | React Native và Expo Development Build cho Android và iOS. Xác minh native riêng trên máy có SDK Android hoặc macOS/Xcode phù hợp; xem thư mục Mobile cho lệnh build. |
+| Runtime | Google Cloud Ubuntu VPS hiện hữu, 2 vCPU, 16 GB RAM và 100 GB disk. Docker Compose, Nginx, mạng và volume tách Development/Testing. PostgreSQL, Redis và Mailpit dùng mạng nội bộ. |
+| Kiểm thử | xUnit, các ca tích hợp PostgreSQL/Redis/Mailpit trên runner được duyệt, Playwright Chromium với sandbox, và axe cho kiểm tra khả năng tiếp cận cơ bản. |
+| Phát hành | GitHub Free, CI theo SHA, Deployment Development qua image digest và phê duyệt quản trị riêng. |
+
+Yêu cầu phiên tương lai gồm JWT trong bộ nhớ Web, refresh cookie HttpOnly, theo dõi phiên qua PostgreSQL, Web Locks và IndexedDB dự phòng. OAuth, KYC, dịch vụ tài chính và email nghiệp vụ chỉ thuộc thiết kế đích.
+
+Lấy phiên bản chính xác từ `global.json`, `.node-version`, các lockfile và Compose. Xem [lệnh kiểm tra cục bộ](../../README.md#local-verification), [Foundation Smoke Test](../runbooks/foundation-smoke.md), [triển khai](../runbooks/deployment.md) và [khôi phục](../runbooks/recovery.md).
+
+## 2. Phạm vi tích hợp MVP
+
+| Tích hợp | Cách triển khai và điều kiện bàn giao |
+| --- | --- |
+| Outbox email | `OutboxMessages` thuộc schema đích MVP và sẽ thay `VerificationMails`. Email hợp đồng sẵn sàng ký bắt buộc. T01 và T10 dùng chung migration và hợp đồng ghi công việc. Nếu có môi trường kế thừa, phải bảo toàn job dang dở và dữ liệu đếm lượt gửi lại. Chỉ nghiệm thu sau khi worker chạy trên bảng đích và ca `NOTIF-01`, `NOTIF-04`, `NOTIF-05` đạt. [Schema outbox](../database/tronee-mvp-schema.md#4-outboxmessages--dùng-chung-trong-mvp) |
+| Google | Cấu hình OAuth Web client thật cần origin đúng. Fixture Testing giúp kiểm tra hợp đồng ứng dụng. Việc kiểm tra cấu hình Google thật thuộc giai đoạn tích hợp tương lai với quyền riêng. Quy tắc xác minh riêng cho email bên thứ ba đã chốt và còn phải triển khai. [Auth](../business-flow.md#2-tài-khoản-đăng-nhập-và-kyc) |
+| KYC và giấy tờ tài sản | Hai luồng nghiệp vụ khác nhau. KYC lưu kết quả, mã phiên và dữ liệu đối chiếu cần thiết. Chứng cứ tài sản lưu ở storage riêng tư, đi qua lượt sàng lọc và lượt Admin xác minh quyền cho thuê. Tích hợp xuyên CCCD/hộ chiếu và sàng lọc giấy tờ cần bằng chứng trên mẫu thật. [Giấy tờ và KYC](../business-flow.md#giấy-tờ-tài-sản-và-kyc) |
+| Object storage, bản đồ, ký điện tử | Dùng hợp đồng theo nghiệp vụ và schema. Chốt dịch vụ cụ thể cùng thông số tích hợp khi có quyết định hoặc kết quả thử nghiệm. Kênh ký phải chứng minh xác thực người ký, quản lý phiên và lấy chứng cứ đúng tài liệu. [Bằng chứng tích hợp](../business-flow.md#bằng-chứng-cần-có-từ-tích-hợp) |
+| Thanh toán | SePay cho đối soát tiền thuê về chủ trọ. payOS cho chủ trọ trả phí nền tảng. Tingee là ứng viên cho thu/chi cọc. Xác minh đúng luồng, tài khoản thương mại và khả năng tra cứu giao dịch trước khi bật; bằng chứng ở sandbox và môi trường thật phải được ghi riêng. [Luồng thanh toán](../business-flow.md#8-thanh-toán-hoa-hồng-và-tất-toán-cọc) |
+| Chat | Chat nội bộ thuộc MVP. Bám quyền thành viên và lịch sử đã chốt khi thiết kế hợp đồng. Công nghệ truyền realtime được quyết định trong task tích hợp Chat. [Chat](../business-flow.md#chat-nội-bộ) |
+| Phát hành | Các workflow CI được chuẩn bị cục bộ. CD Development trên Google Cloud VPS đi từ commit đã tích hợp vào `develop`, qua CI đúng SHA và dùng image bất biến theo digest. Kích hoạt cần phê duyệt riêng. [CI](../../.github/workflows/ci.yml) |
+
+Khi đề xuất thư viện hoặc dịch vụ mới, ghi tính năng cần nó, phiên bản hoặc hợp đồng dự kiến, chi phí vận hành nếu liên quan, dữ liệu giao cho bên ngoài, cách thử nghiệm và cách thu hồi thay đổi. Làm rõ quyết định có đổi nghiệp vụ, quyền hoặc dữ liệu nhạy cảm với đầu mối phù hợp trước khi khóa hợp đồng tích hợp.

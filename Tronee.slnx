@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Tronee.Api/Tronee.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj" />
+    <Project Path="tests/Tronee.UnitTests/Tronee.UnitTests.csproj" />
+  </Folder>
+</Solution>

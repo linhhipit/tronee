@@ -1,0 +1,17 @@
+{
+  "name": "tronee-foundation-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test:list": "playwright test --list",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.11.3",
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.10.0",
+    "typescript": "5.9.3"
+  }
+}

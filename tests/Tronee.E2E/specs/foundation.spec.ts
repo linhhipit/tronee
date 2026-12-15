@@ -1,0 +1,17 @@
+import { AxeBuilder } from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+
+test('neutral shell, dependency readiness and accessibility', async ({ page, request }, testInfo) => {
+  const errors: string[] = [];
+  page.on('pageerror', () => errors.push('pageerror'));
+  page.on('console', message => { if (message.type() === 'error') errors.push('console error'); });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Tronee', exact: true })).toBeVisible();
+  expect((await request.get('/health/live', { maxRedirects: 0 })).status()).toBe(200);
+  expect((await request.get('/health/ready', { maxRedirects: 0 })).status()).toBe(200);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+  expect(violations.map(({ id }) => id)).toEqual([]);
+  expect(errors).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath('foundation.png') });
+});
