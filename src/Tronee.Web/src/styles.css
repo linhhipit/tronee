@@ -1,0 +1,91 @@
+:root {
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: #142521;
+  background: #edf3f0;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: clamp(1rem, 5vw, 3rem);
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
+#root {
+  width: min(100%, 37rem);
+}
+
+.shell {
+  overflow-wrap: anywhere;
+  padding: clamp(1.25rem, 6vw, 3rem);
+  border: 1px solid #cedbd4;
+  border-radius: 1rem;
+  background: #fff;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: clamp(2rem, 7vw, 3.75rem);
+  line-height: 1.15;
+}
+
+.intro {
+  margin-block-start: 0.75rem;
+  color: #475a53;
+}
+
+.health {
+  margin-block-start: 2rem;
+  padding-block-start: 1.5rem;
+  border-block-start: 1px solid #cedbd4;
+}
+
+.health h2 {
+  margin-block-end: 0.75rem;
+  font-size: 1.125rem;
+}
+
+button {
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: 0.5rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  background: #185447;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover,
+button[aria-disabled='true'] {
+  background: #103e35;
+}
+
+button[aria-disabled='true'] {
+  cursor: wait;
+}
+
+a {
+  display: inline-block;
+  margin-block-start: 1rem;
+  color: #185447;
+}
+
+:focus-visible {
+  outline: 2px solid #185447;
+  outline-offset: 3px;
+}
+
+.health-message:not(:empty) {
+  margin-block-start: 0.75rem;
+}
