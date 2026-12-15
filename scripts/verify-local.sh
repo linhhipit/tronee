@@ -10,6 +10,7 @@ dotnet test Tronee.slnx -c Release --no-build
 for project in src/Tronee.Web src/Tronee.Mobile; do
   npm --prefix "$project" ci --ignore-scripts
   npm --prefix "$project" run lint
+  npm --prefix "$project" run format:check
   npm --prefix "$project" run typecheck
   npm --prefix "$project" test
 done

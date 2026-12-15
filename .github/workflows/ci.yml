@@ -44,6 +44,7 @@ jobs:
           cache-dependency-path: '**/package-lock.json'
       - run: npm --prefix src/Tronee.Web ci --ignore-scripts
       - run: npm --prefix src/Tronee.Web run lint
+      - run: npm --prefix src/Tronee.Web run format:check
       - run: npm --prefix src/Tronee.Web run typecheck
       - run: npm --prefix src/Tronee.Web test
       - run: npm --prefix src/Tronee.Web run build

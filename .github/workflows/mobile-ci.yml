@@ -30,6 +30,7 @@ jobs:
           cache-dependency-path: '**/package-lock.json'
       - run: npm --prefix src/Tronee.Mobile ci --ignore-scripts
       - run: npm --prefix src/Tronee.Mobile run lint
+      - run: npm --prefix src/Tronee.Mobile run format:check
       - run: npm --prefix src/Tronee.Mobile run typecheck
       - run: npm --prefix src/Tronee.Mobile test
       - run: npm --prefix src/Tronee.Mobile run bundle:android
