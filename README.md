@@ -8,6 +8,6 @@ Greenfield engineering foundation for the Tronee rental marketplace. This branch
 
 ## Local verification
 
-Use .NET SDK 10.0.405 and Node.js 24.24.0. Restore from committed locks. On Bash, run `bash scripts/verify-local.sh` from the checkout with the pinned tools on `PATH`. CI uses the same package scripts. Configure dependencies through variables documented in `.env.example` and the smoke runbook, then start with `dotnet run --project src/Tronee.Api` and `npm --prefix src/Tronee.Web run dev`. To stop local processes, use Ctrl+C. For Mobile platform setup, see `src/Tronee.Mobile`.
+Use .NET SDK 10.0.405 and Node.js 24.24.0. Restore from committed locks. On Bash, run `bash scripts/verify-local.sh` from the checkout with the pinned tools on `PATH`. CI uses the same package scripts. Configure dependencies through variables documented in `.env.example` and the smoke runbook and [API settings](src/Tronee.Api/README.md), then start with `dotnet run --project src/Tronee.Api` and `npm --prefix src/Tronee.Web run dev`. To stop local processes, use Ctrl+C. For Mobile platform setup, see `src/Tronee.Mobile`.
 
 The runtime smoke requires an authorized isolated runner with the correct network and credentials. Browser acceptance requires a separately approved sandboxed executable. CI workflows are prepared for a separately authorized remote rollout.

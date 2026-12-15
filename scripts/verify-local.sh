@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/.."
 python3 scripts/check-repository.py
+# Keep this default lane local and deterministic. Provider fixtures use the runbook.
+unset TRONEE_RUN_POSTGRES_REDIS_FIXTURES TRONEE_RUN_MAILPIT_FIXTURE
 dotnet tool restore
 dotnet restore Tronee.slnx --locked-mode
 dotnet build Tronee.slnx -c Release --no-restore
