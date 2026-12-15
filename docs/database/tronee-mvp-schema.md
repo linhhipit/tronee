@@ -19,7 +19,7 @@ PK là khóa chính, FK là khóa ngoại, UK là ràng buộc duy nhất. Hậu
 
 ## 1. Tài khoản và KYC
 
-Nguồn [schema tài khoản và KYC](account-identity-schema.md).
+Nguồn schema tài khoản và KYC (tài liệu tham chiếu gốc: `account-identity-schema.md`).
 
 ### Quy tắc đã chốt
 
@@ -146,7 +146,7 @@ Chưa thay đổi entity, migration, dữ liệu hoặc cấu hình provider tro
 
 ## 2. Địa giới, tài sản và phòng
 
-Nguồn [địa giới hành chính](administrative-schema.md) và [schema tài sản và phòng](rental-property-schema.md).
+Nguồn địa giới hành chính (tài liệu tham chiếu gốc: `administrative-schema.md`) và schema tài sản và phòng (tài liệu tham chiếu gốc: `rental-property-schema.md`).
 
 ### Quyết định nghiệp vụ
 
@@ -282,7 +282,7 @@ Chỉ `RentalProperties` và `Rooms` có `DeletedAt`. Xóa mềm tài sản ch�
 
 ## 3. Tiện ích, media và tương tác
 
-Nguồn [tiện ích](amenity-schema-analysis.md), [media](property-image-schema-analysis.md) và [yêu thích và đánh giá](listing-engagement-schema-analysis.md).
+Nguồn tiện ích (tài liệu tham chiếu gốc: `amenity-schema-analysis.md`), media (tài liệu tham chiếu gốc: `property-image-schema-analysis.md`) và yêu thích và đánh giá (tài liệu tham chiếu gốc: `listing-engagement-schema-analysis.md`).
 
 ### Catalog và liên kết tiện ích
 
@@ -366,11 +366,11 @@ Người thuê chính và người ở cùng có tài khoản đủ điều ki�
 
 ## 4. Chính sách, giá dịch vụ và giấy tờ tài sản
 
-Nguồn [schema vận hành tài sản](property-operations-schema-analysis.md).
+Nguồn schema vận hành tài sản (tài liệu tham chiếu gốc: `property-operations-schema-analysis.md`).
 
 ### `RentalPropertyPolicies`
 
-**Schema chính sách hiện hành gồm 8 field đã chốt:** `ContractTemplateId` là field thứ 8, cho phép chọn bố cục hợp đồng theo tài sản; xem [`contract-template-policy-analysis.md`](contract-template-policy-analysis.md).
+**Schema chính sách hiện hành gồm 8 field đã chốt:** `ContractTemplateId` là field thứ 8, cho phép chọn bố cục hợp đồng theo tài sản; xem `contract-template-policy-analysis.md` (tài liệu tham chiếu gốc: `contract-template-policy-analysis.md`).
 
 | Field | Kiểu đề xuất | Mục đích |
 | --- | --- | --- |
@@ -412,7 +412,7 @@ Field ứng viên gồm `Id`, `RentalPropertyId` (FK), `DocumentType`, `ObjectKe
 
 ## 5. Lịch xem, yêu cầu thuê và cọc
 
-Nguồn [lịch xem](viewing-appointment-schema-analysis.md), [yêu cầu thuê 15 field](rental-request-extended-schema-proposal.md) và [tiền cọc](rental-reservation-deposit-analysis.md).
+Nguồn lịch xem (tài liệu tham chiếu gốc: `viewing-appointment-schema-analysis.md`), yêu cầu thuê 15 field (tài liệu tham chiếu gốc: `rental-request-extended-schema-proposal.md`) và tiền cọc (tài liệu tham chiếu gốc: `rental-reservation-deposit-analysis.md`).
 
 ### `ViewingAppointments` — đã chốt khi mở tính năng
 
@@ -467,7 +467,7 @@ Năm field điều khoản gốc (`DesiredStartDate`, `ExpectedEndDate`, `Expect
 
 ### Template hợp đồng trong luồng tự tạo — chỉ khác bố cục
 
-Landlord chọn bố cục ở `RentalPropertyPolicies.ContractTemplateId`. Khi tự tạo hợp đồng, Tronee đọc `TemplateObjectKey` của mẫu đang được cấu hình và điền điều khoản bất biến từ yêu cầu thuê. `RentalRequests` giữ 15 field đã chốt. `ContractFiles.SigningOriginal` là bản được giữ nguyên từ sau khi lưu hợp lệ, kể cả khi mẫu sau đó thay đổi hoặc job chạy lại. [Schema template](contract-template-schema.md).
+Landlord chọn bố cục ở `RentalPropertyPolicies.ContractTemplateId`. Khi tự tạo hợp đồng, Tronee đọc `TemplateObjectKey` của mẫu đang được cấu hình và điền điều khoản bất biến từ yêu cầu thuê. `RentalRequests` giữ 15 field đã chốt. `ContractFiles.SigningOriginal` là bản được giữ nguyên từ sau khi lưu hợp lệ, kể cả khi mẫu sau đó thay đổi hoặc job chạy lại. Schema template (tài liệu tham chiếu gốc: `contract-template-schema.md`).
 
 ### `RentalDeposits`
 
@@ -663,7 +663,7 @@ Không có `Status`: `MoveInDate` và `MoveOutDate` cho biết chưa vào/đang 
 
 `UserId` chỉ được tạo khi người dùng xác nhận liên kết bằng tài khoản của chính họ hoặc cơ chế đối soát đáng tin cậy; Landlord không được gắn tùy ý ID của người khác. Nếu phụ lục đã ký thêm một người nhưng người đó chưa có tài khoản/chưa xác nhận, chỉ cập nhật `RentalContracts.OccupantCount`; chưa tạo dòng `ContractOccupants`. Sau này khi họ liên kết tài khoản, tạo dòng với `MoveInDate` có căn cứ từ phụ lục và `CreatedAt` là thời điểm liên kết. Nếu phụ lục bớt người đã liên kết, đặt `MoveOutDate` khi phụ lục có hiệu lực. Người đã ở rồi rời đi vẫn có thể được xét đánh giá theo khoảng ở lịch sử; người chưa tới ngày vào không đủ điều kiện.
 
-Nguồn [mẫu hợp đồng](contract-template-schema.md), [hợp đồng](rental-contract-schema-analysis.md), [phụ lục](contract-appendix-schema-analysis.md), [file](contract-file-schema-analysis.md), [phiên ký](contract-signing-session-schema-analysis.md), [chữ ký](contract-signature-schema-analysis.md) và [người ở](contract-occupant-schema-analysis.md).
+Nguồn mẫu hợp đồng (tài liệu tham chiếu gốc: `contract-template-schema.md`), hợp đồng (tài liệu tham chiếu gốc: `rental-contract-schema-analysis.md`), phụ lục (tài liệu tham chiếu gốc: `contract-appendix-schema-analysis.md`), file (tài liệu tham chiếu gốc: `contract-file-schema-analysis.md`), phiên ký (tài liệu tham chiếu gốc: `contract-signing-session-schema-analysis.md`), chữ ký (tài liệu tham chiếu gốc: `contract-signature-schema-analysis.md`) và người ở (tài liệu tham chiếu gốc: `contract-occupant-schema-analysis.md`).
 
 ## 7. Hóa đơn định kỳ
 
@@ -779,7 +779,7 @@ Khi tạo hóa đơn, Landlord có thể gửi **0..N dòng phụ thu hoặc kh�
 
 Hóa đơn kỳ cuối lấy kỳ và mốc tính tiền thuê, dịch vụ theo ngày kết thúc hiện hành của hợp đồng sau phụ lục có hiệu lực. Chủ trọ thêm phụ thu hoặc khấu trừ khi lập hóa đơn theo nhu cầu. Với khoản bàn giao phát sinh ngoài kỳ, `PeriodStart/PeriodEnd` biểu diễn khoảng ghi nhận trong kỳ hóa đơn. Ngày phát sinh và căn cứ thể hiện ở mô tả dòng điều chỉnh. Bàn giao trễ giữ nguyên kỳ hóa đơn và mốc tính các dòng tiền thuê, dịch vụ.
 
-Nguồn [catalog dịch vụ](billing-service-type-schema.md), [hóa đơn](invoice-schema-analysis.md), [dòng hóa đơn và Details](invoice-item-schema.md) và [quy tắc hóa đơn còn mở](billing-business-flow-open-decisions.md).
+Nguồn catalog dịch vụ (tài liệu tham chiếu gốc: `billing-service-type-schema.md`), hóa đơn (tài liệu tham chiếu gốc: `invoice-schema-analysis.md`), dòng hóa đơn và Details (tài liệu tham chiếu gốc: `invoice-item-schema.md`) và quy tắc hóa đơn còn mở (tài liệu tham chiếu gốc: `billing-business-flow-open-decisions.md`).
 
 ## 8. Chat và thông báo
 
@@ -881,7 +881,7 @@ Các sự kiện nghiệp vụ khác (yêu cầu thuê, cọc, kết quả ký, 
 
 Chỉ gửi email thông báo nghiệp vụ tới địa chỉ đã xác minh. Một sự kiện nghiệp vụ tạo tối đa một thông báo app và một công việc gửi email cho mỗi người nhận. `Notifications.ReadAt` phục vụ inbox. Lịch thử lại và kết quả gửi nằm tại `OutboxMessages`. Nếu sau này Tronee muốn email nhắc hạn, biên nhận thanh toán hoặc email tổng hợp Chat thì cần chốt mở rộng riêng. Khi thiết kế kênh email, tuân thủ cấu hình xác thực domain và theo dõi tỷ lệ thư lỗi/spam theo hướng dẫn của nhà cung cấp email.
 
-Nguồn [chat](chat-schema-proposal.md) và [thông báo](notification-schema-analysis.md).
+Nguồn chat (tài liệu tham chiếu gốc: `chat-schema-proposal.md`) và thông báo (tài liệu tham chiếu gốc: `notification-schema-analysis.md`).
 
 ## 9. Thanh toán — 10 bảng đã chốt
 
@@ -913,7 +913,7 @@ Tiền thuê và dịch vụ đi từ người thuê vào ngân hàng chủ tr�
 - Khoản đến muộn, trùng hoặc sai số tiền vẫn là tiền thật. Nếu hoàn tự động, cần căn cứ trỏ tới đúng giao dịch thu bất thường và giới hạn hoàn theo giao dịch đó. Không lấy hạn mức từ khoản cọc hợp lệ.
 - Ghi nhận khoản cọc hợp lệ và xếp công việc sinh hợp đồng vào `OutboxMessages` trong cùng transaction. Khóa chống trùng và ràng buộc một hợp đồng mỗi yêu cầu áp dụng theo `RentalRequestId`.
 
-Nguồn [schema thanh toán đã chốt](payment-schema-necessity-review.md) và [quyết định luồng tiền](payment-flow-decision.md).
+Nguồn schema thanh toán đã chốt (tài liệu tham chiếu gốc: `payment-schema-necessity-review.md`) và quyết định luồng tiền (tài liệu tham chiếu gốc: `payment-flow-decision.md`).
 
 ## 10. Phạm vi và quyết định còn mở
 

@@ -2,7 +2,7 @@
 import re
 import subprocess
 import sys
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 required_docs = {
     "docs/business-flow.md",
@@ -29,6 +29,13 @@ for path in sorted(tracked):
     content = subprocess.run(["git", "show", f":{path}"], capture_output=True, check=True).stdout
     if sensitive.search(content):
         failures.append(f"Possible credential in {path}")
+for path in sorted(required_docs | {"README.md"}):
+    if path not in tracked:
+        continue
+    content = subprocess.run(["git", "show", f":{path}"], capture_output=True, check=True).stdout.decode()
+    for link in re.findall(r"\]\(([^) #]+)(?:#[^)]*)?\)", content):
+        if ":" not in link and not (Path(path).parent / link).exists():
+            failures.append(f"Unresolved relative link in {path}: {link}")
 if failures:
     print("\n".join(failures), file=sys.stderr)
     sys.exit(1)

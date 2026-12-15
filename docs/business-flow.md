@@ -446,6 +446,6 @@ Thứ tự tích hợp đề xuất cho QA:
 
 ### Tài liệu đối chiếu
 
-- [Schema database MVP](database/tronee-mvp-schema.md) và [cấu trúc chi tiết dòng hóa đơn](database/invoice-item-schema.md).
-- [Các quyết định mở về hóa đơn](database/billing-business-flow-open-decisions.md) và [quyết định luồng thanh toán](database/payment-flow-decision.md).
-- [Đề xuất Chat nội bộ](database/chat-schema-proposal.md) và [schema quản lý template hợp đồng](database/contract-template-schema.md).
+- [Schema database MVP](database/tronee-mvp-schema.md) và cấu trúc chi tiết dòng hóa đơn (tài liệu tham chiếu gốc: `invoice-item-schema.md`).
+- Các quyết định mở về hóa đơn (tài liệu tham chiếu gốc: `billing-business-flow-open-decisions.md`) và quyết định luồng thanh toán (tài liệu tham chiếu gốc: `payment-flow-decision.md`).
+- Đề xuất Chat nội bộ (tài liệu tham chiếu gốc: `chat-schema-proposal.md`) và schema quản lý template hợp đồng (tài liệu tham chiếu gốc: `contract-template-schema.md`).
