@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,9 +39,9 @@ export default function requireApprovedTesting() {
   }
   const canonicalOutput = realpathSync(output);
   const relation = relative(repository, canonicalOutput);
-  if (canonicalOutput !== output || !statSync(output).isDirectory() ||
+  if (canonicalOutput !== output || !statSync(output).isDirectory() || readdirSync(output).length !== 0 ||
       !(relation === '..' || relation.startsWith('..' + sep))) {
-    throw new Error('The evidence directory must be canonical and outside the product checkout.');
+    throw new Error('The evidence directory must be empty, canonical and outside the product checkout.');
   }
   if (createHash('sha256').update(readFileSync(binary)).digest('hex') !== hash) {
     throw new Error('Browser digest mismatch.');
