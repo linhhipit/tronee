@@ -1,0 +1,4 @@
+name: tronee-dev-apps
+networks:
+  data:
+    name: tronee-dev_private

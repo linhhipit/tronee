@@ -1,0 +1,8 @@
+name: tronee-test-apps
+services:
+  api:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Testing
+networks:
+  data:
+    name: tronee-test_private

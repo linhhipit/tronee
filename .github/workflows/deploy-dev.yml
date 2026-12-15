@@ -1,0 +1,65 @@
+name: Development release preparation
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Exact integrated develop commit SHA
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: tronee-development-release
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      vars.TRONEE_DEV_RELEASE_PREPARATION == 'true' &&
+      github.repository == 'linhhipit/tronee' &&
+      github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify integration and CI for the exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUIRED_WORKFLOWS: ci.yml e2e.yml mobile-ci.yml security.yml
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$REVISION" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          bash infra/delivery/check-github-candidate.sh "${GITHUB_REPOSITORY,,}" "$REVISION" "$REQUIRED_WORKFLOWS"
+
+  prepare:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Prepare and validate OCI images
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          docker buildx create --name tronee-release --driver docker-container \
+            --driver-opt image=docker.io/moby/buildkit:v0.27.1@sha256:f5bf1331bda8069997e7d7d4f8977d6c0e5e6f12f770ec06015a34f8bc0f5428
+          export BUILDX_BUILDER=tronee-release
+          bash infra/delivery/prepare.sh "$REVISION" "$RUNNER_TEMP/tronee-release"
+          jq -r '.revision, .images.api, .images.web' "$RUNNER_TEMP/tronee-release/release.json" >> "$GITHUB_STEP_SUMMARY"

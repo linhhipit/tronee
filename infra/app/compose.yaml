@@ -1,0 +1,56 @@
+x-runtime: &runtime
+  platform: linux/amd64
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=64m
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-probe: &probe
+  interval: 5s
+  timeout: 4s
+  retries: 12
+  start_period: 20s
+
+services:
+  api:
+    <<: *runtime
+    image: ${TRONEE_API_IMAGE:?supply an approved API digest}
+    env_file:
+      - path: ${TRONEE_API_ENV_FILE:?supply the environment-specific API configuration path}
+        format: raw
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: "8080"
+    networks: [application, data]
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/usr/local/bin/check-api"]
+    stop_grace_period: 30s
+
+  web:
+    <<: *runtime
+    image: ${TRONEE_WEB_IMAGE:?supply an approved Web digest}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [application]
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+
+networks:
+  application:
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  data:
+    external: true

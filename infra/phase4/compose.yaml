@@ -1,0 +1,102 @@
+x-local-defaults: &local-defaults
+  platform: linux/amd64
+  restart: "no"
+  networks: [private]
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-probe-defaults: &probe-defaults
+  interval: 5s
+  timeout: 4s
+  retries: 12
+  start_period: 30s
+
+services:
+  postgres:
+    <<: *local-defaults
+    image: docker.io/library/postgres:17-bookworm@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03
+    environment:
+      POSTGRES_DB: tronee
+      POSTGRES_USER: tronee_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [postgres_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      <<: *probe-defaults
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$(cat /run/secrets/postgres_password)"
+          psql -X -w -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+          -Atqc 'SELECT 1' | grep -qx 1
+
+  redis:
+    <<: *local-defaults
+    image: docker.io/library/redis:7.4-alpine@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446
+    command: ["redis-server", "/run/secrets/redis_config"]
+    secrets: [redis_config, redis_password]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      <<: *probe-defaults
+      test:
+        - CMD-SHELL
+        - >-
+          REDISCLI_AUTH="$$(cat /run/secrets/redis_password)"
+          redis-cli --raw -h 127.0.0.1 ping | grep -qx PONG
+
+  mailpit:
+    <<: *local-defaults
+    image: docker.io/axllent/mailpit@sha256:c77114b22db59fa1ce39612a85f000fd078fc518d8f75283310b7b08a54ade77
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: "500"
+      MP_DISABLE_VERSION_CHECK: "true"
+    volumes:
+      - maildata:/data
+    healthcheck:
+      <<: *probe-defaults
+      test: ["CMD", "/mailpit", "readyz"]
+
+  nginx:
+    <<: *local-defaults
+    profiles: [ingress]
+    image: docker.io/library/nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90
+    networks: [ingress]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:${TRONEE_NGINX_PORT:?set a distinct loopback port}:8080"
+    healthcheck:
+      <<: *probe-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+
+networks:
+  private:
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  ingress:
+    driver: bridge
+
+volumes:
+  pgdata:
+  redisdata:
+  maildata:
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  redis_password:
+    file: ./secrets/redis_password
+  redis_config:
+    file: ./secrets/redis.conf
