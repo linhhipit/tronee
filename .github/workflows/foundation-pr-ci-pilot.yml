@@ -1,0 +1,78 @@
+name: Foundation PR CI pilot
+
+on:
+  pull_request:
+    branches: [foundation-pilot/pr-ci-base]
+    types: [ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foundation-pr-ci-pilot
+  cancel-in-progress: false
+
+jobs:
+  pilot-backend-head:
+    if: github.repository == 'linhhipit/tronee' && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'foundation-pilot/pr-ci-base' && github.event.pull_request.head.ref == 'foundation-pilot/pr-ci-head' && github.event.pull_request.base.sha == 'e1c9939f48d947bcfb4095736f7143a2c83ceafa'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify and record checked-out SHA
+        shell: bash
+        env:
+          APPROVED_EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tested_sha="$(git rev-parse --verify HEAD)"
+          [[ "$tested_sha" == "$APPROVED_EXPECTED_SHA" ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$PR_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/foundation-pr-ci-pilot.yml@$GITHUB_REF" ]]
+          printf 'tronee-checkout-v2 event=%s ref=%s job=%s tested_sha=%s event_sha=%s pr_head=%s workflow_ref=%s workflow_sha=%s run=%s attempt=%s\n' \
+            "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_JOB" "$tested_sha" "$GITHUB_SHA" "$PR_HEAD_SHA" \
+            "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Tronee.slnx --locked-mode
+      - run: dotnet build Tronee.slnx -c Release --no-restore
+      - run: dotnet format Tronee.slnx --verify-no-changes --no-restore
+      - run: dotnet test Tronee.slnx -c Release --no-build
+
+  pilot-backend-merge:
+    if: github.repository == 'linhhipit/tronee' && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'foundation-pilot/pr-ci-base' && github.event.pull_request.head.ref == 'foundation-pilot/pr-ci-head' && github.event.pull_request.base.sha == 'e1c9939f48d947bcfb4095736f7143a2c83ceafa'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify and record checked-out SHA
+        shell: bash
+        env:
+          APPROVED_EXPECTED_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tested_sha="$(git rev-parse --verify HEAD)"
+          [[ "$tested_sha" == "$APPROVED_EXPECTED_SHA" ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$PR_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/foundation-pr-ci-pilot.yml@$GITHUB_REF" ]]
+          printf 'tronee-checkout-v2 event=%s ref=%s job=%s tested_sha=%s event_sha=%s pr_head=%s workflow_ref=%s workflow_sha=%s run=%s attempt=%s\n' \
+            "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_JOB" "$tested_sha" "$GITHUB_SHA" "$PR_HEAD_SHA" \
+            "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Tronee.slnx --locked-mode
+      - run: dotnet build Tronee.slnx -c Release --no-restore
+      - run: dotnet format Tronee.slnx --verify-no-changes --no-restore
+      - run: dotnet test Tronee.slnx -c Release --no-build
