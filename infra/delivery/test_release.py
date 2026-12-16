@@ -13,6 +13,7 @@ DELIVERY = Path(__file__).resolve().parent
 REPO = "ghcr.io/linhhipit/tronee"
 CURRENT = "a" * 40
 KNOWN_GOOD = "b" * 40
+REQUIRED_WORKFLOWS = "ci.yml e2e.yml mobile-ci.yml security.yml"
 
 GITHUB_FIXTURE = """#!/usr/bin/env python3
 import json
@@ -25,6 +26,12 @@ revision = "a" * 40
 other = "b" * 40
 mode = os.environ["SCENARIO"]
 repo = "linhhipit/tronee"
+jobs_by_workflow = {
+    "ci.yml": (42, ["backend", "web"]),
+    "e2e.yml": (43, ["browser-harness"]),
+    "mobile-ci.yml": (44, ["mobile-javascript"]),
+    "security.yml": (45, ["security"]),
+}
 if any("/git/ref/heads/develop" in arg for arg in args):
     print(other if mode == "stale" else revision)
 elif any(arg.endswith("/pulls") for arg in args):
@@ -35,12 +42,31 @@ elif any(arg.endswith("/pulls") for arg in args):
 elif any("workflows/" in arg for arg in args):
     assert "head_sha=" + revision in args
     assert "branch=develop" in args and "event=push" in args
+    endpoint = next(arg for arg in args if "/workflows/" in arg)
+    run_id, _ = jobs_by_workflow[endpoint.split("/")[-2]]
     print(json.dumps({"workflow_runs": [
         {"head_sha": other if mode == "wrong-ci-sha" else revision, "head_branch": "develop",
-         "event": "push", "head_repository": {"full_name": repo}, "id": 42,
+         "event": "push", "head_repository": {"full_name": repo}, "id": run_id,
          "status": "completed", "conclusion": "failure" if mode == "failed-ci" else "success"}]}))
-elif any("actions/runs/42/jobs?filter=latest" in arg for arg in args):
-    print(json.dumps({"jobs": [{"conclusion": "skipped" if mode == "skipped-ci" else "success"}]}))
+elif any("/jobs?filter=latest" in arg for arg in args):
+    endpoint = next(arg for arg in args if "/jobs?filter=latest" in arg)
+    run_id = int(endpoint.split("/")[-2])
+    names = next(names for identifier, names in jobs_by_workflow.values() if identifier == run_id)
+    if run_id == 42:
+        names = {
+            "missing-web": ["backend"],
+            "renamed-web": ["backend", "unrelated"],
+            "duplicate-web": ["backend", "web", "web"],
+        }.get(mode, names)
+    if run_id == 44 and mode == "renamed-mobile":
+        names = ["unrelated"]
+    if run_id == 45 and mode == "missing-security":
+        names = []
+    conclusion = "skipped" if mode == "skipped-ci" else "success"
+    if not names:
+        print(json.dumps({"jobs": []}))
+    for name in names:
+        print(json.dumps({"jobs": [{"name": name, "conclusion": conclusion}]}))
 else:
     raise AssertionError(args)
 """
@@ -163,15 +189,29 @@ class ReleaseTests(unittest.TestCase):
         fixture.chmod(0o700)
         command = ["bash", str(DELIVERY / "check-github-candidate.sh"), "linhhipit/tronee", CURRENT]
         env = os.environ | {"PATH": str(self.directory) + os.pathsep + os.environ["PATH"]}
-        for scenario in ("valid", "stale", "wrong-base", "wrong-ci-sha", "failed-ci", "skipped-ci"):
+        job_failures = {
+            "skipped-ci": "ci.yml",
+            "missing-web": "ci.yml",
+            "renamed-web": "ci.yml",
+            "duplicate-web": "ci.yml",
+            "renamed-mobile": "mobile-ci.yml",
+            "missing-security": "security.yml",
+        }
+        for scenario in ("valid", "stale", "wrong-base", "wrong-ci-sha", "failed-ci", "skipped-ci",
+                         "missing-web", "renamed-web", "duplicate-web", "renamed-mobile",
+                         "missing-security"):
             with self.subTest(scenario=scenario):
-                result = subprocess.run([*command, "ci.yml security.yml"],
+                result = subprocess.run([*command, REQUIRED_WORKFLOWS],
                                         env=env | {"SCENARIO": scenario}, check=False,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, scenario == "valid", result.stderr)
-        result = subprocess.run([*command, "security.yml"], env=env | {"SCENARIO": "valid"},
-                                check=False, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
+                if scenario in job_failures:
+                    self.assertIn(f"required job in {job_failures[scenario]} run", result.stderr)
+        for workflows in ("security.yml", "ci.yml security.yml"):
+            with self.subTest(workflows=workflows):
+                result = subprocess.run([*command, workflows], env=env | {"SCENARIO": "valid"},
+                                        check=False, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
 
     def test_runtime_verifier_requires_digest_health_and_revision(self):
         fixture = self.directory / "docker"

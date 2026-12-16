@@ -8,11 +8,12 @@ fi
 
 repo=$1
 revision=$2
-read -r -a workflows < <(printf '%s\n' "$3")
-if [[ ! " ${workflows[*]} " =~ [[:space:]]ci\.yml[[:space:]] ]]; then
-    printf 'The approved workflow list must include ci.yml.\n' >&2
+approved_workflows='ci.yml e2e.yml mobile-ci.yml security.yml'
+if [[ "$3" != "$approved_workflows" ]]; then
+    printf 'Expected the approved Development workflow list: %s\n' "$approved_workflows" >&2
     exit 2
 fi
+read -r -a workflows < <(printf '%s\n' "$approved_workflows")
 [[ "$(gh api "repos/$repo/git/ref/heads/develop" --jq '.object.sha')" == "$revision" ]]
 
 gh api --paginate "repos/$repo/commits/$revision/pulls" |
@@ -22,7 +23,12 @@ gh api --paginate "repos/$repo/commits/$revision/pulls" |
     ' >/dev/null
 
 for workflow in "${workflows[@]}"; do
-    [[ "$workflow" =~ ^[a-z0-9-]+\.ya?ml$ ]]
+    case "$workflow" in
+        ci.yml) required_jobs='backend web' ;;
+        e2e.yml) required_jobs='browser-harness' ;;
+        mobile-ci.yml) required_jobs='mobile-javascript' ;;
+        security.yml) required_jobs='security' ;;
+    esac
     run_id=$(
         gh api --method GET "repos/$repo/actions/workflows/$workflow/runs" \
             -f branch=develop -f event=push -f head_sha="$revision" -F per_page=1 |
@@ -33,7 +39,16 @@ for workflow in "${workflows[@]}"; do
                     and .status == "completed" and .conclusion == "success") | .id'
     )
     gh api --paginate "repos/$repo/actions/runs/$run_id/jobs?filter=latest" |
-        jq -se 'map(.jobs[]) | length > 0 and all(.[]; .conclusion == "success")' >/dev/null
+        jq -se --arg required_jobs "$required_jobs" '
+            map(.jobs[]) as $jobs
+            | all($jobs[]; .conclusion == "success")
+              and all(($required_jobs | split(" ")[]); . as $name
+                  | ([$jobs[] | select(.name == $name)] | length) == 1)
+        ' >/dev/null || {
+            printf 'Expected one successful result for each required job in %s run %s: %s\n' \
+                "$workflow" "$run_id" "$required_jobs" >&2
+            exit 1
+        }
     printf 'Verified %s run %s at %s\n' "$workflow" "$run_id" "$revision"
 done
 
