@@ -21,6 +21,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify and record checked-out SHA
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tested_sha="$(git rev-parse --verify HEAD)"
+          if [[ "$tested_sha" != "$GITHUB_SHA" ]]; then
+            printf 'Checkout SHA mismatch: expected %s, got %s\n' "$GITHUB_SHA" "$tested_sha" >&2
+            exit 1
+          fi
+          [[ "${GITHUB_SHA:-}" =~ ^[a-f0-9]{40}$ && "${GITHUB_WORKFLOW_SHA:-}" =~ ^[a-f0-9]{40}$ && -n "${GITHUB_WORKFLOW_REF:-}" ]]
+          printf 'tronee-checkout-v2 event=%s ref=%s job=%s tested_sha=%s event_sha=%s pr_head=%s workflow_ref=%s workflow_sha=%s run=%s attempt=%s\n' \
+            "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_JOB" "$tested_sha" "$GITHUB_SHA" "${PR_HEAD_SHA:-none}" \
+            "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -37,6 +52,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify and record checked-out SHA
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tested_sha="$(git rev-parse --verify HEAD)"
+          if [[ "$tested_sha" != "$GITHUB_SHA" ]]; then
+            printf 'Checkout SHA mismatch: expected %s, got %s\n' "$GITHUB_SHA" "$tested_sha" >&2
+            exit 1
+          fi
+          [[ "${GITHUB_SHA:-}" =~ ^[a-f0-9]{40}$ && "${GITHUB_WORKFLOW_SHA:-}" =~ ^[a-f0-9]{40}$ && -n "${GITHUB_WORKFLOW_REF:-}" ]]
+          printf 'tronee-checkout-v2 event=%s ref=%s job=%s tested_sha=%s event_sha=%s pr_head=%s workflow_ref=%s workflow_sha=%s run=%s attempt=%s\n' \
+            "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_JOB" "$tested_sha" "$GITHUB_SHA" "${PR_HEAD_SHA:-none}" \
+            "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
