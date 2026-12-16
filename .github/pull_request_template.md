@@ -1,9 +1,14 @@
 ## Summary
 
-- Describe the actual change.
+Task IDs:
 
-## Testing
+<!-- What changed, why, and the acceptance criteria. Link dependent PRs if applicable. -->
 
-- Describe actual verification results.
+## Verification
 
-Task: FOUNDATION-XX
+<!-- Commands or scenarios and results. List skipped checks and why. -->
+
+## Review notes
+
+<!-- Add migration, configuration, rollout, recovery, or open decisions when applicable. -->
+<!-- Reviewer: record the reviewed base/head SHAs, findings resolved, and approval. Maintainer: record required CI runs and their tested SHAs. -->

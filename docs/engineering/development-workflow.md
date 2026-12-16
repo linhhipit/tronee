@@ -92,43 +92,66 @@ Reviewer kiểm tra diff và case BA, kể cả quyền, migration, thao tác đ
 
 ## 6. Nhánh, PR và tích hợp
 
-1. Nhánh phát hành là `main`. Nhánh tích hợp là `develop`. Khởi tạo `develop` một lần từ `main`. Lấy `develop` mới nhất trước khi mở nhánh công việc. Khi có worktree riêng, phân công một người ghi trên mỗi worktree tại một thời điểm.
-2. Dùng `<type>/<slug>` hoặc `<type>/<issue-id>-<slug>`, chữ thường, nối bằng dấu gạch ngang. Commit theo Conventional Commits tiếng Anh dạng `<type>(<scope>): <subject>`. Đọc diff staged trước khi tạo commit.
-3. Nhánh công việc mở PR vào `develop`. Mọi thay đổi trên `develop` và `main` đi qua PR. Cấm push trực tiếp và force push lên hai nhánh. Chỉ `develop` của repo mở PR release vào `main`.
-4. Trước khi merge, kiểm tra đúng base, phạm vi thay đổi, case nghiệm thu và CI trên commit cuối của PR. Khi xử lý conflict hoặc nhận thêm commit, chạy lại các ca chịu ảnh hưởng và xác nhận CI mới.
+### Nhánh và quyền sở hữu
 
-Ví dụ lấy nhánh tích hợp và tạo nhánh công việc trên checkout đã xác nhận trạng thái sạch. Lệnh giả định `develop` đã tồn tại ở local và remote.
+| Nhánh | Base và đích PR | Cách tích hợp |
+| --- | --- | --- |
+| `main` | Nhánh phát hành. Nhận PR release từ `develop` cùng repo hoặc PR hotfix đã duyệt. | Merge commit cho release, squash cho hotfix. |
+| `develop` | Nhánh tích hợp. Nhận PR công việc và PR đồng bộ hotfix. | Squash cho công việc, merge commit cho đồng bộ hotfix. |
+| `feature/<task-id>-<slug>` | Từ `develop`, PR vào `develop`. Dùng cho tính năng và thay đổi thông thường. | Squash. |
+| `bugfix/<task-id>-<slug>` | Từ `develop`, PR vào `develop`. Dùng cho lỗi không cần vá khẩn cấp. | Squash. |
+| `hotfix/<task-id>-<slug>` | Từ `main`, PR vào `main`. Maintainer duyệt phạm vi khẩn cấp trước khi mở nhánh. | Squash, rồi mở PR đồng bộ về `develop`. |
 
-```powershell
-git status --short
-git fetch origin
-git switch develop
-git pull --ff-only origin develop
-git switch -c feat/contract-ready-email
+Mã task bắt buộc. Dùng chữ thường, chữ số và dấu gạch ngang cho tên nhánh, ví dụ `bugfix/t08-qr-expiry`. Giữ mã nguyên gốc trong PR và trailer. Maintainer quản lý `main` và `develop`. Mỗi task có một chủ nhánh, một worktree ghi và một người ghi tại một thời điểm. Ghi mã task, chủ nhánh, tên nhánh, worktree, base SHA và tiêu chí nghiệm thu vào sổ task trước khi sửa. Khi đổi người ghi, ghi nhận bàn giao và xác nhận phiên ghi cũ đã kết thúc. Reviewer dùng checkout sạch ở chế độ đọc.
+
+### Tạo worktree từ base đã duyệt
+
+Chạy từ checkout của repo sau khi xác nhận `origin` và quyền truy cập. Đặt `TRONEE_APPROVED_BASE_SHA` thành SHA đầy đủ do Maintainer công bố cho nhánh base. Ví dụ dưới đây dùng `develop`. Với hotfix, dùng `refs/heads/main` và baseline `main` đã duyệt. Chọn đường dẫn riêng chưa tồn tại. Dừng nếu base thiếu, không chứa SHA được duyệt hoặc fetch thất bại.
+
+```bash
+(
+  set -euo pipefail
+  repo=$(git rev-parse --show-toplevel)
+  branch=feature/t10-contract-ready-email
+  worktree="$(dirname "$repo")/tronee-t10-contract-ready-email"
+  base_ref=refs/heads/develop
+
+  seed=${TRONEE_APPROVED_BASE_SHA:?Set the approved base SHA}
+  [[ "$seed" =~ ^[0-9a-f]{40}$ ]]
+  git fetch --no-tags --refmap= origin "$base_ref"
+  base=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+  git merge-base --is-ancestor "$seed" "$base"
+  git worktree add --no-track -b "$branch" "$worktree" "$base"
+  test "$(git -C "$worktree" rev-parse HEAD)" = "$base"
+  git -C "$worktree" status --short --branch
+)
 ```
 
-Khi sẵn sàng review, push nhánh công việc và mở PR vào `develop`. Nếu các task phụ thuộc nhau, ghi rõ PR tiền nhiệm và cập nhật lại base khi phần tiền nhiệm đã tích hợp.
+Mở worktree mới để sửa và chạy test. Giữ hướng dẫn và cấu hình agent, log nội bộ, bằng chứng và credential ngoài cây Product. Chỉ đưa thông tin đã lược bỏ dữ liệu nhạy cảm vào PR.
 
-Dùng mẫu sau cho nội dung PR.
+### Commit và bàn giao review
 
-```markdown
-## Mục tiêu và phạm vi
-- Gói, mã case, vấn đề người dùng gặp
-- Đầu ra đã triển khai
+- Dùng Conventional Commits tiếng Anh `<type>(<scope>): <subject>` hoặc `<type>: <subject>`, ví dụ `fix(payments): reject expired QR codes`. Thêm trailer `Task-Id: T08` sau một dòng trống cuối message. Với thay đổi không tương thích, dùng `!` hoặc footer `BREAKING CHANGE: ...` và ghi cách chuyển đổi. [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)
+- Chạy `bash scripts/install-local-hooks.sh` một lần mỗi clone. Script bổ sung local exclusions vào `info/exclude` dùng chung giữa các linked worktree và cấu hình hook pre-commit. Nếu đã có hook riêng, chủ clone ghép kiểm tra vào hook hiện có và có thể chạy `python3 scripts/check-repository.py --install-local-excludes` để cài exclusions.
+- Stage đúng file, đọc `git diff --cached`, rồi chạy `git diff --cached --check` và `python3 scripts/check-repository.py` từ root worktree. Checker đọc tên và blob trong index, kiểm tra cả tệp bị stage bằng `git add -f`. Local exclusions chỉ hỗ trợ thao tác stage thông thường. Reviewer kiểm tra cả nội dung nội bộ mang tên thông thường và credential nằm ngoài các mẫu của checker.
+- Trước bàn giao, xác minh lại base. Nếu base tiến, có thể rebase nhánh riêng chưa chia sẻ hoặc merge base vào nhánh đã chia sẻ. Xử lý conflict, chạy lại các ca liên quan và cập nhật kết quả. Sau khi có quyền push, dùng [mẫu PR](../../.github/pull_request_template.md) và ghi PR phụ thuộc nếu có.
 
-## Hợp đồng và dữ liệu
-- Route/DTO/mã lỗi, thay đổi schema, migration hoặc cấu hình
-- Phụ thuộc, thứ tự phát hành và cách phục hồi nếu áp dụng
+### Review và tích hợp
 
-## Kết quả kiểm tra
-| Case | Lệnh hoặc kịch bản | Môi trường | Kết quả |
-| --- | --- | --- | --- |
+1. Mọi thay đổi vào `main` và `develop` đi qua PR. Cấm push trực tiếp và force push. Maintainer được cấp quyền kiểm tra các cổng bằng tay khi repo chưa có cưỡng chế phía máy chủ.
+2. Reviewer độc lập với người làm duyệt diff, tiêu chí nghiệm thu và các phát hiện đã xử lý trên đúng cặp base/head SHA. Maintainer đối chiếu quyền merge, review và đủ check theo danh sách được duyệt. Ghi run/job, kết quả và SHA thực tế được checkout. Với CI chạy trên commit merge thử, đối chiếu PR và hai parent SHA với cặp base/head. Nếu base hoặc head thay đổi, xác nhận lại review và CI trên cặp mới. Dừng nếu thiếu bằng chứng hoặc có check thất bại. [GitHub Actions pull request event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+3. Chọn merge method theo bảng. Với squash, dùng subject Conventional Commits và giữ các trailer `Task-Id: T08` và `Pull-Request: #123` trong message, mỗi mã task một dòng. Giữ `BREAKING CHANGE` nếu áp dụng. PR release và PR đồng bộ hotfix dùng merge commit để giữ quan hệ tổ tiên và ghi trailer `Pull-Request`. Với hotfix, PR đồng bộ đi từ `main` vào `develop`. Nếu có conflict, chủ hotfix tạo nhánh đồng bộ từ `develop`, merge `main` vào nhánh đó, giải quyết conflict rồi mở PR đồng bộ về `develop` dùng merge commit. Xác nhận SHA hotfix trên `main` là tổ tiên của `develop` sau đồng bộ.
+4. Ghi mã task → SHA commit công việc → PR và base/head đã duyệt → run/job và SHA đã test → SHA tích hợp. Xác minh CI trên SHA tích hợp. Khi phát hành, liên kết PR release, SHA commit phát hành hoặc tag, và manifest/image digest với SHA tích hợp đã được kiểm tra. Xem [runbook triển khai](../runbooks/deployment.md#prepare-a-candidate). Quyền push, merge và kích hoạt CD được cấp riêng.
 
-## Còn thiếu bằng chứng
-- Ca chưa chạy, lý do và người chịu trách nhiệm xác minh
-```
+### Checkpoint và dọn worktree
+
+1. Chủ nhánh bàn giao SHA, kết quả review/CI và bằng chứng lưu ngoài worktree. Maintainer xác nhận tích hợp, ghi lý do thay thế/từ chối, hoặc ghi trạng thái giữ lại. Với nhánh chưa reachable từ đích, lưu và kiểm tra Git bundle tự chứa nếu cần bảo toàn lịch sử. Khi squash, xác minh PR và SHA tích hợp bằng receipt và trailer. Tip trước squash vẫn cần bundle đã kiểm chứng nếu quy trình dọn workspace yêu cầu giữ tip.
+2. Sau checkpoint, xác nhận bàn giao và phiên ghi đã kết thúc. Kiểm tra worktree sạch gồm cả tệp ignored, đúng tip, không bị khóa, không thuộc diện bảo vệ và không còn tiến trình dùng đường dẫn. Dọn từ bên ngoài worktree theo quy trình vận hành đã duyệt, cùng phiên hoặc trong 24 giờ đủ điều kiện. Giữ nhánh khi gỡ worktree và đối chiếu tip sau khi gỡ.
+3. Dọn nhánh là bước riêng sau khi kết thúc đợt công việc, cần duyệt danh sách. Với tip đã reachable, dùng `git branch -d`. Với tip chưa reachable, kể cả sau squash, chỉ bỏ nhánh sau khi có bundle đã kiểm tra và duyệt riêng cho thao tác xóa. Giữ workspace hoặc nhánh nếu cổng kiểm tra chưa đạt.
 
 ## 7. Phát hành và khôi phục
+
+Foundation Smoke Test dùng dữ liệu tổng hợp kỹ thuật.
 
 | Thời điểm | Công việc |
 | --- | --- |
@@ -140,7 +163,3 @@ Dùng mẫu sau cho nội dung PR.
 ## 8. Bàn giao bộ tài liệu cho team
 
 Khi chia sẻ qua Git, kiểm tra `README.md`, các tài liệu trong `docs/engineering/`, `business-flow.md` và schema tổng hợp đều xuất hiện trong danh sách file của PR. Developer có thể đọc quy ước từ checkout sạch. Checkout sạch phải đủ để người phát triển tự thực hiện các bước build và kiểm thử.
-
-## Tích hợp và phân quyền
-
-Dùng nhánh `type/task-id-short-description` từ `develop`, một worktree mỗi nhiệm vụ, Conventional Commits và squash merge cho PR thông thường. Chốt reviewer độc lập và CI tại đúng PR head SHA trước khi tích hợp. Khi quyền GitHub Free không hỗ trợ cưỡng chế phía máy chủ, Acting Tech Lead dùng kiểm tra thủ công có bằng chứng theo SHA. Quyền push, merge và kích hoạt CD cần phê duyệt riêng. Foundation Smoke Test dùng dữ liệu tổng hợp kỹ thuật.
