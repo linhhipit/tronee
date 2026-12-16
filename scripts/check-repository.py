@@ -30,8 +30,8 @@ SENSITIVE = re.compile(
 )
 
 
-def git(*args):
-    return subprocess.run(["git", *args], capture_output=True, check=True).stdout
+def git(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True).stdout
 
 
 def restricted_path(path):
@@ -40,14 +40,15 @@ def restricted_path(path):
         or not RESTRICTED_COMPONENTS.isdisjoint(path.parts)
         or any(CUSTODY_COMPONENT.search(part) for part in path.parts)
         or (path.name.startswith(".env") and path.name != ".env.example")
-        or path.suffix in KEY_SUFFIXES
+        or not KEY_SUFFIXES.isdisjoint(path.suffixes)
     )
 
 
 def check_index():
+    root = os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))
     tracked = {}
     failures = []
-    for entry in git("ls-files", "-z", "--stage").split(b"\0"):
+    for entry in git("ls-files", "-z", "--stage", cwd=root).split(b"\0"):
         if not entry:
             continue
         metadata, raw_path = entry.split(b"\t", 1)
@@ -67,9 +68,12 @@ def check_index():
         if restricted_path(PurePosixPath(path.lower())):
             failures.append(f"Restricted repository path: {display}")
             continue
+        if mode == b"120000":
+            failures.append(f"Restricted staged symlink: {display}")
+            continue
         if mode == b"160000":  # A gitlink points to a commit, with no blob in this index.
             continue
-        blob = git("cat-file", "blob", oid)
+        blob = git("cat-file", "blob", oid, cwd=root)
         if SENSITIVE.search(blob):
             failures.append(f"Possible credential in {display}")
         if path in REQUIRED_DOCS or path == "README.md":
