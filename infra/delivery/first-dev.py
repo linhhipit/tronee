@@ -8,6 +8,7 @@ This entry point acquires the shared lock itself. Do not wrap it in flock.
 After any failure reconcile the reported IDs before another rollout.
 """
 
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -54,7 +55,7 @@ def report(message):
     # A closed SSH stream must not interrupt the stop-only fallback.
     try:
         print(message, file=sys.stderr, flush=True)
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
@@ -233,7 +234,7 @@ class FirstDeployment:
             report(f"{service} {container}: {'stopped at readback' if stopped else 'stop unconfirmed'}")
         return complete
 
-    def deploy(self, snapshot):
+    def deploy(self, snapshot, finish_staging):
         self.check_signal()
         created = None
         try:
@@ -256,7 +257,15 @@ class FirstDeployment:
                     and all(self.state(container) == "running" for container in created.values()),
                     "Verified container identities or states changed")
             self.check_signal()
-        except (RolloutError, OSError) as error:
+            # Keep the stop-only fallback armed until cleanup and the final receipt succeed.
+            finish_staging()
+            self.check_signal()
+            for service in SERVICES:
+                print(service, created[service], self.env[f"TRONEE_{service.upper()}_IMAGE"], flush=True)
+            self.check_signal()
+            print(f"Development verified {self.revision}", flush=True)
+            return 0
+        except (RolloutError, OSError, ValueError) as error:
             reason = str(error) if isinstance(error, RolloutError) else "Local I/O failure"
             report(f"STOP: {reason}.")
             if created is None:
@@ -270,11 +279,6 @@ class FirstDeployment:
             complete = self.stop(created)
             report("Reconcile daemon state under the Development lock before any retry.")
             return 1 if complete else 2
-
-        print(f"Development verified {self.revision}")
-        for service in SERVICES:
-            print(service, created[service], self.env[f"TRONEE_{service.upper()}_IMAGE"])
-        return 0
 
 
 def main(args):
@@ -295,12 +299,13 @@ def main(args):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RolloutError("Development bootstrap lock is held") from None
-            with tempfile.TemporaryDirectory(prefix="tronee-first-dev-", dir=RUN) as scratch:
+            with ExitStack() as staging:
+                scratch = staging.enter_context(tempfile.TemporaryDirectory(prefix="tronee-first-dev-", dir=RUN))
                 rollout = FirstDeployment(scratch, args[2])
                 signal.signal(signal.SIGINT, rollout.interrupt)
                 signal.signal(signal.SIGTERM, rollout.interrupt)
                 signal.signal(signal.SIGHUP, rollout.interrupt)
-                return rollout.deploy(rollout.preflight(str(manifest)))
+                return rollout.deploy(rollout.preflight(str(manifest)), staging.close)
     except RolloutError as error:
         report(f"STOP: {error}.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

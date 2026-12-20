@@ -297,9 +297,10 @@ class FirstDevTest(unittest.TestCase):
 
     def test_waits_for_api_before_starting_web(self):
         self.health["api"].insert(0, "running starting")
-        with patch.object(RELEASE.time, "sleep") as pause:
+        with patch.object(RELEASE, "time", wraps=RELEASE.time) as clock:
+            clock.sleep.return_value = None
             self.assertEqual(self.rollout()[0], 0)
-        pause.assert_called_once()
+        clock.sleep.assert_called_once_with(1)
         self.assertEqual(self.events.count("health-api"), 2)
         self.assertLess(self.events.index("health-api") + 1, self.events.index("start-web"))
 
@@ -312,7 +313,8 @@ class FirstDevTest(unittest.TestCase):
 
     def test_health_timeout_stops_the_pair(self):
         self.health["web"] = ["running starting"]
-        with patch.object(RELEASE.time, "monotonic", side_effect=[0, 1, 2, 123]):
+        with patch.object(RELEASE, "time", wraps=RELEASE.time) as clock:
+            clock.monotonic.side_effect = [0, 1, 2, 123]
             self.assertEqual(self.rollout()[0], 1)
         self.assertNotIn("verify", self.events)
         self.assertEqual(self.events[-4:], ["stop-web", "state-web", "stop-api", "state-api"])
@@ -338,6 +340,48 @@ class FirstDevTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 code = RELEASE.main(["development", str(self.manifest), REVISION])
         self.assertEqual(code, 1)
+        self.assertEqual(self.events[-4:], ["stop-web", "state-web", "stop-api", "state-api"])
+
+    def test_lost_final_output_stops_the_verified_pair(self):
+        class Disconnected(io.StringIO):
+            def write(self, text):
+                if "Development verified" in text:
+                    raise BrokenPipeError()
+                return super().write(text)
+
+        with contextlib.redirect_stdout(Disconnected()), contextlib.redirect_stderr(io.StringIO()):
+            code = RELEASE.main(["development", str(self.manifest), REVISION])
+        self.assertIn("verify", self.events)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.events[-4:], ["stop-web", "state-web", "stop-api", "state-api"])
+
+    def test_flush_failure_after_verification_stops_both_ids_under_lock(self):
+        class BrokenFlush(io.StringIO):
+            def flush(self):
+                if "Development verified" in self.getvalue():
+                    raise OSError("secret-fixture-output")
+
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(BrokenFlush()), contextlib.redirect_stderr(errors):
+            code = RELEASE.main(["development", str(self.manifest), REVISION])
+        self.assertEqual(code, 1)
+        self.assertNotIn("secret-fixture-output", errors.getvalue())
+        self.assertEqual(self.events[-4:], ["stop-web", "state-web", "stop-api", "state-api"])
+
+    def test_failed_scratch_cleanup_does_not_leave_a_verified_pair_running(self):
+        cleanup = tempfile.TemporaryDirectory.cleanup
+
+        def fail_once(directory):
+            cleanup(directory)
+            if not getattr(directory, "failure_injected", False):
+                directory.failure_injected = True
+                raise OSError("secret-fixture-output")
+
+        with patch.object(RELEASE.tempfile.TemporaryDirectory, "cleanup", fail_once):
+            code, output, errors = self.rollout()
+        self.assertIn("verify", self.events)
+        self.assertNotIn("Development verified", output)
+        self.assertEqual(code, 1, errors)
         self.assertEqual(self.events[-4:], ["stop-web", "state-web", "stop-api", "state-api"])
 
     def test_verifier_failure_and_lost_stop_response_use_state_readback(self):
