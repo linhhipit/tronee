@@ -46,3 +46,33 @@ jobs:
       - run: npm --prefix tests/Tronee.E2E ci --ignore-scripts
       - run: npm --prefix tests/Tronee.E2E run typecheck
       - run: npm --prefix tests/Tronee.E2E run test:list
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build Web and API for the isolated router smoke
+        run: |
+          npm --prefix src/Tronee.Web ci --ignore-scripts
+          npm --prefix src/Tronee.Web run build
+          dotnet restore src/Tronee.Api --locked-mode
+          dotnet build src/Tronee.Api -c Release --no-restore
+      - name: Check router in sandboxed Chrome with loopback liveness and synthetic records
+        env:
+          TRONEE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          TRONEE_API_PROXY_TARGET: http://127.0.0.1:5149
+        run: |
+          set -euo pipefail
+          ASPNETCORE_URLS="$TRONEE_API_PROXY_TARGET" \
+          ConnectionStrings__Postgres='Host=127.0.0.1;Database=router;Username=router' \
+          ConnectionStrings__Redis='127.0.0.1:6379' \
+            dotnet src/Tronee.Api/bin/Release/net10.0/Tronee.Api.dll > "$RUNNER_TEMP/router-api.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused --max-time 3 "$TRONEE_API_PROXY_TARGET/health/live"
+          kill -0 "$pid"
+          node scripts/web-router-smoke.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: router-screens
+          path: ${{ runner.temp }}/router-shots/*.png
+          if-no-files-found: error
+          retention-days: 1
