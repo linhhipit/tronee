@@ -244,7 +244,7 @@ class FirstDeployment:
             metadata = self.run(f"{service} local image inspection", [
                 DOCKER, "image", "inspect", "--format",
                 '{{.Id}}\n{{index .Config.Labels "org.opencontainers.image.revision"}}\n'
-                '{{json .RepoDigests}}\n{{json .Config.Volumes}}', expected,
+                '{{json .RepoDigests}}\n{{json (index .Config "Volumes")}}', expected,
             ]).splitlines()
             require(len(metadata) == 4, f"{service} local image metadata")
             image_id, revision, repo_digests, image_volumes = metadata

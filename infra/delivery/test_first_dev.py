@@ -52,6 +52,7 @@ class FirstDevTest(unittest.TestCase):
         self.image_revision = REVISION
         self.first_digest = REFS["api"]
         self.image_volumes = None
+        self.omit_volumes = False
         self.network = "bridge true false isolated"
         self.health = {"api": ["running healthy"], "web": ["running healthy"]}
         self.enterContext(patch.object(RELEASE.socket, "gethostname", return_value="tronee-dev"))
@@ -100,6 +101,10 @@ class FirstDevTest(unittest.TestCase):
         if args[:2] == ["image", "inspect"]:
             self.assertEqual(args[2], "--format")
             name = next(name for name in SERVICES if args[4] == REFS[name])
+            if self.omit_volumes:
+                # Docker treats .Config.Volumes as an error when the key is absent.
+                if args[3].splitlines()[-1] != '{{json (index .Config "Volumes")}}':
+                    raise subprocess.CalledProcessError(1, argv)
             digests = [self.first_digest if name == "api" else REFS[name]]
             return self.response(f"image-{name}",
                                  "\n".join([IMAGE_IDS[name], self.image_revision, json.dumps(digests),
@@ -231,6 +236,24 @@ class FirstDevTest(unittest.TestCase):
         (self.dev / "api.env").symlink_to(self.done)
         self.assertEqual(self.rollout()[0], 2)
         self.assertEqual(self.events, [])
+
+    def test_missing_optional_volumes_key_allows_both_images(self):
+        self.omit_volumes = True
+        code, _, errors = self.rollout()
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.events.count("image-api"), 1)
+        self.assertEqual(self.events.count("image-web"), 1)
+        self.assertEqual(self.events.count("verify"), 1)
+
+    def test_empty_image_volume_map_is_allowed(self):
+        self.image_volumes = {}
+        self.assertEqual(self.rollout()[0], 0)
+
+    def test_invalid_volume_shapes_fail_before_creation(self):
+        for value in ([], False, "null", 1):
+            self.image_volumes = value
+            self.assertIn("volume declaration", self.rollout()[2])
+            self.assert_no_mutation()
 
     def test_refuses_wrong_image_digest_revision_volumes_and_missing_image(self):
         self.first_digest = REFS["web"]
