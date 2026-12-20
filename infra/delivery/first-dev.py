@@ -5,15 +5,24 @@ Run as the DEV administrator from a trusted, reviewed release directory.
 Follow docs/runbooks/deployment.md first, including approval of the stop-only
 fallback and checks of disk space, data services, schema and image provenance.
 This entry point acquires the shared lock itself. Do not wrap it in flock.
-After any failure reconcile the reported IDs before another rollout.
+Keep the approved manifest in the private release directory (root, 0700).
+Alongside it provide root-owned first-approval.json with operator (admin login),
+pr (positive number), checks (five distinct positive GitHub job IDs), release
+(the approved manifest object). The administrator attests these inputs after
+checking them. Use the same directory for all attempts. No other writers.
+Only exit 0 plus current/manifest.json and current/receipt.json constitute a
+handoff. Console lines are progress only. Rename commits the verified pair.
+After interruption or failure reconcile current, .first-pending, any reported
+scratch directory, runtime and IDs under the shared lock before further action.
+Never retry automatically. Preserve failed staging for administrator inspection.
 """
 
-from contextlib import ExitStack
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import stat
@@ -23,6 +32,7 @@ import tempfile
 import time
 
 
+ROOT_UID = 0
 DELIVERY: Path = Path(__file__).resolve().parent
 RUN: Path = Path("/run")
 LOCK: Path = RUN / "tronee-dev-bootstrap.lock"
@@ -42,13 +52,17 @@ class RolloutError(Exception):
     pass
 
 
+class UncertainStorage(RolloutError):
+    pass
+
+
 def require(condition, message):
     if not condition:
         raise RolloutError(message)
 
 
 def protected_file(metadata):
-    return stat.S_ISREG(metadata.st_mode) and metadata.st_uid == 0 and not metadata.st_mode & 0o022
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_uid == ROOT_UID and not metadata.st_mode & 0o022
 
 
 def report(message):
@@ -57,6 +71,85 @@ def report(message):
         print(message, file=sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
+
+
+def emit(line):
+    # Do not leave a failed buffered write for interpreter shutdown (exit 120).
+    require(sys.stdout is not None and not sys.stdout.closed, "Missing standard output")
+    if sys.stdout is sys.__stdout__:
+        raw = (line + "\n").encode("ascii")
+        require(os.write(1, raw) == len(raw), "Incomplete standard output")
+    else:
+        print(line, flush=True)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def store(path, data):
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(data, file, sort_keys=True)
+        file.write("\n")
+        file.flush()
+        os.fsync(file.fileno())
+
+
+class FirstRelease:
+    """The administrator supplies approval metadata alongside the selected manifest."""
+
+    def __init__(self, directory, release):
+        info = directory.lstat()
+        require(directory.resolve() == directory and stat.S_ISDIR(info.st_mode)
+                and info.st_uid == ROOT_UID and stat.S_IMODE(info.st_mode) == 0o700,
+                "Release directory requires private root ownership (0700)")
+        self.directory = directory
+        self.current = directory / "current"
+        self.pending = directory / ".first-pending"
+        require(not os.path.lexists(self.current) and not os.path.lexists(self.pending),
+                "Existing or unfinished release, reconcile before rollout")
+        approval = directory / "first-approval.json"
+        require(protected_file(approval.lstat()), "Unsafe first approval file")
+        data = json.loads(approval.read_bytes())
+        require(isinstance(data, dict) and set(data) == {"operator", "pr", "checks", "release"}
+                and isinstance(data["operator"], str) and re.fullmatch(r"[a-z_][a-z0-9_-]{0,63}", data["operator"])
+                and type(data["pr"]) is int and data["pr"] > 0
+                and isinstance(data["checks"], list) and len(data["checks"]) == 5
+                and all(type(n) is int and n > 0 for n in data["checks"])
+                and len(set(data["checks"])) == 5 and json.dumps(data["release"], sort_keys=True) == json.dumps(release, sort_keys=True),
+                "Invalid first approval or release mismatch")
+        self.approval = data
+
+    def commit(self, containers, check_signal):
+        # One directory rename publishes both files. Never replace an earlier release.
+        try:
+            self.pending.mkdir(mode=0o700)
+            release = self.approval["release"]
+            store(self.pending / "manifest.json", release)
+            store(self.pending / "receipt.json", {
+                **self.approval, "observed": release["images"], "containers": containers,
+                "verified_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "verified_routes": ["/", "/health/live", "/health/ready", "/thong-bao", "/_revision"],
+            })
+            sync_directory(self.pending)
+            require(not os.path.lexists(self.current), "Current release appeared during rollout")
+            check_signal()
+            self.pending.rename(self.current)
+            try:
+                sync_directory(self.directory)
+            except OSError:
+                try:
+                    self.current.rename(self.pending)
+                    sync_directory(self.directory)
+                except OSError:
+                    raise UncertainStorage("Release storage uncertain, reconcile current and .first-pending") from None
+                raise
+        except OSError:
+            raise RolloutError("Release publication failed, inspect .first-pending under lock") from None
 
 
 class FirstDeployment:
@@ -121,7 +214,9 @@ class FirstDeployment:
         selected = self.run("Approved manifest and revision validation", [
             PYTHON, "-IB", str(DELIVERY / "release.py"), "select", manifest, self.revision,
         ])
-        images = json.loads(selected)["images"]
+        release = json.loads(selected)
+        self.record = FirstRelease(Path(manifest).parent, release)
+        images = release["images"]
         snapshot = self.scratch / "release.json"
         snapshot.write_text(selected + "\n", encoding="utf-8")
         for service in SERVICES:
@@ -246,7 +341,7 @@ class FirstDeployment:
             require(set(observed) == set(SERVICES), "Create-only up did not produce the complete pair")
             created = observed
             self.check_signal()
-            print(f"Created Development containers api={created['api']} web={created['web']}", flush=True)
+            emit(f"Created Development containers api={created['api']} web={created['web']}")
             for service in SERVICES:
                 self.start_and_wait(service, created[service])
             self.check_signal()
@@ -258,12 +353,15 @@ class FirstDeployment:
                     "Verified container identities or states changed")
             self.check_signal()
             # Keep the stop-only fallback armed until cleanup and the final receipt succeed.
-            finish_staging()
+            require(finish_staging(), "Staging cleanup failed")
             self.check_signal()
             for service in SERVICES:
-                print(service, created[service], self.env[f"TRONEE_{service.upper()}_IMAGE"], flush=True)
+                self.check_signal()
+                emit(f"{service} {created[service]} {self.env[f'TRONEE_{service.upper()}_IMAGE']}")
             self.check_signal()
-            print(f"Development verified {self.revision}", flush=True)
+            emit(f"Development verified {self.revision} (publication pending)")
+            self.check_signal()
+            self.record.commit(created, self.check_signal)
             return 0
         except (RolloutError, OSError, ValueError) as error:
             reason = str(error) if isinstance(error, RolloutError) else "Local I/O failure"
@@ -278,12 +376,15 @@ class FirstDeployment:
                 return 2
             complete = self.stop(created)
             report("Reconcile daemon state under the Development lock before any retry.")
-            return 1 if complete else 2
+            return 1 if complete and not isinstance(error, UncertainStorage) else 2
 
 
 def main(args):
     if len(args) != 3 or args[0] != "development" or not re.fullmatch(r"[a-f0-9]{40}", args[2]):
         report("Usage: /usr/bin/python3 -IB infra/delivery/first-dev.py development APPROVED_MANIFEST FULL_SHA")
+        return 2
+    if sys.stdout is None or sys.stdout.closed or not sys.stdout.writable():
+        report("STOP: Missing standard output.")
         return 2
     if os.geteuid() != 0:
         report("STOP: Development administrator privileges are required.")
@@ -299,13 +400,28 @@ def main(args):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RolloutError("Development bootstrap lock is held") from None
-            with ExitStack() as staging:
-                scratch = staging.enter_context(tempfile.TemporaryDirectory(prefix="tronee-first-dev-", dir=RUN))
+            scratch = tempfile.mkdtemp(prefix="tronee-first-dev-", dir=RUN)
+            attempted = False
+
+            def cleanup():
+                nonlocal attempted
+                attempted = True
+                try:
+                    shutil.rmtree(scratch)
+                    return True
+                except OSError:
+                    report(f"Cleanup failed, inspect {scratch} under lock.")
+                    return False
+
+            try:
                 rollout = FirstDeployment(scratch, args[2])
                 signal.signal(signal.SIGINT, rollout.interrupt)
                 signal.signal(signal.SIGTERM, rollout.interrupt)
                 signal.signal(signal.SIGHUP, rollout.interrupt)
-                return rollout.deploy(rollout.preflight(str(manifest)), staging.close)
+                return rollout.deploy(rollout.preflight(str(manifest)), cleanup)
+            finally:
+                if not attempted:
+                    cleanup()
     except RolloutError as error:
         report(f"STOP: {error}.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
