@@ -197,7 +197,8 @@ public sealed class PropertyInvoiceCalculationTests
         ]);
         var electricity = Usage(Electricity, April, new("10"), new("14"));
         var included = Basis("A", rent: [new("rent", 100_000, FullMonth(April))], services: [electricity])
-            with { ServicesIncludedInRent = [Water.ToString("D")] };
+            with
+        { ServicesIncludedInRent = [Water.ToString("D")] };
         var separate = included with { RoomKey = "B", ServicesIncludedInRent = null };
         var conflict = included with { RoomKey = "C", HasSignedPriceConflict = true };
 
@@ -236,7 +237,8 @@ public sealed class PropertyInvoiceCalculationTests
     public void D57125KeepsFractionalMeterPriceInTheLineSnapshotAndCalculatesExactly()
     {
         var price = Price(PropertyA, Electricity, April, 3_500, ServicePricing.MeterReading)
-            with { UnitPriceVnd = 3_500.25m };
+            with
+        { UnitPriceVnd = 3_500.25m };
         var room = Basis(services: [Usage(Electricity, April, new("120.000000"), new("124.000000"))]);
 
         var result = Calculate(PropertyA, April, [Electricity], [price], room);
@@ -280,7 +282,8 @@ public sealed class PropertyInvoiceCalculationTests
     public void AnIncludedServiceDoesNotBypassSharedSourceValidation()
     {
         var room = Basis(rent: [new("rent", 100_000, FullMonth(April))])
-            with { ServicesIncludedInRent = [Water.ToString("D")] };
+            with
+        { ServicesIncludedInRent = [Water.ToString("D")] };
         var price = Price(PropertyA, Water, April, 15_000, ServicePricing.PerMonth);
         var valid = new ServicePeriodPriceSource(PropertyA, April, [Water], [price]);
         ServicePeriodPriceSource?[] unavailable =

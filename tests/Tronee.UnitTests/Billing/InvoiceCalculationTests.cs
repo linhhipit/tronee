@@ -298,7 +298,8 @@ public sealed class InvoiceCalculationTests
     public void AServiceIncludedInRentSkipsOnlyItsMissingPrice()
     {
         var room = Basis(rent: [new("rent", 1_000_000, Days(April, 0, 30))])
-            with { ServicesIncludedInRent = ["meter"] };
+            with
+        { ServicesIncludedInRent = ["meter"] };
         var missing = new PropertyServicePrice("meter", ServicePricing.MeterReading, null);
 
         AssertTotal(InvoiceCalculation.Calculate(April, [missing], room), 1_000_000, 1, 1_000_000);
