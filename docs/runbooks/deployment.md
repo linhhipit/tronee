@@ -44,10 +44,17 @@ runtime credentials. Use `Smtp__Host=mailpit` and `Smtp__Port=1025` when testing
 mail. Maintain separate PostgreSQL migration and runtime roles and a restricted
 Redis ACL identity. Neither service's Phase 4 bootstrap identity is the app's
 runtime account. The API defaults PostgreSQL to `SSL Mode=VerifyFull`. Verify
-the approved TLS configuration and trust against the actual service. The copied
-Phase 4 blueprint does not configure PostgreSQL TLS, so any isolated-network
-plaintext exception must be an explicit environment decision by the authorized
-owner. Verify the PostgreSQL and Redis settings before deployment.
+the approved TLS configuration and trust against the actual service. Development
+requires PostgreSQL `SSL Mode=VerifyFull` and Redis TLS with its restricted ACL
+identity. The administrator provides the Development-only overlay
+`/etc/tronee-apps/development/apps-tls.yaml`, which bind-mounts
+`/etc/tronee-apps/development/dev-ca.crt` at `/run/tronee/dev-ca.crt` in the API
+container read-only. Set `SSL_CERT_FILE` and the PostgreSQL `Root Certificate`
+in the Development API configuration to that container path. Testing uses
+`compose.yaml` and `compose.test.yaml` with its own settings. The copied Phase 4
+blueprint does not configure PostgreSQL TLS. Any Testing plaintext exception
+on the isolated network requires an explicit decision by the authorized owner.
+Verify the PostgreSQL and Redis settings before deployment.
 
 Use the administrator's existing access for the first approved rollout. GitHub
 Actions has no VPS credentials. To automate the handoff later, use a dedicated
@@ -114,37 +121,62 @@ migration identity and procedure. The application startup and rollback do not
 run database migrations. Confirm the compatibility of both releases with the
 active schema and configuration.
 
-Run from a reviewed administrator-owned checkout on the authorized VPS. Use a
-root-owned, access-restricted release directory. Hold an exclusive file lock
-there across rollout, verification, and receipt handling. Use
-`flock -n /path/to/release-state/development.lock bash` from the administrator's
-terminal, then run the following in that shell with the approved values for
-`approved_manifest` and `revision`. Retain the lock until the outcome is recorded.
+The Product Owner performs these Development administrator steps from a
+reviewed administrator-owned checkout on the authorized VPS. Use a root-owned,
+access-restricted release directory. Use
+`flock -n /run/tronee-dev-bootstrap.lock bash -i` from the administrator's
+terminal. This is the shared lock for Development data bootstrap, TLS
+maintenance and application rollout. If acquisition fails, stop. Hold the lock
+through configuration, rollout, verification, receipt handling and any
+rollback. Keep shell tracing off. Use `config --quiet` and keep resolved
+Compose configuration, API environment values and credentials out of output
+and receipts.
+
+In the locked shell, set `approved_manifest` and `revision` to the approved
+values and run the block below. The subshell stops on failure and leaves the
+administrator in the locked shell to handle the outcome.
 
 ```bash
-set -euo pipefail
-release=$(python3 infra/delivery/release.py select "$approved_manifest" "$revision")
-export TRONEE_API_ENV_FILE=/etc/tronee-apps/development/api.env
-TRONEE_API_IMAGE=$(printf '%s' "$release" | jq -er '.images.api')
-TRONEE_WEB_IMAGE=$(printf '%s' "$release" | jq -er '.images.web')
-export TRONEE_API_IMAGE TRONEE_WEB_IMAGE
-dev=(docker compose -p tronee-dev-apps -f infra/app/compose.yaml -f infra/app/compose.dev.yaml)
-"${dev[@]}" config --quiet
-"${dev[@]}" pull api web
-"${dev[@]}" up --detach --wait --wait-timeout 120 --no-build --pull never api web
-bash infra/delivery/verify-running.sh "$approved_manifest" "$revision"
+(
+    set +x
+    set -euo pipefail
+    release=$(python3 infra/delivery/release.py select "$approved_manifest" "$revision")
+    export TRONEE_API_ENV_FILE=/etc/tronee-apps/development/api.env
+    TRONEE_API_IMAGE=$(printf '%s' "$release" | jq -er '.images.api')
+    TRONEE_WEB_IMAGE=$(printf '%s' "$release" | jq -er '.images.web')
+    export TRONEE_API_IMAGE TRONEE_WEB_IMAGE
+    dev=(docker compose -p tronee-dev-apps
+        -f infra/app/compose.yaml
+        -f infra/app/compose.dev.yaml
+        -f /etc/tronee-apps/development/apps-tls.yaml)
+    "${dev[@]}" config --quiet
+    "${dev[@]}" pull api web
+    "${dev[@]}" up --detach --wait --wait-timeout 120 --no-build --pull never api web
+    bash infra/delivery/verify-running.sh "$approved_manifest" "$revision"
+)
 ```
 
 The verifier matches each running image's registry digest and OCI revision
-label, checks both Compose health states, then probes Web, API liveness, API
-readiness and the running Web revision over the same Nginx origin.
+label, checks both Compose health states and requires the read-only CA bind
+mount on the API. It probes `/`, `/health/live`, `/health/ready`,
+`/thong-bao` and `/_revision` from the Web container on the same Nginx origin.
+Each health endpoint must return a single JSON response with `status` set to
+`healthy`. Readiness requires successful
+PostgreSQL and Redis checks from the API. The `/thong-bao` probe checks delivery
+of the Web route. Record each probe result and record application connectivity
+and browser smoke separately.
+
 Record time, administrator, PR and check run IDs, exact SHA, both expected and
 observed digests, and probe outcome. After a successful check, atomically
 replace the current manifest in the operator's release directory while
 retaining the last healthy manifest and both archived images. Preserve additional
 known-good releases within the approved resource budget. On failure, preserve
 the old receipt and record the failing phase and observed runtime revision.
-Follow [application rollback](recovery.md#application-rollback).
+Follow [application rollback](recovery.md#application-rollback) under the same
+lock. Use this reviewed procedure with the approved, TLS-compatible rollback
+manifest and revision. Keep the base, Development and TLS files in the same
+order for quiet validation, rollback and verification. If the TLS overlay is
+unavailable or verification fails, stop and escalate before release handoff.
 
 ## Diagnose a failure
 

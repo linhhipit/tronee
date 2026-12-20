@@ -9,7 +9,10 @@ fi
 delivery_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 manifest=$(python3 "$delivery_dir/release.py" select "$1" "$2")
 app_dir="$delivery_dir/../app"
-compose=(docker compose -f "$app_dir/compose.yaml" -f "$app_dir/compose.dev.yaml" -p tronee-dev-apps)
+compose=(docker compose -p tronee-dev-apps
+    -f "$app_dir/compose.yaml"
+    -f "$app_dir/compose.dev.yaml"
+    -f /etc/tronee-apps/development/apps-tls.yaml)
 
 export TRONEE_API_IMAGE TRONEE_WEB_IMAGE
 TRONEE_API_IMAGE=$(printf '%s' "$manifest" | jq -er '.images.api')
@@ -24,13 +27,31 @@ for service in api web; do
     revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_id")
     [[ "$revision" == "$2" ]]
     [[ "$(docker inspect --type=container --format '{{.State.Health.Status}}' "$id")" == healthy ]]
+    if [[ "$service" == api ]]; then
+        ca_mount=$(docker inspect --type=container --format \
+            '{{range .Mounts}}{{if eq .Destination "/run/tronee/dev-ca.crt"}}{{println .Type .Source .RW}}{{end}}{{end}}' "$id")
+        if [[ "$ca_mount" != 'bind /etc/tronee-apps/development/dev-ca.crt false' ]]; then
+            printf 'API requires the approved read-only Development CA bind mount.\n' >&2
+            exit 1
+        fi
+    fi
     printf '%s healthy %s %s\n' "$service" "$revision" "$expected_image"
 done
 
 probe=("${compose[@]}" exec -T web wget -T 6 -q -O)
 origin=http://127.0.0.1:8080
 "${probe[@]}" /dev/null "$origin/"
-"${probe[@]}" /dev/null "$origin/health/live"
-"${probe[@]}" /dev/null "$origin/health/ready"
+probe_health() {
+    "${probe[@]}" - "$origin/health/$1" | jq -se 'length == 1 and .[0].status == "healthy"' >/dev/null 2>&1
+}
+if ! probe_health live; then
+    printf 'API liveness failed from the Development Web container.\n' >&2
+    exit 1
+fi
+if ! probe_health ready; then
+    printf 'API readiness failed from the Development Web container.\n' >&2
+    exit 1
+fi
+"${probe[@]}" /dev/null "$origin/thong-bao"
 [[ "$("${probe[@]}" - "$origin/_revision")" == "$2" ]]
-printf 'Development Web, API liveness, API readiness and Web revision verified.\n'
+printf 'Development CA mount, Web routes, API liveness, API readiness and Web revision verified.\n'
