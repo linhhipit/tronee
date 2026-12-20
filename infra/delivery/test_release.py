@@ -48,27 +48,64 @@ else:
 DOCKER_FIXTURE = """#!/usr/bin/env python3
 import json
 import os
+from pathlib import Path
 import sys
 
 args = sys.argv[1:]
 mode = os.environ["SCENARIO"]
 revision = os.environ["FIXTURE_REVISION"]
 if args[0] == "compose":
-    if "ps" in args:
-        print(("a" if args[-1] == "api" else "b") * 64)
-    elif "wget" in args:
-        route = args[-1]
-        if route.endswith("/_revision"):
+    app = Path(os.environ["FIXTURE_APP_DIR"])
+    assert args[:9] == [
+        "compose", "-p", "tronee-dev-apps",
+        "-f", str(app / "compose.yaml"),
+        "-f", str(app / "compose.dev.yaml"),
+        "-f", "/etc/tronee-apps/development/apps-tls.yaml",
+    ], args
+    command = args[9:]
+    if command[:2] == ["ps", "-q"] and command[2:] in (["api"], ["web"]):
+        print(("a" if command[2] == "api" else "b") * 64)
+    elif command[:8] == ["exec", "-T", "web", "wget", "-T", "6", "-q", "-O"]:
+        output, url = command[8:]
+        origin = "http://127.0.0.1:8080"
+        assert url.startswith(origin + "/"), url
+        route = url.removeprefix(origin)
+        assert route in {"/", "/health/live", "/health/ready", "/thong-bao", "/_revision"}, route
+        assert output == ("-" if route in {"/health/live", "/health/ready", "/_revision"} else "/dev/null"), command
+        if route == "/_revision":
             print("b" * 40 if mode == "stale-web" else revision)
-        elif route.endswith("/health/ready") and mode == "unready":
+        elif (route, mode) in {("/health/live", "not-live"), ("/thong-bao", "notice-route-down")}:
             sys.exit(1)
+        elif route == "/health/live":
+            print("<html>app</html>" if mode == "live-spa-fallback" else json.dumps({"status": "healthy"}))
+        elif route == "/health/ready":
+            if mode == "empty-readiness":
+                sys.exit(0)
+            if mode == "ambiguous-readiness":
+                print(json.dumps({"status": "unhealthy"}))
+            if mode == "unready":
+                sys.exit(1)
+            if mode == "readiness-spa-fallback":
+                print("<!doctype html><title>Tronee</title>")
+            else:
+                print(json.dumps({"status": "unhealthy" if mode == "unhealthy-readiness-body" else "healthy"}))
     else:
         raise AssertionError(args)
 elif args[0] == "inspect":
     if "{{.Image}}" in args:
         print(args[-1])
-    else:
+    elif "{{.State.Health.Status}}" in args:
         print("unhealthy" if mode == "unhealthy" else "healthy")
+    else:
+        assert args[:3] == ["inspect", "--type=container", "--format"], args
+        assert len(args) == 5 and args[-1] == "a" * 64, args
+        assert 'eq .Destination "/run/tronee/dev-ca.crt"' in args[3], args
+        assert "println .Type .Source .RW" in args[3], args
+        if mode != "missing-ca-mount":
+            mount_type = "volume" if mode == "wrong-ca-type" else "bind"
+            source = "/bad/dev-ca.crt" if mode == "wrong-ca-source" else "/etc/tronee-apps/development/dev-ca.crt"
+            writable = "true" if mode == "writable-ca-mount" else "false"
+            print(mount_type, source, writable)
 elif args[:2] == ["image", "inspect"]:
     if "{{json .RepoDigests}}" in args:
         service = "api" if args[-1].startswith("a") else "web"
@@ -173,18 +210,29 @@ class ReleaseTests(unittest.TestCase):
                                 check=False, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
 
-    def test_runtime_verifier_requires_digest_health_and_revision(self):
+    def test_runtime_verifier_requires_tls_mount_digest_health_routes_and_revision(self):
         fixture = self.directory / "docker"
         fixture.write_text(DOCKER_FIXTURE)
         fixture.chmod(0o700)
         command = ["bash", str(DELIVERY / "verify-running.sh"), self.current, CURRENT]
         env = os.environ | {"PATH": str(self.directory) + os.pathsep + os.environ["PATH"],
-                            "FIXTURE_REVISION": CURRENT}
-        for scenario in ("valid", "wrong-digest", "wrong-label", "unhealthy", "unready", "stale-web"):
+                            "FIXTURE_REVISION": CURRENT,
+                            "FIXTURE_APP_DIR": str(DELIVERY / "../app")}
+        mount_failures = ("missing-ca-mount", "wrong-ca-source", "writable-ca-mount", "wrong-ca-type")
+        readiness_failures = ("unready", "readiness-spa-fallback", "unhealthy-readiness-body",
+                              "empty-readiness", "ambiguous-readiness")
+        for scenario in ("valid", "wrong-digest", "wrong-label", "unhealthy", "not-live",
+                         "live-spa-fallback", "notice-route-down", "stale-web", *mount_failures, *readiness_failures):
             with self.subTest(scenario=scenario):
                 result = subprocess.run(command, env=env | {"SCENARIO": scenario}, check=False,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, scenario == "valid", result.stderr)
+                self.assertEqual("Web revision verified." in result.stdout, scenario == "valid")
+                self.assertNotIn("AssertionError", result.stderr)
+                if scenario in mount_failures:
+                    self.assertIn("approved read-only Development CA bind mount", result.stderr)
+                if scenario in readiness_failures:
+                    self.assertIn("API readiness failed", result.stderr)
 
 
 if __name__ == "__main__":
