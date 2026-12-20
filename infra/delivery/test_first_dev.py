@@ -282,7 +282,7 @@ class FirstDevTest(unittest.TestCase):
     def test_lost_start_response_stops_exact_pair_without_retry(self):
         self.fail_at = {"start-api"}
         code, _, errors = self.rollout()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 2)
         self.assertIn("stopped at readback", errors)
         self.assertEqual(self.events[-5:], ["start-api", "stop-web", "state-web", "stop-api", "state-api"])
         self.assertNotIn("verify", self.events)
@@ -322,7 +322,7 @@ class FirstDevTest(unittest.TestCase):
 
     def test_lost_web_start_response_never_retries(self):
         self.fail_at = {"start-web"}
-        self.assertEqual(self.rollout()[0], 1)
+        self.assertEqual(self.rollout()[0], 2)
         self.assertEqual(self.events.count("start-web"), 1)
         self.assertNotIn("verify", self.events)
         self.assertEqual(self.events[-4:], ["stop-web", "state-web", "stop-api", "state-api"])
@@ -519,6 +519,97 @@ class FirstDevTest(unittest.TestCase):
         self.assertEqual(code, 2, errors)
         self.assertIn("storage uncertain", errors)
         self.assertEqual(errors.count("stopped at readback"), 2)
+
+    def test_stalled_console_cannot_block_stop_or_handoff(self):
+        # Keep both readers open without draining, even while the child exits.
+        program = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import test_first_dev as test
+
+def fill(fd):
+    os.set_blocking(fd, False)
+    try:
+        for size in (4096, 1):
+            try:
+                while True:
+                    os.write(fd, b'x' * size)
+            except BlockingIOError:
+                pass
+    finally:
+        os.set_blocking(fd, True)
+
+class Stalled(test.FirstDevTest):
+    def response(self, stage, value=''):
+        if stage == 'verify':
+            if sys.argv[2] != 'stderr':
+                fill(1)
+            if sys.argv[2] != 'stdout':
+                fill(2)
+            if sys.argv[2] == 'stderr':
+                self.fail_at.add('verify')
+        return super().response(stage, value)
+
+case = Stalled('test_verified_pair_and_isolated_child_environment')
+case.setUp()
+try:
+    code = test.RELEASE.main(['development', str(case.manifest), test.REVISION])
+    case.assertEqual(code, 1)
+    case.assertEqual(case.events[-4:], ['stop-web', 'state-web', 'stop-api', 'state-api'])
+    case.assertEqual(set(case.states.values()), {'exited'})
+    case.assertFalse((case.root / 'current').exists())
+    case.assertFalse((case.root / '.first-pending').exists())
+    case.assertTrue(os.get_blocking(1) and os.get_blocking(2))
+finally:
+    case.doCleanups()
+"""
+        for scenario in ("stdout", "stderr", "both"):
+            with self.subTest(scenario=scenario):
+                with subprocess.Popen(["/usr/bin/python3", "-IB", "-c", program,
+                                       str(Path(__file__).resolve().parent), scenario],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    try:
+                        self.assertEqual(child.wait(timeout=8), 0)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+
+    def test_late_start_after_stop_readback_remains_uncertain(self):
+        original = self.command
+
+        def delayed(argv, **settings):
+            if argv[1:3] == ["container", "start"]:
+                self.events.append("start-api")
+                raise subprocess.TimeoutExpired(argv, 30)
+            result = original(argv, **settings)
+            if self.events[-1] == "state-api":
+                self.states[CONTAINER_IDS["api"]] = "running"
+            return result
+
+        with patch.object(RELEASE.subprocess, "run", side_effect=delayed):
+            code, _, errors = self.rollout()
+        self.assertEqual(code, 2)
+        self.assertIn("late start", errors)
+        self.assertEqual(self.events.count("start-api"), 1)
+        self.assertEqual(self.events[-4:], ["stop-web", "state-web", "stop-api", "state-api"])
+        self.assertEqual(self.states[CONTAINER_IDS["api"]], "running")
+        self.assertFalse((self.root / "current").exists())
+
+    def test_signal_during_commit_finishes_sync_and_keeps_receipt(self):
+        rename = Path.rename
+
+        def interrupt(path, target):
+            self.handlers[signal.SIGTERM](signal.SIGTERM, None)
+            return rename(path, target)
+
+        with patch.object(Path, "rename", interrupt), patch.object(
+                RELEASE, "sync_directory", wraps=RELEASE.sync_directory) as sync:
+            code, _, errors = self.rollout()
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(sync.call_args.args, (self.root,))
+        self.assertTrue((self.root / "current/receipt.json").is_file())
+        self.assertTrue((self.root / "current/manifest.json").is_file())
+        self.assertNotIn("stop-api", self.events)
 
     def test_verifier_failure_and_lost_stop_response_use_state_readback(self):
         self.fail_at = {"verify", "stop-web"}

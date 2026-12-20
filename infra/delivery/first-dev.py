@@ -14,10 +14,17 @@ Only exit 0 plus current/manifest.json and current/receipt.json constitute a
 handoff. Console lines are progress only. Rename commits the verified pair.
 After interruption or failure reconcile current, .first-pending, any reported
 scratch directory, runtime and IDs under the shared lock before further action.
+Use an interactive terminal or pipe for stdout. A stalled stdout fails closed.
+Stderr is best effort. The last cancellation point is immediately before the
+rename. Once commit starts, finish publication and parent sync despite signals.
+For exit 2 or a lost start response, a late daemon start is possible even after
+a stopped readback. Recheck both IDs and daemon activity under lock, wait for
+pending operations to settle and enforce the approved stop-only fallback.
 Never retry automatically. Preserve failed staging for administrator inspection.
 """
 
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -52,7 +59,7 @@ class RolloutError(Exception):
     pass
 
 
-class UncertainStorage(RolloutError):
+class UncertainOutcome(RolloutError):
     pass
 
 
@@ -65,22 +72,35 @@ def protected_file(metadata):
     return stat.S_ISREG(metadata.st_mode) and metadata.st_uid == ROOT_UID and not metadata.st_mode & 0o022
 
 
-def report(message):
-    # A closed SSH stream must not interrupt the stop-only fallback.
+def write_console(stream, number, line):
+    if stream is None or stream.closed:
+        raise OSError("Console unavailable")
+    if isinstance(stream, io.StringIO):
+        print(line, file=stream, flush=True)
+        return
+    # A private open description leaves the calling shell's flags untouched.
+    # Never wait for a reader or leave pending bytes for interpreter shutdown.
+    if not (stat.S_ISFIFO(os.fstat(number).st_mode) or os.isatty(number)):
+        raise OSError("Expected a terminal or pipe")
+    fd = os.open(f"/proc/self/fd/{number}", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
     try:
-        print(message, file=sys.stderr, flush=True)
+        raw = (line + "\n").encode("ascii")
+        if os.write(fd, raw) != len(raw):
+            raise OSError("Incomplete console output")
+    finally:
+        os.close(fd)
+
+
+def report(message):
+    # Diagnostics must never delay stop, readback or lock release.
+    try:
+        write_console(sys.stderr, 2, message)
     except (OSError, ValueError):
         pass
 
 
 def emit(line):
-    # Do not leave a failed buffered write for interpreter shutdown (exit 120).
-    require(sys.stdout is not None and not sys.stdout.closed, "Missing standard output")
-    if sys.stdout is sys.__stdout__:
-        raw = (line + "\n").encode("ascii")
-        require(os.write(1, raw) == len(raw), "Incomplete standard output")
-    else:
-        print(line, flush=True)
+    write_console(sys.stdout, 1, line)
 
 
 def sync_directory(path):
@@ -146,7 +166,7 @@ class FirstRelease:
                     self.current.rename(self.pending)
                     sync_directory(self.directory)
                 except OSError:
-                    raise UncertainStorage("Release storage uncertain, reconcile current and .first-pending") from None
+                    raise UncertainOutcome("Release storage uncertain, reconcile current and .first-pending") from None
                 raise
         except OSError:
             raise RolloutError("Release publication failed, inspect .first-pending under lock") from None
@@ -297,7 +317,10 @@ class FirstDeployment:
     def start_and_wait(self, service, container):
         # Compose start on the DEV host has no --wait. Start only the recorded ID.
         self.check_signal()
-        self.run(f"{service} start", [DOCKER, "container", "start", container])
+        try:
+            self.run(f"{service} start", [DOCKER, "container", "start", container])
+        except RolloutError:
+            raise UncertainOutcome(f"{service} late start possible, reconcile daemon and IDs") from None
         deadline = time.monotonic() + 120
         while True:
             self.check_signal()
@@ -376,7 +399,7 @@ class FirstDeployment:
                 return 2
             complete = self.stop(created)
             report("Reconcile daemon state under the Development lock before any retry.")
-            return 1 if complete and not isinstance(error, UncertainStorage) else 2
+            return 1 if complete and not isinstance(error, UncertainOutcome) else 2
 
 
 def main(args):
@@ -390,6 +413,8 @@ def main(args):
         report("STOP: Development administrator privileges are required.")
         return 2
     try:
+        if sys.stdout is sys.__stdout__:
+            require(stat.S_ISFIFO(os.fstat(1).st_mode) or os.isatty(1), "Expected stdout terminal or pipe")
         require(socket.gethostname().split(".")[0] == "tronee-dev", "Wrong Development host")
         manifest = Path(args[1]).absolute()
         require(protected_file(manifest.lstat()), "Approved manifest requires a protected root-owned file")
