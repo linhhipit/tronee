@@ -114,12 +114,46 @@ runners and the existing VPS. [GitHub Packages billing](https://docs.github.com/
 ## Approved administrator rollout
 
 Before acquiring the deployment lock, confirm environment, release approval,
-exact SHA, both retrieved digests, disk space, existing service health and a
-verified known-good prior release. The first rollout needs an approved
-stop-only fallback. Future migrations run through a separately approved
+exact SHA, both retrieved digests, disk space and existing service health.
+For an update, verify a known-good prior release. For the first rollout,
+approve the stop-only fallback. Future migrations run through a separately approved
 migration identity and procedure. The application startup and rollback do not
 run database migrations. Confirm the compatibility of both releases with the
 active schema and configuration.
+
+### First approved Development rollout
+
+Use an interactive terminal on `tronee-dev` and a trusted, administrator-owned
+checkout. For the first rollout run the entry point below directly. It acquires
+the shared bootstrap lock internally. Do not start a locked shell or run the
+Compose update block for this step.
+
+Verify the integrated PR and the five successful push job IDs on its exact
+`develop` revision in GitHub. Check both approved local images by digest,
+including the revision label. Docker may omit the optional image
+`Config.Volumes` key. An absent key, null or an empty map is acceptable.
+Reject any declared image volume. The API still requires the read-only CA bind
+mount from the TLS overlay.
+
+Keep the approved manifest and `first-approval.json` in one fixed root-owned
+directory with mode 0700. Protect both files against non-root writes. In the
+approval file set `operator` to the administrator login, `pr` to the positive
+PR number, `checks` to the five distinct numeric job IDs, and `release` to the
+entire approved manifest object. Set `approved_manifest` and `revision` in
+the terminal to the verified manifest path and full commit SHA.
+
+```bash
+/usr/bin/python3 -IB infra/delivery/first-dev.py development "$approved_manifest" "$revision"
+```
+
+Accept only exit 0 together with matching `current/manifest.json` and
+`current/receipt.json`. If interrupted or unsuccessful, reconcile both
+container IDs, daemon activity, `current` and `.first-pending` under the shared
+lock before deciding on recovery. A delayed start may complete after an initial
+stopped readback. Preserve existing evidence and do not retry automatically.
+Check application connectivity and browser smoke separately.
+
+### Development updates and rollback
 
 The Product Owner performs these Development administrator steps from a
 reviewed administrator-owned checkout on the authorized VPS. Use a root-owned,
