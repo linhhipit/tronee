@@ -4,7 +4,6 @@ namespace Tronee.Api.Features.Billing.Domain;
 
 internal static class InvoiceCalculation
 {
-    private const long MaxVnd = 999_999_999_999_999;
     private const int MaxOccupants = 100;
 
     // The caller supplies verified obligations for this property. Usage and included-service
@@ -65,13 +64,13 @@ internal static class InvoiceCalculation
 
         AddRentLines(room.Rent, month, daysInMonth, lines, issues, lineKeys);
         var billablePrices = prices.Valid.Where(price => includedServices?.Contains(price.ServiceKey) != true);
-        AddServiceLines(billablePrices, room.Services, month, daysInMonth, lines, issues, lineKeys);
+        AddServiceLines(billablePrices, room, month, daysInMonth, lines, issues, lineKeys);
         foreach (var adjustment in room.Adjustments)
         {
             if (!ValidateLineKey(adjustment.LineKey, lineKeys, issues))
                 continue;
 
-            var issue = ValidatePrice(adjustment.AmountVnd, isAdjustment: true);
+            var issue = InvoiceMoney.ValidateInput(adjustment.AmountVnd, isAdjustment: true);
             if (issue is { } error)
                 issues.Add(new(error, adjustment.LineKey));
             else
@@ -103,7 +102,7 @@ internal static class InvoiceCalculation
             }
 
             var price = group.Single();
-            var issue = ServicePeriodPrices.ValidateUnitPrice(price.UnitPriceVnd);
+            var issue = InvoiceMoney.ValidateInput(price.UnitPriceVnd);
             if (!Enum.IsDefined(price.Method))
                 issue = InvoiceIssueCode.InvalidConfiguration;
 
@@ -134,7 +133,7 @@ internal static class InvoiceCalculation
                     latestEnd = segment.Days.EndExclusive;
             }
 
-            issue ??= ValidatePrice(segment.MonthlyRentVnd, isAdjustment: false);
+            issue ??= InvoiceMoney.ValidateInput(segment.MonthlyRentVnd);
             if (issue is { } error)
                 issues.Add(new(error, segment.LineKey));
             else if (keyValid)
@@ -143,10 +142,10 @@ internal static class InvoiceCalculation
     }
 
     private static void AddServiceLines(
-        IEnumerable<PropertyServicePrice> prices, IReadOnlyList<ServiceUsage> services, DateOnly month, int daysInMonth,
+        IEnumerable<PropertyServicePrice> prices, RoomInvoiceBasis room, DateOnly month, int daysInMonth,
         List<ExactLine> lines, List<InvoiceIssue> issues, HashSet<string> lineKeys)
     {
-        var usageByService = services.ToLookup(usage => usage.ServiceKey, StringComparer.Ordinal);
+        var usageByService = room.Services.ToLookup(usage => usage.ServiceKey, StringComparer.Ordinal);
         foreach (var price in prices)
         {
             var usages = usageByService[price.ServiceKey];
@@ -168,7 +167,7 @@ internal static class InvoiceCalculation
                 if (!ValidateLineKey(usage.LineKey, lineKeys, issues))
                     continue;
 
-                var issue = GetServiceQuantity(price.Method, usage, month, daysInMonth, out var quantity);
+                var issue = GetServiceQuantity(price.Method, usage, room.OccupancySegments, month, daysInMonth, out var quantity);
                 if (issue is null && usage.Days.Start < latestEnd)
                     issue = InvoiceIssueCode.OverlappingServiceUsage;
 
@@ -185,7 +184,8 @@ internal static class InvoiceCalculation
     }
 
     private static InvoiceIssueCode? GetServiceQuantity(
-        ServicePricing method, ServiceUsage usage, DateOnly month, int daysInMonth, out ExactNumber quantity)
+        ServicePricing method, ServiceUsage usage, IReadOnlyList<VerifiedOccupancySegment>? occupancySegments,
+        DateOnly month, int daysInMonth, out ExactNumber quantity)
     {
         quantity = default;
         var issue = ValidatePeriod(usage.Days, month, daysInMonth, out var days);
@@ -210,11 +210,36 @@ internal static class InvoiceCalculation
                 return InvoiceIssueCode.MissingRequiredData;
             if (occupants is <= 0 or > MaxOccupants)
                 return InvoiceIssueCode.InvalidOccupantCount;
+            if (occupancySegments is not null &&
+                ValidateVerifiedOccupancy(usage.Days, occupants, occupancySegments) is { } occupancyIssue)
+                return occupancyIssue;
 
             days *= occupants;
         }
 
         quantity = new(days, daysInMonth);
+        return null;
+    }
+
+    private static InvoiceIssueCode? ValidateVerifiedOccupancy(
+        BillingDays days, int occupants, IReadOnlyList<VerifiedOccupancySegment> segments)
+    {
+        VerifiedOccupancySegment? match = null;
+        foreach (var segment in segments)
+        {
+            if (segment.EndExclusive <= days.Start || segment.Start >= days.EndExclusive)
+                continue;
+            if (match is not null)
+                return InvoiceIssueCode.InvalidOccupantCount;
+
+            match = segment;
+        }
+
+        if (match is null || match.Start > days.Start || match.EndExclusive < days.EndExclusive)
+            return InvoiceIssueCode.MissingRequiredData;
+        if (occupants != match.ContractOccupantCount || occupants > match.RoomCapacity)
+            return InvoiceIssueCode.InvalidOccupantCount;
+
         return null;
     }
 
@@ -229,18 +254,6 @@ internal static class InvoiceCalculation
             return InvoiceIssueCode.InvalidPeriod;
 
         return null;
-    }
-
-    private static InvoiceIssueCode? ValidatePrice(long? price, bool isAdjustment)
-    {
-        if (price is null)
-            return InvoiceIssueCode.MissingRequiredData;
-        if (price is < -MaxVnd or > MaxVnd)
-            return InvoiceIssueCode.OutOfRange;
-        if (isAdjustment)
-            return price == 0 ? InvoiceIssueCode.InvalidAdjustment : null;
-
-        return price <= 0 ? InvoiceIssueCode.InvalidConfiguration : null;
     }
 
     private static bool ValidateLineKey(string key, HashSet<string> keys, List<InvoiceIssue> issues)
@@ -267,7 +280,7 @@ internal static class InvoiceCalculation
         var allocations = new List<LineAllocation>(lines.Count);
         foreach (var line in lines.OrderBy(line => line.Key, StringComparer.Ordinal))
         {
-            if (BigInteger.Abs(line.Amount.Numerator) >= (MaxVnd + 1) * line.Amount.Denominator)
+            if (BigInteger.Abs(line.Amount.Numerator) >= (InvoiceMoney.MaxWireWholeVnd + 1) * line.Amount.Denominator)
                 return Blocked(InvoiceCalculationState.InvalidTotal, new InvoiceIssue(InvoiceIssueCode.OutOfRange, line.Key));
 
             exactTotal += line.Amount;
@@ -280,7 +293,8 @@ internal static class InvoiceCalculation
             return Blocked(InvoiceCalculationState.InvalidTotal, new InvoiceIssue(InvoiceIssueCode.NegativeTotal));
 
         var totalVnd = exactTotal.RoundToWholeVnd();
-        if (totalVnd > MaxVnd)
+        // The invoice total is a sum of stored lines and uses the Money wire range.
+        if (totalVnd > InvoiceMoney.MaxWireWholeVnd)
             return Blocked(InvoiceCalculationState.InvalidTotal, new InvoiceIssue(InvoiceIssueCode.OutOfRange));
 
         // Each line contributes less than one dong above its floor. Distribute the document's
@@ -296,7 +310,8 @@ internal static class InvoiceCalculation
         {
             var line = allocation.Line;
             var display = allocation.Floor + (incrementedKeys.Contains(line.Key) ? 1 : 0);
-            if (BigInteger.Abs(display) > MaxVnd)
+            // InvoiceItems.Amount stores the signed allocation in numeric(14,2).
+            if (BigInteger.Abs(display) > InvoiceMoney.MaxStoredWholeVnd)
                 return Blocked(InvoiceCalculationState.InvalidTotal, new InvoiceIssue(InvoiceIssueCode.OutOfRange, line.Key));
 
             result.Add(new(line.Key, line.Kind, line.Rate, line.Quantity, line.Amount, (long)display));

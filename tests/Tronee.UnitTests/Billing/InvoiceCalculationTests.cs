@@ -42,6 +42,88 @@ public sealed class InvoiceCalculationTests
     }
 
     [Fact]
+    public void KeepsFullMonthRentAtTheHalfDongBoundary()
+    {
+        const decimal monthlyRent = 3_000_000.50m;
+        var invoice = InvoiceCalculation.Calculate(April, [], Basis(
+            rent: [new("rent", monthlyRent, Days(April, 0, 30))]));
+
+        AssertTotal(invoice, 6_000_001, 2, 3_000_001);
+        var line = Assert.Single(invoice.Lines);
+        Assert.Equal(monthlyRent, line.UnitPriceVnd);
+        AssertLine(line, "rent", 6_000_001, 2, 3_000_001);
+    }
+
+    [Fact]
+    public void RoundsFractionalRentSurchargeAndDeductionOnlyAtTheTotal()
+    {
+        var invoice = InvoiceCalculation.Calculate(April, [], Basis(
+            rent: [new("rent", 3_000_000.50m, Days(April, 0, 30))],
+            adjustments: [new("surcharge", 0.60m), new("deduction", -0.10m)]));
+
+        AssertTotal(invoice, 3_000_001, 1, 3_000_001);
+        Assert.Equal(new[] { -0.10m, 3_000_000.50m, 0.60m }, invoice.Lines.Select(line => line.UnitPriceVnd));
+        Assert.Collection(invoice.Lines,
+            line => AssertLine(line, "deduction", -1, 10, 0),
+            line => AssertLine(line, "rent", 6_000_001, 2, 3_000_000),
+            line => AssertLine(line, "surcharge", 3, 5, 1));
+    }
+
+    [Fact]
+    public void ProratesFractionalRentWithoutQuantizingTheExactAmountToCents()
+    {
+        var march = new DateOnly(2032, 3, 1);
+        var invoice = InvoiceCalculation.Calculate(march, [], Basis(
+            rent: [new("rent", 31.01m, Days(march, 0, 1))], adjustments: [new("deduction", -0.50m)]));
+
+        AssertTotal(invoice, 1551, 3100, 1);
+        AssertLine(invoice.Lines.Single(line => line.Kind == InvoiceLineKind.Rent), "rent", 3101, 3100, 1);
+    }
+
+    [Fact]
+    public void RejectsOutOfRangeAndSubCentRentAndAdjustmentsAtInput()
+    {
+        var days = Days(April, 0, 30);
+        AssertBlocked(InvoiceCalculation.Calculate(April, [], Basis(rent: [new("rent", 1_000_000_000_000m, days)])),
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.OutOfRange, "rent");
+        AssertBlocked(InvoiceCalculation.Calculate(April, [], Basis(rent: [new("rent", 1.001m, days)])),
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.InvalidConfiguration, "rent");
+
+        foreach (var sign in new[] { 1m, -1m })
+        {
+            AssertBlocked(InvoiceCalculation.Calculate(April, [], Basis(adjustments: [new("adjustment", sign * 1_000_000_000_000m)])),
+                InvoiceCalculationState.Incomplete, InvoiceIssueCode.OutOfRange, "adjustment");
+            AssertBlocked(InvoiceCalculation.Calculate(April, [], Basis(adjustments: [new("adjustment", sign * 0.001m)])),
+                InvoiceCalculationState.Incomplete, InvoiceIssueCode.InvalidAdjustment, "adjustment");
+        }
+
+        var accepted = InvoiceCalculation.Calculate(April, [], Basis(
+            rent: [new("rent", 0.0100m, days)], adjustments: [new("deduction", -0.01m)]));
+        AssertTotal(accepted, 0, 1, 0);
+        Assert.Equal(decimal.GetBits(0.0100m), decimal.GetBits(accepted.Lines.Single(line => line.LineKey == "rent").UnitPriceVnd));
+    }
+
+    [Fact]
+    public void ChecksNegativeAllocationAtTheStorageBoundary()
+    {
+        const decimal maximumRate = 999_999_999_999.99m;
+        const decimal offsetRate = 999_999_999_999.01m;
+        var days = Days(April, 0, 30);
+        var invoice = InvoiceCalculation.Calculate(April, [], Basis(
+            rent: [new("rent", offsetRate, days)], adjustments: [new("deduction", -offsetRate)]));
+
+        AssertTotal(invoice, 0, 1, 0);
+        AssertLine(invoice.Lines[0], "deduction", -99_999_999_999_901L, 100, -999_999_999_999L);
+        AssertLine(invoice.Lines[1], "rent", 99_999_999_999_901L, 100, 999_999_999_999L);
+
+        var rejected = InvoiceCalculation.Calculate(April, [], Basis(
+            rent: [new("rent", 999_999_999_999m, days)],
+            adjustments: [new("deduction", -maximumRate), new("surcharge", 1)]));
+
+        AssertBlocked(rejected, InvoiceCalculationState.InvalidTotal, InvoiceIssueCode.OutOfRange, "deduction");
+    }
+
+    [Fact]
     public void ReconcilesTheMixedFinalInvoice()
     {
         var march = new DateOnly(2032, 3, 1);
@@ -146,22 +228,47 @@ public sealed class InvoiceCalculationTests
     }
 
     [Fact]
-    public void KeepsAValidMaximumAfterASlightlyHigherExactTotal()
+    public void ChecksStoredLineAfterAllocatingFromTheExactTotal()
     {
-        AssertTotal(MeterInvoice(new("0"), new("999999999999999.499999"), 1),
-            BigInteger.Parse("999999999999999499999"), 1_000_000, MaxVnd);
-        AssertBlocked(MeterInvoice(new("0"), new("999999999999999.500000"), 1),
-            InvoiceCalculationState.InvalidTotal, InvoiceIssueCode.OutOfRange);
+        AssertTotal(MeterInvoice(new("0"), new("999999999999.499999"), 1),
+            BigInteger.Parse("999999999999499999"), 1_000_000, 999_999_999_999L);
+        AssertBlocked(MeterInvoice(new("0"), new("999999999999.500000"), 1),
+            InvoiceCalculationState.InvalidTotal, InvoiceIssueCode.OutOfRange, "meter");
     }
 
     [Fact]
-    public void RejectsAnOutOfRangeLineEvenWhenTheDocumentTotalFits()
+    public void RejectsAnOutOfRangeStoredLineEvenWhenTheDocumentTotalFits()
     {
         var invoice = InvoiceCalculation.Calculate(April, MeterPrices(2), Basis(
-            services: [MeterUsage(new("0"), new("999999999999999"))],
-            adjustments: [new("discount", -MaxVnd)]));
+            services: [MeterUsage(new("0"), new("500000000000"))],
+            adjustments: [new("discount", -999_999_999_999L)]));
 
         AssertBlocked(invoice, InvoiceCalculationState.InvalidTotal, InvoiceIssueCode.OutOfRange, "meter");
+    }
+
+    [Fact]
+    public void AllowsTheSumOfStorableLinesToExceedTheIndividualStorageLimit()
+    {
+        var invoice = InvoiceCalculation.Calculate(April, [], Basis(
+            rent: [new("rent", 999_999_999_999L, Days(April, 0, 30))],
+            adjustments: [new("surcharge", 1)]));
+
+        AssertTotal(invoice, 1_000_000_000_000L, 1, 1_000_000_000_000L);
+    }
+
+    [Fact]
+    public void ChecksTheSeparateMoneyLimitForTheSumOfStorableLines()
+    {
+        const long lineAmount = 999_999_999_999L;
+        var adjustments = Enumerable.Range(0, 1000)
+            .Select(index => new InvoiceAdjustment($"adjustment-{index}", lineAmount)).ToList();
+        adjustments.Add(new("remainder", 999));
+        var room = Basis(adjustments: adjustments);
+
+        AssertTotal(InvoiceCalculation.Calculate(April, [], room), MaxVnd, 1, MaxVnd);
+        adjustments[^1] = new("remainder", 1000);
+        AssertBlocked(InvoiceCalculation.Calculate(April, [], room),
+            InvoiceCalculationState.InvalidTotal, InvoiceIssueCode.OutOfRange);
     }
 
     [Theory]

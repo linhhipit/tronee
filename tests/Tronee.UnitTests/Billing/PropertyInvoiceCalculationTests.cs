@@ -220,11 +220,15 @@ public sealed class PropertyInvoiceCalculationTests
         var room = Basis(services: [Usage(Water, April)]);
         const decimal maximum = 999_999_999_999.99m;
         var maximumPrice = Price(PropertyA, Water, April, maximum, ServicePricing.PerMonth);
-        var accepted = Calculate(PropertyA, April, [Water], [maximumPrice], room);
+        var outOfStorageRange = Calculate(PropertyA, April, [Water], [maximumPrice], room);
+        AssertBlocked(outOfStorageRange, InvoiceCalculationState.InvalidTotal, InvoiceIssueCode.OutOfRange,
+            Water.ToString("D"));
 
+        var accepted = Calculate(PropertyA, April, [Water], [maximumPrice], Basis(services:
+            [Usage(Water, April) with { Days = Days(April, 0, 15) }]));
         Assert.Equal(InvoiceCalculationState.Ready, accepted.State);
-        Assert.Equal(new ExactNumber(99_999_999_999_999, 100), accepted.ExactTotal);
-        Assert.Equal(1_000_000_000_000L, accepted.TotalVnd);
+        Assert.Equal(new ExactNumber(99_999_999_999_999, 200), accepted.ExactTotal);
+        Assert.Equal(500_000_000_000L, accepted.TotalVnd);
         Assert.Equal(maximum, Assert.Single(accepted.Lines).UnitPriceVnd);
 
         var price = Price(PropertyA, Water, April, 1_000_000_000_000, ServicePricing.PerMonth);

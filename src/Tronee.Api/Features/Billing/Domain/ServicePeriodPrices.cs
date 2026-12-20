@@ -34,7 +34,6 @@ internal sealed record ServicePeriodPriceSelection(
 
 internal static class ServicePeriodPrices
 {
-    private const decimal MaxUnitPriceVnd = 999_999_999_999.99m;
     private static readonly long VietnamOffsetTicks = TimeSpan.FromHours(7).Ticks;
 
     public static ServicePeriodPriceSelection Select(
@@ -107,22 +106,10 @@ internal static class ServicePeriodPrices
         return new(status, activePrices.AsReadOnly(), missingServiceTypeIds);
     }
 
-    public static InvoiceIssueCode? ValidateUnitPrice(decimal? price)
-    {
-        if (price is not { } value)
-            return InvoiceIssueCode.MissingRequiredData;
-        if (value is < -MaxUnitPriceVnd or > MaxUnitPriceVnd)
-            return InvoiceIssueCode.OutOfRange;
-        if (value <= 0 || value % 0.01m != 0)
-            return InvoiceIssueCode.InvalidConfiguration;
-
-        return null;
-    }
-
     private static bool IsValidVersion(ServicePriceVersion version, DateTimeOffset publishedAt)
     {
         var effectiveFrom = version.EffectiveFrom;
-        if (version.ServiceTypeId == Guid.Empty || ValidateUnitPrice(version.UnitPriceVnd) is not null ||
+        if (version.ServiceTypeId == Guid.Empty || InvoiceMoney.ValidateInput(version.UnitPriceVnd) is not null ||
             !Enum.IsDefined(version.Method) ||
             effectiveFrom.Day != 1 || effectiveFrom == DateOnly.MinValue)
             return false;
