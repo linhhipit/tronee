@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildShellNavigation } from '../../src/shell/navigation.ts';
+import type { ShellSession } from '../../src/shell/navigation.ts';
+
+test('lists the public destinations in IA order with sign-in intent', () => {
+  const navigation = buildShellNavigation({ kind: 'guest' });
+
+  assert.equal(navigation.state, 'ready');
+  assert.equal(navigation.workspace, 'public');
+  assert.deepEqual(navigation.items, [
+    { id: 'search', label: 'Tìm chỗ thuê' },
+    { id: 'saved-listings', label: 'Tin đã lưu', requiresSignIn: true },
+    { id: 'post-listing', label: 'Đăng tin', requiresSignIn: true },
+    { id: 'sign-in', label: 'Đăng nhập' },
+  ]);
+});
+
+test('lets a landlord switch to renting and back with either capability projection', () => {
+  for (const capabilities of [['LANDLORD'], ['TENANT', 'LANDLORD']]) {
+    const session: ShellSession = {
+      kind: 'customer',
+      capabilities,
+      destinations: {
+        landlord: ['chat', 'properties', 'tenant-rent', 'properties'],
+        tenant: ['landlord-finances', 'tenant-rent', 'search', 'chat'],
+      },
+    };
+
+    const landlord = buildShellNavigation(session);
+    assert.deepEqual(landlord.workspaces, [
+      { id: 'landlord', label: 'Chủ trọ' },
+      { id: 'tenant', label: 'Người thuê' },
+    ]);
+    assert.equal(landlord.workspace, 'landlord');
+    assert.deepEqual(landlord.items, [
+      { id: 'properties', label: 'Tài sản' },
+      { id: 'chat', label: 'Tin nhắn' },
+    ]);
+
+    const tenant = buildShellNavigation(session, 'tenant');
+    assert.equal(tenant.state, 'ready');
+    assert.equal(tenant.workspace, 'tenant');
+    assert.deepEqual(tenant.items, [
+      { id: 'search', label: 'Tìm chỗ thuê' },
+      { id: 'tenant-rent', label: 'Tiền thuê' },
+      { id: 'chat', label: 'Tin nhắn' },
+    ]);
+    assert.deepEqual(buildShellNavigation(session, 'landlord'), landlord);
+  }
+});
+
+test('preserves landlord task order and Vietnamese labels when destinations are shuffled', () => {
+  const landlord = [
+    'account',
+    'support',
+    'landlord-finances',
+    'notifications',
+    'rental-requests',
+    'chat',
+    'landlord-contracts',
+    'properties',
+    'landlord-tasks',
+  ];
+
+  assert.deepEqual(
+    buildShellNavigation({
+      kind: 'customer',
+      capabilities: ['LANDLORD'],
+      destinations: { landlord },
+    }).items.map(({ label }) => label),
+    [
+      'Việc cần làm',
+      'Tài sản',
+      'Yêu cầu',
+      'Hợp đồng',
+      'Thu chi',
+      'Tin nhắn',
+      'Thông báo',
+      'Tài khoản',
+      'Hỗ trợ',
+    ],
+  );
+});
+
+test('shows onboarding in the tenant menu and rejects a landlord workspace request', () => {
+  const session: ShellSession = {
+    kind: 'customer',
+    capabilities: ['TENANT'],
+    destinations: {
+      landlord: ['properties'],
+      tenant: ['post-listing', 'account', 'rental-journey', 'properties'],
+    },
+  };
+  const tenant = buildShellNavigation(session);
+
+  assert.equal(tenant.workspace, 'tenant');
+  assert.deepEqual(tenant.items, [
+    { id: 'rental-journey', label: 'Việc thuê' },
+    { id: 'account', label: 'Tài khoản' },
+    { id: 'post-listing', label: 'Đăng tin' },
+  ]);
+  assert.deepEqual(buildShellNavigation(session, 'landlord'), {
+    state: 'forbidden',
+    workspace: null,
+    workspaces: [{ id: 'tenant', label: 'Người thuê' }],
+    items: [],
+  });
+});
+
+test('uses separate destination lists even when both catalogs contain the same item', () => {
+  const session: ShellSession = {
+    kind: 'customer',
+    capabilities: ['LANDLORD'],
+    destinations: {
+      landlord: ['chat', 'account'],
+      tenant: ['search', 'notifications'],
+    },
+  };
+  const tenant = buildShellNavigation(session, 'tenant');
+  assert.deepEqual(
+    tenant.items.map(({ id }) => id),
+    ['search', 'notifications'],
+  );
+
+  const landlord = buildShellNavigation(session, 'landlord');
+  assert.deepEqual(
+    landlord.items.map(({ id }) => id),
+    ['chat', 'account'],
+  );
+});
+
+test('distinguishes unresolved session and workspace projections from an empty menu', () => {
+  assert.deepEqual(buildShellNavigation({ kind: 'unknown' }, 'landlord'), {
+    state: 'unknown',
+    workspace: null,
+    workspaces: [],
+    items: [],
+  });
+
+  const cases = [
+    { destinations: { landlord: ['properties'] }, state: 'unknown' },
+    {
+      destinations: { landlord: ['properties'], tenant: null },
+      state: 'unknown',
+    },
+    { destinations: { landlord: ['properties'], tenant: [] }, state: 'empty' },
+  ] as const;
+  for (const { destinations, state } of cases) {
+    const session: ShellSession = {
+      kind: 'customer',
+      capabilities: ['LANDLORD'],
+      destinations,
+    };
+    const tenant = buildShellNavigation(session, 'tenant');
+
+    assert.equal(tenant.state, state);
+    assert.equal(tenant.workspace, 'tenant');
+    assert.deepEqual(tenant.items, []);
+    assert.equal(buildShellNavigation(session, 'landlord').state, 'ready');
+  }
+
+  assert.equal(
+    buildShellNavigation({ kind: 'admin', destinations: null }).state,
+    'unknown',
+  );
+  assert.equal(
+    buildShellNavigation({ kind: 'admin', destinations: [] }).state,
+    'empty',
+  );
+});
+
+test('removes stale menu items and rejects a revoked workspace', () => {
+  const session: ShellSession = {
+    kind: 'customer',
+    capabilities: ['LANDLORD', 'TENANT'],
+    destinations: {
+      landlord: ['properties', 'landlord-finances'],
+      tenant: ['search', 'tenant-rent'],
+    },
+  };
+  assert.equal(buildShellNavigation(session, 'tenant').items.length, 2);
+  assert.equal(buildShellNavigation(session).items.length, 2);
+
+  const narrowed = { ...session, destinations: { tenant: ['search'] } };
+  assert.deepEqual(buildShellNavigation(narrowed, 'tenant').items, [
+    { id: 'search', label: 'Tìm chỗ thuê' },
+  ]);
+  assert.equal(buildShellNavigation(narrowed).state, 'unknown');
+  assert.deepEqual(buildShellNavigation(narrowed).items, []);
+
+  const tenantOnly = { ...session, capabilities: ['TENANT'] };
+  const revoked = buildShellNavigation(tenantOnly, 'landlord');
+  assert.equal(revoked.state, 'forbidden');
+  assert.equal(revoked.workspace, null);
+  assert.deepEqual(revoked.items, []);
+  assert.equal(buildShellNavigation(tenantOnly).workspace, 'tenant');
+});
+
+test('keeps Admin in its own realm and ignores mismatched destinations', () => {
+  const admin: ShellSession = {
+    kind: 'admin',
+    destinations: ['reconciliation', 'property-review', 'account', 'search'],
+  };
+  assert.deepEqual(buildShellNavigation(admin).items, [
+    { id: 'property-review', label: 'Duyệt tài sản' },
+    { id: 'reconciliation', label: 'Đối soát' },
+  ]);
+  for (const workspace of ['public', 'tenant', 'landlord']) {
+    const navigation = buildShellNavigation(admin, workspace);
+    assert.equal(navigation.state, 'forbidden');
+    assert.deepEqual(navigation.items, []);
+  }
+  assert.equal(
+    buildShellNavigation({ kind: 'guest' }, 'admin').state,
+    'forbidden',
+  );
+  assert.equal(
+    buildShellNavigation(
+      {
+        kind: 'customer',
+        capabilities: ['TENANT', 'ADMIN'],
+        destinations: { tenant: ['property-review'] },
+      },
+      'admin',
+    ).state,
+    'forbidden',
+  );
+});
+
+test('ignores future capability and destination values and rejects unrecognized workspaces', () => {
+  assert.equal(
+    buildShellNavigation({
+      kind: 'customer',
+      capabilities: ['FUTURE'],
+      destinations: { landlord: ['properties'], tenant: ['search'] },
+    }).state,
+    'empty',
+  );
+  const session: ShellSession = {
+    kind: 'customer',
+    capabilities: ['LANDLORD'],
+    destinations: { landlord: ['future-id', '__proto__'] },
+  };
+  assert.deepEqual(buildShellNavigation(session).items, []);
+  for (const workspace of ['public', '', 'constructor', '__proto__']) {
+    assert.equal(buildShellNavigation(session, workspace).state, 'forbidden');
+  }
+});
+
+test('returns fresh workspaces and menu items on each call', () => {
+  const session: ShellSession = { kind: 'guest' };
+  const navigation = buildShellNavigation(session);
+  assert.ok(navigation.items[0]);
+  assert.ok(navigation.workspaces[0]);
+  Object.assign(navigation.items[0], { label: 'Đã sửa' });
+  Object.assign(navigation.workspaces[0], { label: 'Đã sửa' });
+
+  const next = buildShellNavigation(session);
+  assert.equal(next.items[0]?.label, 'Tìm chỗ thuê');
+  assert.equal(next.workspaces[0]?.label, 'Khám phá');
+});
