@@ -295,6 +295,24 @@ public sealed class InvoiceCalculationTests
     }
 
     [Fact]
+    public void AServiceIncludedInRentSkipsOnlyItsMissingPrice()
+    {
+        var room = Basis(rent: [new("rent", 1_000_000, Days(April, 0, 30))])
+            with { ServicesIncludedInRent = ["meter"] };
+        var missing = new PropertyServicePrice("meter", ServicePricing.MeterReading, null);
+
+        AssertTotal(InvoiceCalculation.Calculate(April, [missing], room), 1_000_000, 1, 1_000_000);
+        AssertBlocked(InvoiceCalculation.Calculate(April, null, room),
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.MissingServicePrices);
+        AssertBlocked(InvoiceCalculation.Calculate(April, [missing, missing], room),
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.InvalidConfiguration, "meter");
+        AssertBlocked(InvoiceCalculation.Calculate(April, MeterPrices(3_500.251m), room),
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.InvalidConfiguration, "meter");
+        AssertBlocked(InvoiceCalculation.Calculate(April, MeterPrices(1_000_000_000_000m), room),
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.OutOfRange, "meter");
+    }
+
+    [Fact]
     public void ASecondMeterPairForTheSameServiceInOneObligationIsRejected()
     {
         var room = Basis(services:
@@ -382,7 +400,7 @@ public sealed class InvoiceCalculationTests
         string room = "A", IReadOnlyList<RentSegment>? rent = null, IReadOnlyList<ServiceUsage>? services = null,
         IReadOnlyList<InvoiceAdjustment>? adjustments = null) => new(room, rent ?? [], services ?? [], adjustments ?? []);
 
-    private static PropertyServicePrice[] MeterPrices(long price = 3_500) => [new("meter", ServicePricing.MeterReading, price)];
+    private static PropertyServicePrice[] MeterPrices(decimal price = 3_500) => [new("meter", ServicePricing.MeterReading, price)];
 
     private static ServiceUsage MeterUsage(MeterReading start, MeterReading? end) =>
         new("meter", "meter", Days(April, 0, 30), StartReading: start, EndReading: end);

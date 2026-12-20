@@ -46,8 +46,16 @@ internal readonly record struct ExactNumber : IComparable<ExactNumber>
         left.Numerator * right.Denominator - right.Numerator * left.Denominator,
         left.Denominator * right.Denominator);
 
-    public static ExactNumber operator *(ExactNumber value, long multiplier) =>
-        new(value.Numerator * multiplier, value.Denominator);
+    public static ExactNumber operator *(ExactNumber value, decimal multiplier)
+    {
+        // A decimal stores an unsigned 96-bit coefficient, a sign, and a base-ten scale.
+        Span<int> bits = stackalloc int[4];
+        decimal.GetBits(multiplier, bits);
+        var coefficient = ((BigInteger)(uint)bits[2] << 64) | ((BigInteger)(uint)bits[1] << 32) | (uint)bits[0];
+        var scale = (bits[3] >> 16) & 0xFF;
+        var signedCoefficient = bits[3] < 0 ? -coefficient : coefficient;
+        return new(value.Numerator * signedCoefficient, value.Denominator * BigInteger.Pow(10, scale));
+    }
 
     public int CompareTo(ExactNumber other) =>
         (Numerator * other.Denominator).CompareTo(other.Numerator * Denominator);

@@ -3,7 +3,7 @@ namespace Tronee.Api.Features.Billing.Domain;
 internal sealed record ServicePriceVersion(
     Guid PropertyId,
     Guid ServiceTypeId,
-    long UnitPriceVnd,
+    decimal UnitPriceVnd,
     DateOnly EffectiveFrom,
     DateOnly? EffectiveToExclusive,
     DateTimeOffset? PublishedAt,
@@ -20,6 +20,7 @@ internal sealed record ServicePeriodPriceSource(
 internal enum ServicePeriodPriceStatus
 {
     Selected,
+    MissingActivePrices,
     InvalidPeriod,
     MissingConfiguration,
     InvalidConfiguration,
@@ -27,11 +28,13 @@ internal enum ServicePeriodPriceStatus
 }
 
 internal sealed record ServicePeriodPriceSelection(
-    ServicePeriodPriceStatus Status, IReadOnlyList<ServicePriceVersion> Prices);
+    ServicePeriodPriceStatus Status,
+    IReadOnlyList<ServicePriceVersion> Prices,
+    IReadOnlyList<Guid> MissingServiceTypeIds);
 
 internal static class ServicePeriodPrices
 {
-    private const long MaxUnitPriceVnd = 999_999_999_999_999L;
+    private const decimal MaxUnitPriceVnd = 999_999_999_999.99m;
     private static readonly long VietnamOffsetTicks = TimeSpan.FromHours(7).Ticks;
 
     public static ServicePeriodPriceSelection Select(
@@ -95,16 +98,31 @@ internal static class ServicePeriodPrices
             }
         }
 
-        if (activePrices.Count != chargedServices.Count)
-            return Rejected(ServicePeriodPriceStatus.MissingConfiguration);
+        var missingServiceTypeIds = chargedServices.Except(activePrices.Select(price => price.ServiceTypeId))
+            .Order().ToList().AsReadOnly();
+        var status = missingServiceTypeIds.Count == 0
+            ? ServicePeriodPriceStatus.Selected
+            : ServicePeriodPriceStatus.MissingActivePrices;
 
-        return new(ServicePeriodPriceStatus.Selected, activePrices.AsReadOnly());
+        return new(status, activePrices.AsReadOnly(), missingServiceTypeIds);
+    }
+
+    public static InvoiceIssueCode? ValidateUnitPrice(decimal? price)
+    {
+        if (price is not { } value)
+            return InvoiceIssueCode.MissingRequiredData;
+        if (value is < -MaxUnitPriceVnd or > MaxUnitPriceVnd)
+            return InvoiceIssueCode.OutOfRange;
+        if (value <= 0 || value % 0.01m != 0)
+            return InvoiceIssueCode.InvalidConfiguration;
+
+        return null;
     }
 
     private static bool IsValidVersion(ServicePriceVersion version, DateTimeOffset publishedAt)
     {
         var effectiveFrom = version.EffectiveFrom;
-        if (version.ServiceTypeId == Guid.Empty || version.UnitPriceVnd is <= 0 or > MaxUnitPriceVnd ||
+        if (version.ServiceTypeId == Guid.Empty || ValidateUnitPrice(version.UnitPriceVnd) is not null ||
             !Enum.IsDefined(version.Method) ||
             effectiveFrom.Day != 1 || effectiveFrom == DateOnly.MinValue)
             return false;
@@ -119,5 +137,5 @@ internal static class ServicePeriodPrices
         return localPublicationTicks >= startOfNoticeMonth && localPublicationTicks < startOfEffectiveMonth;
     }
 
-    private static ServicePeriodPriceSelection Rejected(ServicePeriodPriceStatus status) => new(status, []);
+    private static ServicePeriodPriceSelection Rejected(ServicePeriodPriceStatus status) => new(status, [], []);
 }

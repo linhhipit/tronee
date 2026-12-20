@@ -13,11 +13,13 @@ internal static class InvoiceCalculation
         Guid propertyId, DateOnly billingMonth, ServicePeriodPriceSource? source, IReadOnlyList<RoomInvoiceBasis> rooms)
     {
         var selection = ServicePeriodPrices.Select(propertyId, billingMonth, source);
-        if (selection.Status == ServicePeriodPriceStatus.Selected)
+        if (selection.Status is ServicePeriodPriceStatus.Selected or ServicePeriodPriceStatus.MissingActivePrices)
         {
             var prices = selection.Prices.Select(price =>
                 new PropertyServicePrice(price.ServiceTypeId.ToString("D"), price.Method, price.UnitPriceVnd)).ToArray();
-            return CalculateBatch(billingMonth, prices, rooms);
+            var issues = selection.MissingServiceTypeIds.Select(serviceId =>
+                new InvoiceIssue(InvoiceIssueCode.MissingServicePrices, serviceId.ToString("D"))).ToArray();
+            return CalculateBatch(billingMonth, new ServicePrices(prices, issues), rooms);
         }
 
         var issueCode = selection.Status switch
@@ -37,12 +39,13 @@ internal static class InvoiceCalculation
         Calculate(billingMonth, ValidatePrices(prices), room);
 
     public static IReadOnlyList<RoomInvoiceResult> CalculateBatch(
-        DateOnly billingMonth, IReadOnlyList<PropertyServicePrice>? prices, IReadOnlyList<RoomInvoiceBasis> rooms)
-    {
-        var validatedPrices = ValidatePrices(prices);
-        return rooms.Select(room => new RoomInvoiceResult(room.RoomKey, Calculate(billingMonth, validatedPrices, room)))
+        DateOnly billingMonth, IReadOnlyList<PropertyServicePrice>? prices, IReadOnlyList<RoomInvoiceBasis> rooms) =>
+        CalculateBatch(billingMonth, ValidatePrices(prices), rooms);
+
+    private static IReadOnlyList<RoomInvoiceResult> CalculateBatch(
+        DateOnly billingMonth, ServicePrices prices, IReadOnlyList<RoomInvoiceBasis> rooms) =>
+        rooms.Select(room => new RoomInvoiceResult(room.RoomKey, Calculate(billingMonth, prices, room)))
             .ToList().AsReadOnly();
-    }
 
     private static InvoiceCalculationResult Calculate(DateOnly month, ServicePrices prices, RoomInvoiceBasis room)
     {
@@ -54,7 +57,9 @@ internal static class InvoiceCalculation
 
         var lines = new List<ExactLine>();
         var includedServices = room.ServicesIncludedInRent?.ToHashSet(StringComparer.Ordinal);
-        var issues = prices.Issues.Where(issue => issue.LineKey is null || includedServices?.Contains(issue.LineKey) != true).ToList();
+        var issues = prices.Issues.Where(issue =>
+            issue.Code is not (InvoiceIssueCode.MissingServicePrices or InvoiceIssueCode.MissingRequiredData) ||
+            issue.LineKey is null || includedServices?.Contains(issue.LineKey) != true).ToList();
         var lineKeys = new HashSet<string>(StringComparer.Ordinal);
         var daysInMonth = DateTime.DaysInMonth(month.Year, month.Month);
 
@@ -98,7 +103,7 @@ internal static class InvoiceCalculation
             }
 
             var price = group.Single();
-            var issue = ValidatePrice(price.UnitPriceVnd, isAdjustment: false);
+            var issue = ServicePeriodPrices.ValidateUnitPrice(price.UnitPriceVnd);
             if (!Enum.IsDefined(price.Method))
                 issue = InvoiceIssueCode.InvalidConfiguration;
 
@@ -306,7 +311,7 @@ internal static class InvoiceCalculation
 
     private sealed record ServicePrices(IReadOnlyList<PropertyServicePrice> Valid, IReadOnlyList<InvoiceIssue> Issues);
 
-    private sealed record ExactLine(string Key, InvoiceLineKind Kind, ExactNumber Quantity, long Rate)
+    private sealed record ExactLine(string Key, InvoiceLineKind Kind, ExactNumber Quantity, decimal Rate)
     {
         public ExactNumber Amount { get; } = Quantity * Rate;
     }

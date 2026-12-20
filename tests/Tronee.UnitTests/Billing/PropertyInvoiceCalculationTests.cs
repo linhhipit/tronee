@@ -180,9 +180,133 @@ public sealed class PropertyInvoiceCalculationTests
 
         Assert.Equal(100_000L, Calculate(PropertyA, April, [], [], room).TotalVnd);
         AssertBlocked(Calculate(PropertyA, April, [Water], [], room),
-            InvoiceCalculationState.Incomplete, InvoiceIssueCode.MissingServicePrices);
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.MissingServicePrices, Water.ToString("D"));
+        var included = room with { ServicesIncludedInRent = [Water.ToString("D")] };
+        AssertLine(Calculate(PropertyA, April, [Water], [], included), 100_000, new(1, 1), 100_000);
         AssertBlocked(Calculate(PropertyA, April, [Water], [unsupported], room),
             InvoiceCalculationState.Incomplete, InvoiceIssueCode.InvalidConfiguration);
+    }
+
+    [Fact]
+    public void D57120MissingActivePriceBlocksOnlyObligationsThatNeedIt()
+    {
+        var source = new ServicePeriodPriceSource(PropertyA, April, [Electricity, Water],
+        [
+            Price(PropertyA, Electricity, April, 3_500, ServicePricing.MeterReading),
+            Price(PropertyA, Water, May, 15_000, ServicePricing.MeterReading)
+        ]);
+        var electricity = Usage(Electricity, April, new("10"), new("14"));
+        var included = Basis("A", rent: [new("rent", 100_000, FullMonth(April))], services: [electricity])
+            with { ServicesIncludedInRent = [Water.ToString("D")] };
+        var separate = included with { RoomKey = "B", ServicesIncludedInRent = null };
+        var conflict = included with { RoomKey = "C", HasSignedPriceConflict = true };
+
+        var results = InvoiceCalculation.CalculateBatch(PropertyA, April, source, [included, separate, conflict]);
+
+        Assert.Equal(new[] { "A", "B", "C" }, results.Select(result => result.RoomKey));
+        Assert.Equal(InvoiceCalculationState.Ready, results[0].Invoice.State);
+        Assert.Equal(114_000L, results[0].Invoice.TotalVnd);
+        Assert.Equal(2, results[0].Invoice.Lines.Count);
+        Assert.DoesNotContain(results[0].Invoice.Lines, line => line.LineKey == Water.ToString("D"));
+        AssertBlocked(results[1].Invoice, InvoiceCalculationState.Incomplete, InvoiceIssueCode.MissingServicePrices,
+            Water.ToString("D"));
+        AssertBlocked(results[2].Invoice, InvoiceCalculationState.PriceConflict, InvoiceIssueCode.PriceConflict);
+    }
+
+    [Fact]
+    public void EnforcesTheUpperNumeric14Point2PriceThroughThePropertyEntryPoint()
+    {
+        var room = Basis(services: [Usage(Water, April)]);
+        const decimal maximum = 999_999_999_999.99m;
+        var maximumPrice = Price(PropertyA, Water, April, maximum, ServicePricing.PerMonth);
+        var accepted = Calculate(PropertyA, April, [Water], [maximumPrice], room);
+
+        Assert.Equal(InvoiceCalculationState.Ready, accepted.State);
+        Assert.Equal(new ExactNumber(99_999_999_999_999, 100), accepted.ExactTotal);
+        Assert.Equal(1_000_000_000_000L, accepted.TotalVnd);
+        Assert.Equal(maximum, Assert.Single(accepted.Lines).UnitPriceVnd);
+
+        var price = Price(PropertyA, Water, April, 1_000_000_000_000, ServicePricing.PerMonth);
+
+        AssertBlocked(Calculate(PropertyA, April, [Water], [price], room),
+            InvoiceCalculationState.Incomplete, InvoiceIssueCode.InvalidConfiguration);
+    }
+
+    [Fact]
+    public void D57125KeepsFractionalMeterPriceInTheLineSnapshotAndCalculatesExactly()
+    {
+        var price = Price(PropertyA, Electricity, April, 3_500, ServicePricing.MeterReading)
+            with { UnitPriceVnd = 3_500.25m };
+        var room = Basis(services: [Usage(Electricity, April, new("120.000000"), new("124.000000"))]);
+
+        var result = Calculate(PropertyA, April, [Electricity], [price], room);
+
+        Assert.Equal(InvoiceCalculationState.Ready, result.State);
+        Assert.Equal(new ExactNumber(14_001, 1), result.ExactTotal);
+        Assert.Equal(14_001L, result.TotalVnd);
+        var line = Assert.Single(result.Lines);
+        Assert.Equal(3_500.25m, line.UnitPriceVnd);
+        Assert.Equal(new ExactNumber(4, 1), line.Quantity);
+        Assert.Equal(new ExactNumber(14_001, 1), line.ExactAmount);
+        Assert.Equal(14_001L, line.DisplayVnd);
+    }
+
+    [Fact]
+    public void D57125RoundsFractionalMonthlyAndPerPersonPricesOnlyAfterSumming()
+    {
+        var halfMonth = Days(April, 0, 15);
+        var room = Basis(services:
+        [
+            Usage(Cleaning, April) with { Days = halfMonth, Occupants = 2 },
+            Usage(Water, April) with { Days = halfMonth }
+        ]);
+        ServicePriceVersion[] prices =
+        [
+            Price(PropertyA, Cleaning, April, 0.25m, ServicePricing.PerPersonPerMonth),
+            Price(PropertyA, Water, April, 0.50m, ServicePricing.PerMonth)
+        ];
+
+        var result = Calculate(PropertyA, April, [Cleaning, Water], prices, room);
+
+        Assert.Equal(InvoiceCalculationState.Ready, result.State);
+        Assert.Equal(new ExactNumber(1, 2), result.ExactTotal);
+        Assert.Equal(1L, result.TotalVnd);
+        Assert.Equal(new[] { 0.50m, 0.25m }, result.Lines.Select(line => line.UnitPriceVnd));
+        Assert.All(result.Lines, line => Assert.Equal(new ExactNumber(1, 4), line.ExactAmount));
+        Assert.Equal(Water.ToString("D"), Assert.Single(result.Lines, line => line.DisplayVnd == 1).LineKey);
+    }
+
+    [Fact]
+    public void AnIncludedServiceDoesNotBypassSharedSourceValidation()
+    {
+        var room = Basis(rent: [new("rent", 100_000, FullMonth(April))])
+            with { ServicesIncludedInRent = [Water.ToString("D")] };
+        var price = Price(PropertyA, Water, April, 15_000, ServicePricing.PerMonth);
+        var valid = new ServicePeriodPriceSource(PropertyA, April, [Water], [price]);
+        ServicePeriodPriceSource?[] unavailable =
+        [
+            null,
+            valid with { ChargedServiceTypeIds = null },
+            valid with { History = null },
+            valid with { History = [price with { PublishedAt = null }] }
+        ];
+        ServicePeriodPriceSource[] invalid =
+        [
+            valid with { PropertyId = PropertyB },
+            valid with { BillingMonth = May },
+            valid with { History = [price with { PublishedAt = price.PublishedAt!.Value.AddTicks(1) }] },
+            valid with { History = [price with { EffectiveToExclusive = April.AddDays(1) }] },
+            valid with { History = [price with { Method = (ServicePricing)99 }] },
+            valid with { History = [price, price] },
+            valid with { ChargedServiceTypeIds = [] }
+        ];
+
+        foreach (var source in unavailable)
+            AssertBlocked(Assert.Single(InvoiceCalculation.CalculateBatch(PropertyA, April, source, [room])).Invoice,
+                InvoiceCalculationState.Incomplete, InvoiceIssueCode.MissingServicePrices);
+        foreach (var source in invalid)
+            AssertBlocked(Assert.Single(InvoiceCalculation.CalculateBatch(PropertyA, April, source, [room])).Invoice,
+                InvoiceCalculationState.Incomplete, InvoiceIssueCode.InvalidConfiguration);
     }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
@@ -192,7 +316,7 @@ public sealed class PropertyInvoiceCalculationTests
     private static ServiceUsage Usage(Guid service, DateOnly month, MeterReading? start = null, MeterReading? end = null) =>
         new(service.ToString("D"), service.ToString("D"), FullMonth(month), StartReading: start, EndReading: end);
 
-    private static ServicePriceVersion Price(Guid property, Guid service, DateOnly month, long price, ServicePricing method)
+    private static ServicePriceVersion Price(Guid property, Guid service, DateOnly month, decimal price, ServicePricing method)
     {
         var startsAt = new DateTimeOffset(month.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
         return new(property, service, price, month, null, startsAt.AddTicks(-1), method);
@@ -205,7 +329,7 @@ public sealed class PropertyInvoiceCalculationTests
     private static InvoiceCalculationResult Invoice(RoomInvoiceBasis room, ServicePeriodPriceSource source) =>
         Assert.Single(InvoiceCalculation.CalculateBatch(source.PropertyId, source.BillingMonth, source, [room])).Invoice;
 
-    private static void AssertLine(InvoiceCalculationResult result, long unitPrice, ExactNumber quantity, long total)
+    private static void AssertLine(InvoiceCalculationResult result, decimal unitPrice, ExactNumber quantity, long total)
     {
         Assert.Equal(total, result.TotalVnd);
         Assert.Empty(result.Issues);

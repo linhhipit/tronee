@@ -9,7 +9,7 @@ internal enum ServicePricing
     MeterReading
 }
 
-internal sealed record PropertyServicePrice(string ServiceKey, ServicePricing Method, long? UnitPriceVnd);
+internal sealed record PropertyServicePrice(string ServiceKey, ServicePricing Method, decimal? UnitPriceVnd);
 
 internal sealed record RentSegment(string LineKey, long? MonthlyRentVnd, BillingDays Days);
 

@@ -39,7 +39,7 @@ internal enum InvoiceLineKind
 internal sealed record InvoiceIssue(InvoiceIssueCode Code, string? LineKey = null);
 
 internal sealed record CalculatedInvoiceLine(
-    string LineKey, InvoiceLineKind Kind, long UnitPriceVnd, ExactNumber Quantity, ExactNumber ExactAmount, long DisplayVnd);
+    string LineKey, InvoiceLineKind Kind, decimal UnitPriceVnd, ExactNumber Quantity, ExactNumber ExactAmount, long DisplayVnd);
 
 internal sealed record InvoiceCalculationResult(
     InvoiceCalculationState State,

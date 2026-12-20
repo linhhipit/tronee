@@ -9,6 +9,7 @@ public sealed class ServicePeriodPricesTests
     private static readonly Guid OtherProperty = Guid.Parse("00000000-0000-4000-8000-000000000002");
     private static readonly Guid Power = Guid.Parse("00000000-0000-4000-8000-000000000003");
     private static readonly Guid Water = Guid.Parse("00000000-0000-4000-8000-000000000004");
+    private static readonly Guid Internet = Guid.Parse("00000000-0000-4000-8000-000000000005");
     private static readonly DateOnly December = new(2026, 12, 1);
     private static readonly DateOnly January = new(2027, 1, 1);
     private static readonly DateOnly February = new(2027, 2, 1);
@@ -27,7 +28,7 @@ public sealed class ServicePeriodPricesTests
         Assert.Equal(current, Assert.Single(january.Prices));
         Assert.Equal(ServicePeriodPriceStatus.Selected, december.Status);
         Assert.Equal(old, Assert.Single(december.Prices));
-        Assert.Equal(3500, old.UnitPriceVnd);
+        Assert.Equal(3500m, old.UnitPriceVnd);
         Assert.Equal(January, old.EffectiveToExclusive);
     }
 
@@ -93,11 +94,29 @@ public sealed class ServicePeriodPricesTests
     [Theory]
     [InlineData(0L)]
     [InlineData(-1L)]
+    [InlineData(1_000_000_000_000L)]
     [InlineData(1_000_000_000_000_000L)]
-    public void RejectsUnitPriceOutsidePositiveWholeVndRange(long price)
+    public void RejectsUnitPriceOutsidePositiveNumeric14Point2Range(long price)
     {
         AssertRejected(ServicePeriodPriceStatus.InvalidConfiguration,
             Select(January, [Power], [Version(January, price)]));
+    }
+
+    [Fact]
+    public void KeepsBothNumeric14Point2BoundariesAndRejectsAdditionalFractionalDigits()
+    {
+        foreach (var price in new[] { 0.01m, 1.2300m, 999_999_999_999.99m })
+        {
+            var version = Version(January, price);
+            var selection = Select(January, [Power], [version]);
+
+            Assert.Equal(ServicePeriodPriceStatus.Selected, selection.Status);
+            Assert.Equal(price, Assert.Single(selection.Prices).UnitPriceVnd);
+        }
+
+        foreach (var price in new[] { 0.001m, 3_500.251m, 999_999_999_999.991m })
+            AssertRejected(ServicePeriodPriceStatus.InvalidConfiguration,
+                Select(January, [Power], [Version(January, price)]));
     }
 
     [Fact]
@@ -113,19 +132,25 @@ public sealed class ServicePeriodPricesTests
         AssertRejected(ServicePeriodPriceStatus.MissingConfiguration, ServicePeriodPrices.Select(Property, January, null));
         AssertRejected(ServicePeriodPriceStatus.MissingConfiguration, Select(January, null, []));
         AssertRejected(ServicePeriodPriceStatus.MissingConfiguration, Select(January, [], null));
-        AssertRejected(ServicePeriodPriceStatus.MissingConfiguration, Select(January, [Power], [expired, future]));
+        var gap = Select(January, [Power], [expired, future]);
+        Assert.Equal(ServicePeriodPriceStatus.MissingActivePrices, gap.Status);
+        Assert.Empty(gap.Prices);
+        Assert.Equal(Power, Assert.Single(gap.MissingServiceTypeIds));
         AssertRejected(ServicePeriodPriceStatus.MissingConfiguration, Select(January, [Power],
             [Version(January, 3500) with { PublishedAt = null }]));
     }
 
     [Fact]
-    public void LoadedScheduleOnlyReturnsExpectedActiveRowsAndNeverReturnsAPartialSuccess()
+    public void LoadedScheduleReturnsValidActiveRowsAndIdentifiesMissingServiceTypes()
     {
         var electric = Version(January, 3500);
         var water = electric with { ServiceTypeId = Water, UnitPriceVnd = 10000 };
 
         Assert.Equal(new[] { electric, water }, Select(January, [Water, Power], [water, electric]).Prices);
-        AssertRejected(ServicePeriodPriceStatus.MissingConfiguration, Select(January, [Water, Power], [electric]));
+        var partial = Select(January, [Internet, Water, Power], [electric]);
+        Assert.Equal(ServicePeriodPriceStatus.MissingActivePrices, partial.Status);
+        Assert.Equal(electric, Assert.Single(partial.Prices));
+        Assert.Equal(new[] { Water, Internet }, partial.MissingServiceTypeIds);
         AssertRejected(ServicePeriodPriceStatus.ConflictingConfiguration, Select(January, [], [electric]));
         AssertRejected(ServicePeriodPriceStatus.ConflictingConfiguration, Select(January, [Power, Power], [electric]));
         AssertRejected(ServicePeriodPriceStatus.ConflictingConfiguration,
@@ -146,7 +171,7 @@ public sealed class ServicePeriodPricesTests
         DateOnly month, IReadOnlyCollection<Guid>? expected, IReadOnlyList<ServicePriceVersion>? history) =>
         ServicePeriodPrices.Select(Property, month, new(Property, month, expected, history));
 
-    private static ServicePriceVersion Version(DateOnly month, long price, DateOnly? end = null)
+    private static ServicePriceVersion Version(DateOnly month, decimal price, DateOnly? end = null)
     {
         var localNotice = month.AddDays(-1).ToDateTime(new TimeOnly(12, 0));
         return new(Property, Power, price, month, end, new DateTimeOffset(localNotice, TimeSpan.FromHours(7)),
@@ -160,5 +185,6 @@ public sealed class ServicePeriodPricesTests
     {
         Assert.Equal(expected, result.Status);
         Assert.Empty(result.Prices);
+        Assert.Empty(result.MissingServiceTypeIds);
     }
 }
