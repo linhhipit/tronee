@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,50 +35,75 @@ const mobileRoot = path.resolve(
   "../..",
 );
 
-// Repo rule (stricter than brand guide §7.4, shared across Web #29 and Mobile #31):
-// ban U+2022 alongside U+00B7, U+2027, U+2219, U+22C5, and U+30FB in every position
-// and escape form across src/Tronee.Mobile/src, app.json, and sample data.
-// Render visual list bullets with list components or styled View markers instead of
-// embedding bullet characters in text.
+const scannerSelfRelativePath = "tests/theme/brandTheme.test.ts";
+
+// Strict repo-wide §7.4 rule (TL 2026-12-21, shared across CI #36, Web #29, and Mobile #31):
+// pure pattern list with no parser/context simulation or legacy exceptions.
+// Bans direct code points (U+00B7, U+2022, U+2027, U+2219, U+22C5, U+30FB),
+// backslash escapes (\[xu]?\{?0*<hex> and \N{...}), and HTML/XML character references
+// (numeric dec/hex including Windows-1252 149/0x95 -> U+2022, and named &middot/&centerdot/&sdot/&bull)
+// at any position across all text files in src/Tronee.Mobile.
+// Only exception: the scanner's own source/test file.
+// Visual list bullets must use list components (ul/ol/li, list-style) or styled View markers,
+// never text characters or CSS content "\2022".
 const forbiddenBrand74CodePoints = [
   0x00b7, // middle dot
-  0x2022, // bullet (banned in all forms by repo rule)
+  0x2022, // bullet
   0x2027, // hyphenation point
   0x2219, // bullet operator
   0x22c5, // dot operator
   0x30fb, // katakana middle dot
 ] as const;
 
-function buildCodePointMatchParts(codePoint: number): string[] {
-  const hexUpper = codePoint.toString(16).toUpperCase();
-  const hex4 = hexUpper.padStart(4, "0");
-  const hexTrimmed = hexUpper.replace(/^0+/, "");
-  const dec = codePoint.toString(10);
-  const parts = [
-    String.fromCodePoint(codePoint),
-    `\\\\u${hex4}`,
-    `\\\\u\\{0*${hexTrimmed}\\}`,
-    `\\\\0*${hex4}(?![0-9a-f])`,
-    `&#0*${dec};`,
-    `&#x0*${hexTrimmed};`,
-  ];
-  if (codePoint < 0x100) {
-    const hex2 = hexUpper.padStart(2, "0");
-    parts.push(`\\\\x${hex2}`);
-  }
-  return parts;
-}
+const directCodePointsClass = forbiddenBrand74CodePoints
+  .map((cp) => String.fromCodePoint(cp))
+  .join("");
 
-const forbiddenBrand74Pattern = new RegExp(
+const strictBrand74Pattern = new RegExp(
   [
-    ...forbiddenBrand74CodePoints.flatMap(buildCodePointMatchParts),
-    "&middot;",
-    "&centerdot;",
-    "&bull;",
-    "&bullet;",
+    `[${directCodePointsClass}]`,
+    String.raw`\\[xu]?\{?0*(?:b7|2022|2027|2219|22c5|30fb)`,
+    String.raw`\\N\{(?:MIDDLE DOT|BULLET|HYPHENATION POINT|BULLET OPERATOR|DOT OPERATOR|KATAKANA MIDDLE DOT)\}`,
+    `&#0*(?:183|149|8226|8231|8729|8901|12539)`,
+    `&#x0*(?:b7|95|2022|2027|2219|22c5|30fb)`,
+    `&(?:middot|centerdot|sdot|bull)`,
   ].join("|"),
   "i",
 );
+
+const ignoredDirectoryNames = new Set([
+  "node_modules",
+  ".expo",
+  "dist",
+  "android",
+  "ios",
+  "build",
+  "coverage",
+  ".git",
+  ".metro-cache",
+]);
+
+const ignoredGeneratedFileNames = new Set(["package-lock.json"]);
+
+const binaryExtensions = new Set([
+  ".png",
+  ".ico",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".ttf",
+  ".otf",
+  ".woff",
+  ".woff2",
+  ".pdf",
+  ".zip",
+  ".gz",
+  ".jar",
+  ".keystore",
+  ".jks",
+]);
 
 function collectJsonStrings(value: unknown, output: string[] = []): string[] {
   if (typeof value === "string") {
@@ -89,9 +123,9 @@ function collectJsonStrings(value: unknown, output: string[] = []): string[] {
 
 function findBrand74Violation(
   content: string,
-  kind: "source" | "json" | "plain",
+  kind: "source" | "json" | "plain" = "plain",
 ): string | null {
-  const rawMatch = content.match(forbiddenBrand74Pattern);
+  const rawMatch = content.match(strictBrand74Pattern);
   if (rawMatch !== null) {
     return rawMatch[0];
   }
@@ -99,7 +133,7 @@ function findBrand74Violation(
   if (kind === "json") {
     const parsed: unknown = JSON.parse(content);
     for (const text of collectJsonStrings(parsed)) {
-      const decodedMatch = text.match(forbiddenBrand74Pattern);
+      const decodedMatch = text.match(strictBrand74Pattern);
       if (decodedMatch !== null) {
         return decodedMatch[0];
       }
@@ -107,6 +141,66 @@ function findBrand74Violation(
   }
 
   return null;
+}
+
+function collectMobileTextFiles(
+  rootDir: string,
+  excludeScannerSelf = true,
+): string[] {
+  const files: string[] = [];
+
+  function walk(currentDir: string): void {
+    const entries = readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (!ignoredDirectoryNames.has(entry.name)) {
+          walk(fullPath);
+        }
+      } else if (entry.isFile()) {
+        if (ignoredGeneratedFileNames.has(entry.name)) {
+          continue;
+        }
+        const rel = path.relative(rootDir, fullPath).replaceAll(path.sep, "/");
+        if (excludeScannerSelf && rel === scannerSelfRelativePath) {
+          continue;
+        }
+        const ext = path.extname(entry.name).toLowerCase();
+        if (binaryExtensions.has(ext)) {
+          continue;
+        }
+        const raw = readFileSync(fullPath);
+        if (raw.includes(0)) {
+          continue;
+        }
+        files.push(fullPath);
+      }
+    }
+  }
+
+  walk(rootDir);
+  return files.sort();
+}
+
+function scanDirectoryForBrand74(
+  rootDir: string,
+  excludeScannerSelf = true,
+): { relativePath: string; violation: string }[] {
+  const violations: { relativePath: string; violation: string }[] = [];
+  for (const filePath of collectMobileTextFiles(rootDir, excludeScannerSelf)) {
+    const content = readFileSync(filePath, "utf8");
+    const kind = filePath.endsWith(".json") ? "json" : "source";
+    const violation = findBrand74Violation(content, kind);
+    if (violation !== null) {
+      violations.push({
+        relativePath: path
+          .relative(rootDir, filePath)
+          .replaceAll(path.sep, "/"),
+        violation,
+      });
+    }
+  }
+  return violations;
 }
 
 function parseHexChannel(hex: string, offset: number): number {
@@ -131,20 +225,6 @@ function contrastRatio(foreground: string, background: string): number {
   const lighter = Math.max(l1, l2);
   const darker = Math.min(l1, l2);
   return (lighter + 0.05) / (darker + 0.05);
-}
-
-function collectFiles(directory: string): string[] {
-  const entries = readdirSync(directory, { withFileTypes: true });
-  const files: string[] = [];
-  for (const entry of entries) {
-    const fullPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...collectFiles(fullPath));
-    } else if (entry.isFile()) {
-      files.push(fullPath);
-    }
-  }
-  return files.sort();
 }
 
 function readPngDimensions(buffer: Buffer): { width: number; height: number } {
@@ -367,70 +447,8 @@ test("mobile brand assets are byte-identical to the PO brand package", () => {
   }
 });
 
-test("§7.4 repo rule flags all six forbidden characters and escapes (including \\xB7) in any position", () => {
-  const backslash = String.fromCodePoint(92);
-
-  for (const cp of forbiddenBrand74CodePoints) {
-    const raw = String.fromCodePoint(cp);
-    const hex4 = cp.toString(16).toUpperCase().padStart(4, "0");
-    const hexLower = cp.toString(16).toLowerCase();
-    const dec = cp.toString(10);
-
-    const forms = [
-      raw,
-      `${backslash}u${hex4}`,
-      `${backslash}u${hex4.toLowerCase()}`,
-      `${backslash}u{${hexLower}}`,
-      `${backslash}u{00${hex4}}`,
-      `&#${dec};`,
-      `&#x${hexLower};`,
-      `&#X${hex4};`,
-    ];
-    if (cp < 0x100) {
-      const hex2 = cp.toString(16).toUpperCase().padStart(2, "0");
-      forms.push(`${backslash}x${hex2}`, `${backslash}x${hex2.toLowerCase()}`);
-    }
-
-    for (const token of forms) {
-      assert.notEqual(
-        findBrand74Violation(`  ${token} Mục đầu dòng`, "plain"),
-        null,
-        `Expected leading ${token} (U+${hex4}) to be flagged`,
-      );
-      assert.notEqual(
-        findBrand74Violation(
-          `const label = "Phòng 302 ${token} 3.450.000 ₫";`,
-          "source",
-        ),
-        null,
-        `Expected inline ${token} (U+${hex4}) to be flagged`,
-      );
-    }
-
-    const jsonWithEscape = `{"name": "Tronee ${backslash}u${hex4} App"}`;
-    assert.notEqual(
-      findBrand74Violation(jsonWithEscape, "json"),
-      null,
-      `Expected JSON escape U+${hex4} to be flagged`,
-    );
-  }
-
-  for (const entity of ["&middot;", "&centerdot;", "&bull;", "&bullet;"]) {
-    assert.notEqual(
-      findBrand74Violation(`<span>Tronee ${entity} Mobile</span>`, "source"),
-      null,
-      `Expected named entity ${entity} inline to be flagged`,
-    );
-    assert.notEqual(
-      findBrand74Violation(`  ${entity} Mục đầu dòng`, "plain"),
-      null,
-      `Expected named entity ${entity} leading to be flagged`,
-    );
-  }
-});
-
-test("fix3 regression: repo rule bans U+2022 in 3-line JSX, attribute with '>', and conditional branch while allowing View/style lists", () => {
-  const backslash = String.fromCodePoint(92);
+test("strict §7.4 shared test table flags all forbidden code points, backslash escapes, and HTML/XML references", () => {
+  const bs = String.fromCodePoint(92);
   const bullet = String.fromCodePoint(0x2022);
   const threeLineNestedText = [
     "<Text>",
@@ -440,78 +458,271 @@ test("fix3 regression: repo rule bans U+2022 in 3-line JSX, attribute with '>', 
     "</Text>",
   ].join("\n");
 
-  assert.notEqual(
-    findBrand74Violation(threeLineNestedText, "source"),
-    null,
-    "Expected U+2022 in three-line nested Text to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(
-      `<Text testID="list > item">  ${bullet} Mục</Text>`,
-      "source",
-    ),
-    null,
-    "Expected U+2022 with '>' in attribute to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(`{cond && <Text>${bullet} Giá</Text>}`, "source"),
-    null,
-    "Expected U+2022 inside conditional branch to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(
-      `{"item": "  ${backslash}u2022 Mục danh sách"}`,
-      "json",
-    ),
-    null,
-    "Expected escaped U+2022 in JSON string to be flagged",
-  );
+  const forbiddenCases: { name: string; input: string; kind?: "json" }[] = [
+    // 1. Direct code points
+    ...forbiddenBrand74CodePoints.map((cp) => ({
+      name: `direct U+${cp.toString(16).toUpperCase().padStart(4, "0")}`,
+      input: `Phòng 302 ${String.fromCodePoint(cp)} 3.450.000 ₫`,
+    })),
+    // 2. Backslash escapes: JS/TS, YAML, C#, CSS, Unicode \N{...}
+    { name: "JS/TS \\xB7", input: `const s = "Phòng ${bs}xB7 Giá";` },
+    { name: "JS/TS \\u00B7", input: `const s = "Phòng ${bs}u00B7 Giá";` },
+    { name: "JS/TS \\u{b7}", input: `const s = "Phòng ${bs}u{b7} Giá";` },
+    {
+      name: "YAML quoted \\U000000B7",
+      input: `title: "Tronee ${bs}U000000B7 Quản lý trọ"`,
+    },
+    {
+      name: "C# string \\U000000B7",
+      input: `var title = "Tronee ${bs}U000000B7 Quản lý trọ";`,
+    },
+    { name: "CSS escape \\b7", input: `.sep::before { content: "${bs}b7"; }` },
+    {
+      name: 'CSS content "\\2022"',
+      input: `.item::before { content: "${bs}2022"; }`,
+    },
+    { name: "\\u2027", input: `const s = "${bs}u2027";` },
+    { name: "\\u2219", input: `const s = "${bs}u2219";` },
+    { name: "\\u22c5", input: `const s = "${bs}u22c5";` },
+    { name: "\\u30fb", input: `const s = "${bs}u30fb";` },
+    {
+      name: "\\N{MIDDLE DOT}",
+      input: `label = "${bs}N{MIDDLE DOT}"`,
+    },
+    {
+      name: "\\N{BULLET}",
+      input: `label = "${bs}N{BULLET}"`,
+    },
+    {
+      name: "\\N{HYPHENATION POINT}",
+      input: `label = "${bs}N{HYPHENATION POINT}"`,
+    },
+    {
+      name: "\\N{BULLET OPERATOR}",
+      input: `label = "${bs}N{BULLET OPERATOR}"`,
+    },
+    {
+      name: "\\N{DOT OPERATOR}",
+      input: `label = "${bs}N{DOT OPERATOR}"`,
+    },
+    {
+      name: "\\N{KATAKANA MIDDLE DOT}",
+      input: `label = "${bs}N{KATAKANA MIDDLE DOT}"`,
+    },
+    // 3. HTML/XML numeric (dec & hex, including Windows-1252 149 / 0x95) and named references
+    { name: "&#183;", input: "Phòng &#183; Giá" },
+    { name: "&#149", input: "Phòng &#149 Giá" },
+    { name: "&#0149;", input: "Phòng &#0149; Giá" },
+    { name: "&#x95", input: "Phòng &#x95 Giá" },
+    { name: "&#X0095;", input: "Phòng &#X0095; Giá" },
+    { name: "&#8226 without semicolon", input: "Phòng &#8226 Giá" },
+    { name: "&#8231", input: "Phòng &#8231 Giá" },
+    { name: "&#8729", input: "Phòng &#8729 Giá" },
+    { name: "&#8901", input: "Phòng &#8901 Giá" },
+    { name: "&#12539", input: "Phòng &#12539 Giá" },
+    { name: "&#xB7", input: "Phòng &#xB7 Giá" },
+    { name: "&#x2022", input: "Phòng &#x2022 Giá" },
+    { name: "&#x2027", input: "Phòng &#x2027 Giá" },
+    { name: "&#x2219", input: "Phòng &#x2219 Giá" },
+    { name: "&#x22c5", input: "Phòng &#x22c5 Giá" },
+    { name: "&#x30fb", input: "Phòng &#x30fb Giá" },
+    { name: "&middot without semicolon", input: "Phòng &middot Giá" },
+    { name: "&centerdot;", input: "Phòng &centerdot; Giá" },
+    { name: "&CenterDot;", input: "Phòng &CenterDot; Giá" },
+    { name: "&sdot;", input: "Phòng &sdot; Giá" },
+    { name: "&bull;", input: "Phòng &bull; Giá" },
+    { name: "&bullet;", input: "Phòng &bullet; Giá" },
+    {
+      name: "textarea pseudo-tag &middotx",
+      input: '<textarea><b title="&middotx"></textarea>',
+    },
+    { name: "attribute title=&middotx", input: '<b title="&middotx">x</b>' },
+    // JSX & JSON regressions
+    { name: "3-line nested Text U+2022", input: threeLineNestedText },
+    {
+      name: "attribute with '>' + U+2022",
+      input: `<Text testID="list > item">  ${bullet} Mục</Text>`,
+    },
+    {
+      name: "conditional branch U+2022",
+      input: `{cond && <Text>${bullet} Giá</Text>}`,
+    },
+    {
+      name: "JSON escaped \\u00B7",
+      input: `{"name": "Tronee ${bs}u00B7 App"}`,
+      kind: "json",
+    },
+    {
+      name: "JSON escaped \\u2022",
+      input: `{"item": "  ${bs}u2022 Mục danh sách"}`,
+      kind: "json",
+    },
+  ];
 
-  // Valid list built with View/style bullet marker and clean Vietnamese copy.
-  assert.equal(
-    findBrand74Violation(
-      `<View testID="list > item" style={styles.row}><View style={styles.bulletDot} /><Text>Mục danh sách hợp lệ</Text></View>`,
-      "source",
-    ),
-    null,
-    "Expected list rendered with View/style marker to be allowed",
-  );
-  assert.equal(
-    findBrand74Violation(
-      `const label = "Phòng 302, 3.450.000 ₫"; const nav = "Hợp đồng / Hóa đơn / Tài sản";`,
-      "source",
-    ),
-    null,
-  );
-  assert.equal(
-    findBrand74Violation(`{"item": "Mục danh sách hợp lệ"}`, "json"),
-    null,
-  );
-});
-
-test("src/Tronee.Mobile/src and app.json contain no forbidden §7.4 characters or escapes", () => {
-  const srcFiles = collectFiles(path.join(mobileRoot, "src"));
-  assert.ok(srcFiles.length > 0);
-
-  for (const filePath of srcFiles) {
-    const content = readFileSync(filePath, "utf8");
-    const violation = findBrand74Violation(content, "source");
-    assert.equal(
-      violation,
+  for (const tc of forbiddenCases) {
+    assert.notEqual(
+      findBrand74Violation(tc.input, tc.kind ?? "source"),
       null,
-      `Forbidden brand §7.4 character (${violation}) found in ${path.relative(mobileRoot, filePath)}`,
+      `Expected case "${tc.name}" to be flagged`,
     );
   }
 
-  const appJsonPath = path.join(mobileRoot, "app.json");
-  const appJsonViolation = findBrand74Violation(
-    readFileSync(appJsonPath, "utf8"),
-    "json",
+  // Valid clean counterexamples (green).
+  const allowedCases: { name: string; input: string; kind?: "json" }[] = [
+    {
+      name: "HTML ul/li list",
+      input: "<ul><li>Mục 1</li><li>Mục 2</li></ul>",
+    },
+    {
+      name: "CSS list-style: disc",
+      input: ".terms { list-style: disc; padding-left: 20px; }",
+    },
+    {
+      name: "React Native View/style bullet list",
+      input:
+        '<View testID="list > item" style={styles.row}><View style={styles.bulletDot} /><Text>Mục danh sách hợp lệ</Text></View>',
+    },
+    {
+      name: "plain Vietnamese copy",
+      input:
+        'const label = "Phòng 302, 3.450.000 ₫"; const nav = "Hợp đồng / Hóa đơn / Tài sản";',
+    },
+    {
+      name: "clean JSON",
+      input: '{"item": "Mục danh sách hợp lệ"}',
+      kind: "json",
+    },
+  ];
+
+  for (const tc of allowedCases) {
+    assert.equal(
+      findBrand74Violation(tc.input, tc.kind ?? "source"),
+      null,
+      `Expected clean case "${tc.name}" to pass`,
+    );
+  }
+});
+
+test("fix4 regression: scanner covers index.ts, app.json, and sample data outside src/ while skipping generated directories", () => {
+  const realScanned = collectMobileTextFiles(mobileRoot).map((filePath) =>
+    path.relative(mobileRoot, filePath).replaceAll(path.sep, "/"),
   );
-  assert.equal(
-    appJsonViolation,
-    null,
-    `Forbidden brand §7.4 character (${appJsonViolation}) found in app.json`,
+  assert.ok(
+    realScanned.includes("index.ts"),
+    "Scan list must include index.ts",
+  );
+  assert.ok(
+    realScanned.includes("app.json"),
+    "Scan list must include app.json",
+  );
+  assert.ok(
+    realScanned.includes("src/FoundationScreen.tsx"),
+    "Scan list must include src/ files",
+  );
+  assert.ok(
+    !realScanned.includes(scannerSelfRelativePath),
+    "Scan list must exclude only the scanner self file",
+  );
+  assert.ok(
+    !realScanned.some(
+      (rel) =>
+        rel.startsWith("node_modules/") ||
+        rel.startsWith(".expo/") ||
+        rel.startsWith("dist/"),
+    ),
+    "Scan list must exclude node_modules, .expo, and dist",
+  );
+  assert.ok(
+    !realScanned.includes("assets/icon.png"),
+    "Scan list must exclude binary assets",
+  );
+
+  // Exercise full-tree scanning with sample data and seeded violations outside src/ in a temporary directory.
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "tronee-brand74-"));
+  try {
+    mkdirSync(path.join(tempRoot, "src"), { recursive: true });
+    mkdirSync(path.join(tempRoot, "fixtures"), { recursive: true });
+    mkdirSync(path.join(tempRoot, "node_modules/pkg"), { recursive: true });
+    mkdirSync(path.join(tempRoot, ".expo"), { recursive: true });
+    mkdirSync(path.join(tempRoot, "dist"), { recursive: true });
+
+    writeFileSync(
+      path.join(tempRoot, "index.ts"),
+      'export const entry = "Tronee Mobile";\n',
+    );
+    writeFileSync(
+      path.join(tempRoot, "app.json"),
+      '{"expo":{"name":"Tronee Development"}}\n',
+    );
+    writeFileSync(
+      path.join(tempRoot, "src/screen.tsx"),
+      "export const title = 'Phòng 302, 3.450.000 ₫';\n",
+    );
+    writeFileSync(
+      path.join(tempRoot, "fixtures/sample-data.json"),
+      '{"room":"Phòng 302, 3.450.000 ₫"}\n',
+    );
+
+    const midDot = String.fromCodePoint(0x00b7);
+    writeFileSync(
+      path.join(tempRoot, "node_modules/pkg/index.js"),
+      `export const ignored = "a ${midDot} b";\n`,
+    );
+    writeFileSync(
+      path.join(tempRoot, ".expo/generated.json"),
+      `{"ignored":"a ${midDot} b"}\n`,
+    );
+    writeFileSync(
+      path.join(tempRoot, "dist/bundle.js"),
+      `console.log("a ${midDot} b");\n`,
+    );
+
+    const tempScanned = collectMobileTextFiles(tempRoot, false).map(
+      (filePath) => path.relative(tempRoot, filePath).replaceAll(path.sep, "/"),
+    );
+    assert.deepEqual(tempScanned, [
+      "app.json",
+      "fixtures/sample-data.json",
+      "index.ts",
+      "src/screen.tsx",
+    ]);
+    assert.deepEqual(scanDirectoryForBrand74(tempRoot, false), []);
+
+    // Seed a forbidden character outside src/ (in index.ts) -> must be reported.
+    writeFileSync(
+      path.join(tempRoot, "index.ts"),
+      `export const title = "Tronee ${midDot} Mobile";\n`,
+    );
+    const indexViolations = scanDirectoryForBrand74(tempRoot, false);
+    assert.equal(indexViolations.length, 1);
+    assert.equal(indexViolations[0]?.relativePath, "index.ts");
+
+    // Clean index.ts and seed a forbidden numeric reference in sample data outside src/ -> must be reported.
+    writeFileSync(
+      path.join(tempRoot, "index.ts"),
+      'export const entry = "Tronee Mobile";\n',
+    );
+    writeFileSync(
+      path.join(tempRoot, "fixtures/sample-data.json"),
+      '{"room":"Phòng 302 &#149 3.450.000 ₫"}\n',
+    );
+    const sampleViolations = scanDirectoryForBrand74(tempRoot, false);
+    assert.equal(sampleViolations.length, 1);
+    assert.equal(
+      sampleViolations[0]?.relativePath,
+      "fixtures/sample-data.json",
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("all text files in src/Tronee.Mobile contain no forbidden §7.4 characters or escapes", () => {
+  const violations = scanDirectoryForBrand74(mobileRoot);
+  assert.deepEqual(
+    violations,
+    [],
+    `Forbidden brand §7.4 characters found: ${JSON.stringify(violations)}`,
   );
 });
 
