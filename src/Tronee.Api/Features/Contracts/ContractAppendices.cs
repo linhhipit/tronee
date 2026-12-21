@@ -160,6 +160,10 @@ public sealed partial class RentalContract
     private readonly List<ContractAppendix> appendices = [];
     private readonly List<ContractAppendixApplied> termsHistory = [];
 
+    // Transferring the beneficiary keeps those funds held under the same deposit.
+    internal decimal ExpectedHeldDepositAmount => Source.DepositAmount -
+        termsHistory.Sum(change => change.Transfer?.Deposit.RefundToOutgoingAmount ?? 0m);
+
     internal bool IsOperational => Status is RentalContractStatus.Signed or RentalContractStatus.Active;
     internal bool IsManager(Guid actor) => actor == Source.LandlordUserId;
     internal bool IsCurrentParty(Guid actor) => IsManager(actor) || actor == PrimaryTenantUserId;

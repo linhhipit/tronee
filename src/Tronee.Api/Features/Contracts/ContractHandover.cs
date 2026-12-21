@@ -11,8 +11,8 @@ public sealed record FinalInvoiceFacts(IReadOnlyList<FinalInvoiceEvidence> Final
 public interface IFinalInvoiceSource
 {
     // T07 returns authoritative evidence for every requested final slice and all earlier issued,
-    // effective invoices of this contract. Exclude cancelled invoices. Missing final replacements
-    // and an explicit evidenced no-obligation outcome have different states.
+    // effective invoices of this contract. Exclude drafts and cancelled invoices. An issued
+    // zero-total final invoice is ValidZero. A missing replacement remains Missing.
     FinalInvoiceFacts Get(Guid rentalRequestId, DateOnly lastBillingMonth, IReadOnlyList<BillingTermSlice> finalTerms);
 }
 
@@ -71,10 +71,15 @@ public sealed partial class RentalContract
     internal PhysicalReturn? PhysicalReturn { get; private set; }
     internal DepositProposal? CurrentProposal => depositProposals.LastOrDefault();
 
-    internal void RecordReturn(DateTimeOffset now, string evidence)
+    internal void RecordReturn(DateTimeOffset now, string evidence) => PhysicalReturn = new(now, evidence);
+
+    internal void RefreshHandoverStatus(bool finalBillingReady)
     {
-        PhysicalReturn = new(now, evidence);
-        Status = RentalContractStatus.AwaitingSettlement;
+        if (Status is RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement)
+        {
+            Status = PhysicalReturn is not null && CurrentProposal is not null && finalBillingReady
+                ? RentalContractStatus.AwaitingSettlement : RentalContractStatus.AwaitingHandover;
+        }
     }
 
     internal void SetProposal(DepositProposal proposal) => depositProposals.Add(proposal);
@@ -180,7 +185,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             var proposal = contract.CurrentProposal;
             if (proposal?.Id != proposalId) return false;
             if (proposal.Processing) return true;
-            if (BuildView(contract, calculation).Settlement != SettlementStage.Approved ||
+            if (RefreshView(contract, calculation).Settlement != SettlementStage.Approved ||
                 deposits.Get(contractId, contract.Source.DepositId) is not { } custody ||
                 !ValidAllocation(contract, custody, proposal.Allocations, proposal.Deductions) ||
                 !proposal.RequiredApprovers.SequenceEqual(RequiredApprovers(contract, custody, calculation.Terms,
@@ -227,14 +232,17 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             var lastDay = contract.Terms.EndDate.AddDays(-1);
             var month = new DateOnly(lastDay.Year, lastDay.Month, 1);
             var calculation = new HandoverCalculation(now, month, contract.BillingTerms(month, contract.Terms.EndDate));
-            return action(tx, contract, calculation) ? BuildView(contract, calculation) : null;
+            return action(tx, contract, calculation) ? RefreshView(contract, calculation) : null;
         }, cancellationToken);
 
-    private HandoverView BuildView(RentalContract contract, HandoverCalculation calculation)
+    private HandoverView RefreshView(RentalContract contract, HandoverCalculation calculation)
     {
         var proposal = contract.CurrentProposal;
-        var blocker = proposal is null || proposal.Processing ? null : BillingBlocker(invoices.Get(contract.RentalRequestId,
-            calculation.FinalMonth, calculation.Terms), calculation.Terms);
+        var billing = proposal is { Processing: false }
+            ? AssessBilling(invoices.Get(contract.RentalRequestId, calculation.FinalMonth, calculation.Terms),
+                calculation.Terms)
+            : default;
+        contract.RefreshHandoverStatus(billing.FinalReady);
 
         var status = proposal switch
         {
@@ -242,31 +250,37 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             { ReconciledReference: not null } => SettlementStage.Completed,
             { Processing: true } => SettlementStage.Processing,
             { DisputedBy: not null } => SettlementStage.Disputed,
-            _ when blocker is not null => SettlementStage.WaitingForInvoices,
+            _ when billing.Blocker is not null => SettlementStage.WaitingForInvoices,
             _ when proposal.RequiredApprovers.All(proposal.Approvals.Contains) => SettlementStage.Approved,
             _ => SettlementStage.Confirming
         };
 
         return new(contract.Status, contract.PhysicalReturn?.At, contract.Terms.EndDate, calculation.FinalMonth, status,
-            proposal?.Id, proposal?.Approvals.Order().ToArray() ?? [], blocker);
+            proposal?.Id, proposal?.Approvals.Order().ToArray() ?? [], billing.Blocker);
     }
 
-    private static BillingState? BillingBlocker(FinalInvoiceFacts facts, IReadOnlyList<BillingTermSlice> required)
+    private static (bool FinalReady, BillingState? Blocker) AssessBilling(FinalInvoiceFacts facts,
+        IReadOnlyList<BillingTermSlice> required)
     {
-        var statuses = new List<BillingState>(facts.EarlierEffectiveInvoices);
-        foreach (var slice in required)
+        var finalStates = required.Select(slice =>
         {
             var records = facts.FinalInvoices.Where(x => x.Terms == slice).ToArray();
-            statuses.Add(records.Length == 1 && !string.IsNullOrWhiteSpace(records[0].EvidenceReference)
-                ? records[0].State : BillingState.Missing);
-        }
+            return records.Length == 1 && !string.IsNullOrWhiteSpace(records[0].EvidenceReference)
+                ? records[0].State : BillingState.Missing;
+        }).ToArray();
 
-        if (statuses.Contains(BillingState.Disputed)) return BillingState.Disputed;
-        if (statuses.Any(state => state is not (BillingState.Paid or BillingState.ValidZero or
-                BillingState.NoObligation or BillingState.Outstanding))) return BillingState.Missing;
-        if (statuses.Contains(BillingState.Outstanding)) return BillingState.Outstanding;
-        return null;
+        var finalReady = finalStates.Length > 0 &&
+            finalStates.All(state => IsEffectiveBilling(state) && state != BillingState.NoObligation);
+        var statuses = finalStates.Concat(facts.EarlierEffectiveInvoices).ToArray();
+        if (statuses.Contains(BillingState.Disputed)) return (finalReady, BillingState.Disputed);
+        if (!finalReady || statuses.Any(state => !IsEffectiveBilling(state))) return (finalReady, BillingState.Missing);
+        if (statuses.Contains(BillingState.Outstanding)) return (finalReady, BillingState.Outstanding);
+        return (finalReady, null);
     }
+
+    private static bool IsEffectiveBilling(BillingState state) =>
+        state is BillingState.Paid or BillingState.ValidZero or BillingState.NoObligation or
+            BillingState.Outstanding or BillingState.Disputed;
 
     private static Guid[] RequiredApprovers(RentalContract contract, DepositHandoverFacts custody,
         IReadOnlyList<BillingTermSlice> terms, IReadOnlyList<DepositAllocation> allocations) =>
@@ -277,7 +291,8 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
     private static bool ValidAllocation(RentalContract contract, DepositHandoverFacts custody,
         IReadOnlyList<DepositAllocation> allocations, IReadOnlyList<DepositDeduction> deductions)
     {
-        if (custody.HeldAmount is <= 0 or > 999_999_999_999.99m || custody.HeldAmount != contract.Source.DepositAmount || custody.AffectedParties.Contains(Guid.Empty) ||
+        if (custody.HeldAmount is <= 0 or > 999_999_999_999.99m ||
+            custody.HeldAmount != contract.ExpectedHeldDepositAmount || custody.AffectedParties.Contains(Guid.Empty) ||
             allocations.Count == 0 || allocations.Select(x => x.RecipientUserId).Distinct().Count() != allocations.Count ||
             allocations.Any(x => x.Amount <= 0 || x.Amount > custody.HeldAmount || decimal.Round(x.Amount, 2) != x.Amount ||
                 (!contract.IsCurrentParty(x.RecipientUserId) && !custody.AffectedParties.Contains(x.RecipientUserId))) ||

@@ -34,7 +34,8 @@ public sealed class ContractLifecycleTests
         rentals.Clock.Now = new(2027, 1, 31, 17, 0, 0, TimeSpan.Zero);
         var policy = new AppendixPolicy();
         var appendix = new ContractAppendixService(transactions, policy, policy, rentals.Clock);
-        var facts = new HandoverFacts(rentals.Applicant, Guid.NewGuid());
+        var heldAmount = rentals.Requests[previous].Terms.DepositAmount;
+        var facts = new HandoverFacts(rentals.Applicant, Guid.NewGuid()) { HeldAmount = heldAmount };
         var handover = new ContractHandoverService(transactions, facts, facts, appendix, rentals.Clock);
         Assert.Equal(RentalContractStatus.AwaitingHandover, (await handover.EvaluateAsync(previous))!.ContractStatus);
         rentals.ReadContractHandoverConflict = (target, period) =>
@@ -70,17 +71,21 @@ public sealed class ContractLifecycleTests
 
         var accepted = await (Task<RentalResult>)(acceptFirst ? first : second);
         var returned = await (Task<PhysicalHandoverView?>)(acceptFirst ? second : first);
-        Assert.Equal(acceptFirst ? RentalOutcome.Unavailable : RentalOutcome.Accepted, accepted.Outcome);
-        Assert.Equal(acceptFirst ? RentalRequestStatus.Pending : RentalRequestStatus.Accepted,
-            rentals.Requests[next].Status);
-        Assert.Equal(RentalContractStatus.AwaitingSettlement, returned!.ContractStatus);
+        Assert.Equal(RentalOutcome.Unavailable, accepted.Outcome);
+        Assert.Equal(RentalRequestStatus.Pending, rentals.Requests[next].Status);
+        Assert.Equal(RentalContractStatus.AwaitingHandover, returned!.ContractStatus);
         Assert.Equal(rentals.Target, Assert.Single(store.Events.OfType<PhysicalHandoverRecorded>()).Target);
-        Assert.Equal(!acceptFirst, rentals.Deposits.ContainsKey(next));
+        Assert.False(rentals.Deposits.ContainsKey(next));
         Assert.Equal(new[]
         {
             ("target", rentals.Target.Id), ("request", acceptFirst ? next : previous),
             ("target", rentals.Target.Id), ("request", acceptFirst ? previous : next)
         }, rentals.LockOperations);
+
+        var proposal = Assert.IsType<HandoverView>(await handover.ProposeAsync(previous, rentals.Owner,
+            [new(rentals.Applicant, heldAmount)], []));
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, proposal.ContractStatus);
+        Assert.Equal(RentalOutcome.Accepted, (await Accept()).Outcome);
     }
 
     [Fact]
@@ -342,7 +347,7 @@ public sealed class ContractLifecycleTests
         Assert.Null(await service.RecordReturnAsync(f.Id, f.Tenant, "fixture/keys"));
         adapter.FailBillingRead = true;
         var returned = (await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys"))!;
-        Assert.Equal(RentalContractStatus.AwaitingSettlement, returned.ContractStatus);
+        Assert.Equal(RentalContractStatus.AwaitingHandover, returned.ContractStatus);
         await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
         var handover = Assert.Single(f.Events.OfType<PhysicalHandoverRecorded>());
         Assert.Equal(f.Input.Target, handover.Target);
@@ -432,7 +437,8 @@ public sealed class ContractLifecycleTests
     }
 
     [Theory]
-    [InlineData(BillingState.NoObligation, "fixture/no-billing-obligation", SettlementStage.Approved)]
+    [InlineData(BillingState.ValidZero, "fixture/issued-zero-invoice", SettlementStage.Approved)]
+    [InlineData(BillingState.NoObligation, "fixture/no-billing-obligation", SettlementStage.WaitingForInvoices)]
     [InlineData(BillingState.NoObligation, "", SettlementStage.WaitingForInvoices)]
     [InlineData(BillingState.Missing, "fixture/voided", SettlementStage.WaitingForInvoices)]
     [InlineData(BillingState.Disputed, "fixture/open-dispute", SettlementStage.WaitingForInvoices)]
@@ -460,13 +466,170 @@ public sealed class ContractLifecycleTests
     [InlineData(16, 2027, AvailabilityState.Occupied)]
     [InlineData(17, 2027, AvailabilityState.Reserved)]
     [InlineData(17, 2028, AvailabilityState.Available)]
-    public void Availability_rechecks_the_next_commitment_after_return(int nextDay, int nextYear, AvailabilityState result)
+    public void Availability_rechecks_the_next_commitment_after_handover(int nextDay, int nextYear, AvailabilityState result)
     {
         var now = nextDay == 16 ? new DateOnly(2027, 4, 17) : new DateOnly(2027, 4, 15);
         var next = new RentalCommitment(new(nextYear, 4, nextDay), new(nextYear, 6, 1), IsFullySigned: true);
-        Assert.Equal(result, HandoverAvailability.Evaluate(now, now.AddMonths(1), true, [next]));
+        Assert.Equal(result, HandoverAvailability.Evaluate(now, now.AddMonths(1),
+            RentalContractStatus.AwaitingSettlement, [next]));
         Assert.False(HandoverAvailability.CanOpenUnfundedDeposit(false, true));
         Assert.True(HandoverAvailability.CanOpenUnfundedDeposit(true, true));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Handover_pays_the_held_balance_after_applied_refunds(int transfers)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var policy = new AppendixPolicy();
+        var appendices = Appendices(f, policy);
+        var expectedHeld = f.Input.DepositAmount;
+        for (var index = 0; index < transfers; index++)
+        {
+            var outgoing = index == 0 ? f.Tenant : f.Other;
+            var incoming = index == 0 ? f.Other : f.Tenant;
+            var refund = index == 0 ? 500_000m : 250_000m;
+            var effective = new DateOnly(2027, 4, 15).AddDays(index);
+            await ApplyDepositTransfer(f, appendices, outgoing, incoming, effective,
+                new(expectedHeld - refund - 1_000_000m, 1_000_000m, refund));
+            expectedHeld -= refund;
+            policy.HeldAmount = expectedHeld;
+        }
+
+        var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = expectedHeld, OldInvoice = BillingState.Paid };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, appendices, f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
+
+        var recipient = transfers == 1 ? f.Other : f.Tenant;
+        DepositAllocation allocation = new(recipient, expectedHeld);
+        var proposed = Assert.IsType<HandoverView>(await service.ProposeAsync(f.Id, f.Landlord, [allocation], []));
+        var proposalId = proposed.ProposalId!.Value;
+        await service.ApproveAsync(f.Id, proposalId, f.Tenant);
+        await service.ApproveAsync(f.Id, proposalId, f.Other);
+        Assert.Equal(SettlementStage.Approved, (await service.ApproveAsync(f.Id, proposalId, f.Landlord))!.Settlement);
+
+        facts.HeldAmount = expectedHeld - 1m;
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, proposalId));
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        facts.HeldAmount = expectedHeld;
+        var processing = Assert.IsType<HandoverView>(await service.StartSimulatedPayoutAsync(f.Id, proposalId));
+        Assert.Equal(RentalContractStatus.Completed, processing.ContractStatus);
+        Assert.Equal(SettlementStage.Processing, processing.Settlement);
+        var payout = Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        Assert.Equal(allocation, Assert.Single(payout.Allocations));
+    }
+
+    [Fact]
+    public async Task Handover_rejects_custody_at_the_original_deposit_after_a_partial_refund()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var appendices = Appendices(f);
+        await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
+            new(500_000m, 1_000_000m, 500_000m));
+        var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = f.Input.DepositAmount };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, appendices, f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
+
+        Assert.Null(await service.ProposeAsync(f.Id, f.Landlord, [new(f.Other, facts.HeldAmount)], []));
+        Assert.Null((await service.EvaluateAsync(f.Id))!.ProposalId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handover_waits_for_both_final_invoice_and_proposal(bool invoiceFirst)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var facts = new HandoverFacts(f.Tenant, f.Other)
+        {
+            FinalInvoice = invoiceFirst ? BillingState.Outstanding : BillingState.Missing
+        };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, Appendices(f), f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        var returned = Assert.IsType<PhysicalHandoverView>(await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys"));
+        Assert.Equal(f.Clock.Now, returned.ReturnedAt);
+        DepositAllocation[] allocations = [new(f.Tenant, f.Input.DepositAmount)];
+        if (!invoiceFirst)
+        {
+            Assert.IsType<HandoverView>(await service.ProposeAsync(f.Id, f.Landlord, allocations, []));
+        }
+
+        var today = RentalContract.LocalDate(f.Clock.Now);
+        var next = new RentalCommitment(today, today.AddMonths(1), IsFullySigned: true);
+        var pending = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(AvailabilityState.AwaitingReturn, AvailabilityAfterHandover(today, pending, []));
+        Assert.Equal(AvailabilityState.Occupied, AvailabilityAfterHandover(today, pending, [next]));
+        Assert.Equal(RentalContractStatus.AwaitingHandover, pending.ContractStatus);
+
+        if (invoiceFirst)
+        {
+            Assert.IsType<HandoverView>(await service.ProposeAsync(f.Id, f.Landlord, allocations, []));
+        }
+        else
+        {
+            facts.FinalInvoice = BillingState.Outstanding;
+        }
+
+        var complete = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, complete.ContractStatus);
+        Assert.Equal(SettlementStage.WaitingForInvoices, complete.Settlement);
+        Assert.Equal(AvailabilityState.Available, AvailabilityAfterHandover(today, complete, []));
+        Assert.Equal(AvailabilityState.Occupied, AvailabilityAfterHandover(today, complete, [next]));
+    }
+
+    [Fact]
+    public async Task Cancelled_final_invoice_requires_a_replacement_to_complete_handover()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var facts = new HandoverFacts(f.Tenant, f.Other) { OldInvoice = BillingState.Paid };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, Appendices(f), f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
+        var proposed = (await service.ProposeAsync(f.Id, f.Landlord, [new(f.Tenant, f.Input.DepositAmount)], []))!;
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, proposed.ContractStatus);
+        var proposalId = proposed.ProposalId!.Value;
+        await service.ApproveAsync(f.Id, proposalId, f.Tenant);
+        await service.ApproveAsync(f.Id, proposalId, f.Other);
+        Assert.Equal(SettlementStage.Approved, (await service.ApproveAsync(f.Id, proposalId, f.Landlord))!.Settlement);
+
+        facts.FinalInvoice = BillingState.Missing;
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, proposalId));
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        var pending = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.AwaitingHandover, pending.ContractStatus);
+        Assert.Equal(f.Clock.Now, pending.ReturnedAt);
+        Assert.Equal(AvailabilityState.AwaitingReturn, AvailabilityAfterHandover(RentalContract.LocalDate(f.Clock.Now), pending, []));
+
+        facts.FinalInvoice = BillingState.ValidZero;
+        facts.Evidence = "fixture/replacement";
+        var restored = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, restored.ContractStatus);
+        Assert.Equal(SettlementStage.Approved, restored.Settlement);
+        Assert.Equal(proposalId, restored.ProposalId);
+    }
+
+    private static AvailabilityState AvailabilityAfterHandover(DateOnly today, HandoverView view,
+        IReadOnlyCollection<RentalCommitment> commitments) =>
+        HandoverAvailability.Evaluate(today, today.AddMonths(1), view.ContractStatus, commitments);
+
+    private static async Task ApplyDepositTransfer(ContractFixture f, ContractAppendixService appendices,
+        Guid outgoing, Guid incoming, DateOnly effective, TenantTransferDeposit deposit)
+    {
+        var appendix = Assert.IsType<ContractAppendixView>(await appendices.CreateAsync(f.Id, f.Landlord, effective,
+            new(Transfer: new(incoming, effective, deposit, []))));
+        await appendices.SignAsync(f.Id, appendix.Id, f.Landlord);
+        await appendices.SignAsync(f.Id, appendix.Id, outgoing);
+        await appendices.SignAsync(f.Id, appendix.Id, incoming);
+        f.Clock.Now = new DateTimeOffset(effective.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await appendices.ApplyDueAsync(f.Id)).Status);
     }
 
     private static async Task Activate(ContractFixture f)
@@ -508,6 +671,7 @@ public sealed class ContractLifecycleTests
     {
         internal DateOnly LastMonth { get; private set; }
         internal bool FailBillingRead { get; set; }
+        internal decimal HeldAmount { get; set; } = 2_000_000m;
         internal BillingState OldInvoice { get; set; } = BillingState.Outstanding;
 
         internal BillingState FinalInvoice { get; set; } = BillingState.ValidZero;
@@ -521,6 +685,6 @@ public sealed class ContractLifecycleTests
                 .ToArray(), [OldInvoice]);
         }
 
-        public DepositHandoverFacts Get(Guid rentalRequestId, Guid depositId) => new(2_000_000m, [payer, affected]);
+        public DepositHandoverFacts Get(Guid rentalRequestId, Guid depositId) => new(HeldAmount, [payer, affected]);
     }
 }

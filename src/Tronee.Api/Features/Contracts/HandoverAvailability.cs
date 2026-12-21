@@ -7,7 +7,8 @@ public static class HandoverAvailability
 {
     // T05 supplies only exclusive held/signed commitments for this target and the earliest eligible
     // end date for a new rental starting today under the current minimum-duration policy.
-    public static AvailabilityState Evaluate(DateOnly today, DateOnly firstEligibleEnd, bool returned,
+    // Use the outgoing contract status from the current T06 handover evaluation.
+    public static AvailabilityState Evaluate(DateOnly today, DateOnly firstEligibleEnd, RentalContractStatus contractStatus,
         IReadOnlyCollection<RentalCommitment> commitments)
     {
         if (commitments.Any(x => x.IsFullySigned && x.Start <= today && today < x.EndExclusive))
@@ -15,7 +16,7 @@ public static class HandoverAvailability
             return AvailabilityState.Occupied;
         }
 
-        if (!returned)
+        if (contractStatus is not (RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed))
         {
             return AvailabilityState.AwaitingReturn;
         }
