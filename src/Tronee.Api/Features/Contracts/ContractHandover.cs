@@ -1,0 +1,337 @@
+using Tronee.Api.Features.Rental.Domain;
+
+namespace Tronee.Api.Features.Contracts;
+
+public enum BillingState { Missing, Paid, ValidZero, NoObligation, Outstanding, Disputed }
+
+public sealed record FinalInvoiceEvidence(BillingTermSlice Terms, BillingState State, string EvidenceReference);
+public sealed record FinalInvoiceFacts(IReadOnlyList<FinalInvoiceEvidence> FinalInvoices,
+    IReadOnlyList<BillingState> EarlierEffectiveInvoices);
+
+public interface IFinalInvoiceSource
+{
+    // T07 returns authoritative evidence for every requested final slice and all earlier issued,
+    // effective invoices of this contract. Exclude drafts and cancelled invoices. An issued
+    // zero-total final invoice is ValidZero. A missing replacement remains Missing.
+    FinalInvoiceFacts Get(Guid rentalRequestId, DateOnly lastBillingMonth, IReadOnlyList<BillingTermSlice> finalTerms);
+}
+
+public sealed record DepositHandoverFacts(decimal HeldAmount, IReadOnlyCollection<Guid> AffectedParties);
+
+public interface IDepositHandoverSource
+{
+    // T08 includes every payer or beneficiary affected by this settlement, including historical parties.
+    // Read the same deposit and current holds/reservations within the serialized contract transaction.
+    DepositHandoverFacts? Get(Guid rentalRequestId, Guid depositId);
+}
+
+public enum SettlementStage { Preparing, Confirming, Disputed, WaitingForInvoices, Approved, Processing, Completed }
+
+public sealed record DepositAllocation(Guid RecipientUserId, decimal Amount);
+public sealed record DepositDeduction(decimal Amount, string EvidenceReference);
+
+public sealed record PhysicalHandoverView(RentalContractStatus ContractStatus, DateTimeOffset ReturnedAt);
+
+public sealed record HandoverView(RentalContractStatus ContractStatus, DateTimeOffset? ReturnedAt,
+    DateOnly EndDate, DateOnly FinalBillingMonth, SettlementStage Settlement, Guid? ProposalId,
+    IReadOnlyList<Guid> ApprovedBy, BillingState? BillingBlocker);
+
+internal sealed record PhysicalHandoverRecorded(Guid RentalRequestId, RentalTarget Target, DateTimeOffset ReturnedAt,
+    DateOnly ContractEnd, string EvidenceReference) : ContractEvent(RentalRequestId)
+{
+    // T07 may use the evidenced interval for a separate billing adjustment.
+    internal LateHandoverInterval? Overstay
+    {
+        get
+        {
+            var end = new DateTimeOffset(ContractEnd.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+            return ReturnedAt > end ? new(end, ReturnedAt) : null;
+        }
+    }
+}
+
+internal sealed record LateHandoverInterval(DateTimeOffset ContractEndedAt, DateTimeOffset ReturnedAt);
+
+public sealed record SimulatedDepositPayoutRequested(Guid RentalRequestId, Guid DepositId, Guid ProposalId,
+    IReadOnlyList<DepositAllocation> Allocations) : ContractEvent(RentalRequestId);
+
+internal sealed record PhysicalReturn(DateTimeOffset At, string EvidenceReference);
+internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation> Allocations,
+    IReadOnlyList<DepositDeduction> Deductions, IReadOnlyList<Guid> RequiredApprovers)
+{
+    internal HashSet<Guid> Approvals { get; } = [];
+    internal Guid? DisputedBy { get; set; }
+    internal bool Processing { get; set; }
+    internal string? ReconciledReference { get; set; }
+}
+
+public sealed partial class RentalContract
+{
+    private readonly List<DepositProposal> depositProposals = [];
+    internal PhysicalReturn? PhysicalReturn { get; private set; }
+    internal DepositProposal? CurrentProposal => depositProposals.LastOrDefault();
+
+    internal void RecordReturn(DateTimeOffset now, string evidence) => PhysicalReturn = new(now, evidence);
+
+    internal void RefreshHandoverStatus(bool depositReady, bool finalBillingReady)
+    {
+        if (Status is RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement)
+        {
+            Status = PhysicalReturn is not null && depositReady && finalBillingReady
+                ? RentalContractStatus.AwaitingSettlement : RentalContractStatus.AwaitingHandover;
+        }
+    }
+
+    internal void SetProposal(DepositProposal proposal) => depositProposals.Add(proposal);
+    internal void CompleteHandover() => Status = RentalContractStatus.Completed;
+}
+
+internal sealed class ContractHandoverService(ContractTransactions repository, IFinalInvoiceSource invoices,
+    IDepositHandoverSource deposits, ContractAppendixService appendices, TimeProvider clock)
+{
+    public ValueTask<HandoverView?> EvaluateAsync(Guid contractId, CancellationToken cancellationToken = default) =>
+        Change(contractId, (_, _, _) => true, cancellationToken, refresh: true);
+
+    public ValueTask<PhysicalHandoverView?> RecordReturnAsync(Guid contractId, Guid actor, string evidenceReference,
+        CancellationToken cancellationToken = default) =>
+        repository.TransactAsync<PhysicalHandoverView?>(contractId, tx =>
+        {
+            if (tx.Contract is not { Session.Stage: SigningStage.Completed } contract ||
+                !contract.IsManager(actor) || string.IsNullOrWhiteSpace(evidenceReference))
+            {
+                return null;
+            }
+
+            if (contract.PhysicalReturn is { } returned)
+            {
+                return returned.EvidenceReference == evidenceReference
+                    ? new(contract.Status, returned.At) : null;
+            }
+
+            var now = clock.GetUtcNow();
+            appendices.ApplyDue(tx, contract, RentalContract.LocalDate(now));
+            if (contract.Status != RentalContractStatus.AwaitingHandover)
+            {
+                return null;
+            }
+
+            contract.RecordReturn(now, evidenceReference);
+            tx.Enqueue(new PhysicalHandoverRecorded(contractId, contract.Source.Target, now,
+                contract.Terms.EndDate, evidenceReference));
+            return new(contract.Status, now);
+        }, cancellationToken);
+
+    public ValueTask<HandoverView?> ProposeAsync(Guid contractId, Guid actor, IReadOnlyList<DepositAllocation> allocations,
+        IReadOnlyList<DepositDeduction> deductions, CancellationToken cancellationToken = default) =>
+        Change(contractId, (_, contract, calculation) =>
+        {
+            if (!contract.IsManager(actor) || contract.PhysicalReturn is null ||
+                contract.CurrentProposal is { Processing: true })
+            {
+                return false;
+            }
+
+            if (allocations.Count == 0 && deductions.Count == 0)
+            {
+                return IsZeroDepositConfirmed(contract, calculation);
+            }
+
+            if (calculation.Custody.Value is not { } custody ||
+                !ValidAllocation(contract, custody, allocations, deductions))
+            {
+                return false;
+            }
+
+            var ordered = allocations.OrderBy(x => x.RecipientUserId).ToArray();
+            var evidence = deductions.OrderBy(x => x.EvidenceReference, StringComparer.Ordinal)
+                .ThenBy(x => x.Amount).ToArray();
+            var approvers = RequiredApprovers(contract, custody, calculation.Terms, ordered);
+            if (contract.CurrentProposal is { } current && current.Allocations.SequenceEqual(ordered) &&
+                current.Deductions.SequenceEqual(evidence) && current.RequiredApprovers.SequenceEqual(approvers))
+            {
+                return true;
+            }
+
+            contract.SetProposal(new(Guid.NewGuid(), Array.AsReadOnly(ordered), Array.AsReadOnly(evidence),
+                Array.AsReadOnly(approvers)));
+            return true;
+        }, cancellationToken);
+
+    public ValueTask<HandoverView?> ApproveAsync(Guid contractId, Guid proposalId, Guid actor,
+        CancellationToken cancellationToken = default) =>
+        Change(contractId, (_, contract, calculation) =>
+        {
+            var proposal = contract.CurrentProposal;
+            if (proposal?.Id != proposalId || !proposal.RequiredApprovers.Contains(actor) ||
+                proposal.DisputedBy is not null)
+            {
+                return false;
+            }
+
+            if (proposal.Processing) return proposal.Approvals.Contains(actor);
+            if (!ProposalMatchesCustody(contract, proposal, calculation)) return false;
+            proposal.Approvals.Add(actor);
+            return true;
+        }, cancellationToken);
+
+    public ValueTask<HandoverView?> DisputeAsync(Guid contractId, Guid proposalId, Guid actor,
+        CancellationToken cancellationToken = default) =>
+        Change(contractId, (_, contract, _) =>
+        {
+            var proposal = contract.CurrentProposal;
+            if (proposal?.Id != proposalId || proposal.Processing || !proposal.RequiredApprovers.Contains(actor))
+            {
+                return false;
+            }
+
+            proposal.DisputedBy ??= actor;
+            return true;
+        }, cancellationToken);
+
+    public ValueTask<HandoverView?> StartSimulatedPayoutAsync(Guid contractId, Guid proposalId,
+        CancellationToken cancellationToken = default) =>
+        Change(contractId, (tx, contract, calculation) =>
+        {
+            var proposal = contract.CurrentProposal;
+            if (proposal?.Id != proposalId) return false;
+            if (proposal.Processing) return true;
+            if (RefreshView(contract, calculation).Settlement != SettlementStage.Approved ||
+                !ProposalMatchesCustody(contract, proposal, calculation))
+            {
+                return false;
+            }
+
+            proposal.Processing = true;
+            contract.CompleteHandover();
+            tx.Enqueue(new SimulatedDepositPayoutRequested(contractId, contract.Source.DepositId, proposalId,
+                proposal.Allocations));
+            return true;
+        }, cancellationToken);
+
+    // Trusted T08 simulated reconciliation after its payout processing confirms success.
+    public ValueTask<HandoverView?> ConfirmSimulatedPayoutAsync(Guid contractId, Guid proposalId, string evidenceReference,
+        CancellationToken cancellationToken = default) =>
+        Change(contractId, (_, contract, _) =>
+        {
+            if (contract.CurrentProposal is not { Processing: true } proposal || proposal.Id != proposalId ||
+                string.IsNullOrWhiteSpace(evidenceReference) ||
+                (proposal.ReconciledReference is { } previous && previous != evidenceReference))
+            {
+                return false;
+            }
+
+            proposal.ReconciledReference = evidenceReference;
+            return true;
+        }, cancellationToken);
+
+    private ValueTask<HandoverView?> Change(Guid contractId,
+        Func<IContractTransaction, RentalContract, HandoverCalculation, bool> action, CancellationToken cancellationToken,
+        bool refresh = false) =>
+        repository.TransactAsync<HandoverView?>(contractId, tx =>
+        {
+            if (tx.Contract is not { Session.Stage: SigningStage.Completed } contract)
+            {
+                return null;
+            }
+
+            var now = clock.GetUtcNow();
+            if (refresh) appendices.ApplyDue(tx, contract, RentalContract.LocalDate(now));
+            var lastDay = contract.Terms.EndDate.AddDays(-1);
+            var month = new DateOnly(lastDay.Year, lastDay.Month, 1);
+            var calculation = new HandoverCalculation(month, contract.BillingTerms(month, contract.Terms.EndDate),
+                new(() => deposits.Get(contractId, contract.Source.DepositId)));
+            return action(tx, contract, calculation) ? RefreshView(contract, calculation) : null;
+        }, cancellationToken);
+
+    private HandoverView RefreshView(RentalContract contract, HandoverCalculation calculation)
+    {
+        var proposal = contract.CurrentProposal;
+        var noPayout = proposal is null && contract.PhysicalReturn is not null &&
+            (contract.Status == RentalContractStatus.Completed || IsZeroDepositConfirmed(contract, calculation));
+        var billing = proposal is { Processing: false } || (noPayout && contract.Status != RentalContractStatus.Completed)
+            ? AssessBilling(invoices.Get(contract.RentalRequestId, calculation.FinalMonth, calculation.Terms),
+                calculation.Terms)
+            : default;
+        contract.RefreshHandoverStatus(proposal is not null || noPayout, billing.FinalReady);
+        if (noPayout && contract.Status == RentalContractStatus.AwaitingSettlement && billing.Blocker is null)
+        {
+            contract.CompleteHandover();
+        }
+
+        var status = proposal switch
+        {
+            null when noPayout && contract.Status == RentalContractStatus.Completed => SettlementStage.Completed,
+            null when noPayout => SettlementStage.WaitingForInvoices,
+            null => SettlementStage.Preparing,
+            { ReconciledReference: not null } => SettlementStage.Completed,
+            { Processing: true } => SettlementStage.Processing,
+            { DisputedBy: not null } => SettlementStage.Disputed,
+            _ when billing.Blocker is not null => SettlementStage.WaitingForInvoices,
+            _ when proposal.RequiredApprovers.All(proposal.Approvals.Contains) => SettlementStage.Approved,
+            _ => SettlementStage.Confirming
+        };
+
+        return new(contract.Status, contract.PhysicalReturn?.At, contract.Terms.EndDate, calculation.FinalMonth, status,
+            proposal?.Id, proposal?.Approvals.Order().ToArray() ?? [], billing.Blocker);
+    }
+
+    private static (bool FinalReady, BillingState? Blocker) AssessBilling(FinalInvoiceFacts facts,
+        IReadOnlyList<BillingTermSlice> required)
+    {
+        var finalStates = required.Select(slice =>
+        {
+            var records = facts.FinalInvoices.Where(x => x.Terms == slice).ToArray();
+            return records.Length == 1 && !string.IsNullOrWhiteSpace(records[0].EvidenceReference)
+                ? records[0].State : BillingState.Missing;
+        }).ToArray();
+
+        var finalReady = finalStates.Length > 0 &&
+            finalStates.All(state => IsEffectiveBilling(state) && state != BillingState.NoObligation);
+        var statuses = finalStates.Concat(facts.EarlierEffectiveInvoices).ToArray();
+        if (statuses.Contains(BillingState.Disputed)) return (finalReady, BillingState.Disputed);
+        if (!finalReady || statuses.Any(state => !IsEffectiveBilling(state))) return (finalReady, BillingState.Missing);
+        if (statuses.Contains(BillingState.Outstanding)) return (finalReady, BillingState.Outstanding);
+        return (finalReady, null);
+    }
+
+    private static bool IsEffectiveBilling(BillingState state) =>
+        state is BillingState.Paid or BillingState.ValidZero or BillingState.NoObligation or
+            BillingState.Outstanding or BillingState.Disputed;
+
+    private static Guid[] RequiredApprovers(RentalContract contract, DepositHandoverFacts custody,
+        IReadOnlyList<BillingTermSlice> terms, IReadOnlyList<DepositAllocation> allocations) =>
+        custody.AffectedParties.Concat(allocations.Select(x => x.RecipientUserId))
+            .Concat(terms.Select(x => x.BillToUserId)).Append(contract.Source.LandlordUserId)
+            .Append(contract.PrimaryTenantUserId).Distinct().Order().ToArray();
+
+    private static bool IsZeroDepositConfirmed(RentalContract contract, HandoverCalculation calculation) =>
+        contract.ExpectedHeldDepositAmount == 0m && calculation.Custody.Value is { HeldAmount: 0m };
+
+    private static bool ProposalMatchesCustody(RentalContract contract, DepositProposal proposal,
+        HandoverCalculation calculation) =>
+        calculation.Custody.Value is { } custody &&
+        ValidAllocation(contract, custody, proposal.Allocations, proposal.Deductions) &&
+        proposal.RequiredApprovers.SequenceEqual(RequiredApprovers(contract, custody, calculation.Terms, proposal.Allocations));
+
+    private static bool ValidAllocation(RentalContract contract, DepositHandoverFacts custody,
+        IReadOnlyList<DepositAllocation> allocations, IReadOnlyList<DepositDeduction> deductions)
+    {
+        if (custody.HeldAmount is <= 0 or > 999_999_999_999.99m ||
+            custody.HeldAmount != contract.ExpectedHeldDepositAmount || custody.AffectedParties.Contains(Guid.Empty) ||
+            allocations.Count == 0 || allocations.Select(x => x.RecipientUserId).Distinct().Count() != allocations.Count ||
+            allocations.Any(x => x.Amount <= 0 || x.Amount > custody.HeldAmount || decimal.Round(x.Amount, 2) != x.Amount ||
+                (!contract.IsCurrentParty(x.RecipientUserId) && !custody.AffectedParties.Contains(x.RecipientUserId))) ||
+            allocations.Sum(x => x.Amount) != custody.HeldAmount ||
+            deductions.Any(x => x.Amount <= 0 || x.Amount > custody.HeldAmount || decimal.Round(x.Amount, 2) != x.Amount ||
+                string.IsNullOrWhiteSpace(x.EvidenceReference)))
+        {
+            return false;
+        }
+
+        var landlordShare = allocations.Where(x => contract.IsManager(x.RecipientUserId)).Sum(x => x.Amount);
+        return deductions.Sum(x => x.Amount) == landlordShare;
+    }
+
+    private sealed record HandoverCalculation(DateOnly FinalMonth, IReadOnlyList<BillingTermSlice> Terms,
+        Lazy<DepositHandoverFacts?> Custody);
+}
