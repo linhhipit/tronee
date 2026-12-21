@@ -44,6 +44,7 @@ internal sealed class RentalFixture : IRentalRepository
     public RentalNotificationEvent? FailNotification { get; set; }
     public HashSet<Guid> PaymentOpenings { get; } = [];
     public List<RentalPeriod> HandoverConflicts { get; } = [];
+    public Func<RentalTarget, RentalPeriod, bool>? ReadContractHandoverConflict { get; set; }
     public bool FailContractEnqueue { get; set; }
     public HashSet<Guid> Unresolved { get; } = [];
     public HashSet<Guid> UnresolvedAtDeadline { get; } = [];
@@ -162,8 +163,12 @@ internal sealed class RentalFixture : IRentalRepository
         public Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken token) =>
             Task.FromResult(!store.RevokedActors.Contains(actorId));
 
-        public Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken token) =>
-            Task.FromResult(store.HandoverConflicts.Any(period.Overlaps));
+        public Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken token)
+        {
+            Assert.NotNull(heldLock);
+            return Task.FromResult(store.HandoverConflicts.Any(period.Overlaps) ||
+                store.ReadContractHandoverConflict?.Invoke(target, period) == true);
+        }
 
         public Task StageDepositPaymentOpeningOnceAsync(RentalDeposit deposit, decimal amount, CancellationToken token)
         {
