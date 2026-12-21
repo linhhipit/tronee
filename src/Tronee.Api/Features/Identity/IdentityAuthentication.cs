@@ -69,7 +69,9 @@ internal static class IdentityAuthentication
                 context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown",
                 _ => new FixedWindowRateLimiterOptions
                 {
-                    Window = TimeSpan.FromMinutes(1), PermitLimit = 40, QueueLimit = 0
+                    Window = TimeSpan.FromMinutes(1),
+                    PermitLimit = 40,
+                    QueueLimit = 0
                 }));
             options.OnRejected = async (context, cancellationToken) =>
             {
