@@ -100,8 +100,57 @@ public sealed class NotificationInboxTests
         Assert.Equal(0, access.Calls);
     }
 
-    private static ClaimsPrincipal Principal(Guid id) =>
-        IdentityAccess.CreatePrincipal(id, Guid.NewGuid(), AuthRoles.Landlord, false, []);
+    [Fact]
+    public async Task Missing_workspace_capability_denies_resolve_and_confirm_without_calling_target_source()
+    {
+        var store = new InboxStore(Notice);
+        var access = new AccessFake();
+        var inbox = new NotificationInbox(store, access, new Clock());
+        var tenant = Principal(Account, AuthRoles.Tenant);
+
+        Assert.Equal(new NotificationDestination(NotificationTargetStatus.Forbidden),
+            await inbox.ResolveAsync(tenant, Notice.Id, default));
+        Assert.Equal((NotificationTargetStatus.Forbidden, (DateTimeOffset?)null),
+            await inbox.ConfirmDestinationOpenedAsync(tenant, Notice.Id, Notice.TargetHint, default));
+        Assert.Equal(0, access.Calls);
+        Assert.Null(store.Items[0].ReadAt);
+    }
+
+    [Fact]
+    public async Task Missing_workspace_capability_still_returns_forbidden_when_target_source_throws()
+    {
+        var store = new InboxStore(Notice);
+        var access = new AccessFake { Error = new InvalidOperationException("Target store unavailable.") };
+        var inbox = new NotificationInbox(store, access, new Clock());
+        var tenant = Principal(Account, AuthRoles.Tenant);
+
+        Assert.Equal(new NotificationDestination(NotificationTargetStatus.Forbidden),
+            await inbox.ResolveAsync(tenant, Notice.Id, default));
+        Assert.Equal((NotificationTargetStatus.Forbidden, (DateTimeOffset?)null),
+            await inbox.ConfirmDestinationOpenedAsync(tenant, Notice.Id, Notice.TargetHint, default));
+        Assert.Equal(0, access.Calls);
+        Assert.Null(store.Items[0].ReadAt);
+    }
+
+    [Fact]
+    public async Task Target_workspace_override_still_rechecks_principal_capability()
+    {
+        var tenantNotice = NewNotice(Account, NotificationWorkspace.Tenant);
+        var store = new InboxStore(tenantNotice);
+        var access = new AccessFake();
+        var inbox = new NotificationInbox(store, access, new Clock());
+        var tenant = Principal(Account, AuthRoles.Tenant);
+
+        Assert.Equal(new NotificationDestination(NotificationTargetStatus.Forbidden),
+            await inbox.ResolveAsync(tenant, tenantNotice.Id, default));
+        Assert.Equal((NotificationTargetStatus.Forbidden, (DateTimeOffset?)null),
+            await inbox.ConfirmDestinationOpenedAsync(tenant, tenantNotice.Id, tenantNotice.TargetHint, default));
+        Assert.Equal(2, access.Calls);
+        Assert.Null(store.Items[0].ReadAt);
+    }
+
+    private static ClaimsPrincipal Principal(Guid id, string role = AuthRoles.Landlord) =>
+        IdentityAccess.CreatePrincipal(id, Guid.NewGuid(), role, false, []);
 
     private static Notification NewNotice(Guid account, NotificationWorkspace? workspace) => new(
         Guid.NewGuid(), "test-event", account, workspace, NotificationKind.ContractReady,
@@ -117,12 +166,16 @@ public sealed class NotificationInboxTests
     private sealed class AccessFake : INotificationTargetAccess
     {
         internal NotificationTargetStatus Status { get; set; } = NotificationTargetStatus.Available;
+        internal Exception? Error { get; set; }
         internal int Calls { get; private set; }
 
         public Task<NotificationTargetAccess> CheckAsync(Guid accountId, NotificationKind kind, NotificationTargetHint hint,
             NotificationWorkspace? workspace, CancellationToken cancellationToken)
         {
             Calls++;
+            if (Error is not null)
+                throw Error;
+
             return Task.FromResult(new NotificationTargetAccess(Status, NotificationWorkspace.Landlord));
         }
     }

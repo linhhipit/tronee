@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Infrastructure.Composition;
 
@@ -17,6 +18,7 @@ internal static class NotificationServiceRegistration
         services.TryAddScoped<INotificationTargetAccess, NotificationTargetSources>();
         services.AddScoped<INotificationTargetSource, ContractNotificationTargets>();
         services.AddScoped<INotificationTargetSource, RentalRequestNotificationTargets>();
+        services.AddScoped<INotificationTargetSource, PropertyNotificationTargets>();
         services.AddScoped<OutboxEmailLeases>();
         services.AddScoped<INotificationEmailQueue, NotificationEmailQueue>();
         services.AddScoped<INotificationEmailRecipients, NotificationEmailRecipients>();
