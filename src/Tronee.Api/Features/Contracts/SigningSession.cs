@@ -6,7 +6,7 @@ internal sealed class SigningSession
     private readonly HashSet<Guid> interruptionIds = [];
     private readonly HashSet<SimulatedSignature> reviewSignatures = [];
     private readonly HashSet<FinalSigningEvidence> reviewDocuments = [];
-    private readonly DateTimeOffset openedAt;
+    private readonly List<(DateTimeOffset OpensAt, DateTimeOffset Deadline)> signingWindows;
     private DateTimeOffset? recoveredAt;
     private FinalSigningEvidence? finalCandidate;
     private bool interrupted;
@@ -14,15 +14,14 @@ internal sealed class SigningSession
     internal SigningSession(SigningDocument original, DateTimeOffset at)
     {
         Original = original;
-        openedAt = at;
-        Deadline = at.AddHours(48);
+        signingWindows = [(at, at.AddHours(48))];
     }
 
     internal Guid Id { get; } = Guid.NewGuid();
     internal SigningDocument Original { get; }
     internal SigningDocument? FinalDocument { get; private set; }
     internal SigningStage Stage { get; private set; } = SigningStage.AwaitingSignatures;
-    internal DateTimeOffset Deadline { get; private set; }
+    internal DateTimeOffset Deadline => signingWindows[^1].Deadline;
     internal DateTimeOffset? FirstIssueAt { get; private set; }
     internal bool Recovered => recoveredAt is not null;
     internal IReadOnlyCollection<ContractSignature> Signatures => signatures.Values;
@@ -31,7 +30,7 @@ internal sealed class SigningSession
     internal void Interrupt(SigningInterruption interruption, DateTimeOffset now)
     {
         if (IsTerminal || Stage == SigningStage.OperationalReview ||
-            interruption.Id == Guid.Empty || interruption.OccurredAt < openedAt ||
+            interruption.Id == Guid.Empty || interruption.OccurredAt < signingWindows[0].OpensAt ||
             interruption.OccurredAt > now ||
             (recoveredAt is { } restored && interruption.OccurredAt <= restored) ||
             !interruptionIds.Add(interruption.Id))
@@ -55,7 +54,7 @@ internal sealed class SigningSession
         recoveredAt = now;
         interrupted = false;
         FirstIssueAt = null;
-        Deadline = now.AddHours(48);
+        signingWindows.Add((now, now.AddHours(48)));
         Stage = SigningStage.AwaitingSignatures;
     }
 
@@ -152,13 +151,16 @@ internal sealed class SigningSession
 
     private void AddEvidence(SignerParty party, SimulatedSignature receipt, DateTimeOffset now)
     {
-        if (receipt.SignedAt > Deadline)
+        var inPublishedWindow = signingWindows.Any(window =>
+            window.OpensAt <= receipt.SignedAt && receipt.SignedAt <= window.Deadline);
+        if (!inPublishedWindow && receipt.SignedAt > Deadline)
         {
             return;
         }
 
-        if (receipt.SignedAt < openedAt || receipt.SignedAt > now)
+        if (!inPublishedWindow || receipt.SignedAt > now)
         {
+            reviewSignatures.Add(receipt);
             SetAttention(SigningStage.OperationalReview, now);
             return;
         }

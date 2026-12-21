@@ -102,6 +102,52 @@ public sealed class RentalSigningIntegrationTests
     }
 
     [Fact]
+    public async Task Recovered_session_reviews_gap_receipt_without_committing_the_rental()
+    {
+        var rentals = new RentalFixture();
+        var pending = await rentals.SubmitAsync(applicant: Guid.NewGuid());
+        var id = await rentals.AcceptNewAsync();
+        Assert.Equal(RentalOutcome.Held,
+            (await rentals.Service.ApplyReconciledTransactionAsync(id, rentals.Pay(id))).Outcome);
+        var store = new ContractStoreFixture(rentals);
+        var signing = Service(rentals, store, new ContractFiles());
+        var opened = Assert.IsType<ContractSigningView>(await signing.GenerateAsync(id));
+        var session = opened.SessionId!.Value;
+        var original = opened.Original!.Id;
+        var deadline = opened.Deadline!.Value;
+        var onTime = new SimulatedSignature(rentals.Applicant, rentals.Clock.Now);
+        await signing.SignAsync(id, session, rentals.Applicant);
+        rentals.Clock.Now = deadline.AddHours(-1);
+        await signing.ReportInterruptionAsync(id, session, new(Guid.NewGuid(), rentals.Clock.Now));
+        var gap = new SimulatedSignature(rentals.Owner, deadline.AddMinutes(1));
+        rentals.Clock.Now = deadline.AddHours(1);
+        var recovered = Assert.IsType<ContractSigningView>(await signing.RecoverAsync(id, session, false));
+        Assert.Equal(session, recovered.SessionId);
+        Assert.Equal(rentals.Clock.Now.AddHours(48), recovered.Deadline);
+        var signedFile = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/signed-after-gap"), session, original);
+
+        var result = Assert.IsType<ContractSigningView>(
+            await signing.ReconcileAsync(id, session, original, [gap], signedFile, null));
+        Assert.Equal(RentalRequestStatus.Pending, rentals.Requests[pending].Status);
+        Assert.Equal(SigningStage.OperationalReview, result.Stage);
+        Assert.Equal(RentalContractStatus.PendingSignatures, result.Status);
+        Assert.Equal(onTime.SignerUserId, Assert.Single(result.Signatures).SignerUserId);
+        Assert.Null(result.FinalDocument);
+        Assert.Equal(SigningResolution.NeedsReview, rentals.Resolutions[id]);
+        Assert.Equal(RentalDepositStatus.Held, rentals.Deposits[id].Status);
+        Assert.Empty(store.Events.OfType<ContractSigned>());
+        Assert.Empty(store.Events.OfType<SigningExpired>());
+        Assert.Single(store.Events.OfType<SigningAttention>(), intent => intent.Stage == SigningStage.OperationalReview);
+
+        await signing.ReconcileAsync(id, session, original, [gap], signedFile, null);
+        var review = Assert.IsType<SigningReviewEvidence>(await signing.GetReviewEvidenceAsync(id, session));
+        Assert.Equal(2, review.Signatures.Count);
+        Assert.Contains(onTime, review.Signatures);
+        Assert.Contains(gap, review.Signatures);
+        Assert.Equal(signedFile, Assert.Single(review.FinalDocuments));
+    }
+
+    [Fact]
     public async Task Source_requires_a_matching_held_deposit()
     {
         var rentals = new RentalFixture();

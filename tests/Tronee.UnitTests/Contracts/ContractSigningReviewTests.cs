@@ -4,6 +4,54 @@ namespace Tronee.UnitTests.Contracts;
 
 public sealed class ContractSigningReviewTests
 {
+    [Fact]
+    public async Task Recovered_session_accepts_old_deadline_and_new_opening_receipts()
+    {
+        var fixture = new ContractFixture();
+        var opened = Assert.IsType<ContractSigningView>(await fixture.Generate());
+        var session = opened.SessionId!.Value;
+        var original = opened.Original!.Id;
+        var deadline = opened.Deadline!.Value;
+        fixture.Clock.Now = deadline.AddHours(-1);
+        await fixture.Interrupt(opened);
+        fixture.Clock.Now = deadline.AddHours(1);
+        await fixture.Signing.RecoverAsync(fixture.Id, session, false);
+        var oldReceipt = new SimulatedSignature(fixture.Tenant, deadline);
+        var newReceipt = new SimulatedSignature(fixture.Landlord, fixture.Clock.Now);
+        var final = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/signed-after-recovery"), session, original);
+
+        var result = Assert.IsType<ContractSigningView>(
+            await fixture.Signing.ReconcileAsync(fixture.Id, session, original, [oldReceipt, newReceipt], final, null));
+
+        Assert.Equal(SigningStage.Completed, result.Stage);
+        Assert.Equal(2, result.Signatures.Count);
+        Assert.Contains(new ContractSignature(SignerParty.Tenant, fixture.Tenant, oldReceipt.SignedAt), result.Signatures);
+        Assert.Contains(new ContractSignature(SignerParty.Landlord, fixture.Landlord, newReceipt.SignedAt), result.Signatures);
+        Assert.Equal(final.Document, result.FinalDocument);
+    }
+
+    [Fact]
+    public async Task Recovered_session_does_not_count_receipt_after_observation_time()
+    {
+        var fixture = new ContractFixture();
+        var opened = Assert.IsType<ContractSigningView>(await fixture.Generate());
+        var session = opened.SessionId!.Value;
+        var original = opened.Original!.Id;
+        fixture.Clock.Now = opened.Deadline!.Value.AddHours(-1);
+        await fixture.Interrupt(opened);
+        fixture.Clock.Now = opened.Deadline.Value.AddHours(1);
+        await fixture.Signing.RecoverAsync(fixture.Id, session, false);
+        var futureReceipt = new SimulatedSignature(fixture.Landlord, fixture.Clock.Now.AddSeconds(1));
+
+        var result = Assert.IsType<ContractSigningView>(
+            await fixture.Signing.ReconcileAsync(fixture.Id, session, original, [futureReceipt], null, null));
+
+        Assert.Equal(SigningStage.OperationalReview, result.Stage);
+        Assert.Empty(result.Signatures);
+        var review = Assert.IsType<SigningReviewEvidence>(await fixture.Signing.GetReviewEvidenceAsync(fixture.Id, session));
+        Assert.Equal(futureReceipt, Assert.Single(review.Signatures));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
