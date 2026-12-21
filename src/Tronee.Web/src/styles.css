@@ -87,12 +87,70 @@ table td.num {
   letter-spacing: normal;
 }
 
-button,
+/* Neutral default button: quiet secondary hierarchy; gold fill is reserved for .btn-primary only. */
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: max(44px, 2.75rem);
+  max-width: 100%;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  line-height: 1.25;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+button:hover:not([aria-disabled='true']) {
+  background: var(--color-border);
+  border-color: var(--color-text);
+}
+
+button[aria-disabled='true'] {
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  border-style: dashed;
+  cursor: wait;
+}
+
+/* Selected toggle buttons (workspace switcher, notice filters): shape + border + weight, never color alone. */
+button[aria-pressed='true'] {
+  background: var(--color-card);
+  color: var(--color-link);
+  border: 2px solid var(--color-focus);
+  font-weight: var(--fw-bold);
+}
+
+button[aria-pressed='true']::before {
+  content: '✓';
+  font-weight: var(--fw-bold);
+}
+
+button[aria-pressed='true']:hover:not([aria-disabled='true']) {
+  background: var(--color-surface);
+  border-color: var(--color-link);
+}
+
+/* Single primary brand CTA per view (§7.1). */
 .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
   min-height: max(44px, 2.75rem);
   max-width: 100%;
   padding: var(--space-2) var(--space-5);
-  border: 0;
+  border: 1px solid var(--color-focus);
   border-radius: var(--radius-pill);
   background: var(--color-primary);
   color: var(--color-on-primary);
@@ -106,39 +164,56 @@ button,
     border-color 120ms ease;
 }
 
-button:hover,
-.btn-primary:hover,
-button[aria-disabled='true'] {
+.btn-primary:hover:not([aria-disabled='true']) {
   background: var(--color-primary-hover);
+  border-color: var(--color-link);
 }
 
-button[aria-disabled='true'] {
+.btn-primary[aria-disabled='true'] {
+  background: var(--color-primary-hover);
+  color: var(--color-on-primary);
+  border: 2px dashed var(--color-on-primary);
   cursor: wait;
 }
 
 .btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
   min-height: max(44px, 2.75rem);
+  max-width: 100%;
   padding: var(--space-2) var(--space-5);
-  border: 0;
+  border: 2px solid var(--color-focus);
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-text);
-  box-shadow: inset 0 0 0 2px var(--tronee-gold-dark);
   font-family: inherit;
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
   line-height: 1.25;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.btn-secondary:hover:not([aria-disabled='true']) {
+  background: var(--color-surface);
+  border-color: var(--color-focus);
 }
 
 a {
   display: inline-block;
   margin-block-start: var(--space-4);
   color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1.5px;
 }
 
 a:hover {
-  text-decoration: underline;
+  text-decoration-thickness: 2px;
 }
 
 :focus-visible {
@@ -148,6 +223,23 @@ a:hover {
 
 .health-message:not(:empty) {
   margin-block-start: var(--space-3);
+}
+
+[role='group'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+
+[role='alert'] {
+  margin-block: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 4px solid var(--color-focus);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-weight: var(--fw-semibold);
 }
 
 .mast,
@@ -171,7 +263,7 @@ a:hover {
   min-height: max(44px, 2.75rem);
   margin: 0;
   text-decoration: none;
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
 }
 
 .mast .brand {
@@ -182,17 +274,46 @@ a:hover {
 }
 
 .mast nav a {
+  color: var(--color-text);
   padding-inline: var(--space-3);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border-bottom: 3px solid transparent;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
 }
 
 .mast nav a:hover {
+  background: var(--color-surface);
+  color: var(--color-link);
   text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
+/* Current route indicator: 3px bottom rule + semibold + >= 4.5:1 link color, no background fill dependency. */
 .mast nav a[aria-current] {
-  color: var(--color-on-primary);
-  background: var(--color-primary);
+  background: transparent;
+  color: var(--color-link);
+  font-weight: var(--fw-semibold);
+  border-bottom: 3px solid currentColor;
+}
+
+.mast nav a[aria-current]:hover {
+  background: var(--color-surface);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.mast nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-small);
 }
 
 .shell:focus {
@@ -215,28 +336,51 @@ a:hover {
   margin-block: var(--space-5);
 }
 
-.notices button {
-  width: 100%;
-  text-align: left;
+.notices li {
+  padding: var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-text);
-  overflow-wrap: anywhere;
-  padding: var(--space-4);
-}
-
-.notices button:hover {
-  background: var(--color-border);
+  background: var(--color-card);
 }
 
 .notices li + li {
-  margin-top: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.notices li > span {
+  display: block;
+  margin-block-end: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--fs-small);
+}
+
+.notices li > p + p {
+  margin-block-start: var(--space-2);
+}
+
+.notices button {
+  margin-block-start: var(--space-3);
+  margin-inline-end: var(--space-2);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-4);
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 @media (prefers-color-scheme: dark) {
   .mast .brand svg {
     color: var(--tronee-gold-dark);
+  }
+
+  .mast nav a:hover,
+  .mast nav a[aria-current]:hover {
+    background: var(--color-card);
+  }
+
+  button[aria-pressed='true']:hover:not([aria-disabled='true']),
+  .btn-secondary:hover:not([aria-disabled='true']) {
+    background: var(--color-border);
+    border-color: var(--color-focus);
   }
 }
 
@@ -258,8 +402,15 @@ a:hover {
 
 @media (prefers-contrast: more) {
   .shell,
-  .notices button {
+  .notices li,
+  button,
+  .btn-primary,
+  .btn-secondary {
     border-width: 2px;
+  }
+
+  .mast nav a[aria-current] {
+    border-bottom-width: 4px;
   }
 }
 
