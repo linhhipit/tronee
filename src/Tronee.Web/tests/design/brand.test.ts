@@ -4,11 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import {
   BRAND_ASSETS,
   BRAND_COLORS,
   BRAND_THEME_COLOR,
+  HTML_BLOCK_TAGS,
+  USER_VISIBLE_HTML_ATTRIBUTES,
+  findAlwaysForbiddenBrandSeparators,
   findForbiddenBrandSeparators,
+  findInlineBulletSeparators,
+  scanHtmlForForbiddenBrandSeparators,
 } from '../../src/design/brand.ts';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -679,6 +685,498 @@ test('all public binary icons match exact PO brand package SHA-256 and SVGs matc
   }
 });
 
+function cleanJsxText(raw: string): string {
+  const lines = raw.split(/\r\n|\n|\r/);
+  if (lines.length === 1) {
+    return raw;
+  }
+  const cleaned: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i] ?? '';
+    if (i > 0) line = line.replace(/^[ \t]+/, '');
+    if (i < lines.length - 1) line = line.replace(/[ \t]+$/, '');
+    if (line.length > 0) cleaned.push(line);
+  }
+  return cleaned.join(' ');
+}
+
+function getJsxTagName(tagName: ts.JsxTagNameExpression): string {
+  if (ts.isIdentifier(tagName)) {
+    return tagName.text.toLowerCase();
+  }
+  return tagName.getText().toLowerCase();
+}
+
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isNonNullExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isJsxContainerNode(
+  node: ts.Node,
+): node is ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment {
+  return (
+    ts.isJsxElement(node) ||
+    ts.isJsxSelfClosingElement(node) ||
+    ts.isJsxFragment(node)
+  );
+}
+
+function isInsideJsxSubtree(node: ts.Node): boolean {
+  let parent = node.parent;
+  while (parent) {
+    if (
+      ts.isJsxElement(parent) ||
+      ts.isJsxSelfClosingElement(parent) ||
+      ts.isJsxFragment(parent)
+    ) {
+      return true;
+    }
+    parent = parent.parent;
+  }
+  return false;
+}
+
+function scanTypeScriptSourceForForbiddenSeparators(
+  rel: string,
+  content: string,
+  knownDevelopBaselineAppLines: ReadonlySet<string>,
+): string[] {
+  const violations: string[] = [];
+  const lines = content.split(/\r?\n/);
+
+  // 1. Always-forbidden §7.4 codepoints and escapes are disallowed anywhere.
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    if (findAlwaysForbiddenBrandSeparators(line).length === 0) continue;
+    if (
+      rel === 'src/App.tsx' &&
+      knownDevelopBaselineAppLines.has(line.trim())
+    ) {
+      continue;
+    }
+    violations.push(`${rel}:${i + 1}: ${line.trim()}`);
+  }
+
+  // 2. AST-based JSX rendered text & user-visible attribute check for U+2022.
+  const scriptKind = rel.endsWith('.tsx')
+    ? ts.ScriptKind.TSX
+    : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(
+    rel,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
+
+  const lineOf = (node: ts.Node): number =>
+    sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+  const isKnownBaselineLine = (lineNumber: number): boolean => {
+    if (rel !== 'src/App.tsx') return false;
+    return knownDevelopBaselineAppLines.has(
+      (lines[lineNumber - 1] ?? '').trim(),
+    );
+  };
+
+  function collectExpressionText(
+    expr: ts.Expression,
+    nestedJsxAttributes: Array<
+      ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment
+    >,
+  ): string {
+    const node = unwrapExpression(expr);
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      return node.text;
+    }
+    if (ts.isNumericLiteral(node)) {
+      return node.text;
+    }
+    if (ts.isTemplateExpression(node)) {
+      let out = node.head.text;
+      for (const span of node.templateSpans) {
+        const inner = collectExpressionText(
+          span.expression,
+          nestedJsxAttributes,
+        );
+        out += (inner.length > 0 ? inner : 'X') + span.literal.text;
+      }
+      return out;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.PlusToken
+    ) {
+      return (
+        collectExpressionText(node.left, nestedJsxAttributes) +
+        collectExpressionText(node.right, nestedJsxAttributes)
+      );
+    }
+    if (ts.isConditionalExpression(node)) {
+      return `${collectExpressionText(node.whenTrue, nestedJsxAttributes)}\n${collectExpressionText(node.whenFalse, nestedJsxAttributes)}`;
+    }
+    if (isJsxContainerNode(node)) {
+      return collectJsxVisualText(node, nestedJsxAttributes);
+    }
+    return 'X';
+  }
+
+  function inspectJsxAttributes(
+    attributes: ts.JsxAttributes,
+    nestedJsxAttributes: Array<
+      ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment
+    >,
+  ): void {
+    for (const prop of attributes.properties) {
+      if (!ts.isJsxAttribute(prop) || !prop.initializer) continue;
+      const attrName = prop.name.getText(sf).toLowerCase();
+      const isVisible = USER_VISIBLE_HTML_ATTRIBUTES.has(attrName);
+
+      if (ts.isStringLiteral(prop.initializer)) {
+        if (isVisible) {
+          const ln = lineOf(prop);
+          if (
+            !isKnownBaselineLine(ln) &&
+            findInlineBulletSeparators(prop.initializer.text).length > 0
+          ) {
+            violations.push(
+              `${rel}:${ln}: attribute ${attrName} contains inline U+2022`,
+            );
+          }
+        }
+      } else if (
+        ts.isJsxExpression(prop.initializer) &&
+        prop.initializer.expression
+      ) {
+        const expr = unwrapExpression(prop.initializer.expression);
+        if (isJsxContainerNode(expr)) {
+          nestedJsxAttributes.push(expr);
+        } else if (isVisible) {
+          const text = collectExpressionText(expr, nestedJsxAttributes);
+          const ln = lineOf(prop);
+          if (
+            !isKnownBaselineLine(ln) &&
+            findInlineBulletSeparators(text).length > 0
+          ) {
+            violations.push(
+              `${rel}:${ln}: attribute ${attrName} contains inline U+2022`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  function collectJsxVisualText(
+    node: ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment,
+    nestedJsxAttributes: Array<
+      ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment
+    >,
+  ): string {
+    if (ts.isJsxSelfClosingElement(node)) {
+      inspectJsxAttributes(node.attributes, nestedJsxAttributes);
+      const tag = getJsxTagName(node.tagName);
+      return HTML_BLOCK_TAGS.has(tag) ? '\n' : '';
+    }
+    if (ts.isJsxFragment(node)) {
+      let out = '';
+      for (const child of node.children) {
+        out += collectJsxChildText(child, nestedJsxAttributes);
+      }
+      return out;
+    }
+    inspectJsxAttributes(node.openingElement.attributes, nestedJsxAttributes);
+    const tag = getJsxTagName(node.openingElement.tagName);
+    let inner = '';
+    for (const child of node.children) {
+      inner += collectJsxChildText(child, nestedJsxAttributes);
+    }
+    return HTML_BLOCK_TAGS.has(tag) ? `\n${inner}\n` : inner;
+  }
+
+  function collectJsxChildText(
+    child: ts.JsxChild,
+    nestedJsxAttributes: Array<
+      ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment
+    >,
+  ): string {
+    if (ts.isJsxText(child)) {
+      return cleanJsxText(child.getText(sf));
+    }
+    if (ts.isJsxExpression(child)) {
+      if (!child.expression) return '';
+      return collectExpressionText(child.expression, nestedJsxAttributes);
+    }
+    return collectJsxVisualText(child, nestedJsxAttributes);
+  }
+
+  function checkOutermostJsx(
+    root: ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment,
+  ): void {
+    const nestedFromAttrs: Array<
+      ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment
+    > = [];
+    const visualText = collectJsxVisualText(root, nestedFromAttrs);
+    const ln = lineOf(root);
+    if (
+      !isKnownBaselineLine(ln) &&
+      findInlineBulletSeparators(visualText).length > 0
+    ) {
+      violations.push(
+        `${rel}:${ln}: JSX rendered line contains inline U+2022 separator`,
+      );
+    }
+    for (const nested of nestedFromAttrs) {
+      checkOutermostJsx(nested);
+    }
+  }
+
+  function visit(node: ts.Node): void {
+    if (isJsxContainerNode(node)) {
+      checkOutermostJsx(node);
+      return;
+    }
+
+    if (
+      (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+      !isInsideJsxSubtree(node) &&
+      !ts.isImportDeclaration(node.parent) &&
+      !ts.isExportDeclaration(node.parent)
+    ) {
+      const ln = lineOf(node);
+      const rawInner = node.getText(sf).slice(1, -1);
+      if (
+        !isKnownBaselineLine(ln) &&
+        (findInlineBulletSeparators(node.text).length > 0 ||
+          findInlineBulletSeparators(rawInner).length > 0)
+      ) {
+        violations.push(`${rel}:${ln}: string literal contains inline U+2022`);
+      }
+      return;
+    }
+
+    if (ts.isTemplateExpression(node) && !isInsideJsxSubtree(node)) {
+      const nestedFromAttrs: Array<
+        ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment
+      > = [];
+      const text = collectExpressionText(node, nestedFromAttrs);
+      const ln = lineOf(node);
+      if (
+        !isKnownBaselineLine(ln) &&
+        findInlineBulletSeparators(text).length > 0
+      ) {
+        violations.push(
+          `${rel}:${ln}: template literal contains inline U+2022`,
+        );
+      }
+      for (const nested of nestedFromAttrs) {
+        checkOutermostJsx(nested);
+      }
+      return;
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return violations;
+}
+
+function scanSourceFileForForbiddenSeparators(
+  rel: string,
+  content: string,
+  knownDevelopBaselineAppLines: ReadonlySet<string> = new Set(),
+): string[] {
+  if (rel.endsWith('.ts') || rel.endsWith('.tsx')) {
+    return scanTypeScriptSourceForForbiddenSeparators(
+      rel,
+      content,
+      knownDevelopBaselineAppLines,
+    );
+  }
+  if (rel.endsWith('.html')) {
+    const matches = scanHtmlForForbiddenBrandSeparators(content);
+    return matches.length > 0
+      ? [`${rel}: HTML contains forbidden §7.4 separator (${matches.length})`]
+      : [];
+  }
+  const matches = findForbiddenBrandSeparators(content);
+  return matches.length > 0
+    ? [`${rel}: contains forbidden §7.4 separator (${matches.length})`]
+    : [];
+}
+
+test('§7.4 detects multiline TSX and HTML inline U+2022 separators while allowing multiline list bullets and > in attributes', () => {
+  const bullet = String.fromCodePoint(0x2022);
+
+  // Red regression 1: three-line JSX spans rendering on the same visual line.
+  const multilineTsxInline = [
+    'export function RoomMeta() {',
+    '  return (',
+    '    <p>',
+    '      <span>Phòng</span>',
+    `      <span>${bullet}</span>`,
+    '      <span>Giá</span>',
+    '    </p>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.ok(
+    scanSourceFileForForbiddenSeparators('src/Sample.tsx', multilineTsxInline)
+      .length >= 1,
+    'Three-line TSX inline U+2022 separator must be rejected',
+  );
+
+  // Red regression 2: three-line HTML spans rendering on the same visual line.
+  const multilineHtmlInline = [
+    '<p>',
+    '  <span>Phòng</span>',
+    `  <span>${bullet}</span>`,
+    '  <span>Giá</span>',
+    '</p>',
+  ].join('\n');
+  assert.ok(
+    scanSourceFileForForbiddenSeparators('sample.html', multilineHtmlInline)
+      .length >= 1,
+    'Three-line HTML inline U+2022 separator must be rejected',
+  );
+
+  // Red regression 3: inline U+2022 in visible attribute (aria-label/title/alt/placeholder).
+  const tsxVisibleAttr = `export const btn = <button aria-label="Phòng ${bullet} Giá">Xem</button>;`;
+  assert.ok(
+    scanSourceFileForForbiddenSeparators('src/Attr.tsx', tsxVisibleAttr)
+      .length >= 1,
+    'Inline U+2022 in aria-label must be rejected',
+  );
+
+  // Green regression 1: valid multiline list bullets in TSX and HTML.
+  const multilineTsxList = [
+    'export function Amenities() {',
+    '  return (',
+    '    <ul>',
+    '      <li>',
+    `        ${bullet} Máy lạnh`,
+    '      </li>',
+    '      <li>',
+    `        ${bullet} Máy giặt`,
+    '      </li>',
+    '    </ul>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    scanSourceFileForForbiddenSeparators('src/List.tsx', multilineTsxList),
+    [],
+    'Valid multiline TSX list bullets must be allowed',
+  );
+
+  const multilineHtmlList = [
+    '<ul>',
+    '  <li>',
+    `    ${bullet} Máy lạnh`,
+    '  </li>',
+    '  <li>',
+    `    ${bullet} Máy giặt`,
+    '  </li>',
+    '</ul>',
+  ].join('\n');
+  assert.deepEqual(
+    scanSourceFileForForbiddenSeparators('list.html', multilineHtmlList),
+    [],
+    'Valid multiline HTML list bullets must be allowed',
+  );
+
+  // Green regression 2: attributes containing '>' must not break tag parsing.
+  const tsxAttrWithGt = [
+    'export function PriceNote() {',
+    '  return (',
+    '    <p title="Giá > 3 triệu" data-expr="a > b">',
+    `      <span>${bullet} Đã bao gồm nước</span>`,
+    '    </p>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    scanSourceFileForForbiddenSeparators('src/Note.tsx', tsxAttrWithGt),
+    [],
+    'TSX attribute containing ">" with leading bullet must be allowed',
+  );
+
+  const htmlAttrWithGt = [
+    '<p title="a > b">',
+    `  <span>${bullet} Đã bao gồm nước</span>`,
+    '</p>',
+  ].join('\n');
+  assert.deepEqual(
+    scanSourceFileForForbiddenSeparators('note.html', htmlAttrWithGt),
+    [],
+    'HTML attribute containing ">" with leading bullet must be allowed',
+  );
+
+  // Non-visible attribute values must not be treated as visible text.
+  const tsxNonVisibleAttr = `export const el = <div data-raw="a ${bullet} b">Nội dung</div>;`;
+  assert.deepEqual(
+    scanSourceFileForForbiddenSeparators('src/Data.tsx', tsxNonVisibleAttr),
+    [],
+    'Non-visible JSX attribute must be ignored for U+2022 separator check',
+  );
+});
+
+test('§7.4 detects HTML character references missing trailing semicolon while avoiding boundary false positives', () => {
+  const missingSemicolonForbidden: Array<[string, string]> = [
+    ['decimal &#183 without semicolon', `A ${'&#' + '183'} B`],
+    ['decimal &#183 before tag', `<span>${'&#' + '183'}</span>`],
+    ['hex &#xB7 without semicolon', `A ${'&#x' + 'B7'} B`],
+    ['hex &#x00b7 without semicolon', `A ${'&#x' + '00b7'} B`],
+    ['named &middot without semicolon', `A ${'&' + 'middot'} B`],
+    ['named &centerdot without semicolon', `A ${'&' + 'centerdot'} B`],
+    ['named &sdot without semicolon', `A ${'&' + 'sdot'} B`],
+    ['decimal &#8231 without semicolon', `A ${'&#' + '8231'} B`],
+    ['hex &#x2027 without semicolon', `A ${'&#x' + '2027'} B`],
+    ['inline &bull without semicolon', `Phòng 302 ${'&' + 'bull'} 3.450.000 ₫`],
+    [
+      'inline &#8226 without semicolon',
+      `Phòng 302 ${'&#' + '8226'} 3.450.000 ₫`,
+    ],
+    [
+      'inline &#x2022 without semicolon',
+      `Phòng 302 ${'&#x' + '2022'} 3.450.000 ₫`,
+    ],
+  ];
+
+  for (const [label, sample] of missingSemicolonForbidden) {
+    assert.ok(
+      findForbiddenBrandSeparators(sample).length >= 1,
+      `Missing-semicolon HTML reference must be caught (${label}): ${sample}`,
+    );
+  }
+
+  // Boundary guards: longer numeric/hex/identifier tokens must not false-positive.
+  const allowedBoundarySamples = [
+    `A ${'&#' + '1830'} B`,
+    `A ${'&#x' + 'B70'} B`,
+    `A ${'&' + 'middotFoo'} B`,
+    `Phòng 302 ${'&' + 'bullhorn'} 3.450.000 ₫`,
+    `<li>${'&' + 'bull'} Mục đầu dòng</li>`,
+  ];
+  for (const sample of allowedBoundarySamples) {
+    assert.deepEqual(
+      findForbiddenBrandSeparators(sample),
+      [],
+      `Boundary guard must not false-positive: ${sample}`,
+    );
+  }
+});
+
 test('src, index.html, and public manifests contain no forbidden brand §7.4 separator characters', () => {
   const targets = [
     ...collectFilesRecursive(path.join(webRoot, 'src')),
@@ -702,18 +1200,14 @@ test('src, index.html, and public manifests contain no forbidden brand §7.4 sep
   const violations: string[] = [];
   for (const filePath of targets) {
     const rel = path.relative(webRoot, filePath);
-    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i] ?? '';
-      if (findForbiddenBrandSeparators(line).length === 0) continue;
-      if (
-        rel === 'src/App.tsx' &&
-        knownDevelopBaselineAppLines.has(line.trim())
-      ) {
-        continue;
-      }
-      violations.push(`${rel}:${i + 1}: ${line.trim()}`);
-    }
+    const content = fs.readFileSync(filePath, 'utf8');
+    violations.push(
+      ...scanSourceFileForForbiddenSeparators(
+        rel,
+        content,
+        knownDevelopBaselineAppLines,
+      ),
+    );
   }
 
   assert.deepEqual(
