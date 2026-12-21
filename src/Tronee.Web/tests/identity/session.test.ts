@@ -566,3 +566,382 @@ test('retrying a profile read after 503 refreshes once on 401 before concluding'
   assert.equal(refreshes, 1);
   assert.equal(session.snapshot().kind, 'active');
 });
+
+const pendingLogoutKey = 'tronee.logout-pending.v1';
+
+function withLocalStorage(
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | (() => never),
+) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  if (typeof storage === 'function') {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get: storage,
+    });
+  } else {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: storage,
+    });
+  }
+  return () => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete (globalThis as Record<string, unknown>).localStorage;
+  };
+}
+
+function syntheticStorage() {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+  };
+}
+
+test('persisted pending-logout flag survives reload and blocks refresh until retry succeeds', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    let offline = true;
+    let cookieValid = true;
+    let refreshes = 0;
+    let profileReads = 0;
+    let logouts = 0;
+    let flagBeforeServerRequest: string | null = null;
+    const channelKey = 'tronee.account-change.v1';
+
+    const makeSession = () => {
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login') {
+          cookieValid = true;
+          return Response.json(access('session-a', 'initial'));
+        }
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          if (!cookieValid)
+            return Response.json({ code: 'session_invalid' }, { status: 401 });
+          return Response.json(access('session-a', 'rotated'));
+        }
+        if (path === '/api/auth/me') {
+          profileReads++;
+          return Response.json({
+            id: profile.id,
+            email: profile.email,
+            displayName: profile.displayName,
+          });
+        }
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        if (path === '/api/auth/logout') {
+          logouts++;
+          if (logouts === 1) {
+            flagBeforeServerRequest = storage.getItem(pendingLogoutKey);
+          }
+          if (offline) throw new TypeError('Synthetic network offline');
+          cookieValid = false;
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 200 });
+      });
+      return createAccountSession(
+        api,
+        (operation) => operation(),
+        () => storage.setItem(channelKey, crypto.randomUUID()),
+        () => storage.getItem(channelKey),
+      );
+    };
+
+    const first = makeSession();
+    await first.login(input);
+    assert.equal(first.snapshot().kind, 'active');
+
+    await assert.rejects(first.logout(), TypeError);
+    assert.equal(
+      typeof flagBeforeServerRequest,
+      'string',
+      'pending-logout flag must be written before sending /api/auth/logout',
+    );
+    const recordedFlag = String(flagBeforeServerRequest);
+    assert.ok(recordedFlag.length > 0);
+    assert.ok(!recordedFlag.includes(profile.email));
+    assert.ok(!recordedFlag.includes(profile.displayName));
+    assert.ok(!recordedFlag.includes('fixture.'));
+    assert.equal(first.snapshot().kind, 'logout-error');
+
+    // Simulate reload or opening a new tab while the server cookie is still valid.
+    refreshes = 0;
+    profileReads = 0;
+    const reloaded = makeSession();
+    await reloaded.restore();
+    assert.equal(reloaded.snapshot().kind, 'logout-error');
+    assert.equal(refreshes, 0);
+    assert.equal(profileReads, 0);
+
+    // Retry revocation once network recovers: flag must be cleared on 204.
+    offline = false;
+    await reloaded.logout();
+    assert.equal(logouts, 2);
+    assert.equal(reloaded.snapshot().kind, 'guest');
+    assert.equal(storage.getItem(pendingLogoutKey), null);
+
+    // Subsequent reload can safely run normal restore (revoked cookie -> guest).
+    const afterClear = makeSession();
+    await afterClear.restore();
+    assert.equal(refreshes, 1);
+    assert.equal(afterClear.snapshot().kind, 'guest');
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('logout retry keeps persisted flag on 5xx and clears it on 200 or 401', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    let logoutResponse: () => Response | Promise<Response> = () => {
+      throw new TypeError('Synthetic network offline');
+    };
+    const makeSession = () => {
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login')
+          return Response.json(access('session-a', 'initial'));
+        if (path === '/api/auth/me') {
+          return Response.json({
+            id: profile.id,
+            email: profile.email,
+            displayName: profile.displayName,
+          });
+        }
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        if (path === '/api/auth/logout') return logoutResponse();
+        return new Response(null, { status: 200 });
+      });
+      return createAccountSession(api, (operation) => operation());
+    };
+
+    const session = makeSession();
+    await session.login(input);
+    await assert.rejects(session.logout(), TypeError);
+    assert.ok(storage.getItem(pendingLogoutKey));
+
+    // 503 keeps the persisted flag.
+    logoutResponse = () => new Response(null, { status: 503 });
+    await assert.rejects(session.logout(), { status: 503 });
+    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.equal(session.snapshot().kind, 'logout-error');
+
+    // 401 means server session already ended -> clears flag and resolves to guest.
+    logoutResponse = () =>
+      Response.json({ code: 'session_invalid' }, { status: 401 });
+    await session.logout();
+    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(session.snapshot().kind, 'guest');
+
+    // 200 (2xx) also clears flag and resolves to guest.
+    await session.login(input);
+    logoutResponse = () => new Response(null, { status: 200 });
+    await session.logout();
+    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(session.snapshot().kind, 'guest');
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('explicit login clears persisted pending-logout flag only when login succeeds', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    let allowLogin = true;
+    let refreshes = 0;
+    const makeSession = () => {
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login') {
+          if (!allowLogin) {
+            return Response.json(
+              { code: 'credentials_invalid' },
+              { status: 401 },
+            );
+          }
+          return Response.json(access('session-b', 'fresh'));
+        }
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          return Response.json(access('session-a', 'stale'));
+        }
+        if (path === '/api/auth/me') {
+          return Response.json({
+            id: profile.id,
+            email: profile.email,
+            displayName: profile.displayName,
+          });
+        }
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        if (path === '/api/auth/logout') {
+          throw new TypeError('Synthetic network offline');
+        }
+        return new Response(null, { status: 200 });
+      });
+      return createAccountSession(api, (operation) => operation());
+    };
+
+    const first = makeSession();
+    await first.login(input);
+    await assert.rejects(first.logout(), TypeError);
+    assert.ok(storage.getItem(pendingLogoutKey));
+
+    // Reloaded tab sees persisted flag; failed login must NOT clear the flag.
+    const reloaded = makeSession();
+    await reloaded.restore();
+    assert.equal(reloaded.snapshot().kind, 'logout-error');
+    allowLogin = false;
+    await assert.rejects(reloaded.login(input), {
+      code: 'credentials_invalid',
+    });
+    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.equal(reloaded.snapshot().kind, 'logout-error');
+    await reloaded.restore();
+    assert.equal(refreshes, 0);
+
+    // Successful explicit login clears the flag and activates the new account.
+    allowLogin = true;
+    await reloaded.login(input);
+    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(reloaded.snapshot().kind, 'active');
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('open sibling tab receives persisted pending-logout flag and clears when resolved', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    let offline = true;
+    let refreshes = 0;
+    const channelKey = 'tronee.account-change.v1';
+    const peers: Array<() => void> = [];
+    const makeSession = () => {
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login')
+          return Response.json(access('session-a', 'initial'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          return Response.json(access('session-a', 'rotated'));
+        }
+        if (path === '/api/auth/me') {
+          return Response.json({
+            id: profile.id,
+            email: profile.email,
+            displayName: profile.displayName,
+          });
+        }
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        if (path === '/api/auth/logout') {
+          if (offline) throw new TypeError('Synthetic network offline');
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 200 });
+      });
+      return createAccountSession(
+        api,
+        (operation) => operation(),
+        () => {
+          storage.setItem(channelKey, crypto.randomUUID());
+          for (const notify of peers) notify();
+        },
+        () => storage.getItem(channelKey),
+      );
+    };
+
+    const tab1 = makeSession();
+    const tab2 = makeSession();
+    peers.push(() => tab2.otherTabChanged());
+    await tab1.login(input);
+    await tab2.restore();
+    const active2 = tab2.snapshot();
+    assert.equal(active2.kind, 'active');
+    refreshes = 0;
+
+    await assert.rejects(tab1.logout(), TypeError);
+    assert.equal(tab1.snapshot().kind, 'logout-error');
+    assert.equal(tab2.snapshot().kind, 'logout-error');
+    await assert.rejects(tab2.request(active2.account.key, '/api/protected'), {
+      code: 'session_invalid',
+    });
+    await tab2.restore();
+    assert.equal(refreshes, 0);
+
+    // Retry from tab1 resolves both tabs cleanly.
+    offline = false;
+    await tab1.logout();
+    assert.equal(tab1.snapshot().kind, 'guest');
+    assert.equal(tab2.snapshot().kind, 'guest');
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('unavailable localStorage fails closed on restore and preserves in-run logout-error', async () => {
+  const restoreStorage = withLocalStorage(() => {
+    throw new Error('Synthetic storage blocked');
+  });
+  try {
+    let offline = true;
+    let refreshes = 0;
+    const makeSession = () => {
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login')
+          return Response.json(access('session-a', 'initial'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          return Response.json(access('session-a', 'rotated'));
+        }
+        if (path === '/api/auth/me') {
+          return Response.json({
+            id: profile.id,
+            email: profile.email,
+            displayName: profile.displayName,
+          });
+        }
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        if (path === '/api/auth/logout') {
+          if (offline) throw new TypeError('Synthetic network offline');
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 200 });
+      });
+      return createAccountSession(api, (operation) => operation());
+    };
+
+    // Cold-start restore with blocked localStorage fails closed (no cookie refresh).
+    const fresh = makeSession();
+    await fresh.restore();
+    assert.equal(refreshes, 0);
+    assert.equal(fresh.snapshot().kind, 'guest');
+
+    // Explicit login still works; failed offline logout stays in logout-error and blocks restore.
+    await fresh.login(input);
+    assert.equal(fresh.snapshot().kind, 'active');
+    await assert.rejects(fresh.logout(), TypeError);
+    assert.equal(fresh.snapshot().kind, 'logout-error');
+    await fresh.restore();
+    assert.equal(refreshes, 0);
+    assert.equal(fresh.snapshot().kind, 'logout-error');
+
+    // Retry when online completes logout to guest.
+    offline = false;
+    await fresh.logout();
+    assert.equal(fresh.snapshot().kind, 'guest');
+  } finally {
+    restoreStorage();
+  }
+});

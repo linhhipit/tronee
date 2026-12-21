@@ -60,7 +60,7 @@ export async function accountResponse<T>(response: Response): Promise<T> {
 }
 
 export function createIdentityApi(fetcher: typeof fetch = fetch) {
-  async function write(path: string, status: number, body?: unknown) {
+  async function write(path: string, status?: number, body?: unknown) {
     const headers = new Headers({ 'X-Tronee-Session': '1' });
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     const response = await fetcher('/api/auth/' + path, {
@@ -73,7 +73,7 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) throw await responseError(response);
-    if (response.status !== status)
+    if (status !== undefined && response.status !== status)
       throw new IdentityError(502, 'response_invalid');
     return response;
   }
@@ -121,7 +121,7 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
     login: async (input: Credentials) =>
       readAccess(await write('login', 200, input)),
     refresh: async () => readAccess(await write('refresh', 200)),
-    logout: () => write('logout', 204),
+    logout: () => write('logout'),
     protectedRequest,
   };
 }

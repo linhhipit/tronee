@@ -7,7 +7,12 @@ import {
   type ReactNode,
 } from 'react';
 import { createIdentityApi } from './identityApi';
-import { createAccountSession, type AccountSession } from './session';
+import {
+  browserPendingLogoutStorage,
+  createAccountSession,
+  pendingLogoutStorageKey,
+  type AccountSession,
+} from './session';
 import { browserSessionLock } from './sessionLock';
 
 const channelName = 'tronee.account-change.v1';
@@ -44,6 +49,7 @@ export function AccountSessionProvider({
       browserSessionLock(),
       notifyChange,
       readChange,
+      browserPendingLogoutStorage(),
     );
     return {
       session,
@@ -55,7 +61,13 @@ export function AccountSessionProvider({
         }
         const changed = () => session.otherTabChanged();
         const onStorage = (event: StorageEvent) => {
-          if (event.key === channelName) changed();
+          if (
+            event.key === channelName ||
+            event.key === pendingLogoutStorageKey ||
+            event.key === null
+          ) {
+            changed();
+          }
         };
         channel?.addEventListener('message', changed);
         window.addEventListener('storage', onStorage);
