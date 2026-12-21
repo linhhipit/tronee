@@ -170,37 +170,64 @@ SQL
 step 'Migrate the isolated Identity test database' migrate "$identity_database"
 grant_runtime_tables "$identity_database"
 
-run_identity_tests() (
+run_postgres_tests() (
     local test_results rc=0
-    test_results=$(mktemp -d "$output/identity-trx.XXXXXXXX") || return
+    local identity='FullyQualifiedName~Tronee.IntegrationTests.Identity.AuthPostgres'
+    local notifications='FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests'
+    local property='FullyQualifiedName~Tronee.IntegrationTests.Properties.PropertyPostgresTests'
+    test_results=$(mktemp -d "$output/postgres-trx.XXXXXXXX") || return
     trap 'rm -r -- "$test_results"' EXIT
-    export TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE=1
+    export TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE=1 TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE=1
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter 'FullyQualifiedName~Tronee.IntegrationTests.Identity.AuthPostgres|FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests' \
-        --results-directory "$test_results" --logger 'trx;LogFileName=identity-postgres.trx' \
+        --filter "$identity|$notifications|$property" \
+        --results-directory "$test_results" --logger 'trx;LogFileName=postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
-    python3 - "$test_results/identity-postgres.trx" <<'PY' || return
+    python3 - "$test_results/postgres.trx" <<'PY' || return
+from collections import Counter
 import sys
 import xml.etree.ElementTree as ET
 
+groups = (
+    ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 6),
+    ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
+    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 3),
+)
 try:
-    summary = ET.parse(sys.argv[1]).find("./{*}ResultSummary/{*}Counters")
-    total, executed, passed, skipped = (
-        int(summary.attrib[name]) for name in ("total", "executed", "passed", "notExecuted")
+    root = ET.parse(sys.argv[1]).getroot()
+    counters = root.find("./{*}ResultSummary/{*}Counters")
+    total, executed, passed, skipped, failed = (
+        int(counters.attrib[name]) for name in ("total", "executed", "passed", "notExecuted", "failed")
     )
-except (OSError, ET.ParseError, AttributeError, KeyError, ValueError):
-    sys.exit("Missing or invalid TRX counters for Identity and Notifications PostgreSQL tests.")
-print(f"Identity and Notifications PostgreSQL totals: total={total} executed={executed} passed={passed} skipped={skipped}")
-if not (total == executed == passed and passed > 0 and skipped == 0):
-    sys.exit("Identity and Notifications PostgreSQL tests must run, all pass and have zero skips.")
+    classes = {
+        definition.attrib["id"]: definition.find("./{*}TestMethod").attrib["className"]
+        for definition in root.findall("./{*}TestDefinitions/{*}UnitTest")
+    }
+    results = root.findall("./{*}Results/{*}UnitTestResult")
+    counts = Counter()
+    for result in results:
+        class_name = classes[result.attrib["testId"]]
+        group = next(name for name, prefix, _ in groups if class_name.startswith(prefix))
+        if result.attrib["outcome"] != "Passed":
+            sys.exit(f"{group} PostgreSQL tests must all pass.")
+        counts[group] += 1
+except (OSError, ET.ParseError, AttributeError, KeyError, ValueError, StopIteration):
+    sys.exit("Missing or invalid TRX evidence for the PostgreSQL integration tests.")
+
+print(f"PostgreSQL totals: total={total} executed={executed} passed={passed} skipped={skipped} failed={failed}")
+if not (total == executed == passed == len(results) and skipped == failed == 0):
+    sys.exit("PostgreSQL tests must run, all pass and have zero skips.")
+for group, _, minimum in groups:
+    print(f"{group} PostgreSQL: passed={counts[group]} minimum={minimum}")
+    if counts[group] < minimum:
+        sys.exit(f"{group} PostgreSQL suite ran fewer than {minimum} cases.")
 PY
     return "$rc"
 )
 
 # Preserve the console and verified TRX counts, without retaining raw TRX or credentials.
-step 'Run Identity and Notifications PostgreSQL integration tests' run_identity_tests 2>&1 |
+step 'Run Identity, Notifications and Property PostgreSQL integration tests' run_postgres_tests 2>&1 |
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line//"$migrator_password"/[REDACTED]}
         printf '%s\n' "${line//"$runtime_password"/[REDACTED]}"
