@@ -1,10 +1,11 @@
 import { isUtf8 } from 'node:buffer';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 
-const appDirectories = ['src/Tronee.Web', 'src/Tronee.Mobile'];
-const generatedDirectories = new Set(['node_modules', 'dist', 'build', '.expo', 'coverage']);
 const apiDirectory = 'src/Tronee.Api';
+const sourceDirectories = ['src/Tronee.Web', 'src/Tronee.Mobile', 'contracts', apiDirectory];
 
 // These are source patterns. A match can be followed by any character.
 const separatorForms = [
@@ -28,22 +29,23 @@ const separatorTokens = new RegExp(separatorForms.map(({ hex, decimal, name, ent
   return `(?<u${hex}>${patterns.join('|')})`;
 }).join('|'), 'giu');
 
-function listFiles(directory, { optional = false, skipDirectories = new Set() } = {}) {
-  let entries;
+function trackedFiles() {
+  // A file descriptor also works in offline runners that block IPC sockets.
+  const temporaryDirectory = mkdtempSync(join(tmpdir(), 'tronee-tracked-files-'));
+  const listing = join(temporaryDirectory, 'paths');
   try {
-    entries = readdirSync(directory, { withFileTypes: true });
-  } catch (error) {
-    if (optional && error.code === 'ENOENT' && error.path === directory) return [];
-    throw error;
-  }
-  return entries.flatMap((entry) => {
-    const path = join(directory, entry.name);
-    if (entry.isFile()) return [path];
-    if (entry.isDirectory() && !skipDirectories.has(entry.name)) {
-      return listFiles(path, { skipDirectories });
+    const output = openSync(listing, 'w');
+    try {
+      execFileSync('git', ['ls-files', '-z', '--', ...sourceDirectories], {
+        stdio: ['ignore', output, 'inherit'],
+      });
+    } finally {
+      closeSync(output);
     }
-    return [];
-  });
+    return new Set(readFileSync(listing, 'utf8').split('\0').filter(Boolean));
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
 }
 
 function isApiSample(path) {
@@ -56,6 +58,7 @@ function isApiSample(path) {
 }
 
 function checkFile(path) {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return 0;
   const bytes = readFileSync(path);
   if (!isUtf8(bytes)) return 0;
   const text = bytes.toString('utf8').replace(/^\uFEFF/, '');
@@ -82,11 +85,9 @@ function checkFile(path) {
   return violations;
 }
 
-const files = [
-  ...appDirectories.flatMap((directory) => listFiles(directory, { skipDirectories: generatedDirectories })),
-  ...listFiles('contracts', { optional: true }),
-  ...listFiles(apiDirectory, { optional: true }).filter(isApiSample),
-].sort();
+const files = [...trackedFiles()]
+  .filter((path) => !path.startsWith(apiDirectory + '/') || isApiSample(path))
+  .sort();
 
 const violations = files.reduce((total, file) => total + checkFile(file), 0);
 process.exitCode = violations > 0 ? 1 : 0;
