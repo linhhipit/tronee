@@ -1,0 +1,32 @@
+using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Rental.Application;
+using Tronee.UnitTests.Rentals;
+
+namespace Tronee.UnitTests.Contracts;
+
+internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractStore
+{
+    internal Dictionary<Guid, RentalContract> Contracts { get; } = [];
+    internal List<ContractEvent> Events { get; } = [];
+
+    public Task<IContractTransaction> LoadAsync(IRentalTransaction rental, Guid rentalRequestId,
+        CancellationToken cancellationToken)
+    {
+        Assert.Equal(("request", rentalRequestId), rentals.LockOperations[^1]);
+        Assert.Equal(("target", rentals.Requests[rentalRequestId].Target.Id), rentals.LockOperations[^2]);
+        return Task.FromResult<IContractTransaction>(new Transaction(this, rental, rentals, rentalRequestId));
+    }
+
+    private sealed class Transaction(ContractStoreFixture store, IRentalTransaction rental, RentalFixture rentals,
+        Guid id) : IContractTransaction
+    {
+        public IRentalTransaction Rental => rental;
+        public RentalContract? Contract => store.Contracts.GetValueOrDefault(id);
+
+        public void Create(RentalContract contract) => store.Contracts.Add(id, contract);
+
+        public void StageSigningResolution(SigningResolution resolution) => rentals.Resolutions[id] = resolution;
+
+        public void Enqueue(ContractEvent intent) => store.Events.Add(intent);
+    }
+}
