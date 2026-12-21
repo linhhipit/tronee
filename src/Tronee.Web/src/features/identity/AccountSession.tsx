@@ -7,13 +7,13 @@ import {
   type ReactNode,
 } from 'react';
 import { createIdentityApi } from './identityApi';
-import {
-  browserPendingLogoutStorage,
-  createAccountSession,
-  pendingLogoutStorageKey,
-  type AccountSession,
-} from './session';
+import { createAccountSession, type AccountSession } from './session';
 import { browserSessionLock } from './sessionLock';
+import {
+  pendingLogoutPrefix,
+  sessionEpochKey,
+  sessionLoginKey,
+} from './sessionStorage';
 
 const channelName = 'tronee.account-change.v1';
 const AccountContext = createContext<AccountSession | null>(null);
@@ -27,29 +27,17 @@ export function AccountSessionProvider({
 }) {
   const [runtime] = useState(() => {
     let channel: BroadcastChannel | null = null;
-    function readChange() {
-      try {
-        return localStorage.getItem(channelName);
-      } catch {
-        return null;
-      }
-    }
     function notifyChange() {
-      // This marker contains only a random revision. Reading it under the session
-      // lock closes the gap before the other tab's event handler runs.
       try {
-        localStorage.setItem(channelName, crypto.randomUUID());
+        channel?.postMessage('changed');
       } catch {
-        /* The channel still signals when storage is unavailable. */
+        /* Session guards read storage even if delivery fails. */
       }
-      channel?.postMessage('changed');
     }
     const session = createAccountSession(
       createIdentityApi(),
       browserSessionLock(),
       notifyChange,
-      readChange,
-      browserPendingLogoutStorage(),
     );
     return {
       session,
@@ -63,10 +51,10 @@ export function AccountSessionProvider({
         const changed = () => session.otherTabChanged();
         const onStorage = (event: StorageEvent) => {
           if (
-            event.key === channelName ||
-            event.key === pendingLogoutStorageKey ||
             event.key === null ||
-            session.snapshot().kind === 'logout-error'
+            event.key === sessionEpochKey ||
+            event.key === sessionLoginKey ||
+            event.key.startsWith(pendingLogoutPrefix)
           ) {
             changed();
           }
@@ -74,6 +62,7 @@ export function AccountSessionProvider({
         channel?.addEventListener('message', changed);
         window.addEventListener('storage', onStorage);
         return () => {
+          channel?.removeEventListener('message', changed);
           channel?.close();
           channel = null;
           window.removeEventListener('storage', onStorage);

@@ -31,6 +31,8 @@ export function accountErrorMessage(error: unknown) {
         return 'Mã xác minh không hợp lệ hoặc đã hết hạn. Hãy yêu cầu gửi lại thư.';
       case 'session_lock_unavailable':
         return 'Chưa thể đồng bộ phiên giữa các tab. Hãy cho phép trình duyệt lưu dữ liệu trang rồi thử lại.';
+      case 'session_storage_unavailable':
+        return 'Trình duyệt đang chặn lưu trữ. Hãy cho phép lưu dữ liệu trang rồi thử lại.';
       case 'logout_revocation_pending':
         return 'Hãy thử lại thu hồi phiên khi có kết nối mạng.';
     }

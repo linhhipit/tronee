@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import {
   createIdentityApi,
   IdentityError,
 } from '../../src/features/identity/identityApi.ts';
 import { createAccountSession } from '../../src/features/identity/session.ts';
+import {
+  logoutIntent,
+  pendingLogoutKey as markerKey,
+  pendingLogoutPrefix,
+  sessionEpochKey,
+} from '../../src/features/identity/sessionStorage.ts';
 import { browserSessionLock } from '../../src/features/identity/sessionLock.ts';
 
 const input = {
@@ -153,7 +159,6 @@ test('session writes fail closed if Web Locks and IndexedDB are unavailable', as
 });
 
 test('rejects logout from a stale tab before sending a write for the replacement cookie', async () => {
-  let revision = 'before';
   let logouts = 0;
   const api = createIdentityApi(async (path) => {
     if (path === '/api/auth/login')
@@ -169,14 +174,9 @@ test('rejects logout from a stale tab before sending a write for the replacement
     if (path === '/api/auth/logout') logouts++;
     return new Response(null, { status: 204 });
   });
-  const session = createAccountSession(
-    api,
-    (operation) => operation(),
-    () => {},
-    () => revision,
-  );
+  const session = createAccountSession(api, (operation) => operation());
   await session.login(input);
-  revision = 'new-login';
+  localStorage.setItem(sessionEpochKey, 'replacement');
   await assert.rejects(session.logout(), { code: 'session_invalid' });
   assert.equal(logouts, 0);
   assert.equal(session.snapshot().kind, 'expired');
@@ -189,8 +189,6 @@ test('logout hides account, blocks access token, and notifies other tabs before 
   });
   let logouts = 0;
   let refreshes = 0;
-  let revision = 'rev-0';
-  let seq = 0;
   const peers: Array<() => void> = [];
   const makeSession = () => {
     const api = createIdentityApi(async (path) => {
@@ -218,10 +216,8 @@ test('logout hides account, blocks access token, and notifies other tabs before 
       api,
       (operation) => operation(),
       () => {
-        revision = 'rev-' + ++seq;
         for (const notify of peers) notify();
       },
-      () => revision,
     );
     return current;
   };
@@ -241,7 +237,7 @@ test('logout hides account, blocks access token, and notifies other tabs before 
   const duplicateLogout = tab1.logout();
   try {
     assert.equal(tab1.snapshot().kind, 'signing-out');
-    assert.equal(tab2.snapshot().kind, 'expired');
+    assert.equal(tab2.snapshot().kind, 'logout-error');
     await assert.rejects(tab1.request(active1.account.key, '/api/protected'), {
       code: 'session_invalid',
     });
@@ -313,8 +309,6 @@ test('offline logout clears local state, blocks restore, and lets retry revoke t
 
 test('failed server revocation aborts retry if another tab replaces the cookie', async () => {
   let logouts = 0;
-  let revision = 'rev-0';
-  let seq = 0;
   const api = createIdentityApi(async (path) => {
     if (path === '/api/auth/login')
       return Response.json(access('session-a', 'initial'));
@@ -332,20 +326,13 @@ test('failed server revocation aborts retry if another tab replaces the cookie',
     }
     return new Response(null, { status: 200 });
   });
-  const session = createAccountSession(
-    api,
-    (operation) => operation(),
-    () => {
-      revision = 'rev-' + ++seq;
-    },
-    () => revision,
-  );
+  const session = createAccountSession(api, (operation) => operation());
   await session.login(input);
   await assert.rejects(session.logout(), { status: 503 });
   assert.equal(logouts, 1);
   assert.equal(session.snapshot().kind, 'logout-error');
 
-  revision = 'other-tab-login';
+  localStorage.setItem(sessionEpochKey, 'replacement');
   await assert.rejects(session.logout(), { code: 'session_invalid' });
   assert.equal(logouts, 1);
   assert.equal(session.snapshot().kind, 'expired');
@@ -567,7 +554,229 @@ test('retrying a profile read after 503 refreshes once on 401 before concluding'
   assert.equal(session.snapshot().kind, 'active');
 });
 
-const pendingLogoutKey = 'tronee.logout-pending.v1';
+let restoreFixtureStorage: () => void;
+beforeEach(() => {
+  restoreFixtureStorage = withLocalStorage(syntheticStorage());
+});
+afterEach(() => restoreFixtureStorage());
+
+function pendingLogoutKey() {
+  return markerKey(localStorage.getItem(sessionEpochKey) ?? '');
+}
+
+function writePending() {
+  const epoch = localStorage.getItem(sessionEpochKey);
+  assert.ok(epoch);
+  localStorage.setItem(
+    markerKey(epoch),
+    epoch + ':' + logoutIntent(epoch).logoutId,
+  );
+}
+
+test('persisting the same logout from the timer preserves a queued or in-flight revocation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const when of ['queued', 'in-flight'] as const) {
+    const storage = syntheticStorage();
+    const restoreStorage = withLocalStorage(storage);
+    let writable = true;
+    const setItem = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (!writable) throw new Error('Fixture write failure');
+      setItem(key, value);
+    };
+    let grant = () => {};
+    const gate = new Promise<void>((resolve) => {
+      grant = resolve;
+    });
+    let respond: (response: Response) => void = () => {};
+    const reply = new Promise<Response>((resolve) => {
+      respond = resolve;
+    });
+    let calls = 0;
+    let delayLock = false;
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('session-a', 'initial'));
+      if (path === '/api/auth/me') return Response.json(profile);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return ++calls === 1 ? reply : new Response(null, { status: 204 });
+    });
+    const session = createAccountSession(api, async (operation) => {
+      if (delayLock) await gate;
+      return operation();
+    });
+    try {
+      await session.login(input);
+      writable = false;
+      delayLock = when === 'queued';
+      const logout = session.logout();
+      const rejected = assert.rejects(logout, { status: 503 });
+      void rejected.catch(() => {});
+      writable = true;
+      t.mock.timers.tick(200);
+      assert.equal(session.snapshot().kind, 'signing-out');
+      const persisted = storage.getItem(pendingLogoutKey());
+      assert.ok(persisted, 'timer must persist the intent before the response');
+      grant();
+      respond(new Response(null, { status: 503 }));
+      await rejected;
+      assert.equal(session.snapshot().kind, 'logout-error');
+      assert.equal(storage.getItem(pendingLogoutKey()), persisted);
+      await session.logout();
+      assert.equal(calls, 2);
+      assert.equal(session.snapshot().kind, 'guest');
+    } finally {
+      session.dispose();
+      restoreStorage();
+    }
+  }
+});
+
+test('blocked storage prevents publishing a new login while a stale logout is awaiting persistence', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  let writable = true;
+  const setItem = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (!writable) throw new Error('Fixture write failure');
+    setItem(key, value);
+  };
+  const makeSession = (sid: string) =>
+    createAccountSession(
+      createIdentityApi(async (path) => {
+        if (path === '/api/auth/login')
+          return Response.json(access(sid, 'initial'));
+        if (path === '/api/auth/me') return Response.json(profile);
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        throw new TypeError('Fixture offline logout');
+      }),
+      (operation) => operation(),
+    );
+  const tabA = makeSession('session-a');
+  const tabB = makeSession('session-b');
+  try {
+    await tabA.login(input);
+    writable = false;
+    await assert.rejects(tabA.logout(), TypeError);
+    await assert.rejects(tabB.login(input), {
+      code: 'session_storage_unavailable',
+    });
+    assert.equal(tabB.snapshot().kind, 'guest');
+    writable = true;
+    await tabB.login(input);
+    tabA.otherTabChanged();
+    assert.equal(tabA.snapshot().kind, 'expired');
+    assert.equal(tabB.snapshot().kind, 'active');
+  } finally {
+    tabA.dispose();
+    tabB.dispose();
+    restoreStorage();
+  }
+});
+
+test('a cookie issued during a storage outage cannot later be restored or targeted by the old logout', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  let cookie = 'session-a';
+  let allowWrite = true;
+  const setItem = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (!allowWrite) throw new Error('Fixture write failure');
+    setItem(key, value);
+  };
+  let compensations = 0;
+  let refreshes = 0;
+  let oldLogouts = 0;
+  const makeSession = (tab: 'old' | 'replacement' | 'reload') =>
+    createAccountSession(
+      createIdentityApi(async (path) => {
+        if (path === '/api/auth/login') {
+          if (tab === 'replacement') {
+            cookie = 'session-b';
+            allowWrite = false;
+          }
+          return Response.json(access(cookie, 'initial'));
+        }
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          return Response.json(access(cookie, 'rotated'));
+        }
+        if (path === '/api/auth/me') return Response.json(profile);
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        if (tab === 'old') oldLogouts++;
+        if (tab === 'replacement') compensations++;
+        throw new TypeError('Fixture offline logout');
+      }),
+      (operation) => operation(),
+    );
+  const old = makeSession('old');
+  const replacement = makeSession('replacement');
+  const reloaded = makeSession('reload');
+  try {
+    await old.login(input);
+    await assert.rejects(old.logout(), TypeError);
+    assert.equal(oldLogouts, 1);
+    await assert.rejects(replacement.login(input), {
+      code: 'session_storage_unavailable',
+    });
+    assert.equal(replacement.snapshot().kind, 'guest');
+    assert.equal(compensations, 1);
+
+    allowWrite = true;
+    await assert.rejects(old.logout(), { code: 'session_storage_unavailable' });
+    assert.equal(oldLogouts, 1);
+    assert.equal(old.snapshot().kind, 'logout-error');
+    await reloaded.restore();
+    assert.equal(reloaded.snapshot().kind, 'guest');
+    assert.equal(refreshes, 0);
+  } finally {
+    old.dispose();
+    replacement.dispose();
+    reloaded.dispose();
+    restoreStorage();
+  }
+});
+
+test('failed epoch readback keeps an issued cookie fenced after storage recovers', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  let readable = true;
+  const getItem = storage.getItem;
+  const setItem = storage.setItem;
+  storage.getItem = (key) => {
+    if (!readable) throw new Error('Fixture readback failure');
+    return getItem(key);
+  };
+  storage.setItem = (key, value) => {
+    setItem(key, value);
+    if (key === sessionEpochKey) readable = false;
+  };
+  let refreshes = 0;
+  const makeSession = () =>
+    fixture((path) => {
+      if (path === '/api/auth/refresh') {
+        refreshes++;
+        return Response.json(access('session-a', 'rotated'));
+      }
+      throw new TypeError('Fixture offline logout');
+    });
+  const login = makeSession();
+  const reloaded = makeSession();
+  try {
+    await assert.rejects(login.login(input), {
+      code: 'session_storage_unavailable',
+    });
+    assert.ok(storage.map.get(sessionEpochKey));
+    readable = true;
+    await reloaded.restore();
+    assert.equal(reloaded.snapshot().kind, 'guest');
+    assert.equal(refreshes, 0);
+  } finally {
+    login.dispose();
+    reloaded.dispose();
+    restoreStorage();
+  }
+});
 
 function withLocalStorage(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | (() => never),
@@ -617,7 +826,6 @@ test('persisted pending-logout flag survives reload and blocks refresh until ret
     let profileReads = 0;
     let logouts = 0;
     let flagBeforeServerRequest: string | null = null;
-    const channelKey = 'tronee.account-change.v1';
 
     const makeSession = () => {
       const api = createIdentityApi(async (path) => {
@@ -643,7 +851,7 @@ test('persisted pending-logout flag survives reload and blocks refresh until ret
         if (path === '/api/auth/logout') {
           logouts++;
           if (logouts === 1) {
-            flagBeforeServerRequest = storage.getItem(pendingLogoutKey);
+            flagBeforeServerRequest = storage.getItem(pendingLogoutKey());
           }
           if (offline) throw new TypeError('Synthetic network offline');
           cookieValid = false;
@@ -651,12 +859,7 @@ test('persisted pending-logout flag survives reload and blocks refresh until ret
         }
         return new Response(null, { status: 200 });
       });
-      return createAccountSession(
-        api,
-        (operation) => operation(),
-        () => storage.setItem(channelKey, crypto.randomUUID()),
-        () => storage.getItem(channelKey),
-      );
+      return createAccountSession(api, (operation) => operation());
     };
 
     const first = makeSession();
@@ -690,7 +893,7 @@ test('persisted pending-logout flag survives reload and blocks refresh until ret
     await reloaded.logout();
     assert.equal(logouts, 2);
     assert.equal(reloaded.snapshot().kind, 'guest');
-    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(storage.getItem(pendingLogoutKey()), null);
 
     // Subsequent reload can safely run normal restore (revoked cookie -> guest).
     const afterClear = makeSession();
@@ -730,26 +933,26 @@ test('logout retry keeps persisted flag on 5xx and clears it on 200 or 401', asy
     const session = makeSession();
     await session.login(input);
     await assert.rejects(session.logout(), TypeError);
-    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.ok(storage.getItem(pendingLogoutKey()));
 
     // 503 keeps the persisted flag.
     logoutResponse = () => new Response(null, { status: 503 });
     await assert.rejects(session.logout(), { status: 503 });
-    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.ok(storage.getItem(pendingLogoutKey()));
     assert.equal(session.snapshot().kind, 'logout-error');
 
     // 401 means server session already ended -> clears flag and resolves to guest.
     logoutResponse = () =>
       Response.json({ code: 'session_invalid' }, { status: 401 });
     await session.logout();
-    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(storage.getItem(pendingLogoutKey()), null);
     assert.equal(session.snapshot().kind, 'guest');
 
     // 200 (2xx) also clears flag and resolves to guest.
     await session.login(input);
     logoutResponse = () => new Response(null, { status: 200 });
     await session.logout();
-    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(storage.getItem(pendingLogoutKey()), null);
     assert.equal(session.snapshot().kind, 'guest');
   } finally {
     restoreStorage();
@@ -796,7 +999,7 @@ test('explicit login clears persisted pending-logout flag only when login succee
     const first = makeSession();
     await first.login(input);
     await assert.rejects(first.logout(), TypeError);
-    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.ok(storage.getItem(pendingLogoutKey()));
 
     // Reloaded tab sees persisted flag; failed login must NOT clear the flag.
     const reloaded = makeSession();
@@ -806,7 +1009,7 @@ test('explicit login clears persisted pending-logout flag only when login succee
     await assert.rejects(reloaded.login(input), {
       code: 'credentials_invalid',
     });
-    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.ok(storage.getItem(pendingLogoutKey()));
     assert.equal(reloaded.snapshot().kind, 'logout-error');
     await reloaded.restore();
     assert.equal(refreshes, 0);
@@ -814,7 +1017,7 @@ test('explicit login clears persisted pending-logout flag only when login succee
     // Successful explicit login clears the flag and activates the new account.
     allowLogin = true;
     await reloaded.login(input);
-    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(storage.getItem(pendingLogoutKey()), null);
     assert.equal(reloaded.snapshot().kind, 'active');
   } finally {
     restoreStorage();
@@ -827,7 +1030,6 @@ test('open sibling tab receives persisted pending-logout flag and clears when re
   try {
     let offline = true;
     let refreshes = 0;
-    const channelKey = 'tronee.account-change.v1';
     const peers: Array<() => void> = [];
     const makeSession = () => {
       const api = createIdentityApi(async (path) => {
@@ -855,10 +1057,8 @@ test('open sibling tab receives persisted pending-logout flag and clears when re
         api,
         (operation) => operation(),
         () => {
-          storage.setItem(channelKey, crypto.randomUUID());
           for (const notify of peers) notify();
         },
-        () => storage.getItem(channelKey),
       );
     };
 
@@ -891,9 +1091,14 @@ test('open sibling tab receives persisted pending-logout flag and clears when re
 });
 
 test('unavailable localStorage fails closed on restore and preserves in-run logout-error', async () => {
-  const restoreStorage = withLocalStorage(() => {
-    throw new Error('Synthetic storage blocked');
-  });
+  let readable = false;
+  const storage = syntheticStorage();
+  const getItem = storage.getItem;
+  storage.getItem = (key) => {
+    if (!readable) throw new Error('Synthetic storage blocked');
+    return getItem(key);
+  };
+  const restoreStorage = withLocalStorage(storage);
   try {
     let offline = true;
     let refreshes = 0;
@@ -928,16 +1133,23 @@ test('unavailable localStorage fails closed on restore and preserves in-run logo
     assert.equal(refreshes, 0);
     assert.equal(fresh.snapshot().kind, 'guest');
 
-    // Explicit login still works; failed offline logout stays in logout-error and blocks restore.
+    await assert.rejects(fresh.login(input), {
+      code: 'session_storage_unavailable',
+    });
+    readable = true;
     await fresh.login(input);
     assert.equal(fresh.snapshot().kind, 'active');
-    await assert.rejects(fresh.logout(), TypeError);
+    readable = false;
+    await assert.rejects(fresh.logout(), {
+      code: 'session_storage_unavailable',
+    });
     assert.equal(fresh.snapshot().kind, 'logout-error');
     await fresh.restore();
     assert.equal(refreshes, 0);
     assert.equal(fresh.snapshot().kind, 'logout-error');
 
-    // Retry when online completes logout to guest.
+    // Retry when storage and network recover completes logout to guest.
+    readable = true;
     offline = false;
     await fresh.logout();
     assert.equal(fresh.snapshot().kind, 'guest');
@@ -949,11 +1161,16 @@ test('unavailable localStorage fails closed on restore and preserves in-run logo
 test('read-only localStorage where setItem fails blocks cookie restore after reload', async () => {
   for (const mode of ['throws', 'drops'] as const) {
     const map = new Map<string, string>();
+    let writable = true;
     const storage = {
       getItem(key: string) {
         return map.get(key) ?? null;
       },
-      setItem() {
+      setItem(key: string, value: string) {
+        if (writable) {
+          map.set(key, value);
+          return;
+        }
         if (mode === 'throws') throw new Error('Synthetic QuotaExceededError');
         // In 'drops' mode, setItem silently fails to persist.
       },
@@ -994,6 +1211,7 @@ test('read-only localStorage where setItem fails blocks cookie restore after rel
       first.attachLifecycle();
       await first.login(input);
       assert.equal(first.snapshot().kind, 'active');
+      writable = false;
       await assert.rejects(first.logout(), TypeError);
       const afterLogout = first.snapshot();
       assert.equal(afterLogout.kind, 'logout-error');
@@ -1082,7 +1300,7 @@ test('restore waiting on lock aborts without refresh when another tab sets pendi
 
     // Tab B writes the pending-logout flag before Tab A acquires the lock (no sync event sent to A).
     await assert.rejects(tabB.logout(), TypeError);
-    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.ok(storage.getItem(pendingLogoutKey()));
 
     // Grant lock to Tab A: it must re-read the flag inside the lock and abort.
     releaseLockA();
@@ -1108,7 +1326,7 @@ test('pending-logout flag appearing between refresh and loadAccount blocks publi
       }
       if (path === '/api/auth/me') {
         // Another tab sets the pending-logout flag while profile is in flight (no sync event).
-        storage.setItem(pendingLogoutKey, crypto.randomUUID());
+        writePending();
         return Response.json({
           id: profile.id,
           email: profile.email,
@@ -1118,6 +1336,8 @@ test('pending-logout flag appearing between refresh and loadAccount blocks publi
       if (path === '/api/auth/workspaces') return Response.json(workspaces);
       return new Response(null, { status: 200 });
     });
+    const seed = fixture(() => new Response(null, { status: 200 }));
+    await seed.login(input);
     const session1 = createAccountSession(api1, (operation) => operation());
     session1.subscribe(() => {
       if (session1.snapshot().kind === 'active') sawActive = true;
@@ -1127,7 +1347,7 @@ test('pending-logout flag appearing between refresh and loadAccount blocks publi
     assert.equal(session1.snapshot().kind, 'logout-error');
 
     // Sub-case 2: flag appears during restore retry when access already exists in memory.
-    storage.removeItem(pendingLogoutKey);
+    storage.removeItem(pendingLogoutKey());
     let sawActive2 = false;
     let firstMe = true;
     const api2 = createIdentityApi(async (path) => {
@@ -1139,7 +1359,7 @@ test('pending-logout flag appearing between refresh and loadAccount blocks publi
           firstMe = false;
           return new Response(null, { status: 503 });
         }
-        storage.setItem(pendingLogoutKey, crypto.randomUUID());
+        writePending();
         return Response.json({
           id: profile.id,
           email: profile.email,
@@ -1257,7 +1477,7 @@ test('unpersisted logout retries persistence on pagehide, visibilitychange, befo
     'storage',
     'timer',
   ] as const) {
-    let storageWritable = false;
+    let storageWritable = true;
     const map = new Map<string, string>();
     const storage = {
       getItem(key: string) {
@@ -1305,11 +1525,12 @@ test('unpersisted logout retries persistence on pagehide, visibilitychange, befo
       const first = makeSession();
       first.attachLifecycle();
       await first.login(input);
+      storageWritable = false;
       await assert.rejects(first.logout(), TypeError);
       const locked = first.snapshot();
       assert.equal(locked.kind, 'logout-error');
       assert.equal(locked.persisted, false);
-      assert.equal(storage.getItem(pendingLogoutKey), null);
+      assert.equal(storage.getItem(pendingLogoutKey()), null);
 
       // Storage recovers before reload; lifecycle events, storage sync or retry timer must persist the flag.
       storageWritable = true;
@@ -1323,7 +1544,7 @@ test('unpersisted logout retries persistence on pagehide, visibilitychange, befo
         await new Promise((resolve) => setTimeout(resolve, 350));
       }
       assert.ok(
-        storage.getItem(pendingLogoutKey),
+        storage.getItem(pendingLogoutKey()),
         `flag must persist via ${trigger} once storage recovers`,
       );
       const updated = first.snapshot();
@@ -1418,7 +1639,7 @@ test('refreshWorkspaces with delayed body does not publish active when another t
 
     // Another tab writes the pending-logout flag while the response body is still streaming
     // and before any cross-tab sync event arrives.
-    storage.setItem(pendingLogoutKey, crypto.randomUUID());
+    writePending();
     flagWritten = true;
     releaseBody?.();
 
@@ -1449,7 +1670,6 @@ test('stale unpersisted logout does not lock a replacement login in another tab 
     };
     const restoreStorage = withLocalStorage(storage);
     const events = withWindowEvents();
-    const channelKey = 'tronee.account-change.v1';
     try {
       let activeSession = 'session-a';
       let logoutsAfterB = 0;
@@ -1476,18 +1696,7 @@ test('stale unpersisted logout does not lock a replacement login in another tab 
           }
           return new Response(null, { status: 200 });
         });
-        return createAccountSession(
-          api,
-          (operation) => operation(),
-          () => {
-            try {
-              storage.setItem(channelKey, crypto.randomUUID());
-            } catch {
-              /* ignore when storage is temporarily full */
-            }
-          },
-          () => storage.getItem(channelKey),
-        );
+        return createAccountSession(api, (operation) => operation());
       };
 
       const tabA = makeSession(true);
@@ -1499,7 +1708,7 @@ test('stale unpersisted logout does not lock a replacement login in another tab 
       storageWritable = false;
       await assert.rejects(tabA.logout(), TypeError);
       assert.equal(tabA.snapshot().kind, 'logout-error');
-      assert.equal(storage.getItem(pendingLogoutKey), null);
+      assert.equal(storage.getItem(pendingLogoutKey()), null);
 
       // Storage recovers and Tab B logs into a replacement session BEFORE any sync event reaches Tab A.
       storageWritable = true;
@@ -1507,7 +1716,7 @@ test('stale unpersisted logout does not lock a replacement login in another tab 
       const tabB = makeSession(false);
       await tabB.login(input);
       assert.equal(tabB.snapshot().kind, 'active');
-      assert.equal(storage.getItem(pendingLogoutKey), null);
+      assert.equal(storage.getItem(pendingLogoutKey()), null);
 
       if (mode === 'pagehide') {
         events.dispatchWindow('pagehide');
@@ -1520,7 +1729,7 @@ test('stale unpersisted logout does not lock a replacement login in another tab 
       }
 
       assert.equal(
-        storage.getItem(pendingLogoutKey),
+        storage.getItem(pendingLogoutKey()),
         null,
         `Tab A (${mode}) must not write pending-logout flag over Tab B's login`,
       );
@@ -1545,7 +1754,7 @@ test('stale unpersisted logout does not lock a replacement login in another tab 
 
 test('unpersisted logout retries past 12 attempts with 5s capped backoff and focus/online triggers', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let storageWritable = false;
+  let storageWritable = true;
   let markWrites = 0;
   const map = new Map<string, string>();
   const storage = {
@@ -1553,7 +1762,7 @@ test('unpersisted logout retries past 12 attempts with 5s capped backoff and foc
       return map.get(key) ?? null;
     },
     setItem(key: string, value: string) {
-      if (key === pendingLogoutKey) markWrites++;
+      if (key.startsWith(pendingLogoutPrefix)) markWrites++;
       if (!storageWritable)
         throw new Error('Synthetic persistent QuotaExceededError');
       map.set(key, String(value));
@@ -1593,9 +1802,10 @@ test('unpersisted logout retries past 12 attempts with 5s capped backoff and foc
     const first = makeSession();
     first.attachLifecycle();
     await first.login(input);
+    storageWritable = false;
     await assert.rejects(first.logout(), TypeError);
     assert.equal(first.snapshot().kind, 'logout-error');
-    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(storage.getItem(pendingLogoutKey()), null);
 
     // Advance fake timers through 15 retry cycles (> 12 attempts) with capped 5s backoff.
     for (const ms of [200, 400, 800, 1600, 3200]) {
@@ -1609,12 +1819,12 @@ test('unpersisted logout retries past 12 attempts with 5s capped backoff and foc
       attemptsBeforeRecovery > 14,
       `expected > 14 attempts before recovery, got ${attemptsBeforeRecovery}`,
     );
-    assert.equal(storage.getItem(pendingLogoutKey), null);
+    assert.equal(storage.getItem(pendingLogoutKey()), null);
 
     // Storage recovers after > 12 retries: next 5s timer tick must persist the flag.
     storageWritable = true;
     t.mock.timers.tick(5_000);
-    assert.ok(storage.getItem(pendingLogoutKey));
+    assert.ok(storage.getItem(pendingLogoutKey()));
     const afterPersist = first.snapshot();
     assert.equal(afterPersist.kind, 'logout-error');
     assert.equal(afterPersist.persisted, true);
@@ -1630,16 +1840,17 @@ test('unpersisted logout retries past 12 attempts with 5s capped backoff and foc
     // Verify focus and online events also flush an unpersisted flag immediately.
     for (const ev of ['focus', 'online'] as const) {
       map.clear();
-      storageWritable = false;
+      storageWritable = true;
       const next = makeSession();
       next.attachLifecycle();
       await next.login(input);
+      storageWritable = false;
       await assert.rejects(next.logout(), TypeError);
-      assert.equal(storage.getItem(pendingLogoutKey), null);
+      assert.equal(storage.getItem(pendingLogoutKey()), null);
       storageWritable = true;
       events.dispatchWindow(ev);
       assert.ok(
-        storage.getItem(pendingLogoutKey),
+        storage.getItem(pendingLogoutKey()),
         `expected ${ev} event to persist flag immediately`,
       );
       next.dispose();
