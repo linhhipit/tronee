@@ -26,6 +26,8 @@ internal sealed class SigningSession
     internal bool Recovered => recoveredAt is not null;
     internal IReadOnlyCollection<ContractSignature> Signatures => signatures.Values;
     internal bool IsTerminal => Stage is SigningStage.Completed or SigningStage.Expired;
+    internal bool HasUnresolvedEvidence =>
+        finalCandidate is not null || reviewDocuments.Count != 0 || reviewSignatures.Count != 0;
 
     internal void Interrupt(SigningInterruption interruption, DateTimeOffset now)
     {
@@ -80,20 +82,20 @@ internal sealed class SigningSession
         }
     }
 
-    internal void Sign(SignerParty party, SimulatedSignature receipt, DateTimeOffset now)
+    internal void Sign(SignerParty party, SimulatedSignature receipt, DateTimeOffset now, bool hasUnresolvedPriorEvidence)
     {
         if ((Stage is SigningStage.AwaitingSignatures or SigningStage.VerifyingSignatures) && now <= Deadline)
         {
             AddEvidence(party, receipt, now);
             if (signatures.Count == 2)
             {
-                Advance(now, closed: false);
+                Advance(now, closed: false, hasUnresolvedPriorEvidence);
             }
         }
     }
 
     internal void Reconcile(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
-        FinalSigningEvidence? final, bool closed, DateTimeOffset now)
+        FinalSigningEvidence? final, bool closed, DateTimeOffset now, bool hasUnresolvedPriorEvidence)
     {
         if (IsTerminal)
         {
@@ -133,16 +135,11 @@ internal sealed class SigningSession
         }
 
         finalCandidate = final ?? finalCandidate;
-        Advance(now, closed);
+        Advance(now, closed, hasUnresolvedPriorEvidence);
     }
 
-    internal SigningReviewEvidence? GetReviewEvidence()
+    internal SigningReviewEvidence GetReviewEvidence()
     {
-        if (Stage != SigningStage.OperationalReview)
-        {
-            return null;
-        }
-
         var accepted = signatures.Values.Select(x => new SimulatedSignature(x.SignerUserId, x.SignedAt));
         var documents = finalCandidate is { } candidate ? reviewDocuments.Append(candidate) : reviewDocuments;
         return new(accepted.Concat(reviewSignatures).Distinct().ToArray(), documents.Distinct().ToArray());
@@ -182,19 +179,25 @@ internal sealed class SigningSession
         }
     }
 
-    private void Advance(DateTimeOffset now, bool closed)
+    private void Advance(DateTimeOffset now, bool closed, bool hasUnresolvedPriorEvidence)
     {
         if (Stage == SigningStage.OperationalReview)
         {
             return;
         }
 
-        if (signatures.Count == 2 && finalCandidate is not null)
+        var canComplete = signatures.Count == 2 && finalCandidate is not null;
+        var deadlineClosed = closed && now > Deadline && !interrupted;
+        if (hasUnresolvedPriorEvidence && (canComplete || deadlineClosed))
         {
-            FinalDocument = finalCandidate.Document;
+            SetAttention(SigningStage.OperationalReview, now);
+        }
+        else if (canComplete)
+        {
+            FinalDocument = finalCandidate!.Document;
             Stage = SigningStage.Completed;
         }
-        else if (closed && now > Deadline && !interrupted &&
+        else if (deadlineClosed &&
             (signatures.Count < 2 || reviewDocuments.Count != 0))
         {
             if (finalCandidate is null && reviewDocuments.Count == 0)

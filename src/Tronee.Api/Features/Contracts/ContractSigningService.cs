@@ -64,7 +64,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             if (now > session.Deadline) session.Check(now);
             if (session.Signatures.All(s => s.Party != party))
             {
-                session.Sign(party, new(actor, now), now);
+                session.Sign(party, new(actor, now), now, contract.HasUnresolvedPriorSigningEvidence);
             }
 
             return true;
@@ -145,7 +145,8 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             }
 
             session.Check(now);
-            session.Reconcile(evidence, final, closedDeadline == session.Deadline, now);
+            session.Reconcile(evidence, final, closedDeadline == session.Deadline, now,
+                contract.HasUnresolvedPriorSigningEvidence);
             return true;
         }, cancellationToken);
 
@@ -153,8 +154,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
     internal ValueTask<SigningReviewEvidence?> GetReviewEvidenceAsync(Guid rentalRequestId, Guid sessionId,
         CancellationToken cancellationToken = default) =>
         repository.TransactAsync(rentalRequestId,
-            tx => tx.Contract?.Session is { } session && session.Id == sessionId
-                ? session.GetReviewEvidence() : null, cancellationToken);
+            tx => tx.Contract?.GetSigningReviewEvidence(sessionId), cancellationToken);
 
     private ValueTask<ContractSigningView?> Change(Guid rentalRequestId, Guid sessionId,
         Func<RentalContract, SigningSession, DateTimeOffset, bool> change, CancellationToken cancellationToken) =>

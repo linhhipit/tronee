@@ -18,6 +18,19 @@ public sealed partial class RentalContract
     internal DateTimeOffset? DocumentIssueAt { get; set; }
     internal bool DocumentIssueEscalated { get; set; }
     internal List<SigningSession> PreviousSessions { get; } = [];
+    internal bool HasUnresolvedPriorSigningEvidence =>
+        PreviousSessions.Exists(session => session.HasUnresolvedEvidence);
+
+    internal SigningReviewEvidence? GetSigningReviewEvidence(Guid sessionId)
+    {
+        if (Session is { Stage: SigningStage.OperationalReview } current && current.Id == sessionId)
+        {
+            return current.GetReviewEvidence();
+        }
+
+        return PreviousSessions.Find(session => session.Id == sessionId && session.HasUnresolvedEvidence)
+            ?.GetReviewEvidence();
+    }
 
     internal void ReplaceSigning(SigningDocument original, DateTimeOffset now)
     {
