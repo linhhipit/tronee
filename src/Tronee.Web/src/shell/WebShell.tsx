@@ -311,9 +311,15 @@ export function ResumeNavigation() {
 }
 
 export function SafeHomeLink() {
-  const { intent } = useWebShell();
+  const { intent, pendingNoticeRef } = useWebShell();
   return (
-    <Link to="/" onClick={() => intent.clear()}>
+    <Link
+      to="/"
+      onClick={() => {
+        pendingNoticeRef.current = null;
+        intent.clear();
+      }}
+    >
       Về trang chủ
     </Link>
   );

@@ -12,7 +12,11 @@ type Scope = { readonly accountId: string; readonly workspace: Workspace };
 
 export type NoticeInbox = {
   readonly scope: Scope;
-  readonly items: readonly { readonly id: string; readonly target: unknown }[];
+  readonly items: readonly {
+    readonly id: string;
+    readonly target: unknown;
+    readonly workspace?: unknown;
+  }[];
 };
 
 type ContractCheck = {
@@ -123,6 +127,23 @@ export function openedNoticeId(
     : null;
 }
 
+export function retainPendingNotice(
+  pending: PendingNotice | null,
+  status: Status,
+): PendingNotice | null {
+  return status === 'retry' || status === 'offline' ? pending : null;
+}
+
+function hasUnclassifiedWorkspace(item: {
+  readonly workspace?: unknown;
+}): boolean {
+  return (
+    'workspace' in item &&
+    item.workspace !== 'tenant' &&
+    item.workspace !== 'landlord'
+  );
+}
+
 function navigation(
   scope: Scope | null,
   status: Status,
@@ -197,6 +218,8 @@ export function beginNoticeNavigation(
     (item) => contractIdFrom(item.id) === noticeId,
   );
   if (!notice) return navigation(scope, 'unavailable');
+  if (hasUnclassifiedWorkspace(notice))
+    return navigation(scope, 'blocked', true);
 
   const contractId = contractTarget(notice.target);
   if (!contractId) return navigation(scope, 'unsupported', true);
@@ -240,6 +263,8 @@ export function completeNoticeNavigation(
   );
   if (!notice)
     return { state: navigation(scope, 'unavailable'), destination: null };
+  if (hasUnclassifiedWorkspace(notice))
+    return { state: navigation(scope, 'blocked', true), destination: null };
 
   const target = contractTarget(notice.target);
   if (result.scope === scope) {

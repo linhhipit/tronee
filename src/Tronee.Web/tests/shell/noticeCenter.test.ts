@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  focusAfterWorkspaceSwitch,
   noticeContextLabel,
   noticeFilterLabels,
   noticeMetadataLabel,
@@ -8,6 +9,8 @@ import {
   projectNoticeCenter,
   reconcileNoticeOpen,
   switchWorkspaceFromNotice,
+  unclassifiedDestinationNotice,
+  workspaceSwitchAnnouncement,
   landlordApprovalAction,
 } from '../../src/shell/noticeCenter.ts';
 import type { AccountNotice } from '../../src/shell/noticeCenter.ts';
@@ -307,11 +310,13 @@ test('AUTH-04 / D57-146 shows only switch-to-landlord on tenant onboarding appro
   assert.deepEqual(noticeRowActions(unreadApproval, ['tenant', 'landlord']), {
     switchToLandlord: 'Chuyển sang Chủ trọ',
     openResult: false,
+    blockedNote: null,
   });
   assert.equal(landlordApprovalAction(unreadApproval, ['tenant']), null);
   assert.deepEqual(noticeRowActions(unreadApproval, ['tenant']), {
     switchToLandlord: null,
     openResult: false,
+    blockedNote: null,
   });
   assert.equal(
     landlordApprovalAction({ ...unreadApproval, workspace: 'landlord' }, [
@@ -324,6 +329,7 @@ test('AUTH-04 / D57-146 shows only switch-to-landlord on tenant onboarding appro
   assert.deepEqual(noticeRowActions(tenant, ['tenant']), {
     switchToLandlord: null,
     openResult: true,
+    blockedNote: null,
   });
 
   const switched: Array<readonly [string, boolean]> = [];
@@ -363,6 +369,45 @@ test('AUTH-04 / D57-146 shows only switch-to-landlord on tenant onboarding appro
     switchWorkspaceFromNotice(tenant, ['tenant', 'landlord'], () => true),
     false,
   );
+
+  // Keyboard Enter activation unmounts the current inbox button; focus moves to the heading.
+  let activeElement: 'switch-button' | 'body' | 'page-heading' =
+    'switch-button';
+  const headingTarget = {
+    focus() {
+      activeElement = 'page-heading';
+    },
+  };
+  let currentWorkspace: 'tenant' | 'landlord' = 'tenant';
+  const previousWorkspace = currentWorkspace;
+  const keyboardSwitch = switchWorkspaceFromNotice(
+    unreadApproval,
+    ['tenant', 'landlord'],
+    (workspace) => {
+      if (workspace === 'landlord') {
+        activeElement = 'body';
+        currentWorkspace = 'landlord';
+        return true;
+      }
+      return false;
+    },
+  );
+  assert.equal(keyboardSwitch, true);
+  const announcement = focusAfterWorkspaceSwitch(
+    headingTarget,
+    previousWorkspace,
+    currentWorkspace,
+  );
+  assert.equal(activeElement, 'page-heading');
+  assert.equal(announcement, 'Đã chuyển sang không gian Chủ trọ.');
+  assert.equal(
+    focusAfterWorkspaceSwitch(
+      headingTarget,
+      currentWorkspace,
+      currentWorkspace,
+    ),
+    null,
+  );
 });
 
 test('brand 7.4 formats notice metadata and page titles without forbidden middle dots', () => {
@@ -394,6 +439,9 @@ test('brand 7.4 formats notice metadata and page titles without forbidden middle
     ...Object.values(noticeFilterLabels),
     noticeContextLabel(tenant),
     noticeContextLabel(approval),
+    unclassifiedDestinationNotice,
+    workspaceSwitchAnnouncement('tenant', 'landlord') ?? '',
+    workspaceSwitchAnnouncement('landlord', 'tenant') ?? '',
     formatPageTitle('/', 'Tronee'),
     formatPageTitle('/thong-bao', 'Thông báo'),
     formatPageTitle('/khac', null),
@@ -405,3 +453,98 @@ test('brand 7.4 formats notice metadata and page titles without forbidden middle
     }
   }
 });
+
+for (const readAt of [null, '2026-12-21T00:00:00Z'] as const) {
+  test(`D57-147 / schema §8 keeps unclassified legacy notice with ReadAt ${readAt ?? 'null'} in All only and blocks target open`, () => {
+    const legacy = {
+      id: '00000000-0000-4000-8000-000000000099',
+      workspace: null,
+      context: 'contract' as const,
+      title: 'Thông báo hợp đồng kế thừa',
+      body: 'Nội dung đã duyệt của thông báo chưa phân loại không gian.',
+      readAt,
+      target: {
+        type: 'contract',
+        id: '00000000-0000-4000-8000-000000000098',
+        url: 'https://example.invalid/legacy',
+      },
+      preview: 'Dữ liệu đích kế thừa riêng tư',
+    };
+    const notices = [
+      { ...tenant, target: null },
+      legacy,
+    ] as unknown as readonly AccountNotice[];
+
+    const all = projectNoticeCenter(notices, 'all');
+    assert.equal(all.items.length, 2);
+    const projectedLegacy = all.items[1];
+    assert.ok(projectedLegacy);
+    assert.deepEqual(projectedLegacy, {
+      id: legacy.id,
+      workspace: null,
+      context: 'contract',
+      title: legacy.title,
+      body: legacy.body,
+      readAt,
+    });
+    assert.equal(all.unread.all, readAt === null ? 2 : 1);
+    assert.equal(all.unread.tenant, 1);
+    assert.equal(all.unread.landlord, 0);
+
+    const tenantOnly = projectNoticeCenter(notices, 'tenant');
+    assert.deepEqual(tenantOnly.items, [tenant]);
+    assert.equal(tenantOnly.unread.all, readAt === null ? 2 : 1);
+    assert.equal(tenantOnly.unread.tenant, 1);
+
+    const landlordOnly = projectNoticeCenter(notices, 'landlord');
+    assert.deepEqual(landlordOnly.items, []);
+    assert.equal(landlordOnly.unread.all, readAt === null ? 2 : 1);
+    assert.equal(landlordOnly.unread.landlord, 0);
+
+    assert.equal(
+      noticeMetadataLabel(projectedLegacy),
+      readAt === null ? 'Hợp đồng, Chưa đọc' : 'Hợp đồng',
+    );
+    const actions = noticeRowActions(projectedLegacy, ['tenant', 'landlord']);
+    assert.equal(actions.switchToLandlord, null);
+    assert.equal(actions.openResult, false);
+    assert.equal(actions.blockedNote, unclassifiedDestinationNotice);
+    assert.equal(
+      switchWorkspaceFromNotice(
+        projectedLegacy,
+        ['tenant', 'landlord'],
+        () => true,
+      ),
+      false,
+    );
+
+    const nav = createNoticeNavigation({
+      kind: 'active',
+      accountId: 'account-a',
+      workspace: 'tenant',
+    });
+    assert.ok(nav.scope);
+    const attempted = beginNoticeNavigation(
+      nav,
+      { scope: nav.scope, items: [legacy] },
+      legacy.id,
+    );
+    assert.equal(attempted.check, null);
+    assert.equal(attempted.view.status, 'blocked');
+    assert.equal(attempted.view.noticeVisible, true);
+    assert.equal(
+      openedNoticeId(null, 'legacy-open', {
+        contractId: legacy.target.id,
+        workspace: 'tenant',
+      }),
+      null,
+    );
+
+    const serialized = JSON.stringify(all.items);
+    assert.ok(serialized.includes(legacy.title));
+    assert.ok(serialized.includes(legacy.body));
+    assert.ok(!serialized.includes(legacy.target.url));
+    assert.ok(!serialized.includes(legacy.target.id));
+    assert.ok(!serialized.includes(legacy.preview));
+  });
+}

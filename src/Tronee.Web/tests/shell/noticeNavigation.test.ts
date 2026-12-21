@@ -6,6 +6,7 @@ import {
   completeNoticeNavigation,
   createNoticeNavigation,
   openedNoticeId,
+  retainPendingNotice,
   type ContractCheckResult,
   type NoticeInbox,
 } from '../../src/shell/noticeNavigation.ts';
@@ -470,4 +471,33 @@ test('D57-147 acknowledges only the route that just rendered the same authorized
     openedNoticeId(pending, 'open-a', { ...record, workspace: 'landlord' }),
     null,
   );
+});
+
+test('NOTIF-06 retains pending notice link across transient retry/offline failures and clears it on terminal errors', () => {
+  const record = { contractId, workspace: 'tenant' } as const;
+  const pending = {
+    ...record,
+    screen: 'contract',
+    noticeId,
+    navigationId: 'open-retry',
+  } as const;
+
+  for (const transient of ['retry', 'offline'] as const) {
+    const retained = retainPendingNotice(pending, transient);
+    assert.strictEqual(retained, pending);
+    assert.equal(openedNoticeId(retained, 'open-retry', record), noticeId);
+  }
+
+  for (const terminal of [
+    'blocked',
+    'unavailable',
+    'expired',
+    'deleted',
+    'sign-in',
+    'unverified',
+  ] as const) {
+    const cleared = retainPendingNotice(pending, terminal);
+    assert.equal(cleared, null);
+    assert.equal(openedNoticeId(cleared, 'open-retry', record), null);
+  }
 });

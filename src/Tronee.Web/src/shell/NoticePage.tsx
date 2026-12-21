@@ -9,8 +9,10 @@ import {
   destinationStatus,
   noticeNavigationLabel,
   openedNoticeId,
+  retainPendingNotice,
 } from './noticeNavigation';
 import {
+  focusAfterWorkspaceSwitch,
   noticeContextLabel,
   noticeFilterLabels,
   noticeMetadataLabel,
@@ -21,6 +23,7 @@ import {
   type AccountNotice,
   type CustomerWorkspace,
 } from './noticeCenter';
+import type { AccountWorkspace } from './workspacePreference';
 import { resumeNavigationIntent, safeNavigationPath } from './navigationIntent';
 import {
   SafeHomeLink,
@@ -59,9 +62,11 @@ function AuthenticationPrompt({
 function Inbox({
   client,
   workspace,
+  announcement,
 }: {
   client: NoticeClient;
   workspace: CustomerWorkspace;
+  announcement: string | null;
 }) {
   const {
     navigation,
@@ -242,6 +247,7 @@ function Inbox({
                   <strong>{item.title}</strong>
                 </p>
                 {item.body && <p>{item.body}</p>}
+                {actions.blockedNote && <p>{actions.blockedNote}</p>}
                 {actions.switchToLandlord && (
                   <button
                     type="button"
@@ -285,7 +291,9 @@ function Inbox({
         items.length > 0 &&
         center.items.length > 0 && (
           <p role="status">
-            {state.view.status === 'idle' ? '' : state.view.label}
+            {state.view.status === 'idle'
+              ? (announcement ?? '')
+              : state.view.label}
           </p>
         )
       )}
@@ -360,13 +368,15 @@ function ContractPage({
               path,
               pendingNoticeRef.current ? client.accountId : undefined,
             );
-          pendingNoticeRef.current = null;
-          setResult({
-            status:
-              record.kind === 'authorized'
-                ? 'unverified'
-                : destinationStatus(record.kind),
-          });
+          const nextStatus =
+            record.kind === 'authorized'
+              ? 'unverified'
+              : destinationStatus(record.kind);
+          pendingNoticeRef.current = retainPendingNotice(
+            pendingNoticeRef.current,
+            nextStatus,
+          );
+          setResult({ status: nextStatus });
           return;
         }
         if (record.workspace !== workspace) {
@@ -411,7 +421,14 @@ function ContractPage({
     <>
       <p role="status">{noticeNavigationLabel(result.status)}</p>
       {(result.status === 'retry' || result.status === 'offline') && (
-        <Link to={path}>Thử lại</Link>
+        <Link
+          to={path}
+          state={
+            typeof openId === 'string' ? { noticeOpen: openId } : undefined
+          }
+        >
+          Thử lại
+        </Link>
       )}
       {canSwitch && auth && (
         <button
@@ -481,6 +498,32 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
   }, [client, contract, hash, intent, pathname, search]);
 
   const workspace = navigation.workspace;
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const previousWorkspaceRef = useRef<AccountWorkspace | null>(
+    workspace === 'public' ? null : workspace,
+  );
+  const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const nextWorkspace: AccountWorkspace | null =
+      workspace === 'public' ? null : workspace;
+    const previous = previousWorkspaceRef.current;
+    previousWorkspaceRef.current = nextWorkspace;
+    const announcement = focusAfterWorkspaceSwitch(
+      headingRef.current,
+      previous,
+      nextWorkspace,
+    );
+    if (!announcement) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setWorkspaceNotice(announcement);
+    });
+    return () => {
+      active = false;
+    };
+  }, [workspace]);
+
   const id =
     contract && gate.status === 'ready'
       ? gate.path.slice('/hop-dong/'.length)
@@ -491,7 +534,9 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
   ]);
   return (
     <>
-      <h1>{contract ? 'Hợp đồng' : 'Thông báo'}</h1>
+      <h1 ref={headingRef} tabIndex={-1}>
+        {contract ? 'Hợp đồng' : 'Thông báo'}
+      </h1>
       {gate.status === 'loading' ? (
         <p role="status">{describeViewState('loading').label}</p>
       ) : gate.status === 'sign-in' || gate.status === 'switch-account' ? (
@@ -509,7 +554,12 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
           retained={gate.retained}
         />
       ) : client && (workspace === 'tenant' || workspace === 'landlord') ? (
-        <Inbox key={workspaceKey} client={client} workspace={workspace} />
+        <Inbox
+          key={workspaceKey}
+          client={client}
+          workspace={workspace}
+          announcement={workspaceNotice}
+        />
       ) : (
         <p role="status">{noticeNavigationLabel('blocked')}</p>
       )}
