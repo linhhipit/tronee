@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+
+# Synthetic SQL probes executed by migration-integration.sh against its throwaway database.
+
+migration_catalog_sql() {
+    cat <<'SQL'
+\pset pager off
+DO $$
+DECLARE
+    expected_tables text[] := ARRAY[
+        'AdminMfaEnrollments', 'AdminPermissionGrants', 'AuthSessions', 'AuthUsers',
+        'ExternalLogins', 'OutboxMessages', 'RefreshCredentials', '__EFMigrationsHistory'
+    ];
+    missing text;
+BEGIN
+    IF (SELECT array_agg(tablename::text ORDER BY tablename COLLATE "C") FROM pg_tables
+        WHERE schemaname = 'public') IS DISTINCT FROM expected_tables THEN
+        RAISE EXCEPTION 'Unexpected list of migrated tables';
+    END IF;
+
+    IF (SELECT count(*) FROM "__EFMigrationsHistory") <> 1 OR NOT EXISTS (
+        SELECT FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20261221034246_CreateAuthFoundation'
+    ) THEN
+        RAISE EXCEPTION 'Unexpected migration history';
+    END IF;
+
+    SELECT string_agg(want.name, ', ') INTO missing
+    FROM (VALUES
+        ('AdminMfaEnrollments', 'CK_AdminMfaEnrollments_ActiveCredential', 'c'),
+        ('AdminMfaEnrollments', 'CK_AdminMfaEnrollments_Status', 'c'),
+        ('AdminMfaEnrollments', 'FK_AdminMfaEnrollments_AuthUsers_AdminUserId', 'f'),
+        ('AdminPermissionGrants', 'CK_AdminPermissionGrants_Scope', 'c'),
+        ('AdminPermissionGrants', 'CK_AdminPermissionGrants_Times', 'c'),
+        ('AdminPermissionGrants', 'FK_AdminPermissionGrants_AuthUsers_AdminUserId', 'f'),
+        ('AuthSessions', 'CK_AuthSessions_Times', 'c'),
+        ('AuthSessions', 'FK_AuthSessions_AuthUsers_UserId', 'f'),
+        ('AuthUsers', 'CK_AuthUsers_Role', 'c'),
+        ('AuthUsers', 'CK_AuthUsers_Verification', 'c'),
+        ('ExternalLogins', 'FK_ExternalLogins_AuthUsers_UserId', 'f'),
+        ('OutboxMessages', 'CK_OutboxMessages_Outcome', 'c'),
+        ('OutboxMessages', 'FK_OutboxMessages_AuthUsers_RecipientUserId', 'f'),
+        ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f')
+    ) AS want(table_name, name, kind)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_constraint c
+        WHERE c.conrelid = to_regclass(format('public.%I', want.table_name))
+          AND c.conname = want.name AND c.contype::text = want.kind AND c.convalidated
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'Missing validated constraints: %', missing;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_AdminPermissionGrants_ActiveScope'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%NULLS NOT DISTINCT%WHERE ("RevokedAt" IS NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_OutboxMessages_Type_RecipientUserId_DeduplicationKey'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%NULLS NOT DISTINCT%'
+    ) OR NOT EXISTS (
+        SELECT FROM information_schema.columns WHERE table_schema = 'public'
+          AND table_name = 'AuthSessions' AND column_name = 'AdminMfaVerifiedAt'
+          AND data_type = 'timestamp with time zone' AND is_nullable = 'YES'
+    ) THEN
+        RAISE EXCEPTION 'Missing expected unique indexes or nullable session MFA field';
+    END IF;
+END;
+$$;
+
+SELECT version();
+SELECT current_database() AS database, inet_server_addr() IS NULL AS unix_socket,
+       current_setting('listen_addresses') = '' AS tcp_disabled;
+
+SELECT tablename AS table_name, tableowner AS owner
+FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;
+
+SELECT table_name, column_name, data_type, is_nullable, column_default
+FROM information_schema.columns WHERE table_schema = 'public'
+ORDER BY table_name, ordinal_position;
+
+SELECT tablename AS table_name, indexname, indexdef
+FROM pg_indexes WHERE schemaname = 'public' ORDER BY tablename, indexname;
+
+SELECT r.relname AS table_name, c.conname, c.contype, pg_get_constraintdef(c.oid) AS definition
+FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
+JOIN pg_namespace n ON n.oid = r.relnamespace
+WHERE n.nspname = 'public' ORDER BY r.relname, c.conname;
+
+SELECT * FROM public."__EFMigrationsHistory" ORDER BY "MigrationId";
+SQL
+}
+
+migration_runtime_sql() {
+    cat <<'SQL'
+BEGIN;
+
+DO $$
+DECLARE
+    operation text;
+BEGIN
+    IF current_user <> 'tronee_runtime' OR session_user <> 'tronee_runtime' THEN
+        RAISE EXCEPTION 'Expected the runtime login role';
+    END IF;
+
+    FOREACH operation IN ARRAY ARRAY[
+        'CREATE TABLE public.runtime_ddl_probe (id integer)',
+        'ALTER TABLE "AuthUsers" ADD COLUMN runtime_ddl_probe integer',
+        'DROP TABLE "RefreshCredentials"',
+        'SELECT * FROM "__EFMigrationsHistory"'
+    ] LOOP
+        BEGIN
+            EXECUTE operation;
+            RAISE EXCEPTION 'Runtime unexpectedly succeeded: %', operation;
+        EXCEPTION WHEN insufficient_privilege THEN
+            RAISE NOTICE 'PASS % (SQLSTATE %)', operation, SQLSTATE;
+        END;
+    END LOOP;
+END;
+$$;
+
+INSERT INTO "AuthUsers" ("Id", "Email", "NormalizedEmail", "DisplayName", "CreatedAt")
+VALUES ('50000000-0000-0000-0000-000000000001', 'runtime@example.invalid', 'RUNTIME@EXAMPLE.INVALID',
+        'Runtime fixture', '2026-12-21T00:00:00Z');
+UPDATE "AuthUsers" SET "DisplayName" = 'Updated runtime fixture'
+WHERE "Id" = '50000000-0000-0000-0000-000000000001';
+
+DO $$
+BEGIN
+    IF (SELECT "DisplayName" FROM "AuthUsers" WHERE "Id" = '50000000-0000-0000-0000-000000000001')
+        IS DISTINCT FROM 'Updated runtime fixture' THEN
+        RAISE EXCEPTION 'Runtime DML did not persist in the transaction';
+    END IF;
+END;
+$$;
+
+DELETE FROM "AuthUsers" WHERE "Id" = '50000000-0000-0000-0000-000000000001';
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM "AuthUsers" WHERE "Id" = '50000000-0000-0000-0000-000000000001') THEN
+        RAISE EXCEPTION 'Runtime delete did not complete';
+    END IF;
+    RAISE NOTICE 'PASS runtime INSERT, UPDATE, SELECT and DELETE';
+END;
+$$;
+
+ROLLBACK;
+SQL
+}
+
+migration_constraints_sql() {
+    cat <<'SQL'
+\pset pager off
+BEGIN;
+CREATE FUNCTION pg_temp.expect_rejected(label text, statement text, expected_state text, expected_name text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  observed_state text;
+  observed_name text;
+  observed_column text;
+BEGIN
+  BEGIN
+    EXECUTE statement;
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS observed_state = RETURNED_SQLSTATE, observed_name = CONSTRAINT_NAME,
+      observed_column = COLUMN_NAME;
+    IF observed_state IS DISTINCT FROM expected_state OR
+       COALESCE(NULLIF(observed_name, ''), observed_column) IS DISTINCT FROM expected_name THEN
+      RAISE EXCEPTION '%: expected % %, got % % %', label, expected_state, expected_name,
+        observed_state, observed_name, observed_column;
+    END IF;
+    RAISE NOTICE '%: PASS (SQLSTATE %, %)', label, expected_state, expected_name;
+    RETURN;
+  END;
+  RAISE EXCEPTION '%: invalid insert unexpectedly succeeded', label;
+END;
+$$;
+
+INSERT INTO "AuthUsers" ("Id", "Email", "NormalizedEmail", "DisplayName", "Role", "CreatedAt")
+VALUES ('10000000-0000-0000-0000-000000000001', 'c3-admin@example.invalid', 'C3-ADMIN@EXAMPLE.INVALID',
+        'Synthetic admin', 'Admin', '2026-12-21 00:00:00+00');
+
+PREPARE grant_row(uuid, uuid, text, text, uuid, timestamptz) AS
+INSERT INTO "AdminPermissionGrants" ("Id", "AdminUserId", "Permission", "ScopeType", "ScopeId", "GrantedAt", "RevokedAt")
+VALUES ($1, $2, $3, $4, $5, '2026-12-21 00:00:00+00', $6);
+
+EXECUTE grant_row('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001',
+                  'support', 'Global', NULL, NULL);
+SELECT pg_temp.expect_rejected('grant active unique with NULL scope ID', $$EXECUTE grant_row(
+  '20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001',
+  'support', 'Global', NULL, NULL)$$, '23505', 'IX_AdminPermissionGrants_ActiveScope');
+SELECT pg_temp.expect_rejected('grant NOT NULL Permission', $$EXECUTE grant_row(
+  '20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001',
+  NULL, 'Global', NULL, NULL)$$, '23502', 'Permission');
+SELECT pg_temp.expect_rejected('grant check ScopeType/ScopeId', $$EXECUTE grant_row(
+  '20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001',
+  'support', 'Global', '30000000-0000-0000-0000-000000000001', NULL)$$, '23514', 'CK_AdminPermissionGrants_Scope');
+SELECT pg_temp.expect_rejected('grant check RevokedAt', $$EXECUTE grant_row(
+  '20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001',
+  'support', 'Global', NULL, '2026-12-20 00:00:00+00')$$, '23514', 'CK_AdminPermissionGrants_Times');
+SELECT pg_temp.expect_rejected('grant foreign key to AuthUsers', $$EXECUTE grant_row(
+  '20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000099',
+  'support', 'Global', NULL, NULL)$$, '23503', 'FK_AdminPermissionGrants_AuthUsers_AdminUserId');
+
+EXECUTE grant_row('20000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000001',
+                  'support', 'Global', NULL, '2026-12-21 00:01:00+00');
+
+PREPARE outbox_row(uuid, uuid, text, text, text) AS
+INSERT INTO "OutboxMessages" ("Id", "RecipientUserId", "Type", "DeduplicationKey", "Payload", "CreatedAt",
+                             "NextAttemptAt", "Attempts", "Outcome", "CompletedAt")
+VALUES ($1, $2, $3, $4, '{}', '2026-12-21 00:00:00+00', '2026-12-21 00:00:00+00', 0, $5, NULL);
+EXECUTE outbox_row('40000000-0000-0000-0000-000000000001', NULL, 'SyntheticJob', 'fixture-1', NULL);
+SELECT pg_temp.expect_rejected('outbox unique with NULL recipient', $$EXECUTE outbox_row(
+  '40000000-0000-0000-0000-000000000002', NULL, 'SyntheticJob', 'fixture-1', NULL)$$,
+  '23505', 'IX_OutboxMessages_Type_RecipientUserId_DeduplicationKey');
+SELECT pg_temp.expect_rejected('outbox NOT NULL Type', $$EXECUTE outbox_row(
+  '40000000-0000-0000-0000-000000000002', NULL, NULL, 'fixture-2', NULL)$$, '23502', 'Type');
+SELECT pg_temp.expect_rejected('outbox check Outcome/CompletedAt', $$EXECUTE outbox_row(
+  '40000000-0000-0000-0000-000000000002', NULL, 'SyntheticJob', 'fixture-2', 'Sent')$$,
+  '23514', 'CK_OutboxMessages_Outcome');
+SELECT pg_temp.expect_rejected('outbox foreign key to AuthUsers', $$EXECUTE outbox_row(
+  '40000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000099',
+  'SyntheticJob', 'fixture-2', NULL)$$, '23503', 'FK_OutboxMessages_AuthUsers_RecipientUserId');
+
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM "AdminPermissionGrants") <> 2 OR
+     (SELECT count(*) FROM "AdminPermissionGrants" WHERE "RevokedAt" IS NULL) <> 1 OR
+     (SELECT count(*) FROM "OutboxMessages") <> 1 THEN
+    RAISE EXCEPTION 'Unexpected rows after the rejected writes';
+  END IF;
+  RAISE NOTICE 'PASS: one active and one revoked grant coexist, one outbox row remains';
+END;
+$$;
+ROLLBACK;
+SQL
+}

@@ -45,6 +45,69 @@ jobs:
       - run: dotnet build Tronee.slnx -c Release --no-restore
       - run: dotnet format Tronee.slnx --verify-no-changes --no-restore
       - run: dotnet test Tronee.slnx -c Release --no-build
+  migration-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: docker.io/library/postgres:17-bookworm@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03
+        env:
+          POSTGRES_USER: postgres
+          # The entrypoint reads a random UUID once. Bootstrap then uses peer auth inside the service.
+          POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+          POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      ASPNETCORE_ENVIRONMENT: Testing
+      DOTNET_ENVIRONMENT: Testing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify and record checked-out SHA
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tested_sha="$(git rev-parse --verify HEAD)"
+          if [[ "$tested_sha" != "$GITHUB_SHA" ]]; then
+            printf 'Checkout SHA mismatch: expected %s, got %s\n' "$GITHUB_SHA" "$tested_sha" >&2
+            exit 1
+          fi
+          [[ "${GITHUB_SHA:-}" =~ ^[a-f0-9]{40}$ && "${GITHUB_WORKFLOW_SHA:-}" =~ ^[a-f0-9]{40}$ && -n "${GITHUB_WORKFLOW_REF:-}" ]]
+          printf 'tronee-checkout-v2 event=%s ref=%s job=%s tested_sha=%s event_sha=%s pr_head=%s workflow_ref=%s workflow_sha=%s run=%s attempt=%s\n' \
+            "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_JOB" "$tested_sha" "$GITHUB_SHA" "${PR_HEAD_SHA:-none}" \
+            "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - run: dotnet tool restore
+      - name: Run migration integration on the job's PostgreSQL service
+        shell: bash
+        env:
+          TRONEE_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          TRONEE_MIGRATION_ARTIFACTS: ${{ runner.temp }}/migration-integration
+        run: |
+          set -euo pipefail
+          mkdir -p "$TRONEE_MIGRATION_ARTIFACTS"
+          bash scripts/ci/migration-integration.sh "$TRONEE_MIGRATION_ARTIFACTS" 2>&1 |
+            tee "$TRONEE_MIGRATION_ARTIFACTS/migration.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: migration-integration-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/migration-integration/*.log
+            ${{ runner.temp }}/migration-integration/up-*.sql
+          retention-days: 3
+          if-no-files-found: warn
   web:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
