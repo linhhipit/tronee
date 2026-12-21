@@ -61,6 +61,7 @@ const menu = {
     { id: 'landlord-verification', label: 'Xác minh chủ trọ' },
     { id: 'property-review', label: 'Duyệt tài sản và tin đăng' },
     { id: 'catalog', label: 'Danh mục' },
+    { id: 'review-moderation', label: 'Kiểm duyệt đánh giá' },
     { id: 'support', label: 'Hỗ trợ' },
     { id: 'disputes', label: 'Tranh chấp' },
     { id: 'reconciliation', label: 'Đối soát' },

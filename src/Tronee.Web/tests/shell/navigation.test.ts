@@ -309,3 +309,48 @@ test('D57-149 only exposes the destinations of explicitly projected Admin grants
     0,
   );
 });
+
+for (const kind of ['admin', 'customer'] as const) {
+  function session(permissions: readonly string[]): ShellSession {
+    return kind === 'admin'
+      ? { kind, permissions, destinations: ['review-moderation'] }
+      : {
+          kind,
+          capabilities: ['TENANT', 'ADMIN'],
+          destinations: { tenant: ['review-moderation'] },
+          adminPermissions: permissions,
+        };
+  }
+
+  test(`PROP-13 shows review moderation with its own grant in the ${kind} session`, () => {
+    const moderation = {
+      id: 'review-moderation',
+      label: 'Kiểm duyệt đánh giá',
+    };
+    const navigation = buildShellNavigation(
+      session(['review-moderation']),
+      'admin',
+    );
+    assert.equal(navigation.state, 'ready');
+    assert.equal(navigation.workspace, 'admin');
+    assert.ok(navigation.workspaces.some(({ id }) => id === 'admin'));
+    assert.deepEqual(navigation.items, [moderation]);
+
+    const withCatalog = buildShellNavigation(
+      session(['review-moderation', 'catalog']),
+      'admin',
+    );
+    assert.deepEqual(withCatalog.items, [
+      { id: 'catalog', label: 'Danh mục' },
+      moderation,
+    ]);
+  });
+
+  test(`PROP-13 hides review moderation without its grant in the ${kind} session`, () => {
+    assert.deepEqual(
+      buildShellNavigation(session(['catalog']), 'admin').items,
+      [{ id: 'catalog', label: 'Danh mục' }],
+    );
+    assert.equal(buildShellNavigation(session([]), 'admin').state, 'forbidden');
+  });
+}
