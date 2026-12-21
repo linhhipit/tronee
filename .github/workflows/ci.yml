@@ -156,9 +156,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Smoke test the Web image from the exact PR head
+      - name: Smoke test the Web image from the PR merge commit
         env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TESTED_SHA: ${{ github.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/web-nginx-smoke.py "$PR_HEAD_SHA" "$PR_BASE_SHA"
+        run: python3 scripts/ci/web-nginx-smoke.py "$TESTED_SHA" "$PR_BASE_SHA"

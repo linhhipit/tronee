@@ -254,21 +254,21 @@ def run_smoke(smoke, directory, head, base):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("head")
+    parser.add_argument("tested_sha")
     parser.add_argument("base")
     args = parser.parse_args()
-    for sha in (args.head, args.base):
+    for sha in (args.tested_sha, args.base):
         if not re.fullmatch(r"[a-f0-9]{40}", sha):
             parser.error("expected full Git commit IDs")
     checked_out = run("git", "rev-parse", "--verify", "HEAD", capture_output=True, text=True)
-    if checked_out.stdout.strip() != args.head:
-        parser.error("checkout does not match the PR head")
-    print(f"Web Nginx smoke exact head={args.head} base_config={args.base}", flush=True)
+    if checked_out.stdout.strip() != args.tested_sha:
+        parser.error("checkout does not match the tested commit")
+    print(f"Web Nginx smoke tested_sha={args.tested_sha} base_config={args.base}", flush=True)
 
     smoke = Smoke(f"tronee-web-smoke-{uuid.uuid4().hex[:12]}")
     with tempfile.TemporaryDirectory(prefix="tronee-web-smoke-") as directory:
         try:
-            run_smoke(smoke, Path(directory), args.head, args.base)
+            run_smoke(smoke, Path(directory), args.tested_sha, args.base)
         except (AssertionError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             if smoke.failed == 0:
                 smoke.failed += 1
