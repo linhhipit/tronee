@@ -207,3 +207,76 @@ test("D57-146 storage failure or an invalid legacy value falls back safely", asy
     assert.equal(signedIn.mode, "tenant");
   }
 });
+
+const approvalPermissionChanges = [
+  {
+    description: "expands existing landlord permissions",
+    before: ["property.read"],
+    after: ["property.read", "contract.read", "chat.read", "assistant.draft"],
+    tabs: ["property", "contracts"],
+    entries: ["chat", "notifications"],
+    assistant: {
+      id: "assistant",
+      label: "Trợ lý AI",
+      context: "property",
+      capabilities: ["draft"],
+    },
+  },
+  {
+    description: "narrows existing landlord permissions",
+    before: projection.permissions.landlord,
+    after: ["property.read"],
+    tabs: ["property"],
+    entries: ["notifications"],
+    assistant: null,
+  },
+];
+
+for (const change of approvalPermissionChanges) {
+  test(`D57-146 Bot review: approval ${change.description} in the same tenant session`, async () => {
+    const storage = fakeStorage();
+    const memory = createWorkspaceMemory(storage, "phone");
+    const active = await signIn(memory, "a", {
+      ...projection,
+      permissions: { ...projection.permissions, landlord: change.before },
+    });
+    assert.equal(active.access.status, "ready");
+    const working = update(active, { type: "select-tab", tab: "rental-work" });
+    const before = getMobileShellView(working);
+    const { state: approved, saved } = memory.apply(working, {
+      type: "landlord-approval-received",
+      request: active.access.request,
+      projection: {
+        capabilities: ["LANDLORD"],
+        permissions: { tenant: [], landlord: change.after },
+      },
+    });
+
+    assert.equal(saved, null);
+    assert.deepEqual(storage.writes, []);
+    assert.equal(approved.mode, "tenant");
+    assert.equal(approved.access, working.access);
+    assert.equal(approved.history, working.history);
+    assert.equal(approved.navigationEpoch, working.navigationEpoch);
+    assert.equal(approved.notices.scope, working.notices.scope);
+    assert.deepEqual(getMobileShellView(approved), {
+      ...before,
+      landlordApproval: { label: "Chuyển sang Chủ trọ", action: landlord },
+    });
+
+    const chosen = memory.apply(approved, landlord);
+    assert.equal(chosen.state.mode, "landlord");
+    await chosen.saved;
+    assert.deepEqual(storage.writes, [["phone", "a", "landlord"]]);
+    const view = getMobileShellView(chosen.state);
+    assert.deepEqual(
+      view.persistentEntries.map(({ id }) => id),
+      change.entries,
+    );
+    assert.deepEqual(view.assistant, change.assistant);
+    assert.deepEqual(
+      view.tabs.map(({ id }) => id),
+      change.tabs,
+    );
+  });
+}

@@ -398,16 +398,17 @@ export function updateMobileShell(
         !action.projection.capabilities.includes("LANDLORD")
       )
         return state;
-      const owner = state.workspaces.find(({ mode }) => mode === "landlord");
       const permissions = action.projection.permissions?.landlord;
-      if (!owner && permissions === undefined) return state;
-      const workspaces =
-        owner && !owner.awaitingPermissions
-          ? state.workspaces
-          : [
-              customerWorkspace("landlord", permissions),
-              ...state.workspaces.filter(({ mode }) => mode !== "landlord"),
-            ];
+      if (permissions === undefined) {
+        const owner = state.workspaces.find(({ mode }) => mode === "landlord");
+        return owner && !owner.awaitingPermissions
+          ? { ...state, landlordApproved: true }
+          : state;
+      }
+      const workspaces = [
+        customerWorkspace("landlord", permissions),
+        ...state.workspaces.filter(({ mode }) => mode !== "landlord"),
+      ];
       return { ...state, workspaces, landlordApproved: true };
     }
     case "switch-mode": {
