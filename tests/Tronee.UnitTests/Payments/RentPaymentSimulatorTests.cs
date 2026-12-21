@@ -48,7 +48,7 @@ public sealed class RentPaymentSimulatorTests
         Assert.Equal(4, receipt.PaidAt.Month);
         Assert.Equal(5, receipt.VerifiedAt.Month);
         Assert.Equal("SIMULATED", receipt.Mode);
-        Assert.Equal("MÔ PHỎNG · KHÔNG PHÁT SINH TIỀN THẬT", receipt.SimulationLabel);
+        Assert.Equal("MÔ PHỎNG, KHÔNG PHÁT SINH TIỀN THẬT", receipt.SimulationLabel);
         Assert.Equal(first with { IsReplay = true }, sameEvent);
         Assert.Equal(sameEvent, anotherEvent);
         Assert.False(anotherEvent.NewlyRecognized);

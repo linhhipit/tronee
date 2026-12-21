@@ -6,7 +6,7 @@ namespace Tronee.Api.Features.Payments.Domain;
 internal sealed partial class RentPaymentSimulator
 {
     public const string Mode = "SIMULATED";
-    public const string SimulationLabel = "MÔ PHỎNG · KHÔNG PHÁT SINH TIỀN THẬT";
+    public const string SimulationLabel = "MÔ PHỎNG, KHÔNG PHÁT SINH TIỀN THẬT";
 
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, SimulatedRentInvoice> invoices = [];
