@@ -991,6 +991,7 @@ test('read-only localStorage where setItem fails blocks cookie restore after rel
       };
 
       const first = makeSession();
+      first.attachLifecycle();
       await first.login(input);
       assert.equal(first.snapshot().kind, 'active');
       await assert.rejects(first.logout(), TypeError);
@@ -1164,6 +1165,9 @@ test('pending-logout flag appearing between refresh and loadAccount blocks publi
 
 function withWindowEvents() {
   const target = new EventTarget();
+  const docTarget = new EventTarget();
+  const windowCounts = new Map<string, number>();
+  const docCounts = new Map<string, number>();
   const prevAdd = Object.getOwnPropertyDescriptor(
     globalThis,
     'addEventListener',
@@ -1173,26 +1177,59 @@ function withWindowEvents() {
     'removeEventListener',
   );
   const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  const docTarget = new EventTarget();
   Object.defineProperty(globalThis, 'addEventListener', {
     configurable: true,
     writable: true,
-    value: target.addEventListener.bind(target),
+    value: (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions,
+    ) => {
+      windowCounts.set(type, (windowCounts.get(type) ?? 0) + 1);
+      target.addEventListener(type, listener, options);
+    },
   });
   Object.defineProperty(globalThis, 'removeEventListener', {
     configurable: true,
     writable: true,
-    value: target.removeEventListener.bind(target),
+    value: (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | EventListenerOptions,
+    ) => {
+      windowCounts.set(type, Math.max(0, (windowCounts.get(type) ?? 0) - 1));
+      target.removeEventListener(type, listener, options);
+    },
   });
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
     writable: true,
     value: {
-      addEventListener: docTarget.addEventListener.bind(docTarget),
-      removeEventListener: docTarget.removeEventListener.bind(docTarget),
+      addEventListener: (
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions,
+      ) => {
+        docCounts.set(type, (docCounts.get(type) ?? 0) + 1);
+        docTarget.addEventListener(type, listener, options);
+      },
+      removeEventListener: (
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | EventListenerOptions,
+      ) => {
+        docCounts.set(type, Math.max(0, (docCounts.get(type) ?? 0) - 1));
+        docTarget.removeEventListener(type, listener, options);
+      },
     },
   });
   return {
+    windowCount(type: string) {
+      return windowCounts.get(type) ?? 0;
+    },
+    documentCount(type: string) {
+      return docCounts.get(type) ?? 0;
+    },
     dispatchWindow(type: string) {
       target.dispatchEvent(new Event(type));
     },
@@ -1266,6 +1303,7 @@ test('unpersisted logout retries persistence on pagehide, visibilitychange, befo
       };
 
       const first = makeSession();
+      first.attachLifecycle();
       await first.login(input);
       await assert.rejects(first.logout(), TypeError);
       const locked = first.snapshot();
@@ -1389,5 +1427,275 @@ test('refreshWorkspaces with delayed body does not publish active when another t
     assert.equal(session.snapshot().kind, 'logout-error');
   } finally {
     restoreStorage();
+  }
+});
+
+test('stale unpersisted logout does not lock a replacement login in another tab on timer, pagehide or retry', async () => {
+  for (const mode of ['pagehide', 'timer', 'retry'] as const) {
+    let storageWritable = true;
+    const map = new Map<string, string>();
+    const storage = {
+      getItem(key: string) {
+        return map.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        if (!storageWritable)
+          throw new Error('Synthetic temporary QuotaExceededError');
+        map.set(key, String(value));
+      },
+      removeItem(key: string) {
+        map.delete(key);
+      },
+    };
+    const restoreStorage = withLocalStorage(storage);
+    const events = withWindowEvents();
+    const channelKey = 'tronee.account-change.v1';
+    try {
+      let activeSession = 'session-a';
+      let logoutsAfterB = 0;
+      const makeSession = (offlineLogout: boolean) => {
+        const api = createIdentityApi(async (path) => {
+          if (path === '/api/auth/login') {
+            return Response.json(access(activeSession, 'fresh'));
+          }
+          if (path === '/api/auth/refresh') {
+            return Response.json(access(activeSession, 'rotated'));
+          }
+          if (path === '/api/auth/me') {
+            return Response.json({
+              id: profile.id,
+              email: profile.email,
+              displayName: profile.displayName,
+            });
+          }
+          if (path === '/api/auth/workspaces') return Response.json(workspaces);
+          if (path === '/api/auth/logout') {
+            if (activeSession === 'session-b') logoutsAfterB++;
+            if (offlineLogout) throw new TypeError('Synthetic network offline');
+            return new Response(null, { status: 204 });
+          }
+          return new Response(null, { status: 200 });
+        });
+        return createAccountSession(
+          api,
+          (operation) => operation(),
+          () => {
+            try {
+              storage.setItem(channelKey, crypto.randomUUID());
+            } catch {
+              /* ignore when storage is temporarily full */
+            }
+          },
+          () => storage.getItem(channelKey),
+        );
+      };
+
+      const tabA = makeSession(true);
+      tabA.attachLifecycle();
+      await tabA.login(input);
+      assert.equal(tabA.snapshot().kind, 'active');
+
+      // Storage fails during A's offline logout.
+      storageWritable = false;
+      await assert.rejects(tabA.logout(), TypeError);
+      assert.equal(tabA.snapshot().kind, 'logout-error');
+      assert.equal(storage.getItem(pendingLogoutKey), null);
+
+      // Storage recovers and Tab B logs into a replacement session BEFORE any sync event reaches Tab A.
+      storageWritable = true;
+      activeSession = 'session-b';
+      const tabB = makeSession(false);
+      await tabB.login(input);
+      assert.equal(tabB.snapshot().kind, 'active');
+      assert.equal(storage.getItem(pendingLogoutKey), null);
+
+      if (mode === 'pagehide') {
+        events.dispatchWindow('pagehide');
+        events.dispatchWindow('focus');
+        events.dispatchWindow('online');
+      } else if (mode === 'timer') {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      } else {
+        await assert.rejects(tabA.logout(), { code: 'session_invalid' });
+      }
+
+      assert.equal(
+        storage.getItem(pendingLogoutKey),
+        null,
+        `Tab A (${mode}) must not write pending-logout flag over Tab B's login`,
+      );
+      assert.equal(logoutsAfterB, 0);
+      assert.equal(tabA.snapshot().kind, 'expired');
+      assert.equal(tabB.snapshot().kind, 'active');
+
+      // A new tab opening for session B must still restore cleanly.
+      const tabC = makeSession(false);
+      await tabC.restore();
+      assert.equal(tabC.snapshot().kind, 'active');
+
+      tabA.dispose();
+      tabB.dispose();
+      tabC.dispose();
+    } finally {
+      events.restore();
+      restoreStorage();
+    }
+  }
+});
+
+test('unpersisted logout retries past 12 attempts with 5s capped backoff and focus/online triggers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let storageWritable = false;
+  let markWrites = 0;
+  const map = new Map<string, string>();
+  const storage = {
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      if (key === pendingLogoutKey) markWrites++;
+      if (!storageWritable)
+        throw new Error('Synthetic persistent QuotaExceededError');
+      map.set(key, String(value));
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+  };
+  const restoreStorage = withLocalStorage(storage);
+  const events = withWindowEvents();
+  try {
+    let refreshes = 0;
+    const makeSession = () => {
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login')
+          return Response.json(access('session-a', 'initial'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          return Response.json(access('session-a', 'rotated'));
+        }
+        if (path === '/api/auth/me') {
+          return Response.json({
+            id: profile.id,
+            email: profile.email,
+            displayName: profile.displayName,
+          });
+        }
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        if (path === '/api/auth/logout') {
+          throw new TypeError('Synthetic network offline');
+        }
+        return new Response(null, { status: 200 });
+      });
+      return createAccountSession(api, (operation) => operation());
+    };
+
+    const first = makeSession();
+    first.attachLifecycle();
+    await first.login(input);
+    await assert.rejects(first.logout(), TypeError);
+    assert.equal(first.snapshot().kind, 'logout-error');
+    assert.equal(storage.getItem(pendingLogoutKey), null);
+
+    // Advance fake timers through 15 retry cycles (> 12 attempts) with capped 5s backoff.
+    for (const ms of [200, 400, 800, 1600, 3200]) {
+      t.mock.timers.tick(ms);
+    }
+    for (let i = 0; i < 10; i++) {
+      t.mock.timers.tick(5_000);
+    }
+    const attemptsBeforeRecovery = markWrites;
+    assert.ok(
+      attemptsBeforeRecovery > 14,
+      `expected > 14 attempts before recovery, got ${attemptsBeforeRecovery}`,
+    );
+    assert.equal(storage.getItem(pendingLogoutKey), null);
+
+    // Storage recovers after > 12 retries: next 5s timer tick must persist the flag.
+    storageWritable = true;
+    t.mock.timers.tick(5_000);
+    assert.ok(storage.getItem(pendingLogoutKey));
+    const afterPersist = first.snapshot();
+    assert.equal(afterPersist.kind, 'logout-error');
+    assert.equal(afterPersist.persisted, true);
+    first.dispose();
+
+    // New session with valid cookie must not refresh.
+    const reloaded = makeSession();
+    await reloaded.restore();
+    assert.equal(refreshes, 0);
+    assert.equal(reloaded.snapshot().kind, 'logout-error');
+    reloaded.dispose();
+
+    // Verify focus and online events also flush an unpersisted flag immediately.
+    for (const ev of ['focus', 'online'] as const) {
+      map.clear();
+      storageWritable = false;
+      const next = makeSession();
+      next.attachLifecycle();
+      await next.login(input);
+      await assert.rejects(next.logout(), TypeError);
+      assert.equal(storage.getItem(pendingLogoutKey), null);
+      storageWritable = true;
+      events.dispatchWindow(ev);
+      assert.ok(
+        storage.getItem(pendingLogoutKey),
+        `expected ${ev} event to persist flag immediately`,
+      );
+      next.dispose();
+    }
+  } finally {
+    events.restore();
+    restoreStorage();
+  }
+});
+
+test('constructor attaches no listeners and StrictMode mount-unmount-mount keeps exactly 1 per event and 0 after unmount', () => {
+  const events = withWindowEvents();
+  try {
+    const api = createIdentityApi(
+      async () => new Response(null, { status: 200 }),
+    );
+    const expectCounts = (expected: number, label: string) => {
+      assert.equal(
+        events.windowCount('pagehide'),
+        expected,
+        `${label}: pagehide`,
+      );
+      assert.equal(
+        events.windowCount('beforeunload'),
+        expected,
+        `${label}: beforeunload`,
+      );
+      assert.equal(
+        events.documentCount('visibilitychange'),
+        expected,
+        `${label}: visibilitychange`,
+      );
+      assert.equal(events.windowCount('focus'), expected, `${label}: focus`);
+      assert.equal(events.windowCount('online'), expected, `${label}: online`);
+    };
+
+    // StrictMode discarded render instance: never attached, must hold 0 listeners.
+    createAccountSession(api, (operation) => operation());
+    expectCounts(0, 'after discarded render construction');
+
+    // Kept render instance before useEffect: still 0 listeners.
+    const session = createAccountSession(api, (operation) => operation());
+    expectCounts(0, 'before mount');
+
+    // Mount 1 -> Unmount 1 -> Remount 2 -> Final Unmount.
+    session.attachLifecycle();
+    expectCounts(1, 'after mount 1');
+    session.dispose();
+    expectCounts(0, 'after unmount 1');
+    session.attachLifecycle();
+    expectCounts(1, 'after remount 2');
+    session.attachLifecycle();
+    expectCounts(1, 'after idempotent attachLifecycle');
+    session.dispose();
+    expectCounts(0, 'after final unmount');
+  } finally {
+    events.restore();
   }
 });

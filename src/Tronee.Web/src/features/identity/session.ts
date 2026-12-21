@@ -23,15 +23,27 @@ export type PendingLogoutState = 'absent' | 'present' | 'unavailable';
 
 export type PendingLogoutStorage = {
   read(): PendingLogoutState;
-  mark(): boolean;
+  mark(canWrite?: () => boolean): boolean;
   clear(): boolean;
   probe(): boolean;
 };
 
+type PendingLogoutIdentity = {
+  readonly key: number;
+  readonly revision: string | null;
+};
+
 export const pendingLogoutStorageKey = 'tronee.logout-pending.v1';
 const storageProbeKeyPrefix = 'tronee.logout-probe.v1.';
-const maxPersistRetries = 12;
-const persistRetryDelayMs = 200;
+const initialPersistRetryDelayMs = 200;
+const maxPersistRetryDelayMs = 5_000;
+
+function nextPersistRetryDelayMs(attempt: number) {
+  return Math.min(
+    maxPersistRetryDelayMs,
+    initialPersistRetryDelayMs * 2 ** Math.min(attempt, 5),
+  );
+}
 
 const expired = () => new IdentityError(401, 'session_invalid');
 const pendingRevocationError = () =>
@@ -53,10 +65,11 @@ export function browserPendingLogoutStorage(
         return 'unavailable';
       }
     },
-    mark() {
+    mark(canWrite?: () => boolean) {
       try {
         const storage = readStorage();
         if (!storage) return false;
+        if (canWrite && !canWrite()) return false;
         // Persist only an opaque random marker, never tokens or profile data.
         const marker = crypto.randomUUID();
         storage.setItem(pendingLogoutStorageKey, marker);
@@ -110,7 +123,8 @@ function memoryPendingLogoutStorage(): PendingLogoutStorage {
   let present = false;
   return {
     read: () => (present ? 'present' : 'absent'),
-    mark: () => {
+    mark: (canWrite?: () => boolean) => {
+      if (canWrite && !canWrite()) return false;
       present = true;
       return true;
     },
@@ -156,8 +170,14 @@ export function createAccountSession(
   readChange: () => string | null = () => null,
   pendingLogout: PendingLogoutStorage = defaultPendingLogoutStorage(),
 ) {
+  let access: Access | null = null;
+  let generation = 0;
+  let cookieRevision = readChange();
   let revocationPending = pendingLogout.read() === 'present';
   let revocationUnpersisted = false;
+  let pendingLogoutIdentity: PendingLogoutIdentity | null = revocationPending
+    ? { key: generation, revision: cookieRevision }
+    : null;
   let snapshot: Snapshot = revocationPending
     ? {
         kind: 'logout-error',
@@ -165,14 +185,11 @@ export function createAccountSession(
         persisted: true,
       }
     : { kind: 'loading' };
-  let access: Access | null = null;
-  let generation = 0;
-  let cookieRevision = readChange();
   let bootstrap: Promise<void> | undefined;
   let renewal: Promise<Access> | undefined;
   let signOut: Promise<void> | undefined;
   let persistRetryTimer: ReturnType<typeof setTimeout> | undefined;
-  let persistRetryCount = 0;
+  let persistRetryAttempt = 0;
   let lifecycleAttached = false;
   let disposed = false;
   const listeners = new Set<() => void>();
@@ -187,18 +204,44 @@ export function createAccountSession(
       clearTimeout(persistRetryTimer);
       persistRetryTimer = undefined;
     }
-    persistRetryCount = 0;
+    persistRetryAttempt = 0;
+  }
+
+  function isPendingLogoutIdentityCurrent(
+    identity: PendingLogoutIdentity | null,
+  ) {
+    if (!identity || !revocationPending) return false;
+    if (identity.key !== generation) return false;
+    return readChange() === identity.revision;
+  }
+
+  function abandonStalePendingLogout() {
+    pendingLogoutIdentity = null;
+    clear('expired');
   }
 
   function retryPersistPendingLogout() {
     if (!revocationPending || !revocationUnpersisted) {
       return !revocationUnpersisted;
     }
-    if (!pendingLogout.mark()) return false;
+    const identity = pendingLogoutIdentity;
+    if (!isPendingLogoutIdentityCurrent(identity)) {
+      abandonStalePendingLogout();
+      return false;
+    }
+    if (!pendingLogout.mark(() => isPendingLogoutIdentityCurrent(identity))) {
+      if (!isPendingLogoutIdentityCurrent(identity)) {
+        abandonStalePendingLogout();
+      }
+      return false;
+    }
     revocationUnpersisted = false;
     stopPersistRetryTimer();
     notifyChange();
     cookieRevision = readChange();
+    if (identity && identity.key === generation) {
+      pendingLogoutIdentity = { key: identity.key, revision: cookieRevision };
+    }
     if (snapshot.kind === 'logout-error' && snapshot.persisted !== true) {
       publish({
         kind: 'logout-error',
@@ -214,17 +257,21 @@ export function createAccountSession(
       disposed ||
       !revocationPending ||
       !revocationUnpersisted ||
-      persistRetryTimer !== undefined ||
-      persistRetryCount >= maxPersistRetries
+      persistRetryTimer !== undefined
     ) {
       return;
     }
+    if (!isPendingLogoutIdentityCurrent(pendingLogoutIdentity)) {
+      abandonStalePendingLogout();
+      return;
+    }
+    const delay = nextPersistRetryDelayMs(persistRetryAttempt);
     persistRetryTimer = setTimeout(() => {
       persistRetryTimer = undefined;
-      persistRetryCount++;
+      persistRetryAttempt++;
       if (retryPersistPendingLogout()) return;
       schedulePersistRetry();
-    }, persistRetryDelayMs);
+    }, delay);
     if (
       typeof persistRetryTimer === 'object' &&
       'unref' in persistRetryTimer &&
@@ -245,6 +292,8 @@ export function createAccountSession(
     if (typeof globalThis.addEventListener === 'function') {
       globalThis.addEventListener('pagehide', onLifecycleFlush);
       globalThis.addEventListener('beforeunload', onLifecycleFlush);
+      globalThis.addEventListener('focus', onLifecycleFlush);
+      globalThis.addEventListener('online', onLifecycleFlush);
     }
     if (typeof globalThis.document?.addEventListener === 'function') {
       globalThis.document.addEventListener(
@@ -265,6 +314,8 @@ export function createAccountSession(
     if (typeof globalThis.removeEventListener === 'function') {
       globalThis.removeEventListener('pagehide', onLifecycleFlush);
       globalThis.removeEventListener('beforeunload', onLifecycleFlush);
+      globalThis.removeEventListener('focus', onLifecycleFlush);
+      globalThis.removeEventListener('online', onLifecycleFlush);
     }
     if (typeof globalThis.document?.removeEventListener === 'function') {
       globalThis.document.removeEventListener(
@@ -274,8 +325,6 @@ export function createAccountSession(
     }
   }
 
-  attachLifecycle();
-
   function clear(kind: 'guest' | 'expired') {
     stopPersistRetryTimer();
     generation++;
@@ -283,6 +332,7 @@ export function createAccountSession(
     renewal = undefined;
     revocationPending = false;
     revocationUnpersisted = false;
+    pendingLogoutIdentity = null;
     cookieRevision = readChange();
     publish({ kind });
   }
@@ -296,6 +346,7 @@ export function createAccountSession(
       revocationPending = true;
       revocationUnpersisted = false;
       cookieRevision = revision;
+      pendingLogoutIdentity = { key: generation, revision };
       publish({
         kind: 'logout-error',
         error: pendingRevocationError(),
@@ -304,6 +355,7 @@ export function createAccountSession(
     } else {
       revocationUnpersisted = false;
       cookieRevision = revision;
+      pendingLogoutIdentity = { key: generation, revision };
     }
   }
 
@@ -556,6 +608,7 @@ export function createAccountSession(
         renewal = undefined;
         revocationPending = false;
         revocationUnpersisted = false;
+        pendingLogoutIdentity = null;
         pendingLogout.clear();
         notifyChange();
         cookieRevision = readChange();
@@ -580,6 +633,12 @@ export function createAccountSession(
     },
     async logout() {
       if (signOut) return signOut;
+      if (revocationPending && pendingLogoutIdentity) {
+        if (!isPendingLogoutIdentityCurrent(pendingLogoutIdentity)) {
+          abandonStalePendingLogout();
+          throw expired();
+        }
+      }
       if (pendingLogout.read() === 'present') {
         revocationPending = true;
         revocationUnpersisted = false;
@@ -596,17 +655,31 @@ export function createAccountSession(
       access = null;
       renewal = undefined;
       revocationPending = true;
+      let identity: PendingLogoutIdentity = { key, revision: cookieRevision };
+      pendingLogoutIdentity = identity;
       // Persist and verify the pending-revocation flag before contacting the server.
-      revocationUnpersisted = !pendingLogout.mark();
-      if (revocationUnpersisted) {
-        schedulePersistRetry();
+      revocationUnpersisted = !pendingLogout.mark(() =>
+        isPendingLogoutIdentityCurrent(identity),
+      );
+      if (!isPendingLogoutIdentityCurrent(identity)) {
+        abandonStalePendingLogout();
+        throw expired();
       }
       publish({ kind: 'signing-out' });
       notifyChange();
       cookieRevision = readChange();
+      identity = { key, revision: cookieRevision };
+      pendingLogoutIdentity = identity;
+      if (revocationUnpersisted) {
+        schedulePersistRetry();
+      }
       const pending = (async () => {
         try {
           await lock(async () => {
+            if (!isPendingLogoutIdentityCurrent(identity)) {
+              abandonStalePendingLogout();
+              throw expired();
+            }
             requireCurrent(key);
             requireCurrentCookie();
             try {
@@ -620,6 +693,7 @@ export function createAccountSession(
             requireCurrent(key);
             stopPersistRetryTimer();
             pendingLogout.clear();
+            pendingLogoutIdentity = null;
             revocationPending = false;
             revocationUnpersisted = false;
             notifyChange();
@@ -628,16 +702,22 @@ export function createAccountSession(
           });
         } catch (error) {
           if (key === generation) {
-            if (revocationUnpersisted) {
-              if (!retryPersistPendingLogout()) {
-                schedulePersistRetry();
+            if (!isPendingLogoutIdentityCurrent(identity)) {
+              abandonStalePendingLogout();
+            } else {
+              if (revocationUnpersisted) {
+                if (!retryPersistPendingLogout()) {
+                  schedulePersistRetry();
+                }
+              }
+              if (key === generation) {
+                publish({
+                  kind: 'logout-error',
+                  error,
+                  persisted: !revocationUnpersisted,
+                });
               }
             }
-            publish({
-              kind: 'logout-error',
-              error,
-              persisted: !revocationUnpersisted,
-            });
           }
           throw error;
         }
@@ -652,8 +732,8 @@ export function createAccountSession(
     otherTabChanged() {
       const revision = readChange();
       if (revocationPending && revocationUnpersisted) {
-        if (revision && revision !== cookieRevision) {
-          clear('expired');
+        if (!isPendingLogoutIdentityCurrent(pendingLogoutIdentity)) {
+          abandonStalePendingLogout();
           return;
         }
         retryPersistPendingLogout();
