@@ -1,0 +1,271 @@
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Property.Domain;
+using Tronee.Api.Infrastructure;
+
+namespace Tronee.Api.Features.Property;
+
+internal sealed record SetPublicationRequest(bool? Published);
+
+internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplications applications,
+    PropertyListingMedia media, TimeProvider clock)
+{
+    public async Task<IResult> SetPropertyPublicationAsync(PropertyActor actor, Guid propertyId,
+        SetPublicationRequest input, CancellationToken token)
+    {
+        if (input.Published is not { } publish)
+            return PropertyEndpoints.Invalid("property_invalid_publication", "Vui lòng chọn trạng thái công khai hợp lệ.");
+
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate: true, token);
+        if (property is null)
+            return PropertyEndpoints.NotFound();
+
+        if (!publish)
+        {
+            if (property.Status is PropertyStatus.Pending or PropertyStatus.Rejected)
+                return PropertyEndpoints.Conflict("property_not_approved", "Tài sản chưa được duyệt nên chưa thể thay đổi trạng thái công khai.");
+            if (property.Status == PropertyStatus.Hidden)
+                return Results.Ok(ProjectPropertyStatus(property));
+
+            var hideOutcome = PropertyVisibility.SetPropertyPublication(actor, propertyId, property.Visibility(),
+                publish: false, publicationRequirementsMet: false, out var hidden);
+            if (hideOutcome != VisibilityChange.Applied)
+                return PropertyEndpoints.Conflict("property_state_conflict", "Không thể ẩn tài sản ở trạng thái hiện tại.");
+
+            property.Status = hidden.Status;
+            property.UpdatedAt = clock.GetUtcNow();
+            await db.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return Results.Ok(ProjectPropertyStatus(property));
+        }
+
+        var hasPolicy = await db.Set<PropertyPolicyRow>().AnyAsync(row => row.RentalPropertyId == propertyId, token);
+        var hasCover = await db.Set<ListingMediaRow>().AnyAsync(row =>
+            row.RentalPropertyId == propertyId && row.MediaType == ListingMediaType.Image && row.IsCover, token);
+        var gate = ListingPublicationPolicy.CanPublishProperty(property.Status, hasPolicy, hasCover,
+            property.Type.RentalMode == "WholeProperty", property.MonthlyRent);
+        if (gate != PropertyPublicationGate.Allowed)
+            return PropertyGateError(gate);
+
+        var outcome = PropertyVisibility.SetPropertyPublication(actor, propertyId, property.Visibility(),
+            publish: true, publicationRequirementsMet: true, out var published);
+        if (outcome != VisibilityChange.Applied)
+            return PropertyEndpoints.Conflict("property_state_conflict", "Trạng thái hiện tại của tài sản không cho phép công khai.");
+
+        property.Status = published.Status;
+        property.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Results.Ok(ProjectPropertyStatus(property));
+    }
+
+    public async Task<IResult> SetRoomPublicationAsync(PropertyActor actor, Guid propertyId, Guid roomId,
+        SetPublicationRequest input, CancellationToken token)
+    {
+        if (input.Published is not { } publish)
+            return PropertyEndpoints.Invalid("room_invalid_publication", "Vui lòng chọn trạng thái công khai hợp lệ.");
+
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate: true, token);
+        if (property is null || property.Type.RentalMode != "ByRoom")
+            return PropertyEndpoints.NotFound();
+
+        var room = await db.Set<RoomRow>().Include(row => row.PriceTiers).SingleOrDefaultAsync(row =>
+            row.Id == roomId && row.RentalPropertyId == propertyId && row.DeletedAt == null, token);
+        if (room is null)
+            return PropertyEndpoints.NotFound();
+
+        if (!publish)
+        {
+            if (room.Status == RoomStatus.Hidden)
+                return Results.Ok(ProjectRoomStatus(room));
+
+            var hideOutcome = PropertyVisibility.SetRoomPublication(actor, propertyId, roomId, property.Visibility(),
+                room.Visibility(), publish: false, requirementsMet: true, out var hidden);
+            if (hideOutcome != VisibilityChange.Applied)
+                return PropertyEndpoints.Conflict("room_state_conflict", "Trạng thái hiện tại của phòng không cho phép ẩn.");
+
+            room.Status = hidden.Status;
+            room.UpdatedAt = clock.GetUtcNow();
+            await db.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return Results.Ok(ProjectRoomStatus(room));
+        }
+
+        var hasPolicy = await db.Set<PropertyPolicyRow>().AnyAsync(row => row.RentalPropertyId == propertyId, token);
+        var hasRoomCover = await db.Set<ListingMediaRow>().AnyAsync(row =>
+            row.RoomId == roomId && row.MediaType == ListingMediaType.Image && row.IsCover, token);
+        var tiers = room.PriceTiers.Select(tier => (tier.OccupantCount, tier.MonthlyRent)).ToArray();
+        var gate = ListingPublicationPolicy.CanPublishRoom(property.Status, room.Status, hasPolicy, hasRoomCover,
+            room.PricingMode, room.MaxOccupants, room.MonthlyRent, tiers);
+        if (gate != RoomPublicationGate.Allowed)
+            return RoomGateError(gate);
+
+        var outcome = PropertyVisibility.SetRoomPublication(actor, propertyId, roomId, property.Visibility(),
+            room.Visibility(), publish: true, requirementsMet: true, out var published);
+        if (outcome != VisibilityChange.Applied)
+            return PropertyEndpoints.Conflict("room_state_conflict", "Trạng thái hiện tại của phòng không cho phép công khai.");
+
+        room.Status = published.Status;
+        room.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Results.Ok(ProjectRoomStatus(room));
+    }
+
+    public async Task<IResult> GetPublicPropertyAsync(Guid id, CancellationToken token)
+    {
+        if (id == Guid.Empty)
+            return PropertyEndpoints.NotFound();
+
+        var property = await db.Set<PropertyRow>().AsNoTracking().Include(row => row.Type)
+            .SingleOrDefaultAsync(row => row.Id == id && row.DeletedAt == null, token);
+        if (property is null || !PropertyVisibility.GetPropertyAccess(default, id, property.Visibility()).CanView)
+            return PropertyEndpoints.NotFound();
+
+        var ward = await db.Set<WardRow>().AsNoTracking().Include(row => row.Province)
+            .SingleOrDefaultAsync(row => row.Code == property.WardCode, token);
+        var galleryRows = await db.Set<ListingMediaRow>().AsNoTracking()
+            .Where(row => row.RentalPropertyId == id)
+            .OrderBy(row => row.Id)
+            .ToListAsync(token);
+        var gallery = await media.ProjectItemsAsync(galleryRows, token);
+
+        var publicRooms = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
+            .Where(row => row.RentalPropertyId == id && row.DeletedAt == null && row.Status != RoomStatus.Hidden)
+            .OrderBy(row => row.RoomNumber).ThenBy(row => row.Id)
+            .ToListAsync(token);
+        var roomIds = publicRooms.Select(room => room.Id).ToArray();
+        var roomCoverRows = roomIds.Length == 0
+            ? new Dictionary<Guid, ListingMediaRow>()
+            : await db.Set<ListingMediaRow>().AsNoTracking()
+                .Where(row => row.RoomId != null && roomIds.Contains(row.RoomId.Value) && row.IsCover)
+                .ToDictionaryAsync(row => row.RoomId!.Value, token);
+
+        var rooms = new List<object>(publicRooms.Count);
+        foreach (var room in publicRooms)
+        {
+            var cover = roomCoverRows.TryGetValue(room.Id, out var coverRow)
+                ? await media.ProjectItemAsync(coverRow, token)
+                : null;
+            rooms.Add(new
+            {
+                room.Id,
+                room.RoomNumber,
+                room.Floor,
+                room.AreaM2,
+                room.MaxOccupants,
+                Status = room.Status.ToString(),
+                PricingMode = room.PricingMode.ToString(),
+                room.MonthlyRent,
+                PriceTiers = room.PriceTiers.OrderBy(tier => tier.OccupantCount)
+                    .Select(tier => new { tier.OccupantCount, tier.MonthlyRent }),
+                Cover = cover
+            });
+        }
+
+        return Results.Ok(new
+        {
+            property.Id,
+            property.PropertyTypeCode,
+            property.Type.RentalMode,
+            property.Name,
+            property.Description,
+            property.RulesText,
+            property.AddressLine,
+            property.WardCode,
+            WardName = ward?.Name,
+            ProvinceCode = ward?.ProvinceCode,
+            ProvinceName = ward?.Province.Name,
+            property.Latitude,
+            property.Longitude,
+            Status = property.Status.ToString(),
+            property.MonthlyRent,
+            Cover = gallery.FirstOrDefault(item => item.IsCover),
+            Media = gallery,
+            Rooms = rooms
+        });
+    }
+
+    public async Task<IResult> GetPublicRoomAsync(Guid propertyId, Guid roomId, CancellationToken token)
+    {
+        if (propertyId == Guid.Empty || roomId == Guid.Empty)
+            return PropertyEndpoints.NotFound();
+
+        var property = await db.Set<PropertyRow>().AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == propertyId && row.DeletedAt == null, token);
+        if (property is null)
+            return PropertyEndpoints.NotFound();
+
+        var room = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
+            .SingleOrDefaultAsync(row => row.Id == roomId && row.RentalPropertyId == propertyId && row.DeletedAt == null, token);
+        if (room is null || !PropertyVisibility.GetRoomAccess(default, propertyId, roomId, property.Visibility(), room.Visibility()).CanView)
+            return PropertyEndpoints.NotFound();
+
+        var galleryRows = await db.Set<ListingMediaRow>().AsNoTracking()
+            .Where(row => row.RoomId == roomId)
+            .OrderBy(row => row.Id)
+            .ToListAsync(token);
+        var gallery = await media.ProjectItemsAsync(galleryRows, token);
+
+        return Results.Ok(new
+        {
+            room.Id,
+            room.RentalPropertyId,
+            room.RoomNumber,
+            room.Floor,
+            room.AreaM2,
+            room.MaxOccupants,
+            Status = room.Status.ToString(),
+            PricingMode = room.PricingMode.ToString(),
+            room.MonthlyRent,
+            PriceTiers = room.PriceTiers.OrderBy(tier => tier.OccupantCount)
+                .Select(tier => new { tier.OccupantCount, tier.MonthlyRent }),
+            Cover = gallery.FirstOrDefault(item => item.IsCover),
+            Media = gallery
+        });
+    }
+
+    private static object ProjectPropertyStatus(PropertyRow property) => new
+    {
+        property.Id,
+        Status = property.Status.ToString(),
+        property.UpdatedAt
+    };
+
+    private static object ProjectRoomStatus(RoomRow room) => new
+    {
+        room.Id,
+        room.RentalPropertyId,
+        Status = room.Status.ToString(),
+        room.UpdatedAt
+    };
+
+    private static IResult PropertyGateError(PropertyPublicationGate gate) => gate switch
+    {
+        PropertyPublicationGate.NotApproved =>
+            PropertyEndpoints.Conflict("property_not_approved", "Tài sản chưa được duyệt nên chưa thể công khai."),
+        PropertyPublicationGate.AlreadyPublished =>
+            PropertyEndpoints.Conflict("property_state_conflict", "Tài sản hiện đã ở trạng thái công khai."),
+        PropertyPublicationGate.RentalPolicyRequired =>
+            PropertyEndpoints.Conflict("property_rental_policy_required", "Vui lòng cấu hình chính sách cho thuê trước khi công khai tài sản."),
+        PropertyPublicationGate.CoverRequired =>
+            PropertyEndpoints.Conflict("property_cover_required", "Vui lòng thêm ảnh bìa cho tài sản trước khi công khai."),
+        PropertyPublicationGate.WholePropertyRentRequired =>
+            PropertyEndpoints.Conflict("property_rent_required", "Nhà nguyên căn cần có giá thuê tháng hợp lệ trước khi công khai."),
+        _ => PropertyEndpoints.Conflict("property_state_conflict", "Tài sản chưa đủ điều kiện để công khai.")
+    };
+
+    private static IResult RoomGateError(RoomPublicationGate gate) => gate switch
+    {
+        RoomPublicationGate.ParentPropertyNotPublished =>
+            PropertyEndpoints.Conflict("room_parent_property_not_published", "Tài sản cha phải được công khai trước khi công khai phòng."),
+        RoomPublicationGate.RentalPolicyRequired =>
+            PropertyEndpoints.Conflict("room_rental_policy_required", "Vui lòng cấu hình chính sách cho thuê cho tài sản trước khi công khai phòng."),
+        RoomPublicationGate.CoverRequired =>
+            PropertyEndpoints.Conflict("room_cover_required", "Vui lòng thêm ảnh bìa cho phòng trước khi công khai."),
+        RoomPublicationGate.ValidPriceRequired =>
+            PropertyEndpoints.Conflict("room_price_required", "Vui lòng nhập đầy đủ giá thuê hợp lệ cho phòng trước khi công khai."),
+        _ => PropertyEndpoints.Conflict("room_state_conflict", "Trạng thái hiện tại của phòng không cho phép công khai.")
+    };
+}

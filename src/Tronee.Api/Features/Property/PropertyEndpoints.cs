@@ -12,9 +12,12 @@ internal static class PropertyEndpoints
     {
         builder.Services.TryAddSingleton<IPropertyVerification, UnavailablePropertyVerification>();
         builder.Services.TryAddSingleton<IPrivatePropertyStorage, UnavailablePropertyVerification>();
+        builder.Services.TryAddSingleton<IListingMediaStorage, UnavailableListingMediaStorage>();
         builder.Services.AddScoped<PropertyApplications>();
         builder.Services.AddScoped<PropertyRooms>();
         builder.Services.AddScoped<PropertyRentalSettings>();
+        builder.Services.AddScoped<PropertyListingMedia>();
+        builder.Services.AddScoped<PropertyPublication>();
     }
 
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)
@@ -49,6 +52,42 @@ internal static class PropertyEndpoints
         landlord.MapPost("/service-prices/{serviceTypeId:guid}/end", (Guid propertyId, Guid serviceTypeId, EndServicePriceRequest input,
             ClaimsPrincipal user, PropertyRentalSettings settings, CancellationToken token) =>
             settings.EndPriceAsync(Actor(user), propertyId, serviceTypeId, input, token));
+        landlord.MapGet("/media", (Guid propertyId, ClaimsPrincipal user, PropertyListingMedia media,
+            CancellationToken token) => media.ListPropertyMediaAsync(Actor(user), propertyId, token));
+        landlord.MapPost("/media", (Guid propertyId, RegisterListingMediaRequest input, ClaimsPrincipal user,
+            PropertyListingMedia media, CancellationToken token) =>
+            media.RegisterPropertyMediaAsync(Actor(user), propertyId, input, token));
+        landlord.MapPost("/media/{mediaId:guid}/cover", (Guid propertyId, Guid mediaId, ClaimsPrincipal user,
+            PropertyListingMedia media, CancellationToken token) =>
+            media.SelectPropertyCoverAsync(Actor(user), propertyId, mediaId, token));
+        landlord.MapDelete("/media/{mediaId:guid}", (Guid propertyId, Guid mediaId, ClaimsPrincipal user,
+            PropertyListingMedia media, CancellationToken token) =>
+            media.DeletePropertyMediaAsync(Actor(user), propertyId, mediaId, token));
+        landlord.MapGet("/rooms/{roomId:guid}/media", (Guid propertyId, Guid roomId, ClaimsPrincipal user,
+            PropertyListingMedia media, CancellationToken token) =>
+            media.ListRoomMediaAsync(Actor(user), propertyId, roomId, token));
+        landlord.MapPost("/rooms/{roomId:guid}/media", (Guid propertyId, Guid roomId, RegisterListingMediaRequest input,
+            ClaimsPrincipal user, PropertyListingMedia media, CancellationToken token) =>
+            media.RegisterRoomMediaAsync(Actor(user), propertyId, roomId, input, token));
+        landlord.MapPost("/rooms/{roomId:guid}/media/{mediaId:guid}/cover", (Guid propertyId, Guid roomId, Guid mediaId,
+            ClaimsPrincipal user, PropertyListingMedia media, CancellationToken token) =>
+            media.SelectRoomCoverAsync(Actor(user), propertyId, roomId, mediaId, token));
+        landlord.MapDelete("/rooms/{roomId:guid}/media/{mediaId:guid}", (Guid propertyId, Guid roomId, Guid mediaId,
+            ClaimsPrincipal user, PropertyListingMedia media, CancellationToken token) =>
+            media.DeleteRoomMediaAsync(Actor(user), propertyId, roomId, mediaId, token));
+        landlord.MapPost("/publication", (Guid propertyId, SetPublicationRequest input, ClaimsPrincipal user,
+            PropertyPublication publication, CancellationToken token) =>
+            publication.SetPropertyPublicationAsync(Actor(user), propertyId, input, token));
+        landlord.MapPost("/rooms/{roomId:guid}/publication", (Guid propertyId, Guid roomId, SetPublicationRequest input,
+            ClaimsPrincipal user, PropertyPublication publication, CancellationToken token) =>
+            publication.SetRoomPublicationAsync(Actor(user), propertyId, roomId, input, token));
+
+        var publicListings = endpoints.MapGroup("/api/public/properties").WithTags("Public listings").AllowAnonymous();
+        publicListings.AddEndpointFilter(NoStore);
+        publicListings.MapGet("/{id:guid}", (Guid id, PropertyPublication publication, CancellationToken token) =>
+            publication.GetPublicPropertyAsync(id, token));
+        publicListings.MapGet("/{id:guid}/rooms/{roomId:guid}", (Guid id, Guid roomId, PropertyPublication publication,
+            CancellationToken token) => publication.GetPublicRoomAsync(id, roomId, token));
 
         var review = endpoints.MapGroup("/api/admin/property-applications").WithTags("Property review").RequireAuthorization();
         review.AddEndpointFilter(NoStore);
@@ -80,7 +119,8 @@ internal static class PropertyEndpoints
     };
 
     internal static bool OwnsPath(PathString path) => path.StartsWithSegments("/api/properties") ||
-        path.StartsWithSegments("/api/admin/property-applications");
+        path.StartsWithSegments("/api/admin/property-applications") ||
+        path.StartsWithSegments("/api/public/properties");
 
     private static Task<IResult> Page(int? offset, Func<int, Task<IResult>> read) =>
         offset is < 0 ? Task.FromResult(Invalid("property_invalid_offset", "Vị trí bắt đầu danh sách không hợp lệ."))

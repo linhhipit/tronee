@@ -113,6 +113,8 @@ internal sealed class RoomRow
     public DateTimeOffset UpdatedAt { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public List<RoomPriceTierRow> PriceTiers { get; init; } = [];
+
+    public RentalRoom Visibility() => new(Id, RentalPropertyId, RoomNumber, Status, DeletedAt != null);
 }
 
 internal sealed class RoomPriceTierRow
@@ -171,4 +173,14 @@ internal sealed class ServicePricePublicationRow
     public Guid ServiceTypeId { get; init; }
     public DateOnly EffectiveFrom { get; init; }
     public DateTimeOffset PublishedAt { get; init; }
+}
+
+internal sealed class ListingMediaRow
+{
+    public Guid Id { get; init; }
+    public Guid? RentalPropertyId { get; init; }
+    public Guid? RoomId { get; init; }
+    public string ObjectKey { get; init; } = "";
+    public ListingMediaType MediaType { get; init; }
+    public bool IsCover { get; set; }
 }
