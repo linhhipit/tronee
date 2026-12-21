@@ -82,6 +82,7 @@ export const darkTheme: TroneeTheme = {
     onPrimary: brandColors.ink,
     secondaryBorder: brandColors.goldDark,
     border: brandColors.darkBorder,
+    // PO web/tokens.css:56 sets --color-focus: var(--tronee-gold) in dark mode.
     focus: brandColors.gold,
   },
   font: fontTokens,
