@@ -64,7 +64,6 @@ jobs:
     env:
       ASPNETCORE_ENVIRONMENT: Testing
       DOTNET_ENVIRONMENT: Testing
-      TRONEE_MIGRATION_ARTIFACTS: ${{ runner.temp }}/migration-integration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,6 +93,7 @@ jobs:
         shell: bash
         env:
           TRONEE_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          TRONEE_MIGRATION_ARTIFACTS: ${{ runner.temp }}/migration-integration
         run: |
           set -euo pipefail
           mkdir -p "$TRONEE_MIGRATION_ARTIFACTS"
@@ -104,8 +104,8 @@ jobs:
         with:
           name: migration-integration-${{ github.run_attempt }}
           path: |
-            ${{ env.TRONEE_MIGRATION_ARTIFACTS }}/*.log
-            ${{ env.TRONEE_MIGRATION_ARTIFACTS }}/up-*.sql
+            ${{ runner.temp }}/migration-integration/*.log
+            ${{ runner.temp }}/migration-integration/up-*.sql
           retention-days: 3
           if-no-files-found: warn
   web:
