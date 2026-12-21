@@ -166,6 +166,10 @@ export function createDeepLinkIntentStore({
     return !Number.isFinite(age) || age < 0 || age >= retentionMs;
   }
 
+  function expireIfDue() {
+    return intent && hasExpired(intent) ? clear(true) : null;
+  }
+
   function expiredView(shell: MobileShellState) {
     return {
       status: "expired",
@@ -234,8 +238,15 @@ export function createDeepLinkIntentStore({
       return clear();
     },
 
+    remainingMs() {
+      if (!intent) return expired ? 0 : null;
+      return hasExpired(intent) ? 0 : retentionMs - (now() - intent.capturedAt);
+    },
+
+    expireIfDue,
+
     resume(shell: MobileShellState) {
-      if (intent && hasExpired(intent)) void clear(true);
+      void expireIfDue();
       if (!intent)
         return expired ? expiredView(shell) : ({ status: "idle" } as const);
       if (shell.access.status === "unavailable") return unavailable(shell);
