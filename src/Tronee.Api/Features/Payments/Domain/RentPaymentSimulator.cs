@@ -98,23 +98,23 @@ internal sealed partial class RentPaymentSimulator
                 return Reject(SimulatedPaymentReason.InvalidInput);
             }
 
-            if (record.Result.Status == SimulatedPaymentStatus.Recognized ||
+            if (record.Result.Status is SimulatedPaymentStatus.Recognized or SimulatedPaymentStatus.Rejected ||
                 record.Result.Reason == SimulatedPaymentReason.AdditionalTransfer)
             {
                 return record.Result with { IsReplay = true };
             }
 
             var qr = FindQr(key, record.Input.Transfer.Destination);
-            var invoice = invoices.GetValueOrDefault(key.Id);
-            if (qr is null || !qr.PendingTransfers.Contains(transactionId) || CheckInvoice(invoice, key) is not null)
+            if (qr is null || !qr.PendingTransfers.Contains(transactionId))
                 return Reject(SimulatedPaymentReason.InvalidInput);
 
-            var result = AssessTransfer(invoice!, record.Input, isReconciliation: true);
-            if (result.Status == SimulatedPaymentStatus.Recognized || result.Reason == SimulatedPaymentReason.AdditionalTransfer)
-            {
-                record.Result = result;
-                qr.PendingTransfers.Remove(transactionId);
-            }
+            var invoice = invoices.GetValueOrDefault(key.Id);
+            var problem = CheckInvoice(invoice, key) ?? CheckQrTransfer(qr, record.Input);
+            var result = problem is { } reason
+                ? new SimulatedPaymentResult(SimulatedPaymentStatus.Rejected, reason, Observation: record.Input)
+                : RecognizeQrTransfer(record.Input);
+            record.Result = result;
+            qr.PendingTransfers.Remove(transactionId);
 
             return result;
         }
@@ -151,28 +151,43 @@ internal sealed partial class RentPaymentSimulator
         }
     }
 
-    private SimulatedPaymentResult AssessTransfer(SimulatedRentInvoice invoice, SimulatedTransferObservation observation,
-        bool isReconciliation = false)
+    private SimulatedPaymentResult AssessTransfer(SimulatedRentInvoice invoice, SimulatedTransferObservation observation)
     {
-        var transfer = observation.Transfer;
         if (!HasConfiguredDestination(invoice))
             return Review(SimulatedPaymentReason.TransferNotConfigured, observation);
-        var qr = FindQr(invoice.Key, transfer.Destination);
+        var qr = FindQr(invoice.Key, observation.Transfer.Destination);
         if (qr is null)
             return Review(SimulatedPaymentReason.TransferTargetMismatch, observation);
+        if (CheckQrTransfer(qr, observation) is { } problem)
+            return AwaitReconciliation(qr, problem, observation);
+
+        if (!receipts.ContainsKey(invoice.Key.Id) && (HasUnmatchedTransfer(invoice.Key.Id) || HasPendingQrTransfer(invoice.Key.Id)))
+            return AwaitReconciliation(qr, SimulatedPaymentReason.PendingReconciliation, observation);
+
+        return RecognizeQrTransfer(observation);
+    }
+
+    private static SimulatedPaymentReason? CheckQrTransfer(IssuedQr qr, SimulatedTransferObservation observation)
+    {
+        var transfer = observation.Transfer;
         if (transfer.Direction != SimulatedTransferDirection.Incoming)
-            return AwaitReconciliation(qr, SimulatedPaymentReason.TransferDirectionMismatch, observation);
+            return SimulatedPaymentReason.TransferDirectionMismatch;
         if (transfer.Currency != "VND")
-            return AwaitReconciliation(qr, SimulatedPaymentReason.CurrencyMismatch, observation);
+            return SimulatedPaymentReason.CurrencyMismatch;
         if (transfer.Amount != qr.Instruction.AmountVnd)
-            return AwaitReconciliation(qr, SimulatedPaymentReason.AmountMismatch, observation);
+            return SimulatedPaymentReason.AmountMismatch;
         if (transfer.OccurredAt < qr.StartedAt || transfer.OccurredAt > observation.VerifiedAt ||
             (qr.ClosedAt is { } closed && transfer.OccurredAt >= closed))
         {
-            return AwaitReconciliation(qr, SimulatedPaymentReason.PaymentTimeInvalid, observation);
+            return SimulatedPaymentReason.PaymentTimeInvalid;
         }
 
-        if (receipts.TryGetValue(invoice.Key.Id, out var existing))
+        return null;
+    }
+
+    private SimulatedPaymentResult RecognizeQrTransfer(SimulatedTransferObservation observation)
+    {
+        if (receipts.TryGetValue(observation.Invoice.Id, out var existing))
         {
             var reason = existing.Method == SimulatedPaymentMethod.Cash
                 ? SimulatedPaymentReason.TransferAfterCash
@@ -180,13 +195,8 @@ internal sealed partial class RentPaymentSimulator
             return Review(reason, observation);
         }
 
-        if (!isReconciliation && (HasUnmatchedTransfer(invoice.Key.Id) || HasPendingQrTransfer(invoice.Key.Id)))
-        {
-            qr.PendingTransfers.Add(transfer.Id);
-            return Review(SimulatedPaymentReason.PendingReconciliation, observation);
-        }
-
-        return Recognize(new(invoice.Key, SimulatedPaymentMethod.Transfer, transfer.Amount,
+        var transfer = observation.Transfer;
+        return Recognize(new(observation.Invoice, SimulatedPaymentMethod.Transfer, transfer.Amount,
             transfer.OccurredAt, observation.VerifiedAt, transfer.Id, CashConfirmedBy: null), observation);
     }
 
@@ -246,7 +256,7 @@ internal sealed partial class RentPaymentSimulator
     private static SimulatedPaymentResult AwaitReconciliation(IssuedQr qr, SimulatedPaymentReason reason,
         SimulatedTransferObservation observation)
     {
-        qr.MarkPending(observation.VerifiedAt);
+        qr.PendingTransfers.Add(observation.Transfer.Id);
         return Review(reason, observation);
     }
 

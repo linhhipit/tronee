@@ -356,34 +356,120 @@ public sealed class RentPaymentCheckoutTests
         Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.RequestQr(Key, Payer, reconciledAt).Status);
     }
 
+    [Theory]
+    [InlineData((int)SimulatedPaymentReason.PaymentTimeInvalid, true)]
+    [InlineData((int)SimulatedPaymentReason.PaymentTimeInvalid, false)]
+    [InlineData((int)SimulatedPaymentReason.AmountMismatch, true)]
+    [InlineData((int)SimulatedPaymentReason.AmountMismatch, false)]
+    [InlineData((int)SimulatedPaymentReason.CurrencyMismatch, true)]
+    [InlineData((int)SimulatedPaymentReason.TransferDirectionMismatch, false)]
+    public void Pay21RejectsInvalidQrTransferAndUnlocksOnlyAfterBothDispositions(int reason, bool outsideFirst)
+    {
+        var expectedReason = (SimulatedPaymentReason)reason;
+        var simulator = new RentPaymentSimulator([Invoice]);
+        var originalQr = simulator.RequestQr(Key, Payer, Issued);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, originalQr.Status);
+        var observation = Transfer();
+        var outside = OffFlow(observation);
+        Assert.Equal(SimulatedPaymentReason.TransferTargetMismatch, simulator.ObserveTransfer(outside).Reason);
+
+        var transfer = expectedReason switch
+        {
+            SimulatedPaymentReason.PaymentTimeInvalid => observation.Transfer with { OccurredAt = Issued.AddMinutes(3) },
+            SimulatedPaymentReason.AmountMismatch => observation.Transfer with { Amount = 119_999 },
+            SimulatedPaymentReason.CurrencyMismatch => observation.Transfer with { Currency = "USD" },
+            SimulatedPaymentReason.TransferDirectionMismatch => observation.Transfer with { Direction = SimulatedTransferDirection.Outgoing },
+            _ => throw new ArgumentOutOfRangeException(nameof(reason))
+        };
+        observation = observation with { Transfer = transfer };
+        var pending = simulator.ObserveTransfer(observation);
+        Assert.Equal(SimulatedPaymentStatus.ReviewRequired, pending.Status);
+        Assert.Equal(expectedReason == SimulatedPaymentReason.PaymentTimeInvalid
+            ? SimulatedPaymentReason.PendingReconciliation : expectedReason, pending.Reason);
+        var otherEvent = observation with { EventId = "sim_qr_retry" };
+        Assert.Equal(pending with { IsReplay = true }, simulator.ObserveTransfer(otherEvent));
+
+        var closedAt = Issued.AddMinutes(2);
+        var reconciledAt = observation.VerifiedAt.AddMinutes(1);
+        simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, reconciledAt, closedAt);
+        if (outsideFirst)
+        {
+            Assert.Equal(SimulatedCheckoutStatus.Applied,
+                simulator.DismissUnmatchedTransfer(Key, outside.Transfer.Id, reconciledAt));
+        }
+        AssertCheckoutBlocked(simulator, reconciledAt, Id(7));
+        Assert.Null(simulator.FindReceipt(Key.Id));
+
+        var denied = simulator.ReconcilePendingQrTransfer(Key, transfer.Id, reconciledAt);
+        Assert.Equal(SimulatedPaymentStatus.Rejected, denied.Status);
+        Assert.Equal(expectedReason, denied.Reason);
+        Assert.Null(denied.Receipt);
+        Assert.Null(simulator.FindReceipt(Key.Id));
+        Assert.Equal(denied with { IsReplay = true }, simulator.ObserveTransfer(observation));
+        Assert.Equal(denied with { IsReplay = true }, simulator.ObserveTransfer(otherEvent));
+        Assert.Equal(denied with { IsReplay = true }, simulator.ObserveTransfer(observation with { EventId = "sim_new_delivery" }));
+        Assert.Equal(denied with { IsReplay = true },
+            simulator.ReconcilePendingQrTransfer(Key, transfer.Id, reconciledAt.AddMinutes(1)));
+
+        if (!outsideFirst)
+        {
+            AssertCheckoutBlocked(simulator, reconciledAt, Id(8));
+            Assert.Equal(SimulatedCheckoutStatus.Applied,
+                simulator.DismissUnmatchedTransfer(Key, outside.Transfer.Id, reconciledAt));
+        }
+
+        var editSession = OpenEdit(simulator);
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.FinishEdit(Key, Owner, editSession));
+        var replacement = simulator.RequestQr(Key, Payer, reconciledAt);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, replacement.Status);
+        Assert.NotEqual(originalQr.Instruction, replacement.Instruction);
+        Assert.Null(simulator.FindReceipt(Key.Id));
+        var cash = simulator.ConfirmCash(new(Owner.Id, MayConfirmCash: true), new(Id(9), Key, 120_000), reconciledAt);
+        Assert.True(cash.NewlyRecognized);
+        Assert.Equal(SimulatedPaymentMethod.Cash, cash.Receipt?.Method);
+        Assert.Equal(denied with { IsReplay = true }, simulator.ObserveTransfer(observation));
+    }
+
     [Fact]
-    public void Pay21RechecksTheTransferAgainstTheConfirmedQrClosure()
+    public void Pay21TwoPendingQrTransfersProduceOneReceiptAndReplayTheAdditionalTransfer()
     {
         var simulator = new RentPaymentSimulator([Invoice]);
         Assert.Equal(SimulatedCheckoutStatus.QrReady, simulator.RequestQr(Key, Payer, Issued).Status);
-        var matching = Transfer(at: Issued.AddMinutes(3));
-        var outside = matching with
-        {
-            EventId = "sim_outside_event",
-            Transfer = matching.Transfer with
-            {
-                Id = "sim_outside_tx",
-                Destination = Destination with { Reference = "sim_outside_checkout" }
-            },
-            HasVerifiedInvoiceAttribution = true
-        };
+        var first = Transfer();
+        var outside = OffFlow(first);
         simulator.ObserveTransfer(outside);
-        simulator.ObserveTransfer(matching);
-        var reconciledAt = matching.VerifiedAt.AddMinutes(1);
-        simulator.DismissUnmatchedTransfer(Key, outside.Transfer.Id, reconciledAt);
-        simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled,
-            reconciledAt, Issued.AddMinutes(2));
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation, simulator.ObserveTransfer(first).Reason);
+        var second = first with { EventId = "sim_second_event", Transfer = first.Transfer with { Id = "sim_second_tx" } };
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation, simulator.ObserveTransfer(second).Reason);
 
-        Assert.Equal(SimulatedPaymentReason.PaymentTimeInvalid,
-            simulator.ReconcilePendingQrTransfer(Key, matching.Transfer.Id, reconciledAt).Reason);
-        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.StartEdit(Key, Owner).Status);
-        Assert.Null(simulator.FindReceipt(Key.Id));
+        var reconciledAt = first.VerifiedAt.AddMinutes(1);
+        var recognized = simulator.ReconcilePendingQrTransfer(Key, first.Transfer.Id, reconciledAt);
+        Assert.True(recognized.NewlyRecognized);
+        var additional = simulator.ReconcilePendingQrTransfer(Key, second.Transfer.Id, reconciledAt);
+        Assert.Equal(SimulatedPaymentReason.AdditionalTransfer, additional.Reason);
+        Assert.Null(additional.Receipt);
+        Assert.Equal(additional with { IsReplay = true }, simulator.ObserveTransfer(second with { EventId = "sim_second_repeat" }));
+        Assert.Same(recognized.Receipt, simulator.FindReceipt(Key.Id));
     }
+
+    private static void AssertCheckoutBlocked(RentPaymentSimulator simulator, DateTimeOffset at, Guid requestId)
+    {
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.StartEdit(Key, Owner).Status);
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation), simulator.RequestQr(Key, Payer, at));
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation,
+            simulator.ConfirmCash(new(Owner.Id, MayConfirmCash: true), new(requestId, Key, 120_000), at).Reason);
+    }
+
+    private static SimulatedTransferObservation OffFlow(SimulatedTransferObservation observation) => observation with
+    {
+        EventId = "sim_outside_event",
+        Transfer = observation.Transfer with
+        {
+            Id = "sim_outside_tx",
+            Destination = Destination with { Reference = "sim_outside_checkout" }
+        },
+        HasVerifiedInvoiceAttribution = true
+    };
 
     [Fact]
     public void Pay22StaleDiscardCannotUnlockANewerEditSessionForTheSameVersion()
