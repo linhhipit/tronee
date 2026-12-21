@@ -1,0 +1,228 @@
+using Tronee.Api.Features.Payments.Domain;
+
+namespace Tronee.UnitTests.Payments;
+
+public sealed class RentPaymentCheckoutTests
+{
+    private static readonly DateTimeOffset Issued = new(2032, 5, 10, 8, 0, 0, TimeSpan.FromHours(7));
+    private static readonly SimulatedInvoiceVersion Key = new(Id(1), 1);
+    private static readonly SimulatedInvoiceEditor Owner = new(Id(2), MayEdit: true);
+    private static readonly Guid Payer = Id(5);
+    private static readonly SimulatedTransferDestination Destination = new(Owner.Id, Id(3), Id(4), "sim_initial");
+    private static readonly SimulatedRentInvoice Invoice = new(
+        Key, Owner.Id, SimulatedInvoiceStatus.Unpaid, 120_000, 2, Issued, Destination, BillToUserId: Payer);
+
+    [Fact]
+    public void Pay16IssuesForTheBillToAndReusesThePublishedAmountAndQr()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.RequestQr(Key, Id(6), Issued).Status);
+        var first = simulator.RequestQr(Key, Payer, Issued);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, first.Status);
+        Assert.Equal(new SimulatedQrInstruction(Destination, 120_000), first.Instruction);
+        Assert.Equal(first, simulator.RequestQr(Key, Payer, Issued.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void Pay18MatchesTheIssuedDestinationWithoutUsingTransferMemo()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        var observation = Transfer();
+
+        Assert.Equal(SimulatedPaymentReason.TransferTargetMismatch, simulator.ObserveTransfer(observation).Reason);
+        Assert.Null(simulator.FindReceipt(Key.Id));
+
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, simulator.RequestQr(Key, Payer, Issued).Status);
+        Assert.True(simulator.ObserveTransfer(observation with
+        {
+            EventId = "sim_after_issuance",
+            Transfer = observation.Transfer with { Id = "sim_distinct_transfer" }
+        }).NewlyRecognized);
+    }
+
+    [Fact]
+    public void Pay19EditBlocksIssueUntilPublishingTheNewVersion()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        var revision = Invoice with { Key = Key with { Version = 2 }, FinalVnd = 130_000, EffectiveAt = Issued.AddMinutes(3) };
+
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.StartEdit(Key, Owner));
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.InvoiceEditing),
+            simulator.RequestQr(Key, Payer, Issued.AddMinutes(1)));
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.FinishEdit(Key, Owner, revision));
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.RequestQr(Key, Payer, revision.EffectiveAt).Status);
+        Assert.Equal(130_000, simulator.RequestQr(revision.Key, Payer, revision.EffectiveAt).Instruction?.AmountVnd);
+    }
+
+    [Fact]
+    public void Pay20OpenOrUncertainQrBlocksEditAndWithholdsPaymentInstructions()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.RequestQr(Key, Payer, Issued, issuanceConfirmed: false).Status);
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation),
+            simulator.RequestQr(Key, Payer, Issued.AddMinutes(1)));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.StartEdit(Key, Owner));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedWithTransferPending, Issued.AddMinutes(2), Issued.AddMinutes(2)));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.StartEdit(Key, Owner));
+        Assert.Null(simulator.FindReceipt(Key.Id));
+
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled,
+                Issued.AddMinutes(3), Issued.AddMinutes(2)));
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.StartEdit(Key, Owner));
+    }
+
+    [Fact]
+    public void D57152ReportTransferAwaitsVerificationAndIsSafeToRepeat()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.ReportTransferred(Key, Payer, Destination, Issued.AddMinutes(1)));
+        simulator.RequestQr(Key, Payer, Issued);
+
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.ReportTransferred(Key, Id(6), Destination, Issued.AddMinutes(1)));
+        Assert.Equal(SimulatedCheckoutStatus.QrStillOpen, simulator.StartEdit(Key, Owner));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.ReportTransferred(Key, Payer, Destination, Issued.AddMinutes(1)));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.ReportTransferred(Key, Payer, Destination, Issued.AddMinutes(1)));
+        var waiting = simulator.RequestQr(Key, Payer, Issued.AddMinutes(1));
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation), waiting);
+        Assert.Equal("Mã thanh toán đang được kiểm tra. Vui lòng chưa thực hiện chuyển khoản.", waiting.Message);
+        Assert.Null(simulator.FindReceipt(Key.Id));
+
+        Assert.True(simulator.ObserveTransfer(Transfer()).NewlyRecognized);
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.RequestQr(Key, Payer, Issued.AddMinutes(3)).Status);
+    }
+
+    [Theory]
+    [InlineData(119_999)]
+    [InlineData(120_001)]
+    public void Inv06WrongAmountRemainsUnderReviewAndPreventsRetryInstructions(int amount)
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        simulator.RequestQr(Key, Payer, Issued);
+
+        var wrong = Transfer(amount);
+        var first = simulator.ObserveTransfer(wrong);
+        var replay = simulator.ObserveTransfer(wrong with { EventId = "sim_retry" });
+
+        Assert.Equal(SimulatedPaymentReason.AmountMismatch, first.Reason);
+        Assert.Equal(first with { IsReplay = true }, replay);
+        Assert.Null(simulator.FindReceipt(Key.Id));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.StartEdit(Key, Owner));
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation),
+            simulator.RequestQr(Key, Payer, Issued.AddMinutes(3)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pay21LateCallbackUsesTransferTimeAndStopsAnEditOnlyForAPreCloseTransfer(bool afterClose)
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        simulator.RequestQr(Key, Payer, Issued);
+        simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, Issued.AddMinutes(2), Issued.AddMinutes(2));
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.StartEdit(Key, Owner));
+
+        var observation = Transfer(at: Issued.AddMinutes(afterClose ? 3 : 1));
+        var result = simulator.ObserveTransfer(observation);
+
+        Assert.Equal(!afterClose, result.NewlyRecognized);
+        Assert.Equal(afterClose ? SimulatedPaymentReason.PaymentTimeInvalid : SimulatedPaymentReason.None, result.Reason);
+        Assert.Equal(afterClose ? SimulatedCheckoutStatus.PendingReconciliation : SimulatedCheckoutStatus.NotAllowed,
+            simulator.FinishEdit(Key, Owner));
+        Assert.Equal(afterClose ? null : 120_000L, simulator.FindReceipt(Key.Id)?.AmountVnd);
+    }
+
+    [Fact]
+    public void StaleClosureEvidenceCannotClearANewerTransferReport()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        simulator.RequestQr(Key, Payer, Issued);
+        var closedAt = Issued.AddMinutes(1);
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, closedAt, closedAt));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.ReportTransferred(Key, Payer, Destination, Issued.AddMinutes(2)));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, closedAt, closedAt));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.StartEdit(Key, Owner));
+        Assert.Null(simulator.FindReceipt(Key.Id));
+    }
+
+    [Fact]
+    public void TransferOnReplacedVersionCannotSettleTheNewVersion()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        simulator.RequestQr(Key, Payer, Issued);
+        var closedAt = Issued.AddMinutes(2);
+        simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, closedAt, closedAt);
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.StartEdit(Key, Owner));
+        var revised = Invoice with { Key = Key with { Version = 2 }, FinalVnd = 130_000, EffectiveAt = closedAt.AddMinutes(1) };
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.FinishEdit(Key, Owner, revised));
+
+        var late = simulator.ObserveTransfer(Transfer());
+
+        Assert.Equal(SimulatedPaymentReason.InvoiceVersionMismatch, late.Reason);
+        Assert.Null(simulator.FindReceipt(Key.Id));
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation),
+            simulator.RequestQr(revised.Key, Payer, Issued.AddMinutes(5)));
+    }
+
+    [Fact]
+    public void ClosedQrIsNeverReissuedEvenIfTheEditIsDiscarded()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        var old = simulator.RequestQr(Key, Payer, Issued);
+        simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, Issued.AddMinutes(2), Issued.AddMinutes(2));
+
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.StartEdit(Key, Owner));
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.FinishEdit(Key, Owner));
+        var replacement = simulator.RequestQr(Key, Payer, Issued.AddMinutes(3));
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, replacement.Status);
+        Assert.Equal(old.Instruction?.AmountVnd, replacement.Instruction?.AmountVnd);
+        Assert.NotEqual(old.Instruction?.Destination, replacement.Instruction?.Destination);
+        Assert.True(simulator.ObserveTransfer(Transfer()).NewlyRecognized);
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.RequestQr(Key, Payer, Issued.AddMinutes(4)).Status);
+    }
+
+    [Fact]
+    public async Task Pay22EditAndQrIssueHaveOneWinner()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        using var start = new Barrier(2);
+        var edit = Compete(start, () => simulator.StartEdit(Key, Owner));
+        var issue = Compete(start, () => simulator.RequestQr(Key, Payer, Issued).Status);
+
+        await Task.WhenAll(edit, issue);
+        if (await edit == SimulatedCheckoutStatus.Applied)
+        {
+            Assert.Equal(SimulatedCheckoutStatus.InvoiceEditing, await issue);
+            Assert.Equal(SimulatedCheckoutStatus.InvoiceEditing, simulator.RequestQr(Key, Payer, Issued).Status);
+        }
+        else
+        {
+            Assert.Equal(SimulatedCheckoutStatus.QrStillOpen, await edit);
+            Assert.Equal(SimulatedCheckoutStatus.QrReady, await issue);
+            Assert.Equal(120_000, simulator.RequestQr(Key, Payer, Issued).Instruction?.AmountVnd);
+        }
+        Assert.Null(simulator.FindReceipt(Key.Id));
+    }
+
+    private static SimulatedTransferObservation Transfer(long amount = 120_000, DateTimeOffset? at = null) =>
+        new("sim_event", Key,
+            new("sim_tx", Destination, amount, "VND", SimulatedTransferDirection.Incoming, at ?? Issued.AddMinutes(1)),
+            Issued.AddMinutes(4), IsSourceVerified: true);
+
+    private static Task<SimulatedCheckoutStatus> Compete(Barrier start, Func<SimulatedCheckoutStatus> action) =>
+        Task.Factory.StartNew(() =>
+        {
+            if (!start.SignalAndWait(TimeSpan.FromSeconds(10)))
+                throw new TimeoutException();
+            return action();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+}
