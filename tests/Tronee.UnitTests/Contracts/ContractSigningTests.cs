@@ -115,8 +115,10 @@ public sealed class ContractSigningTests
         if (replace)
         {
             Assert.NotEqual(started.SessionId, recovered.SessionId);
-            Assert.Null(await f.Reconcile(started, [new(f.Landlord, f.Clock.Now)],
-                new(Guid.NewGuid(), "fixture/stale")));
+            Assert.Null(await f.Sign(started, f.Landlord));
+            var current = (await f.Signing.GetAsync(f.Id, f.Tenant))!;
+            Assert.Equal(SigningStage.AwaitingSignatures, current.Stage);
+            Assert.Empty(current.Signatures);
         }
         else
         {

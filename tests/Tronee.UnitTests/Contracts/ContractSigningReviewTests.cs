@@ -86,8 +86,9 @@ public sealed class ContractSigningReviewTests
         var evidence = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/old-final"),
             original.SessionId.Value, original.Original!.Id);
 
-        Assert.Null(await Reconcile(f, original, [], evidence));
-        Assert.Equal(SigningStage.AwaitingSignatures, (await f.Signing.GetAsync(f.Id, f.Tenant))!.Stage);
+        AssertPendingReview(f, (await Reconcile(f, original, [], evidence))!);
+        Assert.Contains(evidence, (await GetReview(f, original))!.FinalDocuments);
+        Assert.Equal(SigningStage.OperationalReview, (await f.Signing.GetAsync(f.Id, f.Tenant))!.Stage);
         await f.Sign(replacement, f.Tenant);
         await f.Sign(replacement, f.Landlord);
         AssertPendingReview(f, (await Reconcile(f, replacement, [], evidence))!);

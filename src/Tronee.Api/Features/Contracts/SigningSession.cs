@@ -82,20 +82,28 @@ internal sealed class SigningSession
         }
     }
 
-    internal void Sign(SignerParty party, SimulatedSignature receipt, DateTimeOffset now, bool hasUnresolvedPriorEvidence)
+    internal void RequireReview(DateTimeOffset now)
+    {
+        if (!IsTerminal)
+        {
+            SetAttention(SigningStage.OperationalReview, now);
+        }
+    }
+
+    internal void Sign(SignerParty party, SimulatedSignature receipt, DateTimeOffset now)
     {
         if ((Stage is SigningStage.AwaitingSignatures or SigningStage.VerifyingSignatures) && now <= Deadline)
         {
             AddEvidence(party, receipt, now);
             if (signatures.Count == 2)
             {
-                Advance(now, closed: false, hasUnresolvedPriorEvidence);
+                Advance(now, closed: false);
             }
         }
     }
 
     internal void Reconcile(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
-        FinalSigningEvidence? final, bool closed, DateTimeOffset now, bool hasUnresolvedPriorEvidence)
+        FinalSigningEvidence? final, bool closed, DateTimeOffset now)
     {
         if (IsTerminal)
         {
@@ -135,7 +143,19 @@ internal sealed class SigningSession
         }
 
         finalCandidate = final ?? finalCandidate;
-        Advance(now, closed, hasUnresolvedPriorEvidence);
+        Advance(now, closed);
+    }
+
+    internal bool TryRetainArchivedEvidence(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
+        FinalSigningEvidence? final)
+    {
+        if (final is null ? receipts.Count == 0 : !MatchesDocument(final))
+        {
+            return false;
+        }
+
+        RetainReviewEvidence(receipts, final);
+        return true;
     }
 
     internal SigningReviewEvidence GetReviewEvidence()
@@ -179,25 +199,19 @@ internal sealed class SigningSession
         }
     }
 
-    private void Advance(DateTimeOffset now, bool closed, bool hasUnresolvedPriorEvidence)
+    private void Advance(DateTimeOffset now, bool closed)
     {
         if (Stage == SigningStage.OperationalReview)
         {
             return;
         }
 
-        var canComplete = signatures.Count == 2 && finalCandidate is not null;
-        var deadlineClosed = closed && now > Deadline && !interrupted;
-        if (hasUnresolvedPriorEvidence && (canComplete || deadlineClosed))
+        if (signatures.Count == 2 && finalCandidate is { } candidate)
         {
-            SetAttention(SigningStage.OperationalReview, now);
-        }
-        else if (canComplete)
-        {
-            FinalDocument = finalCandidate!.Document;
+            FinalDocument = candidate.Document;
             Stage = SigningStage.Completed;
         }
-        else if (deadlineClosed &&
+        else if (closed && now > Deadline && !interrupted &&
             (signatures.Count < 2 || reviewDocuments.Count != 0))
         {
             if (finalCandidate is null && reviewDocuments.Count == 0)

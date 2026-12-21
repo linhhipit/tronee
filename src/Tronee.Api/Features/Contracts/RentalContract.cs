@@ -2,6 +2,8 @@ namespace Tronee.Api.Features.Contracts;
 
 public sealed partial class RentalContract
 {
+    private readonly List<SigningSession> previousSessions = [];
+
     internal RentalContract(HeldRentalRequest source)
     {
         Source = source;
@@ -17,9 +19,9 @@ public sealed partial class RentalContract
     internal SigningSession? Session { get; private set; }
     internal DateTimeOffset? DocumentIssueAt { get; set; }
     internal bool DocumentIssueEscalated { get; set; }
-    internal List<SigningSession> PreviousSessions { get; } = [];
-    internal bool HasUnresolvedPriorSigningEvidence =>
-        PreviousSessions.Exists(session => session.HasUnresolvedEvidence);
+
+    internal SigningSession? FindPreviousSigningSession(Guid sessionId) =>
+        previousSessions.Find(session => session.Id == sessionId);
 
     internal SigningReviewEvidence? GetSigningReviewEvidence(Guid sessionId)
     {
@@ -28,14 +30,14 @@ public sealed partial class RentalContract
             return current.GetReviewEvidence();
         }
 
-        return PreviousSessions.Find(session => session.Id == sessionId && session.HasUnresolvedEvidence)
-            ?.GetReviewEvidence();
+        return FindPreviousSigningSession(sessionId) is { HasUnresolvedEvidence: true } previous
+            ? previous.GetReviewEvidence() : null;
     }
 
     internal void ReplaceSigning(SigningDocument original, DateTimeOffset now)
     {
         var previous = Session!;
-        PreviousSessions.Add(previous);
+        previousSessions.Add(previous);
         Session = previous.Replace(original, now);
     }
 

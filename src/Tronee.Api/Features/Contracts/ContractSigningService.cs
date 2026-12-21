@@ -64,7 +64,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             if (now > session.Deadline) session.Check(now);
             if (session.Signatures.All(s => s.Party != party))
             {
-                session.Sign(party, new(actor, now), now, contract.HasUnresolvedPriorSigningEvidence);
+                session.Sign(party, new(actor, now), now);
             }
 
             return true;
@@ -106,6 +106,10 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
                 {
                     session.Recover(now);
                 }
+                else if (session.HasUnresolvedEvidence)
+                {
+                    session.RequireReview(now);
+                }
                 else
                 {
                     var original = replaceOriginal ? documents.RenderOriginal(contract.Source) : session.Original;
@@ -144,11 +148,22 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
                 evidence.Add((party, receipt));
             }
 
+            var current = contract.Session!;
+            if (session != current)
+            {
+                if (!session.TryRetainArchivedEvidence(evidence, final))
+                {
+                    return false;
+                }
+
+                current.RequireReview(now);
+                return true;
+            }
+
             session.Check(now);
-            session.Reconcile(evidence, final, closedDeadline == session.Deadline, now,
-                contract.HasUnresolvedPriorSigningEvidence);
+            session.Reconcile(evidence, final, closedDeadline == session.Deadline, now);
             return true;
-        }, cancellationToken);
+        }, cancellationToken, allowPreviousSession: true);
 
     // Internal operations projection. Party-facing signing views omit evidence pending review.
     internal ValueTask<SigningReviewEvidence?> GetReviewEvidenceAsync(Guid rentalRequestId, Guid sessionId,
@@ -157,32 +172,40 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             tx => tx.Contract?.GetSigningReviewEvidence(sessionId), cancellationToken);
 
     private ValueTask<ContractSigningView?> Change(Guid rentalRequestId, Guid sessionId,
-        Func<RentalContract, SigningSession, DateTimeOffset, bool> change, CancellationToken cancellationToken) =>
+        Func<RentalContract, SigningSession, DateTimeOffset, bool> change, CancellationToken cancellationToken,
+        bool allowPreviousSession = false) =>
         repository.TransactLockedAsync<ContractSigningView?>(rentalRequestId, async (tx, _) =>
         {
             var contract = tx.Contract;
-            if (contract?.Session is not { } session || session.Id != sessionId)
+            if (contract?.Session is not { } current)
             {
                 return null;
             }
 
-            var prior = session.Stage;
-            var wasRecovered = session.Recovered;
+            var session = current.Id == sessionId ? current :
+                allowPreviousSession ? contract.FindPreviousSigningSession(sessionId) : null;
+            if (session is null)
+            {
+                return null;
+            }
+
+            var prior = current.Stage;
+            var wasRecovered = current.Recovered;
             var now = clock.GetUtcNow();
             if (!change(contract, session, now))
             {
                 return null;
             }
 
-            session = contract.Session!;
-            if (!wasRecovered && session.Recovered)
+            current = contract.Session!;
+            if (!wasRecovered && current.Recovered)
             {
                 EnqueueReady(tx, contract, isRecovery: true);
             }
 
-            if (prior != session.Stage)
+            if (prior != current.Stage)
             {
-                await PublishTransitionAsync(tx, contract, session, now, cancellationToken);
+                await PublishTransitionAsync(tx, contract, current, now, cancellationToken);
             }
 
             return contract.SigningView();
