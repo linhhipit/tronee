@@ -17,6 +17,7 @@ import {
   noticeRowActions,
   projectNoticeCenter,
   reconcileNoticeOpen,
+  switchWorkspaceFromNotice,
   type AccountNotice,
   type CustomerWorkspace,
 } from './noticeCenter';
@@ -68,7 +69,6 @@ function Inbox({
     pendingNoticeRef,
     noticeReadRevision,
     changeWorkspace,
-    openLandlordApproval,
   } = useWebShell();
   const navigate = useNavigate();
   const [state, setState] = useState(() =>
@@ -207,8 +207,7 @@ function Inbox({
   return (
     <>
       <p>{center.unread.all} thông báo chưa đọc</p>
-      <fieldset>
-        <legend>Lọc thông báo</legend>
+      <div role="group" aria-label="Lọc thông báo">
         {filters.map((id) => (
           <button
             key={id}
@@ -219,7 +218,7 @@ function Inbox({
             {noticeFilterLabels[id]} ({center.unread[id]})
           </button>
         ))}
-      </fieldset>
+      </div>
       {items.length === 0 ? (
         <p role="status">Bạn chưa có thông báo.</p>
       ) : center.items.length === 0 ? (
@@ -236,7 +235,6 @@ function Inbox({
           {center.items.map((item) => {
             const actions = noticeRowActions(item, allowedCustomers);
             const openLabel = item.title.trim() || noticeContextLabel(item);
-            const isApproval = item.context === 'landlord-approved';
             return (
               <li key={item.id}>
                 <span>{noticeMetadataLabel(item)}</span>
@@ -247,7 +245,13 @@ function Inbox({
                 {actions.switchToLandlord && (
                   <button
                     type="button"
-                    onClick={() => openLandlordApproval(item.id)}
+                    onClick={() =>
+                      switchWorkspaceFromNotice(
+                        item,
+                        allowedCustomers,
+                        changeWorkspace,
+                      )
+                    }
                   >
                     {actions.switchToLandlord}
                   </button>
@@ -256,11 +260,9 @@ function Inbox({
                   <button
                     type="button"
                     onClick={() => void open(item.id)}
-                    aria-label={
-                      (isApproval ? 'Mở kết quả ' : 'Mở thông báo ') + openLabel
-                    }
+                    aria-label={'Mở thông báo ' + openLabel}
                   >
-                    {isApproval ? 'Mở kết quả' : 'Mở thông báo'}
+                    Mở thông báo
                   </button>
                 )}
               </li>
@@ -280,9 +282,12 @@ function Inbox({
           </button>
         </>
       ) : (
-        <p role="status">
-          {state.view.status === 'idle' ? '' : state.view.label}
-        </p>
+        items.length > 0 &&
+        center.items.length > 0 && (
+          <p role="status">
+            {state.view.status === 'idle' ? '' : state.view.label}
+          </p>
+        )
       )}
     </>
   );

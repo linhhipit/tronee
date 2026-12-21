@@ -66,7 +66,6 @@ type ShellContext = {
   readonly pendingNoticeRef: { current: PendingNotice | null };
   readonly noticeReadRevision: number;
   changeWorkspace(workspace: AccountWorkspace, explicit: boolean): boolean;
-  openLandlordApproval(noticeId: string): void;
   markOpenedRead(noticeId: string): Promise<void>;
 };
 
@@ -116,9 +115,6 @@ function SessionScope({
   const pendingNoticeRef = useRef<PendingNotice | null>(null);
   const [noticeReadRevision, setNoticeReadRevision] = useState(0);
   const readsRef = useRef(new Map<string, AbortController>());
-  const [approval, setApproval] = useState<{
-    readonly noticeId: string;
-  } | null>(null);
   const fallback = buildShellNavigation(projection);
   const selected = client
     ? resolveWorkspace(
@@ -149,10 +145,6 @@ function SessionScope({
     [client, projection, storage],
   );
 
-  function openLandlordApproval(noticeId: string) {
-    if (changeWorkspace('landlord', true)) setApproval({ noticeId });
-  }
-
   useEffect(() => {
     const reads = readsRef.current;
     return () => {
@@ -180,20 +172,6 @@ function SessionScope({
     [client],
   );
 
-  useEffect(() => {
-    if (selected !== 'landlord' || !approval) return;
-    let active = true;
-    void Promise.resolve().then(async () => {
-      if (!active) return;
-      await markOpenedRead(approval.noticeId);
-      if (active)
-        setApproval((current) => (current === approval ? null : current));
-    });
-    return () => {
-      active = false;
-    };
-  }, [selected, approval, markOpenedRead]);
-
   return (
     <Shell.Provider
       value={{
@@ -204,7 +182,6 @@ function SessionScope({
         changeWorkspace,
         pendingNoticeRef,
         noticeReadRevision,
-        openLandlordApproval,
         markOpenedRead,
       }}
     >

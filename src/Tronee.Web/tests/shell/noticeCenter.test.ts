@@ -7,6 +7,7 @@ import {
   noticeRowActions,
   projectNoticeCenter,
   reconcileNoticeOpen,
+  switchWorkspaceFromNotice,
   landlordApprovalAction,
 } from '../../src/shell/noticeCenter.ts';
 import type { AccountNotice } from '../../src/shell/noticeCenter.ts';
@@ -297,22 +298,23 @@ for (const readAt of [null, '2026-12-21T00:00:00Z'] as const) {
   });
 }
 
-test('AUTH-04 / D57-146 exposes switch-to-landlord and open-result actions on tenant onboarding approval when landlord grant exists', () => {
+test('AUTH-04 / D57-146 shows only switch-to-landlord on tenant onboarding approval and switching never marks ReadAt', () => {
+  const unreadApproval = { ...approval, readAt: null } as const;
   assert.equal(
-    landlordApprovalAction(approval, ['tenant', 'landlord']),
+    landlordApprovalAction(unreadApproval, ['tenant', 'landlord']),
     'Chuyển sang Chủ trọ',
   );
-  assert.deepEqual(noticeRowActions(approval, ['tenant', 'landlord']), {
+  assert.deepEqual(noticeRowActions(unreadApproval, ['tenant', 'landlord']), {
     switchToLandlord: 'Chuyển sang Chủ trọ',
-    openResult: true,
+    openResult: false,
   });
-  assert.equal(landlordApprovalAction(approval, ['tenant']), null);
-  assert.deepEqual(noticeRowActions(approval, ['tenant']), {
+  assert.equal(landlordApprovalAction(unreadApproval, ['tenant']), null);
+  assert.deepEqual(noticeRowActions(unreadApproval, ['tenant']), {
     switchToLandlord: null,
     openResult: false,
   });
   assert.equal(
-    landlordApprovalAction({ ...approval, workspace: 'landlord' }, [
+    landlordApprovalAction({ ...unreadApproval, workspace: 'landlord' }, [
       'tenant',
       'landlord',
     ]),
@@ -323,6 +325,44 @@ test('AUTH-04 / D57-146 exposes switch-to-landlord and open-result actions on te
     switchToLandlord: null,
     openResult: true,
   });
+
+  const switched: Array<readonly [string, boolean]> = [];
+  const markReadCalls: string[] = [];
+  const persistedReadAt: string | null = unreadApproval.readAt;
+  const didSwitch = switchWorkspaceFromNotice(
+    unreadApproval,
+    ['tenant', 'landlord'],
+    (workspace, explicit) => {
+      switched.push([workspace, explicit]);
+      return true;
+    },
+  );
+  assert.equal(didSwitch, true);
+  assert.deepEqual(switched, [['landlord', true]]);
+  assert.deepEqual(markReadCalls, []);
+  assert.equal(persistedReadAt, null);
+  const centerAfterSwitch = projectNoticeCenter(
+    [{ ...unreadApproval, readAt: persistedReadAt, target: null }],
+    'tenant',
+  );
+  assert.equal(centerAfterSwitch.unread.all, 1);
+  assert.equal(centerAfterSwitch.unread.tenant, 1);
+  assert.equal(centerAfterSwitch.items[0]?.readAt, null);
+
+  const blockedWithoutGrant = switchWorkspaceFromNotice(
+    unreadApproval,
+    ['tenant'],
+    (workspace, explicit) => {
+      switched.push([workspace, explicit]);
+      return true;
+    },
+  );
+  assert.equal(blockedWithoutGrant, false);
+  assert.deepEqual(switched, [['landlord', true]]);
+  assert.equal(
+    switchWorkspaceFromNotice(tenant, ['tenant', 'landlord'], () => true),
+    false,
+  );
 });
 
 test('brand 7.4 formats notice metadata and page titles without forbidden middle dots', () => {

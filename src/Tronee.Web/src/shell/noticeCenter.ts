@@ -104,9 +104,17 @@ export function noticeRowActions(
   const switchToLandlord = landlordApprovalAction(notice, allowedWorkspaces);
   return {
     switchToLandlord,
-    openResult:
-      notice.context !== 'landlord-approved' || switchToLandlord !== null,
+    openResult: notice.context !== 'landlord-approved',
   };
+}
+
+export function switchWorkspaceFromNotice(
+  notice: NoticeSummary,
+  allowedWorkspaces: readonly AccountWorkspace[],
+  changeWorkspace: (workspace: AccountWorkspace, explicit: boolean) => boolean,
+): boolean {
+  if (!landlordApprovalAction(notice, allowedWorkspaces)) return false;
+  return changeWorkspace('landlord', true);
 }
 
 export function reconcileNoticeOpen(
