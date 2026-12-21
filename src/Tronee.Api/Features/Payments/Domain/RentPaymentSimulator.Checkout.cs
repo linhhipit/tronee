@@ -203,6 +203,9 @@ internal sealed partial class RentPaymentSimulator
     private bool RequiresReconciliation(Guid invoiceId) =>
         HasUnmatchedTransfer(invoiceId) || issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.Pending) == true;
 
+    private bool HasPendingQrTransfer(Guid invoiceId) =>
+        issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.PendingTransfers.Count > 0) == true;
+
     private bool HasUnmatchedTransfer(Guid invoiceId) =>
         unmatchedTransfers.Values.Any(review => review.Invoice.Id == invoiceId && !review.IsDismissed);
 
@@ -224,7 +227,8 @@ internal sealed partial class RentPaymentSimulator
         public DateTimeOffset? ClosedAt { get; set; }
         public DateTimeOffset? PendingSince { get; set; }
         public DateTimeOffset? LastReconciledAt { get; private set; }
-        public bool Pending => PendingSince.HasValue;
+        public HashSet<string> PendingTransfers { get; } = new(StringComparer.Ordinal);
+        public bool Pending => PendingSince.HasValue || PendingTransfers.Count > 0;
 
         public void MarkPending(DateTimeOffset observedAt)
         {

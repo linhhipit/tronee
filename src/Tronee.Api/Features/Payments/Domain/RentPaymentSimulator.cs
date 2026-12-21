@@ -72,7 +72,7 @@ internal sealed partial class RentPaymentSimulator
             if (transactions.TryGetValue(transfer.Id, out var previousTransaction))
             {
                 var replay = CheckTransactionReplay(previousTransaction, observation);
-                events.Add(observation.EventId, new(observation, replay));
+                events.Add(observation.EventId, replay.IsReplay ? previousTransaction : new(observation, replay));
                 TrackUnmatchedTransfer(invoice, problem, observation, replay);
                 return replay;
             }
@@ -82,6 +82,40 @@ internal sealed partial class RentPaymentSimulator
             transactions.Add(transfer.Id, entry);
             events.Add(observation.EventId, entry);
             TrackUnmatchedTransfer(invoice, problem, observation, result);
+            return result;
+        }
+    }
+
+    // This entry point receives the conclusion of a trusted synthetic lookup for one transfer.
+    public SimulatedPaymentResult ReconcilePendingQrTransfer(SimulatedInvoiceVersion key, string transactionId,
+        DateTimeOffset reconciledAt)
+    {
+        lock (gate)
+        {
+            if (!IsSimulatedReference(transactionId) || !transactions.TryGetValue(transactionId, out var record) ||
+                record.Input.Invoice != key || reconciledAt < record.Input.VerifiedAt)
+            {
+                return Reject(SimulatedPaymentReason.InvalidInput);
+            }
+
+            if (record.Result.Status == SimulatedPaymentStatus.Recognized ||
+                record.Result.Reason == SimulatedPaymentReason.AdditionalTransfer)
+            {
+                return record.Result with { IsReplay = true };
+            }
+
+            var qr = FindQr(key, record.Input.Transfer.Destination);
+            var invoice = invoices.GetValueOrDefault(key.Id);
+            if (qr is null || !qr.PendingTransfers.Contains(transactionId) || CheckInvoice(invoice, key) is not null)
+                return Reject(SimulatedPaymentReason.InvalidInput);
+
+            var result = AssessTransfer(invoice!, record.Input, isReconciliation: true);
+            if (result.Status == SimulatedPaymentStatus.Recognized || result.Reason == SimulatedPaymentReason.AdditionalTransfer)
+            {
+                record.Result = result;
+                qr.PendingTransfers.Remove(transactionId);
+            }
+
             return result;
         }
     }
@@ -117,7 +151,8 @@ internal sealed partial class RentPaymentSimulator
         }
     }
 
-    private SimulatedPaymentResult AssessTransfer(SimulatedRentInvoice invoice, SimulatedTransferObservation observation)
+    private SimulatedPaymentResult AssessTransfer(SimulatedRentInvoice invoice, SimulatedTransferObservation observation,
+        bool isReconciliation = false)
     {
         var transfer = observation.Transfer;
         if (!HasConfiguredDestination(invoice))
@@ -145,8 +180,11 @@ internal sealed partial class RentPaymentSimulator
             return Review(reason, observation);
         }
 
-        if (HasUnmatchedTransfer(invoice.Key.Id))
+        if (!isReconciliation && (HasUnmatchedTransfer(invoice.Key.Id) || HasPendingQrTransfer(invoice.Key.Id)))
+        {
+            qr.PendingTransfers.Add(transfer.Id);
             return Review(SimulatedPaymentReason.PendingReconciliation, observation);
+        }
 
         return Recognize(new(invoice.Key, SimulatedPaymentMethod.Transfer, transfer.Amount,
             transfer.OccurredAt, observation.VerifiedAt, transfer.Id, CashConfirmedBy: null), observation);
@@ -270,6 +308,12 @@ internal sealed partial class RentPaymentSimulator
     private static SimulatedPaymentResult Review(SimulatedPaymentReason reason, SimulatedTransferObservation? observation = null) =>
         new(SimulatedPaymentStatus.ReviewRequired, reason, Observation: observation);
 
-    private sealed record RecordedTransfer(SimulatedTransferObservation Input, SimulatedPaymentResult Result);
+    // Matching event IDs share this record so they all replay the current transaction decision.
+    private sealed class RecordedTransfer(SimulatedTransferObservation input, SimulatedPaymentResult result)
+    {
+        public SimulatedTransferObservation Input { get; } = input;
+        public SimulatedPaymentResult Result { get; set; } = result;
+    }
+
     private sealed record RecordedCash(SimulatedCashConfirmation Input, SimulatedPaymentResult Result);
 }
