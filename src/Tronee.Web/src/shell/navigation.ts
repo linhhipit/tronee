@@ -11,11 +11,16 @@ export type ShellSession =
   | {
       readonly kind: 'customer';
       readonly capabilities: readonly string[];
+      readonly adminPermissions?: readonly string[] | null;
       readonly destinations: Readonly<
         Partial<Record<CustomerWorkspace, Destinations>>
       >;
     }
-  | { readonly kind: 'admin'; readonly destinations: Destinations };
+  | {
+      readonly kind: 'admin';
+      readonly permissions?: readonly string[] | null;
+      readonly destinations?: Destinations;
+    };
 
 const workspaceLabels = {
   public: 'Khám phá',
@@ -52,11 +57,15 @@ const menu = {
     { id: 'post-listing', label: 'Đăng tin' },
   ],
   admin: [
-    { id: 'property-review', label: 'Duyệt tài sản' },
+    { id: 'account-management', label: 'Quản lý tài khoản' },
+    { id: 'landlord-verification', label: 'Xác minh chủ trọ' },
+    { id: 'property-review', label: 'Duyệt tài sản và tin đăng' },
     { id: 'catalog', label: 'Danh mục' },
     { id: 'review-moderation', label: 'Kiểm duyệt đánh giá' },
-    { id: 'deposit-exceptions', label: 'Ngoại lệ cọc' },
+    { id: 'support', label: 'Hỗ trợ' },
+    { id: 'disputes', label: 'Tranh chấp' },
     { id: 'reconciliation', label: 'Đối soát' },
+    { id: 'deposit-exceptions', label: 'Ngoại lệ tài chính và lệnh chi' },
   ],
 } as const;
 
@@ -83,6 +92,12 @@ type WorkspaceOption =
       readonly destinations: Destinations;
     };
 
+function adminOption(permissions: Destinations | undefined): WorkspaceOption[] {
+  return permissions && menu.admin.some(({ id }) => permissions.includes(id))
+    ? [{ id: 'admin', destinations: permissions }]
+    : [];
+}
+
 function workspaceOptions(session: ShellSession): readonly WorkspaceOption[] {
   switch (session.kind) {
     case 'unknown':
@@ -90,23 +105,23 @@ function workspaceOptions(session: ShellSession): readonly WorkspaceOption[] {
     case 'guest':
       return [{ id: 'public' }];
     case 'admin':
-      return [{ id: 'admin', destinations: session.destinations }];
+      return adminOption(session.permissions);
     case 'customer': {
       const options: WorkspaceOption[] = [];
       const canLet = session.capabilities.includes('LANDLORD');
-      if (canLet) {
-        options.push({
-          id: 'landlord',
-          destinations: session.destinations.landlord ?? null,
-        });
-      }
       if (canLet || session.capabilities.includes('TENANT')) {
         options.push({
           id: 'tenant',
           destinations: session.destinations.tenant ?? null,
         });
       }
-      return options;
+      if (canLet) {
+        options.push({
+          id: 'landlord',
+          destinations: session.destinations.landlord ?? null,
+        });
+      }
+      return [...options, ...adminOption(session.adminPermissions)];
     }
   }
 }
@@ -123,7 +138,10 @@ export function buildShellNavigation(
     label: workspaceLabels[id],
   }));
 
-  if (session.kind === 'unknown') {
+  if (
+    session.kind === 'unknown' ||
+    (session.kind === 'admin' && session.permissions === null)
+  ) {
     return { state: 'unknown', workspace: null, workspaces, items: [] };
   }
 
