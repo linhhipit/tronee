@@ -43,16 +43,54 @@ public sealed class MergedNotificationTests
     }
 
     [Fact]
-    public async Task Signing_recovery_does_not_enqueue_a_second_email()
+    public async Task Signing_recovery_notifies_both_parties_once_per_session_without_extra_email()
     {
         var store = new Store();
         var publisher = new BusinessNotificationPublisher(new(store));
         var initial = new SigningReady(Guid.NewGuid(), Guid.NewGuid(), Tenant, Landlord, Now.AddHours(48), false);
 
         await publisher.PublishAsync(initial, Now, default);
-        await publisher.PublishAsync(initial with { SessionId = Guid.NewGuid(), IsRecovery = true }, Now.AddHours(1), default);
+        var recoveryAt = Now.AddHours(3);
+        var recovery = initial with { SessionId = Guid.NewGuid(), Deadline = recoveryAt.AddHours(48), IsRecovery = true };
+        await publisher.PublishAsync(recovery, recoveryAt, default);
+        await publisher.PublishAsync(recovery, recoveryAt, default);
+        var second = recovery with { SessionId = Guid.NewGuid(), Deadline = recovery.Deadline.AddHours(1) };
+        await publisher.PublishAsync(second, recoveryAt.AddHours(1), default);
+
         Assert.Equal(2, store.EmailCount);
+        Assert.Equal(6, store.Notices.Count);
+        var firstRecovery = store.Notices.Where(notice => notice.CreatedAt == recoveryAt).ToArray();
+        Assert.True(new[] { Tenant, Landlord }.ToHashSet().SetEquals(firstRecovery.Select(notice => notice.RecipientAccountId)));
+        Assert.Single(firstRecovery.Select(notice => notice.SourceKey).Distinct());
+        Assert.All(firstRecovery, notice => Assert.Contains("22:00 03/06/2030", notice.Body));
+        var secondRecovery = store.Notices.Where(notice => notice.CreatedAt == recoveryAt.AddHours(1)).ToArray();
+        Assert.Equal(2, secondRecovery.Length);
+        Assert.All(secondRecovery, notice => Assert.Contains("23:00 03/06/2030", notice.Body));
+        Assert.DoesNotContain(secondRecovery, notice => notice.SourceKey == firstRecovery[0].SourceKey);
         Assert.All(store.Notices, notice => Assert.Equal(new("contract", initial.RentalRequestId), notice.TargetHint));
+    }
+
+    [Fact]
+    public async Task Onboarding_results_belong_to_the_Tenant_inbox_and_both_queue_email()
+    {
+        var store = new Store();
+        var publisher = new NotificationPublisher(store);
+        var inbox = new NotificationInbox(store, new TargetAccess(), new Clock());
+        var party = new NotificationParty(Tenant, NotificationPartyRole.Applicant, NotificationWorkspace.Landlord);
+        await publisher.PublishAsync(new(Guid.NewGuid(), NotificationKind.LandlordApproved, Guid.NewGuid(), Now, [party]),
+            default);
+        await publisher.PublishAsync(new(Guid.NewGuid(), NotificationKind.LandlordRejected, Guid.NewGuid(), Now, [party]),
+            default);
+
+        var tenant = await inbox.ReadAsync(Tenant, NotificationWorkspace.Tenant, null, 20, default);
+        var landlord = await inbox.ReadAsync(Tenant, NotificationWorkspace.Landlord, null, 20, default);
+        Assert.Equal(new NotificationUnreadCounts(2, 2, 0), tenant.Unread);
+        Assert.Equal(2, tenant.Items.Count);
+        Assert.Empty(landlord.Items);
+        Assert.Equal(0, landlord.Unread.Landlord);
+        Assert.Equal(2, store.EmailCount);
+        Assert.Contains("Chuyển sang Chủ trọ",
+            Assert.Single(tenant.Items, item => item.Kind == NotificationKind.LandlordApproved).Body);
     }
 
     [Fact]
@@ -221,7 +259,15 @@ public sealed class MergedNotificationTests
         }
 
         public Task<NotificationPage> ReadAsync(Guid account, NotificationWorkspace? workspace, NotificationCursor? after,
-            int size, CancellationToken token) => throw new NotSupportedException();
+            int size, CancellationToken token)
+        {
+            var owned = Notices.Where(notice => notice.RecipientAccountId == account).ToArray();
+            var unread = owned.Where(notice => notice.ReadAt is null).ToArray();
+            return Task.FromResult(new NotificationPage(
+                owned.Where(notice => workspace is null || notice.Workspace == workspace).Take(size).ToArray(),
+                new(unread.Length, unread.Count(notice => notice.Workspace == NotificationWorkspace.Tenant),
+                    unread.Count(notice => notice.Workspace == NotificationWorkspace.Landlord)), null));
+        }
         public Task<Notification?> FindAsync(Guid account, Guid id, CancellationToken token) =>
             Task.FromResult(Notices.SingleOrDefault(notice => notice.Id == id && notice.RecipientAccountId == account));
         public Task<DateTimeOffset?> MarkReadAsync(Guid account, Guid id, DateTimeOffset at, CancellationToken token)

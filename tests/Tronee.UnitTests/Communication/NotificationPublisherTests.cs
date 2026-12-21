@@ -45,12 +45,12 @@ public sealed class NotificationPublisherTests
     }
 
     [Theory]
-    [InlineData("LandlordApproved", "landlord-registration", true, true)]
-    [InlineData("LandlordRejected", "landlord-registration", true, false)]
-    [InlineData("PropertyReview", "property", false, true)]
-    [InlineData("SupportStatusChanged", "support-case", false, false)]
+    [InlineData("LandlordApproved", "landlord-registration", true, "Tenant")]
+    [InlineData("LandlordRejected", "landlord-registration", true, "Tenant")]
+    [InlineData("PropertyReview", "property", false, "Landlord")]
+    [InlineData("SupportStatusChanged", "support-case", false, null)]
     public async Task Notif02_and_support_use_approved_channels_and_context(
-        string kindName, string targetType, bool emailExpected, bool landlordWorkspace)
+        string kindName, string targetType, bool emailExpected, string? workspace)
     {
         var kind = Enum.Parse<NotificationKind>(kindName);
         var role = kind switch
@@ -65,7 +65,8 @@ public sealed class NotificationPublisherTests
 
         Assert.Equal(targetType, notice.TargetHint.Type);
         Assert.Equal(emailExpected, email is not null);
-        Assert.Equal(landlordWorkspace ? NotificationWorkspace.Landlord : (NotificationWorkspace?)null, notice.Workspace);
+        Assert.Equal(workspace is null ? (NotificationWorkspace?)null : Enum.Parse<NotificationWorkspace>(workspace),
+            notice.Workspace);
         Assert.False(string.IsNullOrWhiteSpace(notice.Body));
     }
 

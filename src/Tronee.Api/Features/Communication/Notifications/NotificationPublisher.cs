@@ -57,12 +57,22 @@ internal sealed class NotificationPublisher(INotificationTransaction transaction
             throw new ArgumentException("A valid source key, target, recipient and occurrence time are required.");
         }
 
-        if (kind == NotificationKind.ContractReady && (deadline is null || deadline <= occurredAt))
-            throw new ArgumentException("The original future signing deadline is required.", nameof(deadline));
-
         var policy = NotificationPolicy.For(kind);
+        var body = policy.Body;
+        if (kind is NotificationKind.ContractReady or NotificationKind.ContractSigningRecovered)
+        {
+            if (deadline is not { } signingDeadline || signingDeadline <= occurredAt)
+                throw new ArgumentException("The future signing deadline for this session is required.", nameof(deadline));
+
+            if (kind == NotificationKind.ContractSigningRecovered)
+            {
+                var vietnamTime = signingDeadline.ToOffset(TimeSpan.FromHours(7));
+                body = FormattableString.Invariant($"{body} {vietnamTime:HH:mm dd/MM/yyyy} (giờ Việt Nam).");
+            }
+        }
+
         var notice = new Notification(Guid.NewGuid(), sourceKey, accountId, workspace, kind, policy.Context,
-            new(policy.TargetType, targetId), policy.Title, policy.Body, occurredAt);
+            new(policy.TargetType, targetId), policy.Title, body, occurredAt);
         return transaction.StageOnceAsync(notice, policy.Email ? CreateOutboxMessage(notice, deadline) : null, token);
     }
 

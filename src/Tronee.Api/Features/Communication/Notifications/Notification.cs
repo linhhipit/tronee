@@ -8,7 +8,8 @@ internal enum NotificationKind
     RentalRequested, RentalResult, DepositDue, DepositReconciled, InvoiceIssued,
     InvoiceCancelled, PaymentResult, HandoverChanged, DepositProposed, DepositSettled,
     OccupantInvited, OccupantChanged, ViewingChanged, SupportStatusChanged,
-    ContractAttention, ContractCompleted, ContractSigningExpired, AppendixApplied, DepositProcessing
+    ContractAttention, ContractCompleted, ContractSigningExpired, AppendixApplied, DepositProcessing,
+    ContractSigningRecovered
 }
 
 internal enum NotificationContext

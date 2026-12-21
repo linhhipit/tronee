@@ -8,10 +8,17 @@ namespace Tronee.Api.Features.Communication.Notifications;
 
 internal sealed class BusinessNotificationPublisher(NotificationPublisher publisher)
 {
-    public Task PublishAsync(SigningReady source, DateTimeOffset occurredAt, CancellationToken token) =>
-        source.IsRecovery ? Task.CompletedTask : StagePartiesAsync($"contract-ready:{source.RentalRequestId:N}",
-            NotificationKind.ContractReady, source.RentalRequestId, source.LandlordUserId, [source.TenantUserId],
+    public Task PublishAsync(SigningReady source, DateTimeOffset occurredAt, CancellationToken token)
+    {
+        if (source.IsRecovery && source.SessionId == Guid.Empty)
+            throw new ArgumentException("The recovery signing session is required.", nameof(source));
+
+        var (key, kind) = source.IsRecovery
+            ? ($"contract-recovered:{source.RentalRequestId:N}:{source.SessionId:N}", NotificationKind.ContractSigningRecovered)
+            : ($"contract-ready:{source.RentalRequestId:N}", NotificationKind.ContractReady);
+        return StagePartiesAsync(key, kind, source.RentalRequestId, source.LandlordUserId, [source.TenantUserId],
             occurredAt, source.Deadline, token);
+    }
 
     public Task PublishAsync(AppendixSigningReady source, DateTimeOffset occurredAt, CancellationToken token) =>
         publisher.StageAsync($"appendix-ready:{source.Key.AppendixId:N}", NotificationKind.AppendixReady,

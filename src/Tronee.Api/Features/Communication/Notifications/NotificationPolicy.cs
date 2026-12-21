@@ -7,10 +7,12 @@ internal sealed record NotificationPolicy(
     {
         NotificationKind.ContractReady => new(NotificationContext.Contract, "contract",
             "Hợp đồng đã sẵn sàng ký", "Mở Tronee để xem hạn ký và thực hiện ký.", true),
+        NotificationKind.ContractSigningRecovered => new(NotificationContext.Contract, "contract",
+            "Phiên ký hợp đồng đã được khôi phục", "Hạn ký chung mới là", false),
         NotificationKind.AppendixReady => new(NotificationContext.Appendix, "appendix",
             "Phụ lục đã sẵn sàng ký", "Mở Tronee để xem phụ lục cần ký.", true),
         NotificationKind.LandlordApproved => new(NotificationContext.LandlordRegistration, "landlord-registration",
-            "Hồ sơ chủ trọ đã được duyệt", "Mở Tronee để chuyển sang workspace Chủ trọ.", true),
+            "Hồ sơ chủ trọ đã được duyệt", "Mở kết quả đăng ký rồi chọn Chuyển sang Chủ trọ.", true),
         NotificationKind.LandlordRejected => new(NotificationContext.LandlordRegistration, "landlord-registration",
             "Hồ sơ chủ trọ chưa được duyệt", "Mở Đăng ký chủ trọ để xem lý do và cập nhật hồ sơ.", true),
         NotificationKind.PropertyReview => new(NotificationContext.Property, "property",
@@ -81,9 +83,9 @@ internal sealed record NotificationPolicy(
     internal static NotificationWorkspace? Workspace(NotificationKind kind, IEnumerable<NotificationParty> parties) =>
         kind switch
         {
-            NotificationKind.LandlordApproved or NotificationKind.PropertyReview =>
-                NotificationWorkspace.Landlord,
-            NotificationKind.LandlordRejected or NotificationKind.SupportStatusChanged => null,
+            NotificationKind.LandlordApproved or NotificationKind.LandlordRejected => NotificationWorkspace.Tenant,
+            NotificationKind.PropertyReview => NotificationWorkspace.Landlord,
+            NotificationKind.SupportStatusChanged => null,
             _ => WorkspaceFromParties(parties)
         };
 
