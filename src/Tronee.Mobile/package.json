@@ -16,7 +16,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/health.test.ts",
+    "test": "node --test \"tests/**/*.test.ts\"",
     "bundle:android": "expo export --platform android --output-dir dist/android --max-workers 2",
     "bundle:ios": "expo export --platform ios --output-dir dist/ios --max-workers 2"
   },
