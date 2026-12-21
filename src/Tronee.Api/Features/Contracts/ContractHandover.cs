@@ -37,7 +37,20 @@ public sealed record HandoverView(RentalContractStatus ContractStatus, DateTimeO
     IReadOnlyList<Guid> ApprovedBy, BillingState? BillingBlocker);
 
 internal sealed record PhysicalHandoverRecorded(Guid RentalRequestId, RentalTarget Target, DateTimeOffset ReturnedAt,
-    DateOnly ContractEnd, string EvidenceReference) : ContractEvent(RentalRequestId);
+    DateOnly ContractEnd, string EvidenceReference) : ContractEvent(RentalRequestId)
+{
+    // T07 may use the evidenced interval for a separate billing adjustment.
+    internal LateHandoverInterval? Overstay
+    {
+        get
+        {
+            var end = new DateTimeOffset(ContractEnd.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+            return ReturnedAt > end ? new(end, ReturnedAt) : null;
+        }
+    }
+}
+
+internal sealed record LateHandoverInterval(DateTimeOffset ContractEndedAt, DateTimeOffset ReturnedAt);
 
 public sealed record SimulatedDepositPayoutRequested(Guid RentalRequestId, Guid DepositId, Guid ProposalId,
     IReadOnlyList<DepositAllocation> Allocations) : ContractEvent(RentalRequestId);
@@ -61,7 +74,6 @@ public sealed partial class RentalContract
     internal void RecordReturn(DateTimeOffset now, string evidence)
     {
         PhysicalReturn = new(now, evidence);
-        CloseOccupancy(Terms.EndDate, _ => true);
         Status = RentalContractStatus.AwaitingSettlement;
     }
 

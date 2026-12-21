@@ -1,3 +1,4 @@
+using Tronee.Api.Features.Billing.Domain;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
@@ -87,20 +88,32 @@ public sealed class ContractLifecycleTests
     {
         var f = new ContractFixture();
         await Activate(f);
-        var service = Appendices(f);
+        var property = Guid.NewGuid();
+        var assumed = new IssuedInvoiceAccess(Guid.NewGuid(), property, f.Tenant);
+        var retained = new IssuedInvoiceAccess(Guid.NewGuid(), property, f.Tenant);
+        var newPeriod = new IssuedInvoiceAccess(Guid.NewGuid(), property, f.Other);
+        var policy = new AppendixPolicy();
+        policy.Invoices.Add(assumed.InvoiceId, new(assumed.InvoiceId, f.Id, assumed.BillToUserId, true));
+        policy.Invoices.Add(retained.InvoiceId, new(retained.InvoiceId, f.Id, retained.BillToUserId, true));
+        var service = Appendices(f, policy);
         var day = new DateOnly(2027, 4, 15);
-        var transfer = new TenantTransfer(f.Other, day, "Keep custody under the signed allocation",
-            "Existing invoices retain their BillTo");
+        var invoiceIds = new List<Guid> { assumed.InvoiceId };
+        var deposit = new TenantTransferDeposit(500_000m, 1_000_000m, 500_000m);
+        var transfer = new TenantTransfer(f.Other, day, deposit, invoiceIds);
         var appendix = (await service.CreateAsync(f.Id, f.Landlord, day, new(Transfer: transfer)))!;
+        invoiceIds[0] = retained.InvoiceId;
+        Assert.Equal(assumed.InvoiceId, Assert.Single(appendix.Changes.Transfer!.AssumedInvoiceIds));
 
         await service.SignAsync(f.Id, appendix.Id, f.Landlord);
         await service.SignAsync(f.Id, appendix.Id, f.Tenant);
         f.Clock.Now = new(2027, 4, 14, 17, 0, 0, TimeSpan.Zero);
         Assert.Empty(await service.ApplyDueAsync(f.Id));
+        Assert.Empty(await service.GetInvoiceViewGrantsAsync(f.Id));
         Assert.Equal(f.Tenant, f.Contract!.PrimaryTenantUserId);
 
         Assert.Null(await service.SignAsync(f.Id, appendix.Id, Guid.NewGuid()));
         await service.SignAsync(f.Id, appendix.Id, f.Other);
+        Assert.Empty(await service.GetInvoiceViewGrantsAsync(f.Id));
         Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
         Assert.Empty(await service.ApplyDueAsync(f.Id));
 
@@ -108,10 +121,141 @@ public sealed class ContractLifecycleTests
         Assert.Collection(basis,
             old => { Assert.Equal(f.Tenant, old.BillToUserId); Assert.Equal(day, old.EndExclusive); },
             next => { Assert.Equal(f.Other, next.BillToUserId); Assert.Equal(day, next.Start); });
-        Assert.True(InvoiceAccess.CanRead(f.Tenant, f.Tenant, []));
-        Assert.False(InvoiceAccess.CanRead(f.Other, f.Tenant, []));
-        Assert.False(InvoiceAccess.CanRead(f.Tenant, f.Other, []));
-        Assert.Equal(f.Input.Target, Assert.Single(f.Events.OfType<ContractAppendixApplied>()).Target);
+        var grants = await service.GetInvoiceViewGrantsAsync(f.Id);
+        Assert.Equal(new InvoiceViewGrant(assumed.InvoiceId, f.Other), Assert.Single(grants));
+        Assert.Equal(f.Tenant, assumed.BillToUserId);
+        Assert.True(InvoiceVisibility.CanView(f.Tenant, assumed, grants, []));
+        Assert.True(InvoiceVisibility.CanView(f.Tenant, retained, grants, []));
+        Assert.True(InvoiceVisibility.CanView(f.Other, assumed, grants, []));
+        Assert.False(InvoiceVisibility.CanView(f.Other, retained, grants, []));
+        Assert.False(InvoiceVisibility.CanView(f.Tenant, newPeriod, grants, []));
+        Assert.False(InvoiceVisibility.CanView(Guid.NewGuid(), assumed, grants, []));
+        var applied = Assert.Single(f.Events.OfType<ContractAppendixApplied>());
+        Assert.Equal(f.Input.Target, applied.Target);
+        Assert.Equal(assumed.InvoiceId, Assert.Single(applied.Transfer!.AssumedInvoiceIds));
+        Assert.Equal(deposit, applied.Transfer.Deposit);
+        var contract = Assert.IsType<RentalContract>(f.Contract);
+        Assert.Equal(f.Other, contract.InvoiceResponsibleUser(assumed.InvoiceId, assumed.BillToUserId));
+        Assert.Equal(f.Tenant, contract.InvoiceResponsibleUser(retained.InvoiceId, retained.BillToUserId));
+    }
+
+    [Theory]
+    [InlineData("foreign contract")]
+    [InlineData("paid invoice")]
+    [InlineData("missing invoice")]
+    [InlineData("different payer")]
+    [InlineData("duplicate invoice")]
+    [InlineData("empty invoice ID")]
+    [InlineData("deposit total")]
+    [InlineData("negative deposit allocation")]
+    [InlineData("excess precision")]
+    public async Task Transfer_rejects_invalid_invoices_or_deposit_allocation(string issue)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var policy = new AppendixPolicy();
+        var invoice = Guid.NewGuid();
+        if (issue != "missing invoice")
+        {
+            policy.Invoices.Add(invoice, new(invoice, issue == "foreign contract" ? Guid.NewGuid() : f.Id,
+                issue == "different payer" ? Guid.NewGuid() : f.Tenant, issue != "paid invoice"));
+        }
+
+        Guid[] invoices = issue switch
+        {
+            "duplicate invoice" => [invoice, invoice],
+            "empty invoice ID" => [Guid.Empty],
+            _ => [invoice]
+        };
+        var deposit = issue switch
+        {
+            "deposit total" => new TenantTransferDeposit(1_000_000m, 0, 0),
+            "negative deposit allocation" => new TenantTransferDeposit(-10m, 1_500_010m, 500_000m),
+            "excess precision" => new TenantTransferDeposit(500_000.001m, 999_999.999m, 500_000m),
+            _ => new TenantTransferDeposit(2_000_000m, 0, 0)
+        };
+        var day = new DateOnly(2027, 4, 15);
+        var service = Appendices(f, policy);
+        Assert.Null(await service.CreateAsync(f.Id, f.Landlord, day, new(Transfer: new(f.Other, day, deposit, invoices))));
+        Assert.Empty(f.Events.OfType<AppendixSigningReady>());
+        Assert.Empty(await service.GetInvoiceViewGrantsAsync(f.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Signed_transfer_rechecks_invoice_and_deposit_facts_before_applying(bool invoicePaid)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var invoice = new TransferInvoice(Guid.NewGuid(), f.Id, f.Tenant, true);
+        var policy = new AppendixPolicy();
+        policy.Invoices.Add(invoice.InvoiceId, invoice);
+        var service = Appendices(f, policy);
+        var effective = new DateOnly(2027, 4, 15);
+        var transfer = new TenantTransfer(f.Other, effective, new(2_000_000m, 0, 0), [invoice.InvoiceId]);
+        var appendix = Assert.IsType<ContractAppendixView>(
+            await service.CreateAsync(f.Id, f.Landlord, effective, new(Transfer: transfer)));
+        foreach (var signer in new[] { f.Tenant, f.Landlord, f.Other })
+        {
+            await service.SignAsync(f.Id, appendix.Id, signer);
+        }
+
+        if (invoicePaid)
+        {
+            policy.Invoices[invoice.InvoiceId] = invoice with { IsUnpaid = false };
+        }
+        else
+        {
+            policy.HeldAmount = 1_500_000m;
+        }
+
+        f.Clock.Now = new(2027, 4, 14, 17, 0, 0, TimeSpan.Zero);
+        Assert.Equal(AppendixStatus.Conflict, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
+        Assert.Equal(f.Tenant, f.Contract!.PrimaryTenantUserId);
+        Assert.Empty(f.Events.OfType<ContractAppendixApplied>());
+        Assert.Empty(await service.GetInvoiceViewGrantsAsync(f.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Appendix_queues_one_ready_intent_per_required_signer(bool transfer)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var service = Appendices(f);
+        var effective = new DateOnly(2027, 4, 15);
+        var changes = transfer ? new AppendixChanges(Transfer: new(f.Other, effective, new(2_000_000m, 0, 0), []))
+            : new AppendixChanges(MonthlyRent: 4_000_000m);
+        var appendix = Assert.IsType<ContractAppendixView>(
+            await service.CreateAsync(f.Id, f.Landlord, effective, changes));
+        Assert.Equal(AppendixStatus.PendingSignatures, appendix.Status);
+        var expected = new Dictionary<Guid, SignerParty> { [f.Landlord] = SignerParty.Landlord, [f.Tenant] = SignerParty.Tenant };
+        if (transfer) expected.Add(f.Other, SignerParty.IncomingTenant);
+        var pendingNotices = f.Events.OfType<AppendixSigningReady>().ToArray();
+        Assert.Equal(expected.Count, pendingNotices.Length);
+        foreach (var (userId, party) in expected)
+        {
+            var notice = Assert.Single(pendingNotices, x => x.RecipientUserId == userId);
+            Assert.Equal(new AppendixSigningNoticeKey(appendix.Id, userId), notice.Key);
+            Assert.Equal(f.Id, notice.RentalRequestId);
+            Assert.Equal(effective, notice.EffectiveDate);
+            Assert.Equal(party, notice.Party);
+        }
+
+        await service.RetryDocumentAsync(f.Id, appendix.Id);
+        await service.RetryDocumentAsync(f.Id, appendix.Id);
+        foreach (var userId in expected.Keys)
+        {
+            await service.SignAsync(f.Id, appendix.Id, userId);
+            await service.SignAsync(f.Id, appendix.Id, userId);
+        }
+
+        f.Clock.Now = new(2027, 4, 14, 17, 0, 0, TimeSpan.Zero);
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
+        Assert.Empty(await service.ApplyDueAsync(f.Id));
+        Assert.Equal<AppendixSigningReady>(pendingNotices, f.Events.OfType<AppendixSigningReady>());
     }
 
     [Fact]
@@ -200,7 +344,9 @@ public sealed class ContractLifecycleTests
         var returned = (await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys"))!;
         Assert.Equal(RentalContractStatus.AwaitingSettlement, returned.ContractStatus);
         await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
-        Assert.Equal(f.Input.Target, Assert.Single(f.Events.OfType<PhysicalHandoverRecorded>()).Target);
+        var handover = Assert.Single(f.Events.OfType<PhysicalHandoverRecorded>());
+        Assert.Equal(f.Input.Target, handover.Target);
+        Assert.Null(handover.Overstay);
         adapter.FailBillingRead = false;
 
         var revision = (await service.ProposeAsync(f.Id, f.Landlord,
@@ -222,6 +368,42 @@ public sealed class ContractLifecycleTests
         Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, Guid.NewGuid(), "fixture/reconciled"));
         Assert.Equal(SettlementStage.Completed,
             (await service.ConfirmSimulatedPayoutAsync(f.Id, revision, "fixture/reconciled"))!.Settlement);
+    }
+
+    [Fact]
+    public async Task Late_handover_closes_occupancy_at_local_midnight()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var occupants = new OccupancyService(f.Transactions, f.Clock);
+        var invite = (await occupants.InviteAsync(f.Id, f.Tenant, f.Other, f.Input.Terms.StartDate))!;
+        await occupants.ConfirmAsync(f.Id, invite.Id, f.Other);
+        var facts = new HandoverFacts(f.Tenant, f.Other);
+        var appendices = Appendices(f);
+        var service = new ContractHandoverService(f.Transactions, facts, facts, appendices, f.Clock);
+        var midnight = new DateTimeOffset(2027, 4, 30, 17, 0, 0, TimeSpan.Zero);
+        f.Clock.Now = midnight.AddSeconds(-1);
+        Assert.Equal(RentalContractStatus.Active, (await service.EvaluateAsync(f.Id))!.ContractStatus);
+        Assert.Null(Assert.Single(await occupants.ListAsync(f.Id, f.Other)).MoveOutDate);
+
+        f.Clock.Now = midnight;
+        Assert.Equal(RentalContractStatus.AwaitingHandover, (await service.EvaluateAsync(f.Id))!.ContractStatus);
+        Assert.Null(f.Contract!.PhysicalReturn);
+        var end = f.Input.Terms.EndDate;
+        Assert.Equal(end, Assert.Single(await occupants.ListAsync(f.Id, f.Other)).MoveOutDate);
+        var primary = Assert.Single(await appendices.GetBillingTermsAsync(f.Id, end.AddDays(-1), end.AddDays(3)));
+        Assert.Equal(f.Tenant, primary.BillToUserId);
+        Assert.Equal(end, primary.EndExclusive);
+
+        f.Clock.Now = midnight.AddDays(2);
+        var returned = Assert.IsType<PhysicalHandoverView>(
+            await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/late-keys"));
+        Assert.Equal(f.Clock.Now, returned.ReturnedAt);
+        Assert.Equal(end, Assert.Single(await occupants.ListAsync(f.Id, f.Other)).MoveOutDate);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/late-keys");
+        var handover = Assert.Single(f.Events.OfType<PhysicalHandoverRecorded>());
+        Assert.Equal(new LateHandoverInterval(midnight, returned.ReturnedAt), handover.Overstay);
+        Assert.Equal("fixture/late-keys", handover.EvidenceReference);
     }
 
     [Fact]
@@ -296,14 +478,17 @@ public sealed class ContractLifecycleTests
         f.Clock.Now = new(2027, 1, 3, 0, 0, 0, TimeSpan.Zero);
     }
 
-    private static ContractAppendixService Appendices(ContractFixture f)
+    private static ContractAppendixService Appendices(ContractFixture f, AppendixPolicy? policy = null)
     {
-        var policy = new AppendixPolicy();
+        policy ??= new AppendixPolicy();
         return new(f.Transactions, policy, policy, f.Clock);
     }
 
     private sealed class AppendixPolicy : IContractAppendixPolicy, IAppendixDocumentFixture
     {
+        internal Dictionary<Guid, TransferInvoice> Invoices { get; } = [];
+        internal decimal HeldAmount { get; set; } = 2_000_000m;
+
         public SigningDocument Issue(AppendixDocumentBasis basis) => new(Guid.NewGuid(), $"fixture/{basis.AppendixId}/original");
 
         public SigningDocument Finalize(Guid appendixId, SigningDocument original, IReadOnlyList<ContractSignature> signatures) =>
@@ -313,6 +498,10 @@ public sealed class ContractLifecycleTests
 
         public bool CanCommitEndDate(IRentalTransaction rental, Guid rentalRequestId, RentalTarget target, DateOnly start,
             DateOnly endExclusive) => true;
+
+        public TenantTransferFacts GetTransferFacts(IRentalTransaction rental, Guid rentalRequestId, Guid depositId,
+            IReadOnlyList<Guid> invoiceIds) =>
+            new(HeldAmount, invoiceIds.Where(Invoices.ContainsKey).Select(id => Invoices[id]).ToArray());
     }
 
     private sealed class HandoverFacts(Guid payer, Guid affected) : IFinalInvoiceSource, IDepositHandoverSource
