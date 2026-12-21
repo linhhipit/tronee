@@ -50,7 +50,12 @@ internal sealed class SigningSession
 
     internal void Recover(DateTimeOffset now)
     {
-        finalCandidate = null;
+        if (finalCandidate is { } priorFinal)
+        {
+            reviewDocuments.Add(priorFinal);
+            finalCandidate = null;
+        }
+
         recoveredAt = now;
         interrupted = false;
         FirstIssueAt = null;
@@ -101,7 +106,8 @@ internal sealed class SigningSession
             return;
         }
 
-        if (final is not null && (!MatchesDocument(final) || (finalCandidate is not null && finalCandidate != final)))
+        if (final is not null && (!MatchesDocument(final) || reviewDocuments.Contains(final) ||
+            (finalCandidate is not null && finalCandidate != final)))
         {
             SetAttention(SigningStage.OperationalReview, now);
             RetainReviewEvidence(receipts, final);
@@ -116,6 +122,14 @@ internal sealed class SigningSession
                 RetainReviewEvidence(receipts, final);
                 return;
             }
+        }
+
+        // A late final file needs the full set of corroborating signatures from published windows.
+        if (final is not null && !IsInSigningWindow(now) && signatures.Count < 2)
+        {
+            SetAttention(SigningStage.OperationalReview, now);
+            RetainReviewEvidence(receipts, final);
+            return;
         }
 
         finalCandidate = final ?? finalCandidate;
@@ -149,16 +163,12 @@ internal sealed class SigningSession
         }
     }
 
+    private bool IsInSigningWindow(DateTimeOffset at) =>
+        signingWindows.Any(window => window.OpensAt <= at && at <= window.Deadline);
+
     private void AddEvidence(SignerParty party, SimulatedSignature receipt, DateTimeOffset now)
     {
-        var inPublishedWindow = signingWindows.Any(window =>
-            window.OpensAt <= receipt.SignedAt && receipt.SignedAt <= window.Deadline);
-        if (!inPublishedWindow && receipt.SignedAt > Deadline)
-        {
-            return;
-        }
-
-        if (!inPublishedWindow || receipt.SignedAt > now)
+        if (receipt.SignedAt > now || !IsInSigningWindow(receipt.SignedAt))
         {
             reviewSignatures.Add(receipt);
             SetAttention(SigningStage.OperationalReview, now);
@@ -179,21 +189,15 @@ internal sealed class SigningSession
             return;
         }
 
-        if (signatures.Count == 2)
+        if (signatures.Count == 2 && finalCandidate is not null)
         {
-            if (finalCandidate is null)
-            {
-                SetAttention(SigningStage.Finalizing, now);
-            }
-            else
-            {
-                FinalDocument = finalCandidate.Document;
-                Stage = SigningStage.Completed;
-            }
+            FinalDocument = finalCandidate.Document;
+            Stage = SigningStage.Completed;
         }
-        else if (closed && now > Deadline && !interrupted)
+        else if (closed && now > Deadline && !interrupted &&
+            (signatures.Count < 2 || reviewDocuments.Count != 0))
         {
-            if (finalCandidate is null)
+            if (finalCandidate is null && reviewDocuments.Count == 0)
             {
                 Stage = SigningStage.Expired;
             }
@@ -201,6 +205,10 @@ internal sealed class SigningSession
             {
                 SetAttention(SigningStage.OperationalReview, now);
             }
+        }
+        else if (signatures.Count == 2)
+        {
+            SetAttention(SigningStage.Finalizing, now);
         }
         else
         {

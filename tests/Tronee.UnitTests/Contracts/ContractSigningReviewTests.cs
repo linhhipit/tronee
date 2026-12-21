@@ -166,6 +166,61 @@ public sealed class ContractSigningReviewTests
         Assert.DoesNotContain(tenantView.Signatures, signature => signature.SignerUserId == f.Landlord);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Uncorroborated_final_file_outside_a_signing_window_requires_review(bool recoverFirst)
+    {
+        var fixture = new ContractFixture();
+        var opened = Assert.IsType<ContractSigningView>(await fixture.Generate());
+        fixture.Clock.Now = opened.Deadline!.Value.AddHours(-1);
+        await fixture.Sign(opened, fixture.Tenant);
+        await fixture.Interrupt(opened);
+        fixture.Clock.Now = opened.Deadline.Value.AddHours(1);
+        var final = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/unverified-final"),
+            opened.SessionId!.Value, opened.Original!.Id);
+        if (recoverFirst)
+        {
+            opened = Assert.IsType<ContractSigningView>(
+                await fixture.Signing.RecoverAsync(fixture.Id, opened.SessionId.Value, false));
+            fixture.Clock.Now = opened.Deadline!.Value.AddMinutes(1);
+        }
+
+        AssertPendingReview(fixture, Assert.IsType<ContractSigningView>(
+            await Reconcile(fixture, opened, [], final)));
+        Assert.Equal(final, Assert.Single((await GetReview(fixture, opened))!.FinalDocuments));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recovery_retires_a_prior_final_file_without_losing_it(bool replay)
+    {
+        var fixture = new ContractFixture();
+        var opened = Assert.IsType<ContractSigningView>(await fixture.Generate());
+        fixture.Clock.Now = opened.Deadline!.Value.AddHours(-1);
+        await fixture.Sign(opened, fixture.Tenant);
+        await fixture.Interrupt(opened);
+        var final = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/prior-final"),
+            opened.SessionId!.Value, opened.Original!.Id);
+        await Reconcile(fixture, opened, [], final);
+        fixture.Clock.Now = opened.Deadline.Value.AddHours(1);
+        var recovered = Assert.IsType<ContractSigningView>(
+            await fixture.Signing.RecoverAsync(fixture.Id, opened.SessionId.Value, false));
+        Assert.Equal(fixture.Clock.Now.AddHours(48), recovered.Deadline);
+
+        if (replay)
+        {
+            await fixture.Sign(recovered, fixture.Landlord);
+            await Reconcile(fixture, recovered, [], final);
+        }
+        fixture.Clock.Now = recovered.Deadline!.Value.AddSeconds(1);
+        var result = Assert.IsType<ContractSigningView>(await fixture.Reconcile(recovered, [], closed: true));
+
+        AssertPendingReview(fixture, result);
+        Assert.Equal(final, Assert.Single((await GetReview(fixture, recovered))!.FinalDocuments));
+    }
+
     private static void AssertPendingReview(ContractFixture fixture, ContractSigningView result)
     {
         Assert.Equal(SigningStage.OperationalReview, result.Stage);

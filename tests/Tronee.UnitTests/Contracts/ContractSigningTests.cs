@@ -167,8 +167,13 @@ public sealed class ContractSigningTests
         var f = new ContractFixture();
         var started = (await f.Generate())!;
         f.Clock.Now = started.Deadline!.Value.AddSeconds(2);
-        var result = (await f.Reconcile(started, [new(f.Landlord, f.Clock.Now)], closed: true))!;
+        var receipt = new SimulatedSignature(f.Landlord, f.Clock.Now);
+        var result = (await f.Reconcile(started, [receipt], closed: true))!;
         Assert.Empty(result.Signatures);
-        Assert.Equal(SigningExpiryDisposition.RefundTenant, Assert.Single(f.Events.OfType<SigningExpired>()).Disposition);
+        Assert.Equal(SigningStage.OperationalReview, result.Stage);
+        Assert.Empty(f.Events.OfType<SigningExpired>());
+        var review = Assert.IsType<SigningReviewEvidence>(
+            await f.Signing.GetReviewEvidenceAsync(f.Id, started.SessionId!.Value));
+        Assert.Equal(receipt, Assert.Single(review.Signatures));
     }
 }

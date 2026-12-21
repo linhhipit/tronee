@@ -148,6 +148,59 @@ public sealed class RentalSigningIntegrationTests
     }
 
     [Fact]
+    public async Task Evidence_before_recovery_keeps_deposit_held_when_a_new_close_is_reported()
+    {
+        var rentals = new RentalFixture();
+        var pending = await rentals.SubmitAsync(applicant: Guid.NewGuid());
+        var id = await rentals.AcceptNewAsync();
+        Assert.Equal(RentalOutcome.Held,
+            (await rentals.Service.ApplyReconciledTransactionAsync(id, rentals.Pay(id))).Outcome);
+        var store = new ContractStoreFixture(rentals);
+        var signing = Service(rentals, store, new ContractFiles());
+        var opened = Assert.IsType<ContractSigningView>(await signing.GenerateAsync(id));
+        var session = opened.SessionId!.Value;
+        var original = opened.Original!.Id;
+        var deadline = opened.Deadline!.Value;
+        var onTime = new SimulatedSignature(rentals.Applicant, rentals.Clock.Now);
+        await signing.SignAsync(id, session, rentals.Applicant);
+        rentals.Clock.Now = deadline.AddHours(-1);
+        await signing.ReportInterruptionAsync(id, session, new(Guid.NewGuid(), rentals.Clock.Now));
+        var gap = new SimulatedSignature(rentals.Owner, deadline.AddMinutes(1));
+        var final = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/final-before-recovery"), session, original);
+        rentals.Clock.Now = deadline.AddMinutes(2);
+        var observed = Assert.IsType<ContractSigningView>(
+            await signing.ReconcileAsync(id, session, original, [gap], final, null));
+
+        rentals.Clock.Now = deadline.AddHours(1);
+        var attemptedDeadline = rentals.Clock.Now.AddHours(48);
+        var recovery = Assert.IsType<ContractSigningView>(await signing.RecoverAsync(id, session, false));
+        rentals.Clock.Now = attemptedDeadline.AddSeconds(1);
+        var closed = Assert.IsType<ContractSigningView>(
+            await signing.ReconcileAsync(id, session, original, [], null, attemptedDeadline));
+        await signing.ReconcileAsync(id, session, original, [], null, deadline);
+
+        Assert.Equal(SigningStage.OperationalReview, closed.Stage);
+        Assert.Equal(SigningStage.OperationalReview, observed.Stage);
+        Assert.Equal(deadline, recovery.Deadline);
+        Assert.Equal(RentalContractStatus.PendingSignatures, closed.Status);
+        Assert.Null(closed.FinalDocument);
+        Assert.Equal(onTime.SignerUserId, Assert.Single(closed.Signatures).SignerUserId);
+        Assert.Equal(RentalRequestStatus.Accepted, rentals.Requests[id].Status);
+        Assert.Equal(RentalRequestStatus.Pending, rentals.Requests[pending].Status);
+        Assert.Equal(SigningResolution.NeedsReview, rentals.Resolutions[id]);
+        Assert.Equal(RentalDepositStatus.Held, rentals.Deposits[id].Status);
+        Assert.Empty(store.Events.OfType<ContractSigned>());
+        Assert.Empty(store.Events.OfType<SigningExpired>());
+        Assert.DoesNotContain(store.Events.OfType<SigningReady>(), intent => intent.IsRecovery);
+        Assert.Single(store.Events.OfType<SigningAttention>(), intent => intent.Stage == SigningStage.OperationalReview);
+        var review = Assert.IsType<SigningReviewEvidence>(await signing.GetReviewEvidenceAsync(id, session));
+        Assert.Equal(2, review.Signatures.Count);
+        Assert.Contains(onTime, review.Signatures);
+        Assert.Contains(gap, review.Signatures);
+        Assert.Equal(final, Assert.Single(review.FinalDocuments));
+    }
+
+    [Fact]
     public async Task Source_requires_a_matching_held_deposit()
     {
         var rentals = new RentalFixture();
