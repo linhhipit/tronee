@@ -26,7 +26,7 @@ export type NoticeBusinessContext = keyof typeof contextLabels;
 
 type InboxNotice = {
   readonly id: string;
-  readonly workspace?: CustomerMode;
+  readonly workspace?: CustomerMode | null;
   readonly context?: NoticeBusinessContext;
   readonly readAt?: string | null;
   readonly read?: boolean;
@@ -38,7 +38,7 @@ type InboxNotice = {
 export type NoticeLookup = {
   readonly scope: NoticeContext;
   readonly contractId: string;
-  readonly workspace?: CustomerMode;
+  readonly workspace: CustomerMode;
 };
 
 export type NoticeInbox = {
@@ -62,7 +62,7 @@ type SelectedNotice = {
   readonly noticeId: string;
   readonly notice: NoticeSummary;
   readonly contractId: string | null;
-  readonly workspace?: CustomerMode;
+  readonly workspace: CustomerMode | null;
   readonly contextLabel: string | undefined;
 };
 type Selection = SelectedNotice &
@@ -146,6 +146,10 @@ function businessLabel(item: InboxNotice) {
     : contextLabels.other;
 }
 
+function readWorkspace(value: unknown): CustomerMode | null {
+  return value === "tenant" || value === "landlord" ? value : null;
+}
+
 export function getNoticeCenterView(
   state: NoticeNavigation,
   inbox: NoticeInbox | null,
@@ -154,11 +158,11 @@ export function getNoticeCenterView(
   const { scope } = state;
   const items = scope
     ? currentItems(state, inbox).map((item) => {
-        const workspace = item.workspace ?? scope.workspace;
+        const workspace = readWorkspace(item.workspace);
         return {
           id: item.id,
           workspace,
-          workspaceLabel: filterLabels[workspace],
+          workspaceLabel: workspace ? filterLabels[workspace] : null,
           contextLabel: businessLabel(item),
           summary: summarizeNotice(item),
           unread: !noticeIsRead(state, item),
@@ -222,7 +226,8 @@ function checkSelectedNotice(
   const selection: Selection =
     scope &&
     contractId &&
-    state.allowedWorkspaces.includes(workspace ?? scope.workspace)
+    workspace !== null &&
+    state.allowedWorkspaces.includes(workspace)
       ? {
           ...details,
           status: "checking",
@@ -230,7 +235,7 @@ function checkSelectedNotice(
           check: Object.freeze({
             scope,
             contractId,
-            ...(workspace && { workspace }),
+            workspace,
           }),
         }
       : { ...details, status: "blocked", contractId: null };
@@ -248,7 +253,7 @@ export function beginNoticeNavigation(
     noticeId,
     notice: summarizeNotice(item),
     contractId: readContractId(item.target),
-    workspace: item.workspace,
+    workspace: readWorkspace(item.workspace),
     contextLabel: item.context ? businessLabel(item) : undefined,
   });
 }
@@ -281,15 +286,16 @@ export function completeNoticeNavigation(
   const { noticeId } = selection;
   const item = currentItems(state, inbox).find(({ id }) => id === noticeId);
   if (!item) return enterNoticeInbox(state);
+  const itemWorkspace = readWorkspace(item.workspace);
   const details = {
     noticeId,
     notice: summarizeNotice(item),
-    workspace: item.workspace,
+    workspace: itemWorkspace,
     contextLabel: item.context ? businessLabel(item) : undefined,
   };
   if (
     readContractId(item.target) !== contractId ||
-    item.workspace !== check.workspace
+    itemWorkspace !== check.workspace
   ) {
     return {
       ...state,
@@ -297,7 +303,7 @@ export function completeNoticeNavigation(
     };
   }
 
-  const workspace = check.workspace ?? scope.workspace;
+  const workspace = check.workspace;
   if (!state.allowedWorkspaces.includes(workspace)) {
     return {
       ...state,
@@ -414,16 +420,17 @@ export function getNoticeNavigationView(state: NoticeNavigation) {
       canGoBack: true,
     } as const;
   }
-  const workspace = selection.workspace ?? scope.workspace;
   return {
     status: selection.status,
     screen: "S17",
     label: labels[selection.status],
     notice: { ...selection.notice },
-    ...((selection.workspace || selection.contextLabel) && {
-      workspace,
-      workspaceLabel: filterLabels[workspace],
-      contextLabel: selection.contextLabel ?? contextLabels.other,
+    ...(selection.workspace && {
+      workspace: selection.workspace,
+      workspaceLabel: filterLabels[selection.workspace],
+    }),
+    ...(selection.contextLabel && {
+      contextLabel: selection.contextLabel,
     }),
     canGoBack: true,
     canRetry:

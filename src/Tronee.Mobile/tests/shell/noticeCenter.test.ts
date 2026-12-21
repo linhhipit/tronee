@@ -424,3 +424,132 @@ test("D57-147 a current read can recover from a write failure and stale acknowle
     guest,
   );
 });
+
+for (const activeMode of ["tenant", "landlord"] as const) {
+  test(`D57-147 NOTIF-03b keeps unclassified notices out of ${activeMode} counts and blocks opening without changing ReadAt`, async () => {
+    const modeStorage = {
+      read: async () => activeMode,
+      write: async () => assert.fail("unclassified notice wrote a preference"),
+    };
+    const active = await signIn(createWorkspaceMemory(modeStorage, "device"));
+    assert.equal(active.mode, activeMode);
+    assert.ok(active.notices.scope);
+    const unclassifiedUnread = Object.freeze({
+      id: "u-null",
+      workspace: null,
+      context: "contract" as const,
+      readAt: null,
+      target: {
+        type: "contract",
+        id: contractId,
+        url: "https://other.invalid/private",
+        cachedDocument: "PRIVATE_CONTRACT_CONTENT",
+      },
+      summary: approvedSummary,
+    });
+    const unclassifiedRead = Object.freeze({
+      id: "u-read",
+      context: "contract" as const,
+      readAt: firstReadAt,
+      target: {
+        type: "contract",
+        id: contractId,
+        url: "https://other.invalid/private",
+        cachedDocument: "PRIVATE_CONTRACT_CONTENT",
+      },
+      summary: approvedSummary,
+    });
+    const inbox: NoticeInbox = {
+      scope: active.notices.scope,
+      items: [
+        {
+          id: "t-unread",
+          workspace: "tenant",
+          context: "rental",
+          readAt: null,
+          summary: approvedSummary,
+        },
+        {
+          id: "l-unread",
+          workspace: "landlord",
+          context: "contract",
+          readAt: null,
+          target: { type: "contract", id: contractId },
+          summary: approvedSummary,
+        },
+        unclassifiedUnread,
+        unclassifiedRead,
+      ],
+    };
+
+    const all = getNoticeCenterView(active.notices, inbox, "all");
+    assert.deepEqual(all.filters, [
+      { id: "all", label: "Tất cả", unread: 3 },
+      { id: "tenant", label: "Người thuê", unread: 1 },
+      { id: "landlord", label: "Chủ trọ", unread: 1 },
+    ]);
+    assert.deepEqual(
+      getNoticeCenterView(active.notices, inbox, "tenant").items.map(
+        ({ id }) => id,
+      ),
+      ["t-unread"],
+    );
+    assert.deepEqual(
+      getNoticeCenterView(active.notices, inbox, "landlord").items.map(
+        ({ id }) => id,
+      ),
+      ["l-unread"],
+    );
+    assert.doesNotMatch(JSON.stringify(all), /PRIVATE|other\.invalid|00000000/);
+
+    for (const [notice, expectedReadAt] of [
+      [unclassifiedUnread, null],
+      [unclassifiedRead, firstReadAt],
+    ] as const) {
+      const row = all.items.find(({ id }) => id === notice.id);
+      assert.ok(row);
+      assert.equal(row.workspace, null);
+      assert.equal(row.workspaceLabel, null);
+      assert.equal(row.contextLabel, "Hợp đồng");
+      assert.deepEqual(row.summary, approvedSummary);
+      assert.equal(row.unread, expectedReadAt === null);
+      assert.equal(row.workspaceSwitch, null);
+
+      const blocked = update(active, {
+        type: "open-notice",
+        inbox,
+        noticeId: notice.id,
+      });
+      assert.equal(getPendingNoticeCheck(blocked.notices), null);
+      assert.equal(blocked.mode, activeMode);
+      assert.equal(blocked.navigationEpoch, active.navigationEpoch);
+      assert.deepEqual(blocked.notices.pendingReads, []);
+      assert.equal(update(blocked, { type: "recheck-notice" }), blocked);
+
+      const view = getNoticeNavigationView(blocked.notices);
+      assert.equal(view.status, "blocked");
+      assert.equal(view.screen, "S17");
+      assert.equal(view.canGoBack, true);
+      assert.equal(view.canRetry, false);
+      assert.deepEqual(view.notice, approvedSummary);
+      assert.equal("workspace" in view, false);
+      assert.equal("workspaceLabel" in view, false);
+      assert.equal(
+        "contextLabel" in view ? view.contextLabel : null,
+        "Hợp đồng",
+      );
+      assert.equal("destination" in view, false);
+      assert.doesNotMatch(
+        JSON.stringify(view),
+        /PRIVATE|other\.invalid|00000000/,
+      );
+
+      const returned = update(blocked, { type: "back" });
+      assert.deepEqual(
+        getNoticeCenterView(returned.notices, inbox, "all"),
+        all,
+      );
+      assert.equal(notice.readAt, expectedReadAt);
+    }
+  });
+}
