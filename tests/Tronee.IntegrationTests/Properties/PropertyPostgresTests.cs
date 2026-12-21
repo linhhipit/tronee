@@ -219,6 +219,57 @@ public sealed class PropertyPostgresTests
         Assert.Equal(readAt, await ReadAtAsync(db, notice.Id));
     }
 
+    [FixtureFact(OptIn)]
+    public async Task MissingWorkspaceRejectsResolveAndConfirmWithoutQueryingPropertyTarget()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var id = await fixture.SubmitAsync(owner.Token);
+        await fixture.EnableAdminAsync(admin.Id, id);
+        var property = (await fixture.ReadAsync($"/api/properties/{id}", owner.Token)).GetProperty("property");
+        using var approval = await fixture.SendAsync($"/api/admin/property-applications/{id}/decision", admin.Token,
+            Decision(property.GetProperty("evidenceId").GetGuid()));
+        Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        var openedNotice = await db.Set<NotificationRow>().AsNoTracking().SingleAsync();
+        var hint = new { Hint = new { Type = "property", Id = id } };
+        using var initialConfirm = await fixture.SendAsync($"/api/notifications/{openedNotice.Id}/confirm-opened",
+            owner.Token, hint);
+        Assert.Equal(HttpStatusCode.OK, initialConfirm.StatusCode);
+        var originalReadAt = Assert.IsType<DateTimeOffset>(await ReadAtAsync(db, openedNotice.Id));
+
+        var unreadNoticeId = AddFixtureNotice(db, owner.Id, NotificationKind.PropertyReview,
+            NotificationWorkspace.Landlord, id, openedNotice.CreatedAt);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(1, await db.Set<AuthUser>().Where(user => user.Id == owner.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(user => user.Role, AuthRoles.Tenant)));
+        await fixture.BlockPropertyTargetReadsAsync(block: true);
+        try
+        {
+            using var resolveUnread = await fixture.SendAsync($"/api/notifications/{unreadNoticeId}/resolve", owner.Token);
+            await AssertNoDestinationAsync(resolveUnread, HttpStatusCode.Forbidden, "notification_target_forbidden");
+
+            using var confirmUnread = await fixture.SendAsync($"/api/notifications/{unreadNoticeId}/confirm-opened",
+                owner.Token, hint);
+            await AssertNoDestinationAsync(confirmUnread, HttpStatusCode.Forbidden, "notification_target_forbidden");
+
+            using var confirmOpened = await fixture.SendAsync($"/api/notifications/{openedNotice.Id}/confirm-opened",
+                owner.Token, hint);
+            await AssertNoDestinationAsync(confirmOpened, HttpStatusCode.Forbidden, "notification_target_forbidden");
+
+            Assert.Null(await ReadAtAsync(db, unreadNoticeId));
+            Assert.Equal(originalReadAt, await ReadAtAsync(db, openedNotice.Id));
+        }
+        finally
+        {
+            await fixture.BlockPropertyTargetReadsAsync(block: false);
+        }
+    }
+
     private static async Task AssertDestinationAsync(PropertyFixture fixture, string route, string token,
         string workspace, string type, Guid id)
     {
@@ -467,6 +518,16 @@ public sealed class PropertyPostgresTests
             // Fail the decision save after the real publisher has staged the inbox and email rows.
             var action = block ? "ADD CONSTRAINT fixture_reject_review CHECK (false)" : "DROP CONSTRAINT fixture_reject_review";
             await using var command = new NpgsqlCommand($"""ALTER TABLE "{schema}"."RentalPropertyReviewDecisions" {action}""", control);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        public async Task BlockPropertyTargetReadsAsync(bool block)
+        {
+            // Rename the target table so any target query fails immediately with a PostgreSQL error.
+            var sql = block
+                ? $"""ALTER TABLE "{schema}"."RentalProperties" RENAME TO "RentalProperties_Blocked" """
+                : $"""ALTER TABLE "{schema}"."RentalProperties_Blocked" RENAME TO "RentalProperties" """;
+            await using var command = new NpgsqlCommand(sql, control);
             await command.ExecuteNonQueryAsync();
         }
 
