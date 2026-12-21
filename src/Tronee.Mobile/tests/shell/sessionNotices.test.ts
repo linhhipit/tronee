@@ -35,6 +35,7 @@ function resolveAccess(
     type: "access-resolved",
     request: state.access.request,
     projection: access,
+    rememberedMode: "landlord",
   });
 }
 

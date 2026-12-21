@@ -16,6 +16,7 @@ const landlordProjection = {
       "viewing.read",
       "property.read",
       "contract.read",
+      "invoice.read",
       "chat.read",
       "profile.read",
     ],
@@ -48,11 +49,13 @@ function accessRequest(state: MobileShellState) {
 function resolveAccess(
   state: MobileShellState,
   projection: MobileShellProjection,
+  rememberedMode?: "landlord",
 ) {
   return update(state, {
     type: "access-resolved",
     request: accessRequest(state),
     projection,
+    rememberedMode,
   });
 }
 
@@ -60,6 +63,7 @@ function withAccess(projection: MobileShellProjection) {
   return resolveAccess(
     changeAccount(createMobileShell(), "account-a"),
     projection,
+    "landlord",
   );
 }
 
@@ -76,10 +80,10 @@ test("AUTH-04 landlord can rent with either capability projection and Vietnamese
       ["Chủ trọ", "Người thuê"],
     );
     assert.deepEqual(getMobileShellView(landlord).tabs, [
-      { id: "landlord-work", label: "Việc cần làm" },
-      { id: "property", label: "Tài sản" },
+      { id: "overview", label: "Tổng quan" },
+      { id: "property", label: "Khu trọ" },
       { id: "contracts", label: "Hợp đồng" },
-      { id: "chat", label: "Tin nhắn" },
+      { id: "finance", label: "Thu chi" },
       { id: "account", label: "Tài khoản" },
     ]);
     const tenant = update(landlord, openTenant);
@@ -128,7 +132,7 @@ test("matching read permissions apply only in their workspace", () => {
       tenant: ["viewing.read"],
     },
   });
-  assert.deepEqual(tabIds(ownerOnly), ["property", "contracts", "chat"]);
+  assert.deepEqual(tabIds(ownerOnly), ["property", "contracts"]);
   const renter = update(ownerOnly, openTenant);
   assert.deepEqual(tabIds(renter), ["find", "rental-work"]);
   assert.equal(update(renter, openChat), renter);
@@ -168,6 +172,9 @@ test("unresolved scoped access differs from resolved empty access", () => {
       active: null,
       canGoBack: false,
       notice: { status: "pending", label: "Đang xác định quyền truy cập" },
+      persistentEntries: [],
+      assistant: null,
+      landlordApproval: null,
     });
   }
   const resolved = withAccess({
@@ -218,15 +225,18 @@ test("Back follows visible tabs and stops at the current workspace root", () => 
   assert.equal(update(root, back), root);
 });
 
-test("switching mode clears Back history even when both modes have the same tab", () => {
-  const landlordChat = update(withAccess(landlordProjection), openChat);
-  const tenant = update(landlordChat, openTenant);
+test("switching mode clears Back history across both workspaces", () => {
+  const landlordContracts = update(
+    withAccess(landlordProjection),
+    openContracts,
+  );
+  const tenant = update(landlordContracts, openTenant);
   assert.deepEqual(tenant.history, ["find"]);
-  assert.equal(tenant.navigationEpoch, landlordChat.navigationEpoch + 1);
+  assert.equal(tenant.navigationEpoch, landlordContracts.navigationEpoch + 1);
   assert.equal(update(tenant, back), tenant);
 
   const returned = update(update(tenant, openChat), openLandlord);
-  assert.deepEqual(returned.history, ["landlord-work"]);
+  assert.deepEqual(returned.history, ["overview"]);
   assert.equal(returned.navigationEpoch, tenant.navigationEpoch + 1);
   assert.equal(update(returned, back), returned);
 });
@@ -333,7 +343,7 @@ test("failed recovery can retry but late and duplicate completions are ignored",
     newerRetry,
   );
   const restored = resolveAccess(newerRetry, landlordProjection);
-  assert.equal(getMobileShellView(restored).active, "landlord-work");
+  assert.equal(getMobileShellView(restored).active, "find");
   assert.equal(
     update(restored, {
       type: "access-resolved",
@@ -347,7 +357,7 @@ test("failed recovery can retry but late and duplicate completions are ignored",
 test("sign-out and cold start restore only roots and never reuse the old access request", () => {
   const checking = changeAccount(createMobileShell(), "account-a");
   const contracts = update(
-    resolveAccess(checking, landlordProjection),
+    resolveAccess(checking, landlordProjection, "landlord"),
     openContracts,
   );
   const signedOut = changeAccount(contracts, null);
@@ -366,11 +376,14 @@ test("sign-out and cold start restore only roots and never reuse the old access 
     active: null,
     canGoBack: false,
     notice: { status: "pending", label: "Đang xác định quyền truy cập" },
+    persistentEntries: [],
+    assistant: null,
+    landlordApproval: null,
   });
   const resuming = changeAccount(coldStart, "account-a");
   assert.equal(update(resuming, oldResult), resuming);
   const recovered = resolveAccess(resuming, landlordProjection);
-  assert.deepEqual(recovered.history, ["landlord-work"]);
+  assert.deepEqual(recovered.history, ["find"]);
   assert.equal(update(recovered, back), recovered);
 });
 
