@@ -3,6 +3,7 @@ namespace Tronee.Api.Features.Communication.Notifications;
 internal enum NotificationEmailSendOutcome { Accepted, TransientFailure, PermanentFailure }
 internal enum NotificationEmailJobOutcome { Sent, Skipped, Failed }
 
+// LeaseId identifies the durable row. Attempt is the fencing token for that row.
 internal sealed record NotificationEmailClaim(NotificationEmailJob Job, Guid LeaseId, int Attempt);
 internal sealed record NotificationEmailCompletion(
     DateTimeOffset? RetryAt, NotificationEmailJobOutcome? Outcome, DateTimeOffset? CompletedAt);
@@ -30,13 +31,47 @@ internal interface INotificationEmailSender
         CancellationToken cancellationToken);
 }
 
+internal static class EmailDeliveryPolicy
+{
+    private static readonly TimeSpan[] RetryDelays =
+        [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30)];
+
+    internal static bool CanAttempt(int attempt) => attempt > 0 && attempt <= RetryDelays.Length + 1;
+
+    internal static async Task<NotificationEmailSendOutcome> SendAsync(
+        Func<CancellationToken, Task<NotificationEmailSendOutcome>> send, CancellationToken stoppingToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            return await send(timeout.Token).WaitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            return NotificationEmailSendOutcome.TransientFailure;
+        }
+    }
+
+    internal static NotificationEmailJobOutcome? TerminalOutcome(NotificationEmailSendOutcome result, int attempt) =>
+        result switch
+        {
+            NotificationEmailSendOutcome.Accepted => NotificationEmailJobOutcome.Sent,
+            NotificationEmailSendOutcome.TransientFailure when attempt <= RetryDelays.Length => null,
+            _ => NotificationEmailJobOutcome.Failed
+        };
+
+    internal static NotificationEmailCompletion Complete(
+        NotificationEmailJobOutcome? result, int attempt, DateTimeOffset now) =>
+        result is { } terminal
+            ? new NotificationEmailCompletion(null, terminal, now)
+            : new NotificationEmailCompletion(now + RetryDelays[attempt - 1], null, null);
+}
+
 internal sealed class NotificationEmailWorker(
     INotificationEmailQueue queue, INotificationEmailRecipients recipients,
     INotificationEmailSender sender, TimeProvider clock)
 {
-    private static readonly TimeSpan[] RetryDelays =
-            [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30)];
-
     internal async Task<bool> ProcessNextAsync(CancellationToken cancellationToken)
     {
         var claim = await queue.ClaimDueAsync(clock.GetUtcNow(), cancellationToken);
@@ -44,30 +79,23 @@ internal sealed class NotificationEmailWorker(
             return false;
 
         var outcome = await SendAsync(claim, cancellationToken);
-        var now = clock.GetUtcNow();
-        var completion = outcome is { } terminal
-            ? new NotificationEmailCompletion(null, terminal, now)
-            : new NotificationEmailCompletion(now + RetryDelays[claim.Attempt - 1], null, null);
-        await queue.CompleteAsync(claim, completion, cancellationToken);
+        await queue.CompleteAsync(claim,
+            EmailDeliveryPolicy.Complete(outcome, claim.Attempt, clock.GetUtcNow()), cancellationToken);
         return true;
     }
 
     private async Task<NotificationEmailJobOutcome?> SendAsync(NotificationEmailClaim claim,
         CancellationToken cancellationToken)
     {
-        if (claim.Attempt <= 0 || claim.Attempt > RetryDelays.Length + 1)
+        if (!EmailDeliveryPolicy.CanAttempt(claim.Attempt))
             return NotificationEmailJobOutcome.Failed;
 
         var verifiedAddress = await recipients.GetVerifiedAddressAsync(claim.Job.RecipientAccountId, cancellationToken);
         if (string.IsNullOrWhiteSpace(verifiedAddress))
             return NotificationEmailJobOutcome.Skipped;
 
-        var result = await sender.SendAsync(verifiedAddress, claim.Job, cancellationToken);
-        return result switch
-        {
-            NotificationEmailSendOutcome.Accepted => NotificationEmailJobOutcome.Sent,
-            NotificationEmailSendOutcome.TransientFailure when claim.Attempt <= RetryDelays.Length => null,
-            _ => NotificationEmailJobOutcome.Failed
-        };
+        var result = await EmailDeliveryPolicy.SendAsync(
+            token => sender.SendAsync(verifiedAddress, claim.Job, token), cancellationToken);
+        return EmailDeliveryPolicy.TerminalOutcome(result, claim.Attempt);
     }
 }
