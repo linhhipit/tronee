@@ -73,11 +73,11 @@ public sealed partial class RentalContract
 
     internal void RecordReturn(DateTimeOffset now, string evidence) => PhysicalReturn = new(now, evidence);
 
-    internal void RefreshHandoverStatus(bool finalBillingReady)
+    internal void RefreshHandoverStatus(bool depositReady, bool finalBillingReady)
     {
         if (Status is RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement)
         {
-            Status = PhysicalReturn is not null && CurrentProposal is not null && finalBillingReady
+            Status = PhysicalReturn is not null && depositReady && finalBillingReady
                 ? RentalContractStatus.AwaitingSettlement : RentalContractStatus.AwaitingHandover;
         }
     }
@@ -126,8 +126,17 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
         Change(contractId, (_, contract, calculation) =>
         {
             if (!contract.IsManager(actor) || contract.PhysicalReturn is null ||
-                contract.CurrentProposal is { Processing: true } ||
-                deposits.Get(contractId, contract.Source.DepositId) is not { } custody ||
+                contract.CurrentProposal is { Processing: true })
+            {
+                return false;
+            }
+
+            if (allocations.Count == 0 && deductions.Count == 0)
+            {
+                return IsZeroDepositConfirmed(contract, calculation);
+            }
+
+            if (calculation.Custody.Value is not { } custody ||
                 !ValidAllocation(contract, custody, allocations, deductions))
             {
                 return false;
@@ -150,7 +159,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
 
     public ValueTask<HandoverView?> ApproveAsync(Guid contractId, Guid proposalId, Guid actor,
         CancellationToken cancellationToken = default) =>
-        Change(contractId, (_, contract, _) =>
+        Change(contractId, (_, contract, calculation) =>
         {
             var proposal = contract.CurrentProposal;
             if (proposal?.Id != proposalId || !proposal.RequiredApprovers.Contains(actor) ||
@@ -160,6 +169,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             }
 
             if (proposal.Processing) return proposal.Approvals.Contains(actor);
+            if (!ProposalMatchesCustody(contract, proposal, calculation)) return false;
             proposal.Approvals.Add(actor);
             return true;
         }, cancellationToken);
@@ -186,10 +196,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             if (proposal?.Id != proposalId) return false;
             if (proposal.Processing) return true;
             if (RefreshView(contract, calculation).Settlement != SettlementStage.Approved ||
-                deposits.Get(contractId, contract.Source.DepositId) is not { } custody ||
-                !ValidAllocation(contract, custody, proposal.Allocations, proposal.Deductions) ||
-                !proposal.RequiredApprovers.SequenceEqual(RequiredApprovers(contract, custody, calculation.Terms,
-                    proposal.Allocations)))
+                !ProposalMatchesCustody(contract, proposal, calculation))
             {
                 return false;
             }
@@ -231,21 +238,30 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             if (refresh) appendices.ApplyDue(tx, contract, RentalContract.LocalDate(now));
             var lastDay = contract.Terms.EndDate.AddDays(-1);
             var month = new DateOnly(lastDay.Year, lastDay.Month, 1);
-            var calculation = new HandoverCalculation(now, month, contract.BillingTerms(month, contract.Terms.EndDate));
+            var calculation = new HandoverCalculation(month, contract.BillingTerms(month, contract.Terms.EndDate),
+                new(() => deposits.Get(contractId, contract.Source.DepositId)));
             return action(tx, contract, calculation) ? RefreshView(contract, calculation) : null;
         }, cancellationToken);
 
     private HandoverView RefreshView(RentalContract contract, HandoverCalculation calculation)
     {
         var proposal = contract.CurrentProposal;
-        var billing = proposal is { Processing: false }
+        var noPayout = proposal is null && contract.PhysicalReturn is not null &&
+            (contract.Status == RentalContractStatus.Completed || IsZeroDepositConfirmed(contract, calculation));
+        var billing = proposal is { Processing: false } || (noPayout && contract.Status != RentalContractStatus.Completed)
             ? AssessBilling(invoices.Get(contract.RentalRequestId, calculation.FinalMonth, calculation.Terms),
                 calculation.Terms)
             : default;
-        contract.RefreshHandoverStatus(billing.FinalReady);
+        contract.RefreshHandoverStatus(proposal is not null || noPayout, billing.FinalReady);
+        if (noPayout && contract.Status == RentalContractStatus.AwaitingSettlement && billing.Blocker is null)
+        {
+            contract.CompleteHandover();
+        }
 
         var status = proposal switch
         {
+            null when noPayout && contract.Status == RentalContractStatus.Completed => SettlementStage.Completed,
+            null when noPayout => SettlementStage.WaitingForInvoices,
             null => SettlementStage.Preparing,
             { ReconciledReference: not null } => SettlementStage.Completed,
             { Processing: true } => SettlementStage.Processing,
@@ -288,6 +304,15 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             .Concat(terms.Select(x => x.BillToUserId)).Append(contract.Source.LandlordUserId)
             .Append(contract.PrimaryTenantUserId).Distinct().Order().ToArray();
 
+    private static bool IsZeroDepositConfirmed(RentalContract contract, HandoverCalculation calculation) =>
+        contract.ExpectedHeldDepositAmount == 0m && calculation.Custody.Value is { HeldAmount: 0m };
+
+    private static bool ProposalMatchesCustody(RentalContract contract, DepositProposal proposal,
+        HandoverCalculation calculation) =>
+        calculation.Custody.Value is { } custody &&
+        ValidAllocation(contract, custody, proposal.Allocations, proposal.Deductions) &&
+        proposal.RequiredApprovers.SequenceEqual(RequiredApprovers(contract, custody, calculation.Terms, proposal.Allocations));
+
     private static bool ValidAllocation(RentalContract contract, DepositHandoverFacts custody,
         IReadOnlyList<DepositAllocation> allocations, IReadOnlyList<DepositDeduction> deductions)
     {
@@ -307,5 +332,6 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
         return deductions.Sum(x => x.Amount) == landlordShare;
     }
 
-    private sealed record HandoverCalculation(DateTimeOffset Now, DateOnly FinalMonth, IReadOnlyList<BillingTermSlice> Terms);
+    private sealed record HandoverCalculation(DateOnly FinalMonth, IReadOnlyList<BillingTermSlice> Terms,
+        Lazy<DepositHandoverFacts?> Custody);
 }

@@ -616,6 +616,148 @@ public sealed class ContractLifecycleTests
         Assert.Equal(proposalId, restored.ProposalId);
     }
 
+    [Theory]
+    [InlineData(BillingState.Paid)]
+    [InlineData(BillingState.ValidZero)]
+    public async Task Handover_completes_after_a_full_refund_without_a_payout(BillingState paidFinal)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var appendices = Appendices(f);
+        await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
+            new(0m, 0m, f.Input.DepositAmount));
+        var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = 0m, FinalInvoice = BillingState.Outstanding };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, appendices, f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        Assert.Equal(RentalContractStatus.AwaitingHandover, (await service.EvaluateAsync(f.Id))!.ContractStatus);
+        Assert.Null(await service.ProposeAsync(f.Id, f.Landlord, [], []));
+        facts.FinalInvoice = BillingState.Missing;
+        Assert.IsType<PhysicalHandoverView>(await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys"));
+        var today = RentalContract.LocalDate(f.Clock.Now);
+        var waitingForFinal = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.AwaitingHandover, waitingForFinal.ContractStatus);
+        Assert.Equal(AvailabilityState.AwaitingReturn, AvailabilityAfterHandover(today, waitingForFinal, []));
+
+        facts.FinalInvoice = BillingState.Outstanding;
+        var settling = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, settling.ContractStatus);
+        Assert.Equal(SettlementStage.WaitingForInvoices, settling.Settlement);
+        Assert.Equal(AvailabilityState.Available, AvailabilityAfterHandover(today, settling, []));
+        Assert.Null(settling.ProposalId);
+        Assert.Empty(settling.ApprovedBy);
+
+        var request = Assert.IsType<HandoverView>(await service.ProposeAsync(f.Id, f.Landlord, [], []));
+        Assert.Null(request.ProposalId);
+        Assert.Null(await service.ApproveAsync(f.Id, Guid.Empty, f.Other));
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, Guid.Empty));
+
+        facts.HeldAmount = f.Input.DepositAmount;
+        Assert.Equal(RentalContractStatus.AwaitingHandover, (await service.EvaluateAsync(f.Id))!.ContractStatus);
+        facts.HeldAmount = 0m;
+        facts.FinalInvoice = paidFinal;
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, (await service.EvaluateAsync(f.Id))!.ContractStatus);
+        facts.OldInvoice = BillingState.Paid;
+        var completed = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.Completed, completed.ContractStatus);
+        Assert.Equal(SettlementStage.Completed, completed.Settlement);
+        Assert.Null(completed.ProposalId);
+        Assert.Empty(completed.ApprovedBy);
+        Assert.Equal(AvailabilityState.Available, AvailabilityAfterHandover(today, completed, []));
+        Assert.Equal(RentalContractStatus.Completed, (await service.EvaluateAsync(f.Id))!.ContractStatus);
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, Guid.Empty, "fixture/reconciled"));
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handover_rejects_zero_custody_mismatch_in_either_direction(bool fullyRefunded)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var appendices = Appendices(f);
+        if (fullyRefunded)
+        {
+            await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
+                new(0m, 0m, f.Input.DepositAmount));
+        }
+
+        var reportedHeld = fullyRefunded ? f.Input.DepositAmount : 0m;
+        var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = reportedHeld, OldInvoice = BillingState.Paid };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, appendices, f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
+
+        Assert.Null(await service.ProposeAsync(f.Id, f.Landlord, [], []));
+        Assert.Null(await service.ProposeAsync(f.Id, f.Landlord, [new(f.Other, f.Input.DepositAmount)], []));
+        var pending = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.AwaitingHandover, pending.ContractStatus);
+        Assert.Null(pending.ProposalId);
+        Assert.Equal(AvailabilityState.AwaitingReturn, AvailabilityAfterHandover(RentalContract.LocalDate(f.Clock.Now), pending, []));
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handover_rejects_zero_value_entries_at_zero_and_positive_held_balances(bool fullyRefunded)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var appendices = Appendices(f);
+        if (fullyRefunded)
+        {
+            await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
+                new(0m, 0m, f.Input.DepositAmount));
+        }
+
+        var held = fullyRefunded ? 0m : f.Input.DepositAmount;
+        var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = held };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, appendices, f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
+
+        DepositAllocation[] allocations = fullyRefunded ? [] : [new(f.Tenant, held)];
+        Assert.Null(await service.ProposeAsync(f.Id, f.Landlord,
+            [.. allocations, new(f.Other, 0m)], []));
+        Assert.Null(await service.ProposeAsync(f.Id, f.Landlord, allocations, [new(0m, "fixture/zero-deduction")]));
+    }
+
+    [Fact]
+    public async Task Full_deduction_of_held_deposit_requires_approvals_and_pays_landlord()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var held = f.Input.DepositAmount;
+        var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = held, OldInvoice = BillingState.Paid };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, Appendices(f), f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
+
+        DepositAllocation[] allocations = [new(f.Landlord, held)];
+        DepositDeduction[] deductions = [new(held, "fixture/repair")];
+        Assert.Null(await service.ProposeAsync(f.Id, f.Landlord, allocations, []));
+        var proposal = Assert.IsType<HandoverView>(await service.ProposeAsync(f.Id, f.Landlord, allocations, deductions));
+        var id = proposal.ProposalId!.Value;
+        facts.HeldAmount = 0m;
+        Assert.Null(await service.ApproveAsync(f.Id, id, f.Tenant));
+        Assert.Empty((await service.EvaluateAsync(f.Id))!.ApprovedBy);
+        facts.HeldAmount = held;
+        await service.ApproveAsync(f.Id, id, f.Tenant);
+        await service.ApproveAsync(f.Id, id, f.Other);
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, id));
+        Assert.Equal(SettlementStage.Approved, (await service.ApproveAsync(f.Id, id, f.Landlord))!.Settlement);
+        facts.HeldAmount = 0m;
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, id));
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        facts.HeldAmount = held;
+        Assert.Equal(SettlementStage.Processing, (await service.StartSimulatedPayoutAsync(f.Id, id))!.Settlement);
+        facts.HeldAmount = 0m;
+        Assert.Equal(SettlementStage.Processing, (await service.ApproveAsync(f.Id, id, f.Tenant))!.Settlement);
+        Assert.Equal(SettlementStage.Processing, (await service.StartSimulatedPayoutAsync(f.Id, id))!.Settlement);
+        Assert.Equal(allocations[0], Assert.Single(Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>()).Allocations));
+    }
+
     private static AvailabilityState AvailabilityAfterHandover(DateOnly today, HandoverView view,
         IReadOnlyCollection<RentalCommitment> commitments) =>
         HandoverAvailability.Evaluate(today, today.AddMonths(1), view.ContractStatus, commitments);
