@@ -1,3 +1,5 @@
+using System.Net;
+using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
 using StackExchange.Redis;
 
@@ -128,6 +130,48 @@ internal static class InfrastructureSettings
         }
 
         return origins;
+    }
+
+    public static ForwardedHeadersOptions? TrustedForwarding(IConfigurationSection section)
+    {
+        var proxies = section.GetSection("KnownProxies").Get<string[]>() ?? [];
+        var networks = section.GetSection("KnownNetworks").Get<string[]>() ?? [];
+        if (proxies.Length == 0 && networks.Length == 0)
+        {
+            return null;
+        }
+
+        var options = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+            ForwardLimit = 1
+        };
+        // The framework trusts loopback by default. Use only the explicit allowlist.
+        options.KnownProxies.Clear();
+        options.KnownIPNetworks.Clear();
+
+        foreach (var proxy in proxies)
+        {
+            if (!IPAddress.TryParse(proxy, out var address) ||
+                address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+            {
+                throw Invalid("ForwardedHeaders:KnownProxies", "must contain concrete IP addresses");
+            }
+
+            options.KnownProxies.Add(address);
+        }
+
+        foreach (var network in networks)
+        {
+            if (!System.Net.IPNetwork.TryParse(network, out var range) || range.PrefixLength == 0)
+            {
+                throw Invalid("ForwardedHeaders:KnownNetworks", "must contain IP networks with a nonzero CIDR prefix");
+            }
+
+            options.KnownIPNetworks.Add(range);
+        }
+
+        return options;
     }
 
     private static InvalidOperationException Invalid(string setting, string reason) =>
