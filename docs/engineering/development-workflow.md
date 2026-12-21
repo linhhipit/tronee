@@ -33,7 +33,7 @@ Ma trận dưới đây hỗ trợ lập task. Danh sách case đầy đủ và 
 
 | Gói | Có thể thực hiện song song | Điểm phải gặp nhau khi tích hợp |
 | --- | --- | --- |
-| T01 · Tài khoản và KYC | FE Auth và trạng thái KYC. BE quyền, phiên và hợp đồng KYC. QA dựng tài khoản các vai trò. | T02 nâng role khi duyệt hồ sơ đầu. T10 sở hữu hàng đợi email chung. T01 giữ kiểm tra link và giới hạn gửi lại khi chuyển worker. |
+| T01 · Tài khoản và KYC | FE Auth, workspace và trạng thái KYC. BE quyền, phiên và hợp đồng KYC, nền quyền chi tiết, MFA và audit Admin. QA kiểm quyền được cấp và phạm vi hồ sơ (D57-146, D57-149). | T02 nâng role khi duyệt hồ sơ đầu. T10 sở hữu hàng đợi email chung. T01 giữ kiểm tra link và giới hạn gửi lại khi chuyển worker. |
 | T02 · Tài sản và phòng | Catalog, CRUD, màn nhập hồ sơ và Admin review bằng dữ liệu mẫu. | Nâng role với T01. Công bố dữ liệu cho T03/T04/T05. Chạy Q03 trên bằng chứng giấy tờ thật trước khi bật tích hợp sàng lọc. |
 | T03 · Tìm và tương tác | FE thẻ phòng và trang tài sản, luồng media/tiện ích và yêu thích. | T02 cung cấp đối tượng công khai. T06 cung cấp căn cứ hợp đồng/cư dân để đánh giá. |
 | T04 · Chính sách và template | Catalog mẫu, cấu hình giá dịch vụ và chính sách. | T05 dùng snapshot điều khoản của yêu cầu thuê. T06 đọc mẫu hiện hành lúc sinh hợp đồng và giữ bản gốc đã lưu. T07 đọc cấu hình giá đúng ngày hiệu lực. |
@@ -41,8 +41,8 @@ Ma trận dưới đây hỗ trợ lập task. Danh sách case đầy đủ và 
 | T06 · Hợp đồng và bàn giao | Sinh tài liệu từ fixture, UI ký và bàn giao, validate phụ lục. | T05 chuyển cọc Held. T07 cung cấp nghĩa vụ hóa đơn. T08 xử lý cọc. T10 lưu email bắt buộc khi mở ký. |
 | T07 · Hóa đơn | Biểu mẫu và chi tiết hóa đơn. BE tính tiền thuê, dịch vụ, phụ thu, khấu trừ và phân kỳ. | T04/T06 cung cấp dữ liệu tính. T08 xác nhận thanh toán, quản lý hiệu lực QR và lấy căn cứ hoa hồng. |
 | T08 · Thanh toán và phí | Adapter và kiểm tra provider theo Q13. FE UI đối soát và xử lý ngoại lệ với hợp đồng mẫu. | T05/T06/T07 xác định nghĩa vụ. Nghiệm thu webhook lặp, đến muộn, sai số tiền và thử lại trong trường hợp chưa chắc kết quả. |
-| T09 · Chat | Tin nhắn trực tiếp, quyền thành viên và UI nhóm. | T02/T06 cung cấp cư dân tại thời điểm tạo nhóm nhanh. Chủ trọ quản lý thay đổi thành viên sau khi tạo. |
-| T10 · Thông báo và outbox | Inbox, route từ thông báo, worker gửi email và case retry. | Phối hợp T01 dùng outbox chung; chỉ lập kế hoạch chuyển `VerificationMails` nếu có dữ liệu kế thừa. T02/T06 phát sự kiện trong cùng transaction. Kiểm tra `NOTIF-01` đến `NOTIF-05`. |
+| T09 · Chat | Tin nhắn trực tiếp, quyền thành viên và UI nhóm. Tái dùng Chat cho hồ sơ hỗ trợ (đề xuất D57-152). | T02/T06 cung cấp cư dân lúc tạo nhóm nhanh. Chủ trọ quản lý thành viên sau khi tạo. Kiểm quyền hồ sơ với T01 và thông báo đổi trạng thái với T10 theo SUPPORT-01. |
+| T10 · Thông báo và outbox | Inbox cấp tài khoản, deep link Web/Mobile, worker gửi email và case retry (D57-147, D57-148, D57-155). | T01 dùng outbox chung và khôi phục đích qua đăng nhập. Chỉ lập kế hoạch chuyển `VerificationMails` nếu có dữ liệu kế thừa. T02/T06 phát sự kiện cùng transaction. Kiểm tra `NOTIF-01` đến `NOTIF-08`, phối hợp T09 cho SUPPORT-01 theo đề xuất D57-152. |
 
 Tách task theo đầu ra kiểm thử được. Ví dụ với email hợp đồng, T10 giao hợp đồng xếp công việc và worker. T06 gọi hợp đồng đó lúc mở ký. T01 chuyển hàng đợi xác minh và kiểm tra giới hạn cũ. QA theo dõi từ lúc mở ký, lỗi SMTP, thử lại đến lúc người nhận mở trang ký. Migration và thay đổi snapshot có một đầu mối tích hợp tại một thời điểm để giữ đúng thứ tự áp dụng.
 
