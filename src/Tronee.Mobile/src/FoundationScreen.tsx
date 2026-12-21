@@ -1,10 +1,11 @@
 import { fetch } from "expo/fetch";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   View,
@@ -13,6 +14,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { readApiConfiguration } from "./config";
 import { checkHealth, type HealthResults, type HealthStatus } from "./health";
+import { useTroneeTheme, type TroneeTheme } from "./theme";
 
 const api = readApiConfiguration(process.env.EXPO_PUBLIC_API_ORIGIN);
 
@@ -30,8 +32,11 @@ function describeResults(results: HealthResults): string {
 }
 
 export function FoundationScreen() {
+  const theme = useTroneeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [results, setResults] = useState<HealthResults>();
   const [checking, setChecking] = useState(false);
+  const [buttonFocused, setButtonFocused] = useState(false);
   const activeCheck = useRef<AbortController | null>(null);
 
   useEffect(() => () => activeCheck.current?.abort(), []);
@@ -66,6 +71,7 @@ export function FoundationScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
+      <StatusBar barStyle={theme.statusBarStyle} />
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.panel}>
           <Text accessibilityRole="header" style={styles.title}>
@@ -84,10 +90,14 @@ export function FoundationScreen() {
                   accessibilityRole="button"
                   accessibilityState={{ disabled: checking, busy: checking }}
                   disabled={checking}
+                  hitSlop={2}
+                  onBlur={() => setButtonFocused(false)}
+                  onFocus={() => setButtonFocused(true)}
                   onPress={refreshHealth}
                   style={({ pressed }) => [
                     styles.button,
-                    (pressed || checking) && styles.buttonInactive,
+                    (pressed || checking) && styles.buttonPressed,
+                    buttonFocused && styles.buttonFocused,
                   ]}
                 >
                   <Text style={styles.buttonText}>Check API health</Text>
@@ -107,37 +117,92 @@ export function FoundationScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: "#F4F6F8" },
-  content: {
-    flexGrow: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 24,
-  },
-  panel: { width: "100%", maxWidth: 480, gap: 24 },
-  title: { color: "#17202B", fontSize: 32, fontWeight: "700" },
-  health: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 16,
-    padding: 20,
-    gap: 12,
-  },
-  subtitle: { color: "#17202B", fontSize: 20, fontWeight: "700" },
-  text: { color: "#344252", fontSize: 16, lineHeight: 24 },
-  button: {
-    minHeight: 48,
-    justifyContent: "center",
-    borderRadius: 10,
-    backgroundColor: "#243A51",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  buttonInactive: { backgroundColor: "#415B73" },
-  buttonText: {
-    color: "#FFFFFF",
-    fontSize: 16,
-    fontWeight: "600",
-    textAlign: "center",
-  },
-});
+function createStyles(theme: TroneeTheme) {
+  const fontFamily = Platform.select({
+    web: theme.font.stack,
+    default: theme.font.family,
+  });
+
+  return StyleSheet.create({
+    safeArea: {
+      flex: 1,
+      backgroundColor: theme.colors.background,
+    },
+    content: {
+      flexGrow: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      padding: theme.space[4],
+    },
+    panel: {
+      width: "100%",
+      maxWidth: 480,
+      gap: theme.space[4],
+    },
+    title: {
+      color: theme.colors.text,
+      fontFamily,
+      fontSize: theme.typography.h1.size,
+      lineHeight: theme.typography.h1.lineHeight,
+      fontWeight: theme.typography.h1.weight,
+    },
+    health: {
+      backgroundColor: theme.colors.card,
+      borderColor: theme.colors.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.lg,
+      padding: theme.space[4],
+      gap: theme.space[2],
+    },
+    subtitle: {
+      color: theme.colors.text,
+      fontFamily,
+      fontSize: theme.typography.h3.size,
+      lineHeight: theme.typography.h3.lineHeight,
+      fontWeight: theme.typography.h3.weight,
+    },
+    text: {
+      color: theme.colors.textMuted,
+      fontFamily,
+      fontSize: theme.typography.body.size,
+      lineHeight: theme.typography.body.lineHeight,
+      fontWeight: theme.typography.body.weight,
+    },
+    button: {
+      minHeight: Platform.select({
+        android: theme.touchTarget.androidMinHeight,
+        default: theme.touchTarget.minHeight,
+      }),
+      minWidth: Platform.select({
+        android: theme.touchTarget.androidMinWidth,
+        default: theme.touchTarget.minWidth,
+      }),
+      justifyContent: "center",
+      alignItems: "center",
+      borderRadius: theme.radius.pill,
+      borderWidth: 2,
+      borderColor: "transparent",
+      backgroundColor: theme.colors.primary,
+      paddingHorizontal: theme.space[4],
+      paddingVertical: theme.space[1],
+    },
+    buttonPressed: {
+      backgroundColor: theme.colors.primaryPressed,
+      borderColor: theme.colors.focus,
+    },
+    buttonFocused: {
+      outlineWidth: theme.touchTarget.focusRingWidth,
+      outlineColor: theme.colors.focus,
+      outlineOffset: theme.touchTarget.focusRingOffset,
+      outlineStyle: "solid",
+    },
+    buttonText: {
+      color: theme.colors.onPrimary,
+      fontFamily,
+      fontSize: theme.typography.body.size,
+      lineHeight: theme.typography.body.lineHeight,
+      fontWeight: theme.font.weights.semibold,
+      textAlign: "center",
+    },
+  });
+}
