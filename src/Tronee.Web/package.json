@@ -16,7 +16,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test \"tests/*.test.ts\" \"tests/identity/*.test.ts\"",
+    "//test": "Add new feature test directories here only when they have no root wrapper in tests/*.test.ts; use a wrapper or an entry in scripts.test, never both."
   },
   "dependencies": {
     "react": "19.3.1",
