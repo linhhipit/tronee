@@ -5,6 +5,7 @@ import {
   cancelNoticeNavigation,
   completeNoticeNavigation,
   createNoticeNavigation,
+  openedNoticeId,
   type ContractCheckResult,
   type NoticeInbox,
 } from '../../src/shell/noticeNavigation.ts';
@@ -62,7 +63,7 @@ test('NOTIF-03 checks current contract access on selection from S17', () => {
     workspace: 'tenant',
     contractId,
   });
-  assert.equal(opened.state.view.status, 'ready');
+  assert.equal(opened.state.view.status, 'open');
   assert.equal(opened.state.check, null);
   const { inbox: previousInbox } = inboxFor();
   const afterStaleSelection = beginNoticeNavigation(
@@ -99,7 +100,7 @@ test('a landlord who rents opens S12 through the verified tenant relationship', 
     workspace: 'landlord',
   });
   assert.equal(borrowed.destination, null);
-  assert.equal(borrowed.state.view.status, 'unverified');
+  assert.equal(borrowed.state.view.status, 'blocked');
 });
 
 test('revoked access and a removed contract keep the notice and give identical safe S40 feedback', () => {
@@ -113,7 +114,7 @@ test('revoked access and a removed contract keep the notice and give identical s
     assert.equal(blocked.destination, null);
     assert.equal(blocked.state.check, null);
     assert.deepEqual(blocked.state.view, {
-      status: 'unavailable',
+      status: kind === 'denied' ? 'blocked' : 'unavailable',
       label: 'Không thể mở nội dung này',
       noticeVisible: true,
     });
@@ -141,7 +142,7 @@ for (const [statusCode, kind] of [
     assert.strictEqual(afterStaleSelection, blocked.state);
     assert.equal(afterStaleSelection.check, null);
     assert.deepEqual(afterStaleSelection.view, {
-      status: 'unavailable',
+      status: kind === 'denied' ? 'blocked' : 'unavailable',
       label: 'Không thể mở nội dung này',
       noticeVisible: true,
     });
@@ -245,7 +246,7 @@ test('a new open or a return to S17 invalidates an outstanding check', () => {
   );
 
   const returned = cancelNoticeNavigation(pending);
-  assert.equal(returned.view.status, 'idle');
+  assert.equal(returned.view.status, 'inbox');
   assert.equal(returned.scope, inbox.scope);
   assert.equal(
     completeNoticeNavigation(returned, inbox, allowed).destination,
@@ -315,7 +316,7 @@ for (const { transition, accountId, workspace } of [
       workspace: current.inbox.scope.workspace,
       contractId,
     });
-    assert.equal(opened.state.view.status, 'ready');
+    assert.equal(opened.state.view.status, 'open');
     assert.equal(opened.state.check, null);
     assert.equal(
       completeNoticeNavigation(opened.state, current.inbox, current.allowed)
@@ -410,5 +411,63 @@ test('extra URL fields on authorized sources are never used as navigation destin
       workspace: 'tenant',
       contractId,
     },
+  );
+});
+
+test('D57-147 opens an authorized target in another allowed workspace after a fresh record and inbox read', () => {
+  const { inbox, pending, allowed } = pendingCheck();
+  const otherWorkspace = { ...allowed, workspace: 'landlord' } as const;
+  const opened = completeNoticeNavigation(pending, inbox, otherWorkspace, [
+    'tenant',
+    'landlord',
+  ]);
+  assert.equal(opened.state.view.status, 'open');
+  assert.equal(opened.destination?.workspace, 'landlord');
+
+  const revoked = completeNoticeNavigation(pending, inbox, otherWorkspace, [
+    'tenant',
+  ]);
+  assert.equal(revoked.state.view.status, 'blocked');
+  assert.equal(revoked.destination, null);
+});
+
+test('D57-147 distinguishes authorized tombstones, expiry, loss of access and unavailable data', () => {
+  const { inbox, pending, allowed } = pendingCheck();
+  for (const [kind, status] of [
+    ['expired', 'expired'],
+    ['deleted', 'deleted'],
+    ['denied', 'blocked'],
+    ['missing', 'unavailable'],
+    ['unavailable', 'unavailable'],
+    ['offline', 'offline'],
+  ] as const) {
+    const result = completeNoticeNavigation(pending, inbox, {
+      ...allowed,
+      kind,
+    });
+    assert.equal(result.state.view.status, status);
+    assert.equal(result.state.view.noticeVisible, true);
+    assert.equal(result.destination, null);
+  }
+});
+
+test('D57-147 acknowledges only the route that just rendered the same authorized destination', () => {
+  const record = { contractId, workspace: 'tenant' } as const;
+  const pending = {
+    ...record,
+    screen: 'contract',
+    noticeId,
+    navigationId: 'open-a',
+  } as const;
+  assert.equal(openedNoticeId(pending, 'open-a', record), noticeId);
+  assert.equal(openedNoticeId(null, 'open-a', record), null);
+  assert.equal(openedNoticeId(pending, 'open-b', record), null);
+  assert.equal(
+    openedNoticeId(pending, 'open-a', { ...record, contractId: otherId }),
+    null,
+  );
+  assert.equal(
+    openedNoticeId(pending, 'open-a', { ...record, workspace: 'landlord' }),
+    null,
   );
 });

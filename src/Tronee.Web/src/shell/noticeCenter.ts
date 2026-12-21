@@ -1,0 +1,87 @@
+import type { AccountWorkspace } from './workspacePreference.ts';
+
+export const noticeFilterLabels = {
+  all: 'Tất cả',
+  tenant: 'Người thuê',
+  landlord: 'Chủ trọ',
+} as const;
+
+type NoticeFilter = keyof typeof noticeFilterLabels;
+export type CustomerWorkspace = Exclude<NoticeFilter, 'all'>;
+
+const contexts = {
+  contract: 'Hợp đồng',
+  'landlord-approved': 'Hồ sơ chủ trọ đã được duyệt',
+  'landlord-registration': 'Đăng ký chủ trọ',
+  rental: 'Yêu cầu thuê',
+  handover: 'Bàn giao',
+  billing: 'Hóa đơn',
+  payment: 'Thanh toán',
+  support: 'Hỗ trợ',
+  other: 'Thông báo nghiệp vụ',
+} as const;
+
+export type NoticeSummary = {
+  readonly id: string;
+  readonly workspace: CustomerWorkspace;
+  readonly context: keyof typeof contexts;
+  readonly title: string;
+  readonly body: string;
+  readonly readAt: string | null;
+};
+
+// The inbox service approves this text for the recipient independently of target access.
+export type AccountNotice = NoticeSummary & {
+  readonly target: unknown;
+};
+
+export function noticeContextLabel(notice: NoticeSummary): string {
+  return Object.hasOwn(contexts, notice.context)
+    ? contexts[notice.context]
+    : contexts.other;
+}
+
+export function noticeMetadataLabel(notice: NoticeSummary): string {
+  const base = `${noticeFilterLabels[notice.workspace]}, ${noticeContextLabel(notice)}`;
+  return notice.readAt === null ? `${base}, Chưa đọc` : base;
+}
+
+// The adapter supplies the complete recipient-authorized account snapshot.
+export function projectNoticeCenter(
+  notices: readonly AccountNotice[],
+  filter: NoticeFilter,
+) {
+  const unread = { all: 0, tenant: 0, landlord: 0 };
+  const items: NoticeSummary[] = [];
+  for (const { id, workspace, context, title, body, readAt } of notices) {
+    if (workspace !== 'tenant' && workspace !== 'landlord') continue;
+    const normalizedReadAt =
+      typeof readAt === 'string' && readAt.length > 0 ? readAt : null;
+    if (normalizedReadAt === null) {
+      unread.all++;
+      unread[workspace]++;
+    }
+    if (filter === 'all' || filter === workspace) {
+      items.push({
+        id,
+        workspace,
+        context,
+        title: typeof title === 'string' ? title : '',
+        body: typeof body === 'string' ? body : '',
+        readAt: normalizedReadAt,
+      });
+    }
+  }
+  return { items, unread };
+}
+
+export function landlordApprovalAction(
+  notice: NoticeSummary,
+  allowedWorkspaces: readonly AccountWorkspace[],
+): string | null {
+  return notice.workspace === 'landlord' &&
+    notice.context === 'landlord-approved' &&
+    allowedWorkspaces.includes('landlord')
+    ? 'Chuyển sang Chủ trọ'
+    : null;
+}
