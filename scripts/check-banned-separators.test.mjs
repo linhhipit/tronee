@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const checker = fileURLToPath(new URL('./check-banned-separators.mjs', import.meta.url));
 
-function scan(t, files) {
+function scan(t, files, untracked = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tronee-separators-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -20,6 +20,19 @@ function scan(t, files) {
     ...files,
   };
   for (const [name, content] of Object.entries(sourceFiles)) {
+    const path = join(root, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  }
+  const gitOptions = { cwd: root, stdio: 'ignore' };
+  execFileSync('git', ['init', '--quiet', '--template='], gitOptions);
+  execFileSync('git', ['add', '--force', '--', '.'], gitOptions);
+  execFileSync('git', [
+    '-c', 'user.name=Brand scanner fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--quiet', '--no-gpg-sign', '-m', 'Add fixture sources',
+  ], gitOptions);
+
+  for (const [name, content] of Object.entries(untracked)) {
     const path = join(root, name);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
@@ -315,4 +328,27 @@ test('applies the shared CI, Web and Mobile strict cases', (t) => {
     token === null ? [] : [path + ':' + (index + 1) + ':' + (line.indexOf(token) + 1) + ' ' + code]
   )));
   assert.deepEqual(result.stderr.trim().split('\n'), diagnostics);
+});
+
+test('checks tracked source in nested build, dist and coverage directories', (t) => {
+  const paths = [
+    'src/Tronee.Mobile/fixtures/build/sample-data.json',
+    'src/Tronee.Web/src/build/x.ts',
+    'src/Tronee.Web/src/examples/dist/sample-data.json',
+    'src/Tronee.Web/src/examples/nested/coverage/sample-data.json',
+  ];
+  const result = scan(t, Object.fromEntries(paths.map((path) => [path, '"&#149"'])));
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.stderr.trim().split('\n'), paths.map((path) => path + ':1:2 U+2022'));
+});
+
+test('ignores untracked content and accepts clean JSON with a UTF-8 BOM', (t) => {
+  const result = scan(t, {
+    'src/Tronee.Mobile/fixtures/clean.json': '\uFEFF{"title":"Phòng 302"}',
+  }, {
+    'src/Tronee.Web/node_modules/package/index.js': '"&#149"',
+    'src/Tronee.Web/src/untracked.json': '"&#149"',
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, '');
 });
