@@ -125,15 +125,6 @@ test('allows normal punctuation, semantic lists, binary assets and internal file
   const result = scan(t, {
     'src/Tronee.Web/src/labels.txt': 'Phòng 2. Giá 3.000 - Hợp lệ ⸱\n',
     'src/Tronee.Web/src/list.html': '<ul><li>Tính năng</li><li>Tùy chọn</li></ul>',
-    'src/Tronee.Web/src/escaped-labels.css': [
-      '"A\\20270 Giá"',
-      '"A\\22190 Giá"',
-      '"A\\001830 Giá"',
-      '"A\\u{20270} Giá"',
-      '"A&#x22190; Giá"',
-      '"A&#0001830; Giá"',
-      '"A\\x{22C50} Giá"',
-    ].join('\n'),
     'src/Tronee.Web/public/asset.bin': Buffer.from([0, 0xc2, 0xb7]),
     'src/Tronee.Web/public/invalid-utf8.bin': Buffer.from([0xff, 0xc2, 0xb7]),
     'src/Tronee.Api/README.md': 'Nội bộ · API',
@@ -188,7 +179,7 @@ test('blocks bullet representations throughout Web and Mobile source and samples
   ]);
 });
 
-test('applies HTML character reference rules separately to text and attributes', (t) => {
+test('blocks named and numeric references anywhere in HTML', (t) => {
   const path = 'src/Tronee.Web/index.html';
   const result = scan(t, {
     [path]: [
@@ -202,13 +193,20 @@ test('applies HTML character reference rules separately to text and attributes',
   });
   assert.equal(result.status, 1);
   assert.deepEqual(result.stderr.trim().split('\n'), [
+    path + ':1:11 U+00B7',
+    path + ':1:31 U+00B7',
     path + ':1:41 U+00B7',
     path + ':2:11 U+00B7',
     path + ':2:33 U+00B7',
     path + ':3:11 U+2022',
     path + ':3:32 U+22C5',
+    path + ':4:11 U+00B7',
+    path + ':4:22 U+22C5',
     path + ':4:39 U+00B7',
     path + ':4:51 U+22C5',
+    path + ':4:59 U+00B7',
+    path + ':4:70 U+22C5',
+    path + ':6:2 U+00B7',
     path + ':6:12 U+00B7',
   ]);
 });
@@ -226,7 +224,7 @@ test('blocks Windows-1252 bullet references in HTML text and attributes', (t) =>
   ]));
 });
 
-test('blocks direct HTML references before whitespace and keeps the full digit sequence', (t) => {
+test('blocks direct HTML references before whitespace or following characters', (t) => {
   const path = 'src/Tronee.Web/index.html';
   const result = scan(t, {
     [path]: [
@@ -245,5 +243,76 @@ test('blocks direct HTML references before whitespace and keeps the full digit s
     path + ':2:4 U+00B7',
     path + ':3:4 U+22C5',
     path + ':4:4 U+00B7',
+    path + ':5:11 U+2022',
+    path + ':5:18 U+2022',
+    path + ':5:26 U+2022',
+    path + ':5:33 U+2022',
   ]);
+});
+
+// Each row gives the source, the start of the forbidden match, and its code.
+// A null match and code identify a permitted source.
+const sharedBrandCases = [
+  ["·", "·", "U+00B7"],
+  ["•", "•", "U+2022"],
+  ["‧", "‧", "U+2027"],
+  ["∙", "∙", "U+2219"],
+  ["⋅", "⋅", "U+22C5"],
+  ["・", "・", "U+30FB"],
+  ["\\xB7", "\\xB7", "U+00B7"],
+  ["\\u00B7", "\\u00B7", "U+00B7"],
+  ["\\u{b7}", "\\u{b7", "U+00B7"],
+  ["title: \"\\U000000B7\"", "\\U000000B7", "U+00B7"],
+  ["var title = \"\\U000000B7\";", "\\U000000B7", "U+00B7"],
+  ["var title = \"\\x00B7\";", "\\x00B7", "U+00B7"],
+  ["\\X{00000000B7suffix", "\\X{00000000B7", "U+00B7"],
+  ["\\b7", "\\b7", "U+00B7"],
+  ["content: \"\\2022\";", "\\2022", "U+2022"],
+  ["\\20270", "\\2027", "U+2027"],
+  ["\\N{MIDDLE DOT}", "\\N{MIDDLE DOT}", "U+00B7"],
+  ["\\n{bullet}", "\\n{bullet}", "U+2022"],
+  ["\\N{HYPHENATION POINT}", "\\N{HYPHENATION POINT}", "U+2027"],
+  ["\\N{BULLET OPERATOR}", "\\N{BULLET OPERATOR}", "U+2219"],
+  ["\\N{DOT OPERATOR}", "\\N{DOT OPERATOR}", "U+22C5"],
+  ["\\N{KATAKANA MIDDLE DOT}", "\\N{KATAKANA MIDDLE DOT}", "U+30FB"],
+  ["&#000183;", "&#000183", "U+00B7"],
+  ["&#149", "&#149", "U+2022"],
+  ["&#1490", "&#149", "U+2022"],
+  ["&#08226!", "&#08226", "U+2022"],
+  ["&#8231", "&#8231", "U+2027"],
+  ["&#8729", "&#8729", "U+2219"],
+  ["&#8901", "&#8901", "U+22C5"],
+  ["&#12539", "&#12539", "U+30FB"],
+  ["&#xB7a", "&#xB7", "U+00B7"],
+  ["&#x95", "&#x95", "U+2022"],
+  ["&#X0002022!", "&#X0002022", "U+2022"],
+  ["&#x2027", "&#x2027", "U+2027"],
+  ["&#x2219", "&#x2219", "U+2219"],
+  ["&#x22C5", "&#x22C5", "U+22C5"],
+  ["&#x30fb", "&#x30fb", "U+30FB"],
+  ["<textarea><b title=\"&middotx\"></textarea>", "&middot", "U+00B7"],
+  ["title=\"&middotx\"", "&middot", "U+00B7"],
+  ["&amp;middot", "&amp;middot", "U+00B7"],
+  ["&CENTERDOT", "&CENTERDOT", "U+00B7"],
+  ["&sdot", "&sdot", "U+22C5"],
+  ["&SDOT", "&SDOT", "U+22C5"],
+  ["&bull", "&bull", "U+2022"],
+  ["&bullet;", "&bull", "U+2022"],
+  ["<!-- &middot -->", "&middot", "U+00B7"],
+  ["<script>\"&middotx\"</script>", "&middot", "U+00B7"],
+  ["<ul><li>Tính năng</li></ul>", null, null],
+  ["list-style: disc", null, null],
+  ["<View style={styles.bullet}><Text>Phòng</Text></View>", null, null],
+  ["Phòng 2. Giá 3.000 - Hợp lệ", null, null]
+];
+
+test('applies the shared CI, Web and Mobile strict cases', (t) => {
+  const source = sharedBrandCases.map(([line]) => line).join('\n');
+  const paths = ['src/Tronee.Mobile/src/brand-cases.txt', 'src/Tronee.Web/src/brand-cases.txt'];
+  const result = scan(t, Object.fromEntries(paths.map((path) => [path, source])));
+  assert.equal(result.status, 1);
+  const diagnostics = paths.flatMap((path) => sharedBrandCases.flatMap(([line, token, code], index) => (
+    token === null ? [] : [path + ':' + (index + 1) + ':' + (line.indexOf(token) + 1) + ' ' + code]
+  )));
+  assert.deepEqual(result.stderr.trim().split('\n'), diagnostics);
 });
