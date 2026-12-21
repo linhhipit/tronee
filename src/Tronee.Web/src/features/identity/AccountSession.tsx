@@ -54,6 +54,7 @@ export function AccountSessionProvider({
     return {
       session,
       connect() {
+        session.attachLifecycle();
         try {
           channel = new BroadcastChannel(channelName);
         } catch {
@@ -64,7 +65,8 @@ export function AccountSessionProvider({
           if (
             event.key === channelName ||
             event.key === pendingLogoutStorageKey ||
-            event.key === null
+            event.key === null ||
+            session.snapshot().kind === 'logout-error'
           ) {
             changed();
           }
@@ -75,6 +77,7 @@ export function AccountSessionProvider({
           channel?.close();
           channel = null;
           window.removeEventListener('storage', onStorage);
+          session.dispose();
         };
       },
     };

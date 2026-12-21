@@ -1161,3 +1161,233 @@ test('pending-logout flag appearing between refresh and loadAccount blocks publi
     restoreStorage();
   }
 });
+
+function withWindowEvents() {
+  const target = new EventTarget();
+  const prevAdd = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'addEventListener',
+  );
+  const prevRemove = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'removeEventListener',
+  );
+  const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const docTarget = new EventTarget();
+  Object.defineProperty(globalThis, 'addEventListener', {
+    configurable: true,
+    writable: true,
+    value: target.addEventListener.bind(target),
+  });
+  Object.defineProperty(globalThis, 'removeEventListener', {
+    configurable: true,
+    writable: true,
+    value: target.removeEventListener.bind(target),
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: {
+      addEventListener: docTarget.addEventListener.bind(docTarget),
+      removeEventListener: docTarget.removeEventListener.bind(docTarget),
+    },
+  });
+  return {
+    dispatchWindow(type: string) {
+      target.dispatchEvent(new Event(type));
+    },
+    dispatchDocument(type: string) {
+      docTarget.dispatchEvent(new Event(type));
+    },
+    restore() {
+      if (prevAdd)
+        Object.defineProperty(globalThis, 'addEventListener', prevAdd);
+      else delete (globalThis as Record<string, unknown>).addEventListener;
+      if (prevRemove)
+        Object.defineProperty(globalThis, 'removeEventListener', prevRemove);
+      else delete (globalThis as Record<string, unknown>).removeEventListener;
+      if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc);
+      else delete (globalThis as Record<string, unknown>).document;
+    },
+  };
+}
+
+test('unpersisted logout retries persistence on pagehide, visibilitychange, beforeunload, storage and timer once storage recovers', async () => {
+  for (const trigger of [
+    'pagehide',
+    'beforeunload',
+    'visibilitychange',
+    'storage',
+    'timer',
+  ] as const) {
+    let storageWritable = false;
+    const map = new Map<string, string>();
+    const storage = {
+      getItem(key: string) {
+        return map.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        if (!storageWritable)
+          throw new Error('Synthetic temporary QuotaExceededError');
+        map.set(key, String(value));
+      },
+      removeItem(key: string) {
+        map.delete(key);
+      },
+    };
+    const restoreStorage = withLocalStorage(storage);
+    const events = withWindowEvents();
+    try {
+      let refreshes = 0;
+      let profileReads = 0;
+      const makeSession = () => {
+        const api = createIdentityApi(async (path) => {
+          if (path === '/api/auth/login')
+            return Response.json(access('session-a', 'initial'));
+          if (path === '/api/auth/refresh') {
+            refreshes++;
+            return Response.json(access('session-a', 'rotated'));
+          }
+          if (path === '/api/auth/me') {
+            profileReads++;
+            return Response.json({
+              id: profile.id,
+              email: profile.email,
+              displayName: profile.displayName,
+            });
+          }
+          if (path === '/api/auth/workspaces') return Response.json(workspaces);
+          if (path === '/api/auth/logout') {
+            throw new TypeError('Synthetic network offline');
+          }
+          return new Response(null, { status: 200 });
+        });
+        return createAccountSession(api, (operation) => operation());
+      };
+
+      const first = makeSession();
+      await first.login(input);
+      await assert.rejects(first.logout(), TypeError);
+      const locked = first.snapshot();
+      assert.equal(locked.kind, 'logout-error');
+      assert.equal(locked.persisted, false);
+      assert.equal(storage.getItem(pendingLogoutKey), null);
+
+      // Storage recovers before reload; lifecycle events, storage sync or retry timer must persist the flag.
+      storageWritable = true;
+      if (trigger === 'pagehide' || trigger === 'beforeunload') {
+        events.dispatchWindow(trigger);
+      } else if (trigger === 'visibilitychange') {
+        events.dispatchDocument('visibilitychange');
+      } else if (trigger === 'storage') {
+        first.otherTabChanged();
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      assert.ok(
+        storage.getItem(pendingLogoutKey),
+        `flag must persist via ${trigger} once storage recovers`,
+      );
+      const updated = first.snapshot();
+      assert.equal(updated.kind, 'logout-error');
+      assert.equal(updated.persisted, true);
+      first.dispose();
+
+      // Simulate reload with a still-valid cookie: must stay locked and never refresh.
+      refreshes = 0;
+      profileReads = 0;
+      const reloaded = makeSession();
+      await reloaded.restore();
+      assert.equal(refreshes, 0);
+      assert.equal(profileReads, 0);
+      assert.equal(reloaded.snapshot().kind, 'logout-error');
+      reloaded.dispose();
+    } finally {
+      events.restore();
+      restoreStorage();
+    }
+  }
+});
+
+test('refreshWorkspaces with delayed body does not publish active when another tab writes logout flag', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    let firstWorkspaces = true;
+    let releaseBody: (() => void) | undefined;
+    let bodyPending: (() => void) | undefined;
+    const waitBodyPending = new Promise<void>((resolve) => {
+      bodyPending = resolve;
+    });
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('session-a', 'initial'));
+      if (path === '/api/auth/me') {
+        return Response.json({
+          id: profile.id,
+          email: profile.email,
+          displayName: profile.displayName,
+        });
+      }
+      if (path === '/api/auth/workspaces') {
+        if (firstWorkspaces) {
+          firstWorkspaces = false;
+          return Response.json({
+            allowedWorkspaces: ['tenant'],
+            adminPermissions: [],
+            requiresAdminMfa: false,
+          });
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            bodyPending?.();
+            releaseBody = () => {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  JSON.stringify({
+                    allowedWorkspaces: ['tenant', 'landlord'],
+                    adminPermissions: [],
+                    requiresAdminMfa: false,
+                  }),
+                ),
+              );
+              controller.close();
+            };
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(null, { status: 200 });
+    });
+    const session = createAccountSession(api, (operation) => operation());
+    await session.login(input);
+    const active = session.snapshot();
+    assert.equal(active.kind, 'active');
+
+    let publishedActiveAfterFlag = false;
+    let flagWritten = false;
+    session.subscribe(() => {
+      if (flagWritten && session.snapshot().kind === 'active') {
+        publishedActiveAfterFlag = true;
+      }
+    });
+
+    const refreshPromise = session.refreshWorkspaces(active.account.key);
+    await waitBodyPending;
+
+    // Another tab writes the pending-logout flag while the response body is still streaming
+    // and before any cross-tab sync event arrives.
+    storage.setItem(pendingLogoutKey, crypto.randomUUID());
+    flagWritten = true;
+    releaseBody?.();
+
+    await assert.rejects(refreshPromise, { code: 'logout_revocation_pending' });
+    assert.equal(publishedActiveAfterFlag, false);
+    assert.equal(session.snapshot().kind, 'logout-error');
+  } finally {
+    restoreStorage();
+  }
+});
