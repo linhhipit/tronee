@@ -192,7 +192,7 @@ import xml.etree.ElementTree as ET
 groups = (
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 6),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
-    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 6),
+    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 8),
 )
 try:
     root = ET.parse(sys.argv[1]).getroot()
