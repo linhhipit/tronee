@@ -1,20 +1,29 @@
 # Luồng nghiệp vụ MVP Tronee
 
-Đặc tả đích cho BA, FE, BE và QA. Foundation hiện tại chưa triển khai các ca nghiệp vụ bên dưới. Dùng mã case để gắn tiêu chí nghiệm thu với task. [Schema database MVP](database/tronee-mvp-schema.md) là tài liệu tra cứu field và quan hệ. Tài liệu này quy định hành vi theo những quyết định hiện có. Mục [Cần chốt](#cần-chốt) ghi các nhánh còn thiếu quy tắc và gói công việc bị ảnh hưởng. Chỉ triển khai hành vi đã rõ. Gói chứa quyết định mở có thể làm các phần độc lập và dừng tại nhánh bị chặn.
+Đặc tả đích cho BA, FE, BE và QA. Tiến độ triển khai từng ca được theo dõi riêng. Dùng mã case để gắn tiêu chí nghiệm thu với task. [Schema database MVP](database/tronee-mvp-schema.md) là tài liệu tra cứu field và quan hệ. Tài liệu này quy định hành vi theo những quyết định hiện có. Mục [Cần chốt](#cần-chốt) ghi các nhánh còn thiếu quy tắc và gói công việc bị ảnh hưởng. Chỉ triển khai hành vi đã rõ. Gói chứa quyết định mở có thể làm các phần độc lập và dừng tại nhánh bị chặn.
 
 ## 1. Actor và quyền
 
 | Actor | Phạm vi |
 | --- | --- |
 | Khách | Xem và tìm tài sản/phòng được công khai. |
-| Tenant | Tài khoản mặc định của người đăng ký. Tìm, lưu, liên hệ chủ trọ và thực hiện giao dịch thuê theo điều kiện của từng bước. Có thể nộp hồ sơ tài sản đầu tiên để trở thành Landlord. |
+| Tenant | Tài khoản mặc định của người đăng ký. Tìm, lưu, liên hệ chủ trọ và thực hiện giao dịch thuê theo điều kiện của từng bước. Có thể nộp hồ sơ tài sản đầu tiên để trở thành Landlord (D57-146). |
 | Landlord | Có toàn bộ khả năng thuê như Tenant. Quản lý tài sản, phòng và giao dịch của mình. Khi Landlord đi thuê, quyền của họ trong giao dịch đó là quyền bên thuê. |
-| Admin | Quản lý catalog và duyệt hồ sơ tài sản. Mọi quyền truy cập giấy tờ, đối soát hoặc xử lý tranh chấp cần tuân theo phân quyền của luồng tương ứng. |
+| Admin | Được cấp quyền riêng cho từng nhóm thao tác và phạm vi theo D57-149. |
 | Người thuê chính | Đứng tên, ký, nhận hóa đơn và chịu trách nhiệm theo hợp đồng. Quyền này gắn với hợp đồng hoặc hóa đơn cụ thể. |
 | Người ở cùng | Cư trú theo hợp đồng. Nếu có tài khoản và đủ điều kiện thì có thể đánh giá và được lấy vào danh sách lúc tạo nhanh nhóm chat. Quyền cư trú tự nó không cấp quyền ký hoặc xác nhận thanh toán. |
 | Hệ thống và hệ thống tích hợp | Thực hiện tác vụ tự động. BE xác thực callback, kiểm tra chủ thể, đối tượng và trạng thái trước khi công nhận kết quả. |
 
-Một tài khoản có đúng một role. API kiểm tra quyền dựa trên actor và quan hệ với bản ghi ở mỗi thao tác, kể cả khi mở từ thông báo, chat hoặc URL trực tiếp. UI hiển thị trạng thái và hành động theo dữ liệu BE trả về. Quyết định về giá, khả dụng, chữ ký và tiền nằm ở BE. Sự kiện bên ngoài có thể đến lặp, đến muộn hoặc sai thứ tự. Phải kiểm tra trạng thái hiện hành và tránh tạo thêm nghĩa vụ, giao dịch hay chứng cứ khi xử lý lặp.
+API kiểm tra quyền dựa trên actor và quan hệ với bản ghi ở mỗi thao tác, kể cả khi mở từ thông báo, chat hoặc URL trực tiếp. UI hiển thị trạng thái và hành động theo dữ liệu BE trả về. Quyết định về giá, khả dụng, chữ ký và tiền nằm ở BE. Sự kiện bên ngoài có thể đến lặp, đến muộn hoặc sai thứ tự. Phải kiểm tra trạng thái hiện hành và tránh tạo thêm nghĩa vụ, giao dịch hay chứng cứ khi xử lý lặp.
+
+**Cổng quản trị và quyền Admin (D57-149).** MVP có cổng quản trị Web responsive. Web phục vụ Người thuê, Chủ trọ và Admin. Android và iOS phục vụ Người thuê và Chủ trọ. Admin có thể dùng trình duyệt di động được hỗ trợ với cùng yêu cầu bảo mật. App Admin native triển khai sau MVP.
+
+- Cấp quyền theo đặc quyền tối thiểu cho quản lý tài khoản, xác minh hồ sơ chủ trọ, duyệt tài sản và tin đăng, quản lý danh mục và dữ liệu tham chiếu, hỗ trợ khách hàng, xử lý tranh chấp, đối soát tài chính, duyệt ngoại lệ tài chính và duyệt lệnh chi (D57-149).
+- Bắt buộc MFA cho Admin. BE kiểm tra quyền thao tác và phạm vi trên từng bản ghi, hồ sơ. Giấy tờ định danh, tài liệu riêng tư và dữ liệu tài chính chỉ truy cập khi có quyền rõ ràng cho mục đích tương ứng. Áp dụng tách nhiệm vụ khi luồng yêu cầu. Mọi thao tác quản trị có audit, truy vết được người thực hiện, thời điểm, đối tượng và căn cứ quyết định, gồm phê duyệt ngoại lệ. Giữ giới hạn tiền thật, kích hoạt provider và triển khai thương mại hiện hành (D57-149).
+
+| Case | Given | When | Then |
+| --- | --- | --- | --- |
+| ADMIN-01 | Admin hỗ trợ có quyền trên một hồ sơ và đã hoàn thành MFA | Mở hồ sơ được phép rồi thử mở giấy tờ định danh hoặc duyệt lệnh chi ngoài quyền | BE cho phép thao tác trong phạm vi hồ sơ, ghi audit và từ chối các thao tác ngoài quyền, kể cả khi gọi API trực tiếp. Phiên chưa hoàn thành MFA bị chặn vào cổng (D57-149). |
 
 ## 2. Tài khoản, đăng nhập và KYC
 
@@ -22,20 +31,25 @@ Một tài khoản có đúng một role. API kiểm tra quyền dựa trên act
 2. Giữ một kết quả xác minh danh tính hiện hành. Nếu provider yêu cầu làm lại một bước, người dùng tiếp tục tại bước đó theo khả năng của phiên. Tronee lưu kết quả và thông tin cần cho nghiệp vụ, giấy tờ KYC gốc do provider xử lý. Tên pháp lý đã xác minh không có chức năng tự sửa.
 3. Một giấy tờ chỉ gắn với một tài khoản, kể cả khi tài khoản thay giấy tờ để xác minh lại. Số giấy tờ hiện hành được mã hóa. Tra trùng bằng mã HMAC từ nước cấp, loại và số đã chuẩn hóa. Phát hiện cùng người dùng CCCD và hộ chiếu trên hai tài khoản vẫn cần quyết định và kiểm tra provider.
 4. Người dùng phải có KYC còn hiệu lực khi **gửi yêu cầu thuê** hoặc **nộp hồ sơ đăng ký trở thành chủ trọ**. Khi giấy tờ hết hạn, yêu cầu xác minh lại trước hai thao tác này. Tài khoản giữ role hiện tại và quyền đối với hợp đồng hiện có. Khi kết quả mới hợp lệ, cập nhật danh tính hiện hành. Nếu tên pháp lý mới khác tên cũ, chuyển xử lý sai lệch trước khi cập nhật tên. Trường hợp đang chờ ký áp dụng quy tắc tại mục 6.
-5. Tenant được Admin duyệt hồ sơ tài sản đầu tiên chuyển sang Landlord trong cùng quyết định duyệt. Hồ sơ bị từ chối không đổi role.
+5. Khi Admin có quyền duyệt hồ sơ tài sản đầu tiên, tài khoản Tenant chuyển sang Landlord trong cùng quyết định duyệt. Tài khoản có thể dùng cả workspace Người thuê và Chủ trọ theo quyền hiện hành. Khi nhận kết quả duyệt, giữ workspace và thao tác đang dùng. Thông báo duyệt mở kết quả đăng ký trong ngữ cảnh Người thuê. Người dùng chọn hành động **Chuyển sang Chủ trọ** để sang workspace Chủ trọ. Hồ sơ bị từ chối không đổi role (D57-146, D57-149).
 6. **Quy tắc Google đã chốt, chờ triển khai.** Khi tạo tài khoản mới qua Google, Tronee xác minh email ngay nếu ID token hợp lệ thỏa cả hai điều kiện. Claim `email_verified` là `true`, đồng thời địa chỉ có đuôi `@gmail.com` hoặc token có claim `hd` của Google Workspace. Với email bên thứ ba như Outlook, Tronee gửi link xác minh riêng và chỉ ghi `AuthUsers.VerifiedAt` sau khi người dùng mở link hợp lệ. Đăng nhập/liên kết tiếp tục nhận diện tài khoản Google theo `sub`. [Tài liệu Google](https://developers.google.com/identity/gsi/web/reference/html-reference#credential).
 7. **Yêu cầu phối hợp phiên giữa các tab.** Các thao tác đăng nhập bằng mật khẩu hoặc Google, làm mới phiên và đăng xuất được xếp lượt giữa các tab cùng origin. Trình duyệt dùng Web Locks khi có và dùng IndexedDB khi Web Locks thiếu. Nếu cơ chế dự phòng cũng không khả dụng, FE báo chưa thể đồng bộ phiên để người dùng thử lại.
+
+8. Người dùng có thể chủ động chuyển giữa các workspace được phép bất cứ lúc nào. Ghi nhớ workspace được chọn rõ gần nhất theo cặp thiết bị và tài khoản. Lần đăng nhập sau khôi phục lựa chọn nếu quyền còn hiệu lực. Thiết bị mới mặc định Người thuê. Nếu lựa chọn cũ mất quyền, về workspace còn được phép (D57-146).
+9. Với hồ sơ đăng ký chủ trọ bị từ chối, người nộp mở **Tài khoản → Đăng ký chủ trọ** để xem lý do và thông tin đã nộp, sửa rồi gửi lại. BE kiểm tra chủ hồ sơ và điều kiện KYC hiện hành trước khi chuyển Rejected → Pending (D57-146).
 
 | Case | Given | When | Then |
 | --- | --- | --- | --- |
 | AUTH-01 | Người dùng chưa có tài khoản | Hoàn tất luồng tạo tài khoản qua mật khẩu hoặc Google | Tài khoản mới có role Tenant. |
 | AUTH-02 | Một giấy tờ đã được tài khoản A xác minh | Tài khoản B dùng lại giấy tờ đó | B không được xác minh bằng giấy tờ này. |
 | AUTH-03 | Người dùng chưa có KYC hợp lệ hoặc giấy tờ đã hết hạn | Gửi yêu cầu thuê hoặc nộp hồ sơ đăng ký trở thành chủ trọ | BE chặn nộp. Tronee hướng dẫn xác minh hoặc xác minh lại rồi tiếp tục. |
-| AUTH-04 | Tenant sở hữu hồ sơ tài sản đầu tiên đang Pending | Admin duyệt hồ sơ | Tài sản thành Hidden và tài khoản thành Landlord. Tài khoản vẫn gửi yêu cầu thuê được khi đủ điều kiện. |
+| AUTH-04 | Tenant sở hữu hồ sơ tài sản đầu tiên đang Pending | Admin duyệt hồ sơ | Tài sản thành Hidden và tài khoản thành Landlord, vẫn gửi yêu cầu thuê được khi đủ điều kiện. Workspace và thao tác đang dùng giữ nguyên. Người dùng có thể chọn **Chuyển sang Chủ trọ** từ thông báo duyệt (D57-146). |
 | AUTH-05 | Email đã gắn với tài khoản Tronee chưa liên kết Google | Người dùng đăng nhập lần đầu bằng Google cùng email | Yêu cầu đăng nhập bằng phương thức hiện có rồi liên kết Google. |
 | AUTH-06 | ID token hợp lệ của tài khoản Google mới có `email_verified=true` và email Gmail hoặc claim `hd` | Tạo tài khoản qua Google | Tronee ghi nhận email đã xác minh ngay. Chờ triển khai. |
 | AUTH-07 | Tài khoản Google mới dùng email bên thứ ba và có `email_verified=true` | Tạo tài khoản qua Google, sau đó mở link xác minh hợp lệ do Tronee gửi | Tronee chỉ ghi `VerifiedAt` sau khi xác minh link. Chờ triển khai. |
 | AUTH-08 | Web Locks thiếu, IndexedDB khả dụng và một tab đang làm mới phiên | Người dùng đăng nhập ở tab thứ hai | Tab thứ hai đợi thao tác đang chạy kết thúc rồi mới gửi yêu cầu đăng nhập. Cần kiểm thử E2E khi triển khai. |
+| AUTH-09 | A đã chọn Chủ trọ trên thiết bị X, chưa chọn trên thiết bị Y | A đăng nhập lại trên X và Y, hoặc B đăng nhập trên X | X khôi phục lựa chọn của A nếu còn quyền, Y mặc định Người thuê. B dùng lựa chọn riêng. Khi quyền Chủ trọ của A bị thu hồi, X về workspace A còn được phép (D57-146). |
+| AUTH-10 | Hồ sơ đăng ký chủ trọ của A bị từ chối | A mở Tài khoản → Đăng ký chủ trọ, xem lý do và dữ liệu đã nộp, sửa rồi gửi lại | Hồ sơ chuyển Rejected → Pending khi A còn đủ điều kiện. Tài khoản khác không mở được hồ sơ của A. Nếu KYC hết hạn, hướng dẫn xác minh lại trước khi nộp (D57-146). |
 
 ## 3. Đăng ký và vận hành tài sản
 
@@ -43,7 +57,7 @@ Một tài khoản có đúng một role. API kiểm tra quyền dựa trên act
 
 - Admin quản lý loại tài sản và dữ liệu địa giới. Loại Khu trọ dùng mô hình theo phòng. Loại Nhà nguyên căn cho thuê toàn bộ. Loại tài sản mở rộng dùng cùng quy tắc xác minh quyền sở hữu hoặc quyền cho thuê. Tỉnh và xã/phường lấy từ catalog. Ghim tọa độ trên bản đồ để người xem hình dung vị trí. Tìm theo bán kính là khả năng mở rộng.
 - Người nộp điền dữ liệu tài sản, mô tả, địa chỉ, tọa độ và tải chứng cứ quyền sở hữu hoặc quyền cho thuê. Giấy tờ pháp lý của tài sản lưu riêng tư. Lớp 1 dùng provider quét tín hiệu giả mạo. Lớp 2 do Admin đối chiếu quyền cho thuê và ra quyết định. Lượt quét chưa đủ làm căn cứ tự công khai tài sản. Giữ nguyên file đã dùng để duyệt. Xử lý lỗi và cảnh báo theo Q03. Danh mục giấy tờ và khả năng của provider cần kiểm thử trên mẫu thật.
-- Vòng đời tài sản là Pending → Hidden nếu Admin duyệt, hoặc Pending → Rejected nếu từ chối. Sau khi sửa hồ sơ bị từ chối, chủ hồ sơ có thể gửi lại về Pending. Sau duyệt, Landlord đổi Hidden ↔ Published. Hidden chặn công khai và nhận yêu cầu mới cho tài sản và phòng con. Tài sản không có trạng thái bảo trì riêng.
+- Vòng đời tài sản là Pending → Hidden nếu Admin có quyền duyệt, hoặc Pending → Rejected nếu từ chối. Sau khi sửa, chủ hồ sơ có thể gửi lại về Pending. Với hồ sơ đăng ký chủ trọ bị từ chối, người nộp tiếp tục từ Tài khoản → Đăng ký chủ trọ theo AUTH-10 (D57-146, D57-149). Sau duyệt, Landlord đổi Hidden ↔ Published. Hidden chặn công khai và nhận yêu cầu mới cho tài sản và phòng con. Tài sản không có trạng thái bảo trì riêng.
 - Landlord không sửa địa chỉ hoặc tọa độ đã duyệt. Cập nhật catalog hệ thống được phép đổi cách hiển thị hoặc ánh xạ mã đã xác nhận, giữ quyết định duyệt. Ánh xạ mơ hồ cần xử lý trước khi chuyển mã. Bản hợp đồng đã phát hành giữ nguyên địa chỉ đã in.
 - Chỉ tài sản và phòng dùng xóa mềm. Chặn xóa khi còn giữ khoảng thuê hoặc nghĩa vụ thuê đang hiệu lực. Xóa mềm tài sản chặn công khai, tạo phòng và yêu cầu mới cho khu, giữ lịch sử các giao dịch cũ.
 
@@ -54,7 +68,7 @@ Một tài khoản có đúng một role. API kiểm tra quyền dựa trên act
 - Admin cấu hình phạm vi tiện ích. Chủ trọ chỉ gắn tiện ích vào đối tượng được phép. Phòng thừa hưởng các tiện ích chung của khu và không thể sửa các liên kết kế thừa trên trang phòng. Chủ trọ cấu hình riêng tiện ích hợp lệ cho phòng. Icon lấy theo khóa object storage của catalog.
 - Media có đúng một chủ thể là phòng hoặc tài sản. Chủ trọ được thay ảnh không qua duyệt, mỗi đối tượng có tối đa một ảnh cover. Image là loại dùng trước. Video và ảnh 360 là hướng mở rộng.
 - Người dùng được yêu thích khu trọ, nhà nguyên căn hoặc phòng. Lưu/gỡ là hành động riêng và có thể thực hiện lặp. Nếu mục bị ẩn chỉ giữ liên kết, không lộ nội dung đã ẩn cho người xem công khai. Danh sách cho thuê phân biệt phòng trong khu và nhà cho thuê nguyên căn. Từ thẻ phòng, nhãn “Đánh giá khu trọ” dẫn đến trang khu và mở khu vực đánh giá.
-- Đánh giá gắn với tài sản qua hợp đồng, kể cả người ở cùng có tài khoản đã bắt đầu ở. Mỗi người đánh giá tối đa một lần trên một hợp đồng. Dùng 1–5 sao, bình luận tùy chọn và cho tác giả sửa hoặc gỡ. Đánh giá lại qua hợp đồng khác cần cư trú thực tế theo Q05. Báo cáo nội dung và lịch sử xét duyệt tài sản thuộc phạm vi sau MVP.
+- Đánh giá gắn với tài sản qua hợp đồng, kể cả người ở cùng có tài khoản đã bắt đầu ở. Mỗi người đánh giá tối đa một lần trên một hợp đồng. Dùng 1–5 sao, bình luận tùy chọn và cho tác giả sửa hoặc gỡ. Đánh giá lại qua hợp đồng khác cần cư trú thực tế theo Q05. Tính năng báo cáo nội dung và xem lịch sử xét duyệt tài sản thuộc phạm vi sau MVP. Audit thao tác quản trị vẫn bắt buộc trong MVP (D57-149).
 
 | Case | Given | When | Then |
 | --- | --- | --- | --- |
@@ -212,6 +226,12 @@ Nếu hai bên thống nhất giảm một lần, chủ trọ dùng dòng `Deduc
 
 Không hỗ trợ trả một phần. Trả thiếu hoặc thừa không tự đánh dấu đã thanh toán. Chỉ người có quyền trên hóa đơn mới xem, hủy hoặc xác nhận thu tiền. Hai đường ghi nhận tiền mặt và chuyển khoản dùng chung một điều kiện chuyển trạng thái, xử lý đồng thời với hủy hóa đơn. Việc phân bổ theo nhiều người chịu trách nhiệm trong tháng cần chốt trước khi cố định khóa chống trùng hóa đơn.
 
+### Quyền xem và lịch sử hóa đơn
+
+- BE xét nghĩa vụ tài chính, quan hệ hợp đồng, chứng cứ lịch sử và quyền trên từng bản ghi. Cư trú tại phòng hoặc có tên trong `ContractOccupants` chưa đủ để xem hóa đơn. Hết hợp đồng hoặc bàn giao phòng không cắt quyền truy cập chứng từ và nghĩa vụ của người thuê cũ. Chủ trọ xem trong phạm vi quản lý được phép (D57-151).
+- Ví dụ **Phòng 101**, người thuê A rời ngày 15/05, B trở thành người thuê ngày 16/05, C ở cùng B. A xem chứng từ và nghĩa vụ của A, kể cả khoản tồn đọng. B xem phần của B. Muốn xem hồ sơ tài chính của A phải có căn cứ quyền riêng. B không tự kế thừa nợ của A. C chỉ xem tài liệu và phần tài chính có quyền rõ hoặc nghĩa vụ tương ứng. Chủ trọ có quyền quản lý Phòng 101 xem được các hóa đơn trong phạm vi được phép. Cùng kỳ tháng 05 có thể có nhiều người chịu nghĩa vụ theo các đoạn được tính theo BILL-01 (D57-151).
+- Nhãn hiển thị theo ngữ cảnh được phép xem gồm **Hợp đồng hiện tại**, **Hợp đồng trước đây**, **Người thanh toán**, **Người ở cùng**, **Nghĩa vụ còn tồn đọng**, **Đã quyết toán**. Các nhãn đọc từ quan hệ và trạng thái nguồn, không cấp quyền truy cập (D57-151).
+
 ### Sửa hóa đơn Unpaid và khóa cấp QR
 
 1. Chủ trọ chọn **Chỉnh sửa hóa đơn**. Nếu chưa cấp QR và chưa có giao dịch cần đối soát, BE cho sửa và chặn cấp QR mới trong lúc sửa. Hóa đơn vẫn ở `Unpaid`. Người thuê xem bản hiện hành và thấy **Hóa đơn đang được chỉnh sửa**. Nội dung đang sửa chỉ có hiệu lực khi chủ trọ phát hành bản sửa.
@@ -234,6 +254,7 @@ Không hỗ trợ trả một phần. Trả thiếu hoặc thừa không tự đ
 | INV-11 | Hợp đồng giá tháng 3.000.000 đồng kết thúc lúc 00:00 ngày 15/04 | Tronee tính tiền thuê từ ngày 01/04 đến thời điểm kết thúc | Tính 14 trên 30 ngày, tiền thuê 1.400.000 đồng. |
 | INV-12 | Chủ trọ công bố giá điện mới hiệu lực 01/05 và có số đọc tại ranh giới | Lập hóa đơn tháng 04 và tháng 05 | Áp đúng hai đơn giá theo kỳ và dùng số đọc ranh giới nhất quán. |
 | INV-13 | Biểu mẫu thiếu chỉ số bắt buộc hoặc tổng tiền âm | Chủ trọ bấm Tạo và phát hành | Hiển thị lỗi để chủ trọ bổ sung hoặc chỉnh số liệu. Backend không tạo hóa đơn. |
+| INV-14 | Phòng 101 đổi người thuê trong kỳ, A đã rời và còn hóa đơn chưa trả, C ở cùng B | A, B, C và chủ trọ mở danh sách và chi tiết hóa đơn | A và B chỉ thấy phần mình có quyền theo §7, C không thấy hóa đơn chỉ vì cư trú, chủ trọ xem trong phạm vi quản lý. Giữ chứng cứ lịch sử và kiểm riêng trường hợp chuyển giao theo phụ lục Q11 (D57-151). |
 
 ## 8. Thanh toán, hoa hồng và tất toán cọc
 
@@ -250,11 +271,13 @@ Cấu hình và kiểm tra quyền tài khoản ngân hàng trước khi phát h
 
 ### Xác nhận thanh toán thuê và đối soát
 
-- Khi hóa đơn phát hành, người thuê thấy nội dung, tổng tiền và nút **Thanh toán**. Tronee chỉ tạo QR chuyển khoản khi người thuê bấm nút này trên hóa đơn `Unpaid`. BE lấy số phải trả từ hóa đơn và tài khoản nhận đã liên kết của chủ trọ. Người thuê không nhập số tiền, tài khoản nhận hoặc nội dung dùng để đối soát trên Tronee. Bấm lại khi mã hiện tại còn dùng được thì trả lại cùng mã.
+- Khi hóa đơn phát hành, người có quyền xem thấy nội dung và tổng tiền. Nút **Thanh toán** chỉ hiện với người được phép thanh toán cho hóa đơn theo nghĩa vụ và quyền hiện hành (D57-151). Tronee chỉ tạo QR chuyển khoản khi người thuê bấm nút này trên hóa đơn `Unpaid`. BE lấy số phải trả từ hóa đơn và tài khoản nhận đã liên kết của chủ trọ. Người thuê không nhập số tiền, tài khoản nhận hoặc nội dung dùng để đối soát trên Tronee. Bấm lại khi mã hiện tại còn dùng được thì trả lại cùng mã. Nếu mã cũ đang được đối soát và kết quả chưa rõ, hiển thị thông điệp và các hành động tại [mục 11](#11-ngoại-lệ-tích-hợp-và-trung-tâm-hỗ-trợ) (D57-152).
 - Kênh chuyển khoản phải **nhận đúng số tiền của hóa đơn trong một giao dịch**. Phương án tích hợp ưu tiên VA riêng theo đơn, để nhận diện hóa đơn bằng VA/mã đơn của provider và không dựa vào nội dung chuyển khoản do người thuê nhập. Nếu app ngân hàng cho sửa số tiền, cấu hình được bật phải từ chối khoản chuyển sai số tiền. Nếu cần khóa cả ô nội dung trong app ngân hàng, phải kiểm thử trên cấu hình thực tế. Chỉ bật QR cho cấu hình đáp ứng yêu cầu nhận tiền vào đúng tài khoản chủ trọ và kiểm soát số tiền.
 - BE xác minh nguồn webhook, kết nối, tài khoản nhận, chiều tiền vào, mã đối soát, số tiền và thời điểm hợp lệ. Khi công nhận, lưu giao dịch, đánh dấu Paid và ghi PaidAt theo thời điểm giao dịch được ngân hàng xác nhận trong cùng lần ghi nghiệp vụ. Trang trở về từ provider chỉ phản ánh tiến trình.
 - Khi người thuê trả tiền mặt, Landlord bấm “Đã thanh toán tiền mặt” trên hóa đơn Unpaid. Tronee ghi PaidAt tại thời điểm xác nhận. Trong hai kênh MVP, hóa đơn Paid không có giao dịch chuyển khoản được công nhận là tiền mặt. Không suy từ giao dịch chưa khớp hoặc đến sau khi đã xác nhận tiền mặt.
 - Một giao dịch được công nhận cho mỗi nghĩa vụ. Một giao dịch không được trả hai nghĩa vụ. Webhook gửi lại không tạo khoản thu hay doanh thu mới. Giao dịch trùng tiền thực tế, tiền thiếu/thừa hoặc sai mã lưu để đối soát và không thay thế giao dịch đã công nhận. Tronee cần tra cứu bù khi thiếu callback theo khả năng provider.
+
+Màn hình thanh toán và đối soát chi tiết áp dụng quyền xem tại [mục 7](#quyền-xem-và-lịch-sử-hóa-đơn). Một hợp đồng còn nhiều người có nghĩa vụ vẫn tất toán theo tất cả hóa đơn đã phát hành còn hiệu lực và điều kiện đồng ý đề xuất cọc tại [mục 6](#bàn-giao-và-hoàn-tất-hợp-đồng). Giữ chứng từ lịch sử, chứng từ đã phát hành bất biến theo quy tắc hiện hành và quy trình sửa Unpaid riêng tại mục 7 (D57-151).
 
 ### Hoa hồng theo kỳ
 
@@ -316,9 +339,19 @@ Cấu hình và kiểm tra quyền tài khoản ngân hàng trước khi phát h
 
 - App và email cho ba sự kiện: hợp đồng gốc đã sẵn sàng ký, phụ lục đã sẵn sàng ký, kết quả duyệt/từ chối hồ sơ đăng ký Landlord qua tài sản đầu tiên. Sự kiện sẵn sàng ký gửi cho tất cả người phải ký. Người dùng nộp lại sau từ chối và vẫn là Tenant tiếp tục thuộc luồng onboarding. Tài sản bổ sung của Landlord chỉ báo trong app.
 - Các thông báo nghiệp vụ còn lại dùng app. Tin nhắn ở inbox Chat. Email xác minh đăng nhập/tài khoản đi theo tính năng xác thực. Email nghiệp vụ gửi tới địa chỉ đã xác minh và dẫn về Tronee. Giấy tờ và file riêng tư chỉ mở sau kiểm tra quyền.
-- Một sự kiện tạo tối đa một thông báo app cho mỗi người nhận. Đánh dấu đã đọc lặp không thay đổi thời điểm đọc lần đầu. Khi đích không còn tồn tại hoặc quyền đã đổi, giữ thông báo đã nhận và chặn mở nội dung đích. Việc gửi email thất bại không làm đảo kết quả nghiệp vụ.
+- Một sự kiện tạo tối đa một thông báo app cho mỗi người nhận. Việc gửi email thất bại không làm đảo kết quả nghiệp vụ.
+- Trung tâm thông báo cấp tài khoản dùng chung cho Người thuê và Chủ trọ. Mỗi thông báo ghi workspace và ngữ cảnh nghiệp vụ được phép hiển thị. Bộ lọc **Tất cả**, **Người thuê**, **Chủ trọ**. Hiển thị tổng số chưa đọc của tài khoản và số chưa đọc trong từng bộ lọc workspace tương ứng (D57-147).
+- BE kiểm tra quyền đọc thông báo theo tài khoản người nhận và kiểm tra riêng quyền mở đích theo workspace và bản ghi. Người nhận vẫn đọc được tiêu đề và nội dung đã duyệt cho inbox của chính họ khi đích hết hạn, không khả dụng, bị xóa hoặc không còn quyền truy cập. Khi chặn mở đích, chặn tài liệu hợp đồng và dữ liệu bản ghi đích, kể cả dữ liệu từng được tải vào cache. Không lộ thêm dữ liệu của đích qua bản xem trước, URL hoặc cache (D57-147).
+- Đích hợp lệ ở workspace khác được mở sau khi kiểm quyền và tự chuyển workspace tạm. Lựa chọn mặc định đã lưu của tài khoản trên thiết bị giữ nguyên. Chỉ ghi `ReadAt` lần đầu sau khi mở đích thành công. Mở đích thất bại giữ nguyên `ReadAt`, dù giá trị đang là null hay đã có mốc đọc (D57-147).
+- Phân biệt đích hết hạn với đích tạm thời không khả dụng để hướng dẫn bước tiếp theo. Chỉ nêu đích đã bị xóa khi việc tiết lộ thông tin đó được phép. Với đích không có quyền truy cập, đưa người dùng về màn chính phù hợp (D57-147, D57-148).
 - **Email báo hợp đồng sẵn sàng ký là bắt buộc trong MVP.** Khi bản hợp đồng gốc đã sẵn sàng và phiên ký mở cho cả hai bên, BE lưu trạng thái ký, thông báo app và công việc gửi email trong cùng transaction. Mỗi người phải ký có một công việc gửi email cho lần mở ký ban đầu. Email nêu hạn ký chung và dẫn vào trang hợp đồng. Khôi phục phiên ký tiếp tục theo Q09.
 - MVP dùng `OutboxMessages` chung cho email xác minh tài khoản và ba sự kiện email nghiệp vụ. Worker kiểm tra link xác minh còn hiệu lực hoặc địa chỉ nhận email nghiệp vụ đã xác minh trước khi gửi. Lỗi tạm thời được thử lại theo lịch. Sau khi hết lượt thử hoặc gặp lỗi vĩnh viễn, ghi kết quả để vận hành tra cứu. Phát lại cùng sự kiện dùng cùng công việc gửi email. [Schema outbox](database/tronee-mvp-schema.md#4-outboxmessages--dùng-chung-trong-mvp).
+
+### Link email, push và deep link
+
+- Web, Android và iOS dùng cùng quy tắc. Ưu tiên mở app native đã cài khi nền tảng hỗ trợ, dự phòng mở Web. Nếu cần đăng nhập, giữ đích tối đa **30 phút** qua luồng đăng nhập. Nếu đang ở sai tài khoản, cho chọn đổi tài khoản rõ ràng. BE kiểm tra lại quyền trước khi hiển thị và cung cấp đường về màn chính an toàn nếu bị từ chối. Đích hết hạn hoặc không khả dụng có giải thích và hành động khôi phục an toàn (D57-148).
+- Mốc 30 phút chỉ giữ ý định điều hướng. Hiệu lực phiên, token xác minh email, token đặt lại mật khẩu, hạn ký, hạn đóng cọc và các hạn nghiệp vụ áp dụng độc lập. Chỉ nhận đích nội bộ theo allowlist và chặn chuyển hướng tùy ý. Mở link đưa người dùng đến đúng màn hình được phép. Thao tác nhạy cảm cần bước xác nhận và kiểm quyền riêng (D57-148).
+- Triển khai logic dùng chung, dự phòng Web và kiểm thử điều hướng, bảo mật tự động. Android kiểm App Links và Digital Asset Links trên miền phát triển cô lập nếu có, dùng chứng chỉ ký phát triển được phép. Digital Asset Links hỗ trợ nhiều fingerprint. Giữ khóa production riêng và không cấp chứng chỉ phát triển trên miền production. iOS tiếp tục với tài khoản miễn phí, kiểm khả năng của xtool, provisioning profile và Associated Domains. Khả năng mở native chưa chứng minh là khoảng trống nghiệm thu. Không mua Apple Developer hoặc phát hành qua store (D57-155).
 
 | Case | Given | When | Then |
 | --- | --- | --- | --- |
@@ -327,9 +360,63 @@ Cấu hình và kiểm tra quyền tài khoản ngân hàng trước khi phát h
 | CHAT-03 | Người dùng bị gỡ rồi được thêm lại | Mở lịch sử | Không xem được tin trong thời gian không tham gia. |
 | NOTIF-01 | Hợp đồng hoặc phụ lục đã sẵn sàng ký | Hệ thống phát sự kiện, rồi xử lý lặp | Mỗi người phải ký có một thông báo app và một công việc gửi email. Với hợp đồng gốc, email nêu hạn ký chung và dẫn về hợp đồng. |
 | NOTIF-02 | Một hồ sơ onboarding và một tài sản bổ sung được duyệt | Hệ thống gửi kết quả | Onboarding gửi app và email. Tài sản bổ sung gửi app. |
-| NOTIF-03 | Người nhận đã mất quyền mở hợp đồng | Bấm thông báo cũ | Nội dung thông báo vẫn xem được, tài liệu đích không mở được. |
+| NOTIF-03 | Người nhận vẫn có quyền đọc thông báo trong inbox của mình và đã mất quyền mở hợp đồng | Đọc thông báo rồi thử mở đích | Vẫn đọc được tiêu đề và nội dung đã duyệt. BE chặn tài liệu hợp đồng và dữ liệu bản ghi đích, không lộ thêm qua bản xem trước, URL hoặc cache. Lần mở thất bại giữ nguyên `ReadAt` (D57-147). |
+| NOTIF-03a | Web có thông báo hợp đồng trong inbox của người nhận và người này vừa mất quyền mở hợp đồng. Chạy với `ReadAt` null và với mốc đã lưu | Đọc thông báo, bấm mở đích rồi tải lại inbox | Vẫn thấy tiêu đề và nội dung đã duyệt. BE chặn hợp đồng và dữ liệu bản ghi đích, không lộ thêm qua bản xem trước, URL hoặc cache. Lần mở thất bại giữ nguyên `ReadAt`. Null vẫn là null, mốc đã lưu giữ nguyên (D57-147). |
+| NOTIF-03b | Android và iOS có thông báo hợp đồng trong inbox của người nhận và người này vừa mất quyền mở hợp đồng. Chạy với `ReadAt` null và với mốc đã lưu | Đọc thông báo trong app, bấm mở đích rồi quay lại inbox | Vẫn thấy tiêu đề và nội dung đã duyệt. BE chặn hợp đồng và dữ liệu bản ghi đích, không lộ thêm qua bản xem trước, URL hoặc cache. Lần mở thất bại giữ nguyên `ReadAt`. Null vẫn là null, mốc đã lưu giữ nguyên (D57-147). |
 | NOTIF-04 | Hợp đồng sẵn sàng ký, công việc gửi email đã được lưu | Dịch vụ gửi báo lỗi tạm thời | Worker thử lại trên cùng công việc. Hợp đồng vẫn chờ ký với hạn đã công bố và thông báo app vẫn hiển thị. |
 | NOTIF-05 | Auth đã ghi nhận 5 lượt gửi lại trong 24 giờ | Người dùng yêu cầu gửi lại sau khi chuyển sang outbox chung | Auth vẫn áp dụng giới hạn hiện hành. Các lượt cũ còn trong cửa sổ được tính, kể cả khi nội dung thư đã được dọn. |
+| NOTIF-06 | Tài khoản có thông báo chưa đọc ở cả hai workspace và đang dùng Người thuê | Mở thông báo Chủ trọ có đích còn quyền | Tự chuyển sang Chủ trọ sau kiểm quyền và chỉ đánh dấu đã đọc khi mở đích thành công. Tổng chưa đọc và số của bộ lọc Chủ trọ cùng giảm một. Lựa chọn đã lưu vẫn giữ nguyên (D57-147). |
+| NOTIF-07 | Người dùng mở link hợp lệ từ email hoặc push | App native được hỗ trợ hoặc phải mở Web. Đích yêu cầu đăng nhập hoặc đang ở sai tài khoản | Ưu tiên native, dự phòng Web, cho đổi tài khoản, khôi phục ý định còn hạn sau xác thực và kiểm lại quyền trước khi mở (D57-148, D57-155). |
+| NOTIF-08 | Ý định đã quá 30 phút, đích ngoài allowlist, đã hết hạn, không khả dụng hoặc bị xóa | Người dùng tiếp tục mở link | Hướng dẫn khôi phục phù hợp và an toàn, không chuyển hướng tùy ý, giữ nguyên `ReadAt` khi mở thất bại và không tự thực hiện thao tác nhạy cảm. Các hạn nghiệp vụ áp dụng độc lập (D57-147, D57-148). |
+
+## 10. Việc cần làm và điều hướng theo workspace
+
+Mỗi workspace Người thuê và Chủ trọ có danh sách việc riêng, ưu tiên các việc người dùng có thể thực hiện. Thời hạn thực tế và tác động nghiệp vụ có thể nâng mức ưu tiên. Giữ định hướng ưu tiên chủ trọ quản lý nhiều khu và phòng (D57-150).
+
+| Mức mặc định | Việc |
+| --- | --- |
+| P0 | Ngoại lệ tài chính cần can thiệp, tranh chấp, giao dịch bất thường, sự cố vận hành nghiêm trọng. |
+| P1 | Hạn hợp đồng sắp tới, ký hợp đồng, xác nhận bàn giao, nghĩa vụ sắp hết hạn. |
+| P2 | Yêu cầu thuê mới, xác nhận lịch xem, tương tác đang chờ với người thuê tiềm năng. |
+| P3 | Chốt chỉ số điện nước, chuẩn bị và phát hành hóa đơn, vận hành định kỳ. |
+| P4 | Nhắc thanh toán, cập nhật thông tin, việc hành chính không gấp. |
+
+Hiển thị rõ năm trạng thái **Cần xử lý**, **Chờ bên khác**, **Đang xử lý**, **Hoàn tất**, **Ngoại lệ cần can thiệp**. Xử lý nền và đối soát không cần thao tác chỉ hiện ở trạng thái theo dõi. Ví dụ, chủ trọ thấy yêu cầu thuê mới là P2 và hạn ký sắp tới là P1. Khi khoản chi đang đối soát, chủ trọ theo dõi trạng thái **Đang xử lý**. Nếu có ngoại lệ cần chủ trọ can thiệp, hiển thị việc P0 với trạng thái tương ứng (RENT-01, HAND-10, PAY-05, D57-150).
+
+### Điều hướng Mobile Chủ trọ
+
+Năm mục dưới đây là kiến trúc thông tin đã duyệt. Chat và Thông báo có điểm truy cập thường trực, dễ tìm. Thiết kế hình ảnh cuối chờ bộ nhận diện của PO (D57-150, D57-153).
+
+| Mục | Nội dung |
+| --- | --- |
+| Tổng quan | Doanh thu, tỷ lệ lấp đầy và phòng còn trống, nghĩa vụ tồn đọng, việc cần làm và cảnh báo vận hành. |
+| Khu trọ | Tài sản, phòng, giá dịch vụ dùng chung, tiện ích, tin đăng và vận hành tài sản. |
+| Hợp đồng | Yêu cầu thuê, lịch xem, hợp đồng, phụ lục, quản lý cư trú và bàn giao. |
+| Thu chi | Hóa đơn, doanh thu cho thuê, công nợ, cọc, tiến trình thanh toán và đối soát, kỳ phí nền tảng, tổng hợp tài chính trong phạm vi MVP đã duyệt. |
+| Tài khoản | Thông tin cá nhân, hồ sơ chủ trọ, trạng thái xác minh, cài đặt và chuyển workspace. |
+
+Trợ lý AI xuất hiện theo ngữ cảnh trong các luồng Chủ trọ như quản lý khu và phòng, chuẩn bị thao tác hàng loạt, chuẩn bị hóa đơn, tóm tắt vận hành, soạn nháp và chuẩn bị việc, giải thích và gợi ý theo ngữ cảnh. Các quyền đọc và soạn nháp theo phê duyệt hiện hành. Trợ lý không tự thực hiện thao tác tài chính, hợp đồng hoặc thao tác nhạy cảm khác (D57-150).
+
+## 11. Ngoại lệ tích hợp và Trung tâm hỗ trợ
+
+### Thông điệp và hành động
+
+Các thông điệp sau phản ánh trạng thái đang xác minh hoặc khôi phục. Luồng gốc tiếp tục quyết định quyền, thời hạn và kết quả nghiệp vụ (D57-152).
+
+| Ngoại lệ | Thông điệp | Hành động | Ràng buộc |
+| --- | --- | --- | --- |
+| Định danh xung đột (Q02, Q03) | Thông tin định danh của bạn cần được xác minh thêm. | Yêu cầu hỗ trợ xác minh. Theo dõi trạng thái xử lý. | Giữ quy trình xác minh, không tự gộp danh tính hoặc tiết lộ thông tin của tài khoản khác. |
+| Khôi phục tài liệu hợp đồng (Q01, Q08, SIGN-10) | Hệ thống đang kiểm tra và khôi phục tài liệu hợp đồng của bạn. | Theo dõi tiến độ. Liên hệ hỗ trợ. | Giữ quy tắc ký, khôi phục, khoảng thuê và bảo vệ cọc theo D57-115. Trạng thái chưa rõ tiếp tục hiển thị đang xử lý. |
+| QR thanh toán cũ chưa rõ kết quả (Q13, PAY-20) | Mã thanh toán đang được kiểm tra. Vui lòng chưa thực hiện chuyển khoản. | Kiểm tra trạng thái. Báo đã chuyển tiền. Liên hệ hỗ trợ. | Giữ khóa và đối soát theo luồng thanh toán. Báo đã chuyển tiền chỉ cung cấp thông tin để đối soát. Chặn ghi nhận trùng và chỉ dẫn chuyển khoản mâu thuẫn. |
+
+### Luồng hỗ trợ tối thiểu đề xuất cho MVP
+
+- Một Trung tâm hỗ trợ cấp tài khoản dùng chung giữa các workspace được phép. Khi yêu cầu hỗ trợ từ một ngoại lệ, hiển thị mã hồ sơ duy nhất, ngữ cảnh, trạng thái, hành động phù hợp và lịch sử trạng thái. BE tự gắn tham chiếu nghiệp vụ và chẩn đoán tối thiểu khi có quyền, để người dùng không phải nhập lại dữ liệu đã có (D57-152).
+- Đề xuất trạng thái **Đã tiếp nhận → Đang xử lý → Chờ người dùng** khi cần bổ sung, rồi trở lại **Đang xử lý** hoặc chuyển **Đã đóng** khi xử lý xong. Có thể đóng trực tiếp từ Đang xử lý khi đã có kết quả. Tái dùng Chat để trao đổi giữa người nộp và nhân sự có quyền hỗ trợ đúng hồ sơ. Tái dùng Notifications để báo mỗi lần đổi trạng thái. Kiểm quyền hồ sơ, quyền thành viên và quyền bản ghi gốc khi mở ngữ cảnh. Không đưa credential, thông tin bảo mật nội bộ, payload provider nhạy cảm hay dữ liệu cá nhân không liên quan vào hồ sơ, Chat hoặc thông báo (D57-149, D57-152).
+
+| Case | Given | When | Then |
+| --- | --- | --- | --- |
+| SUPPORT-01 | Người dùng có quyền trên ngoại lệ và đã mở hồ sơ hỗ trợ | Người có quyền hỗ trợ đúng hồ sơ nhắn qua Chat và đổi trạng thái | Người nộp xem mã, ngữ cảnh được phép và lịch sử, nhận thông báo trạng thái. Tài khoản ngoài hồ sơ bị chặn. Hồ sơ hỗ trợ không đổi kết quả KYC, ký hay thanh toán (D57-152, phương án MVP đề xuất). |
 
 ## Cần chốt
 
@@ -354,7 +441,7 @@ Các bảng dưới đây là quy tắc nghiệp vụ đã duyệt. Cột kiểm
 | Q01 | Giữ nguyên quy tắc đã chốt nếu provider vẫn xác thực được người ký. Nếu provider chặn và Tronee xác nhận sự cố, cho tối đa **24 giờ từ lúc ghi nhận sự cố** để xác minh lại và khôi phục. Khi khôi phục dùng quy tắc chung 48 giờ ở mục 6. Nếu hết thời gian phục hồi, chuyển vận hành đối soát nguyên nhân và lựa chọn kết thúc theo ngoại lệ. Khoản cọc không tự chuyển cho chủ trọ vì lỗi đã được ghi nhận. Nếu xác nhận lỗi tích hợp không thể phục hồi và không có tranh chấp, hoàn đủ cọc cho người thuê. | Phiên phục hồi sau 12 giờ thì mở lại hạn ký chung. Phiên không phục hồi và có callback chậm phải được đối soát trước khi kết thúc hoặc ra quyết định chi. |
 | Q08 | Dùng một bộ dữ liệu chuẩn cho mọi bố cục. Lập bảng ánh xạ danh tính, tài sản, ngày thuê, giá, cọc, ngày trả tiền, số người và nội quy tới nguồn tương ứng. Nếu dữ liệu bắt buộc thiếu trước khi mở cọc, báo rõ và chặn bước cọc. Lấy mẫu theo chính sách hiện hành lúc sinh tài liệu. Nếu khi đó file mẫu không truy cập được hoặc không thể render, giữ cọc ở `Held` và xử lý lỗi tạo tài liệu trước khi mở ký. Hạn ký 48 giờ bắt đầu khi bản gốc sẵn sàng cho cả hai bên. | Đổi bố cục lúc chờ cọc áp dụng cho lần tạo hợp đồng sau đó. Thiếu file mẫu khiến chưa mở ký. Bản gốc đã lưu được dùng lại khi xử lý lặp. |
 | Q09 | MVP dùng cấu hình hệ thống chung **24 giờ đóng cọc, 48 giờ ký**, chưa mở màn hình chỉnh hạn theo từng giao dịch. Mốc đã công bố được lưu trên giao dịch. Khi khôi phục ký, gửi thông báo **trong app** cho cả hai bên, nêu hạn chung mới. Email sẵn sàng ký ban đầu theo mục 9. | Khi phiên phục hồi, hai bên thấy cùng hạn mới ngay cả khi một bên đã ký ở phiên còn dùng được. Thay đổi cấu hình sau này không sửa deadline đã công bố. |
-| Q11 | Chủ trọ tạo bản phụ lục. Người thuê có thể đề nghị qua Chat. Chủ trọ có thể rút phụ lục chưa đủ chữ ký, các bên được yêu cầu ký có thể từ chối. Chưa áp dụng hồi tố trong MVP. Khi chuyển giao, phụ lục ghi rõ xử lý cọc, các khoản chưa thanh toán và ngày phân kỳ. Hóa đơn đã phát hành giữ người trả hiện có, nghĩa vụ sau hiệu lực theo người mới. Việc đổi số người đã thỏa thuận đi qua phụ lục. Người ở cùng nhận lời mời và chấp nhận bằng chính tài khoản của họ. | Người thuê cũ có hóa đơn đã phát hành, sau khi phụ lục chuyển giao có hiệu lực hóa đơn cũ vẫn gắn người cũ. Người mới được tính phần phát sinh thuộc trách nhiệm mới. Gửi lời mời cư trú trùng không tạo thêm khoảng ở. |
+| Q11 | Chủ trọ tạo bản phụ lục. Người thuê có thể đề nghị qua Chat. Chủ trọ có thể rút phụ lục chưa đủ chữ ký, các bên được yêu cầu ký có thể từ chối. Chưa áp dụng hồi tố trong MVP. Khi chuyển giao, phụ lục ghi rõ xử lý cọc, các khoản chưa thanh toán và ngày phân kỳ. Hóa đơn đã phát hành giữ người trả hiện có, nghĩa vụ sau hiệu lực theo người mới. Nếu phụ lục chuyển giao ghi rõ phân bổ khoản chưa thanh toán và được các bên ký, người mới chỉ thấy khoản phân bổ cho mình. Hóa đơn gốc vẫn thuộc người cũ, quyền xem cần căn cứ riêng. Đây là diễn giải của TL khi đối chiếu D57-151 với Q11. Việc đổi số người đã thỏa thuận đi qua phụ lục. Người ở cùng nhận lời mời và chấp nhận bằng chính tài khoản của họ. | Người thuê cũ có hóa đơn đã phát hành, sau khi phụ lục chuyển giao có hiệu lực hóa đơn cũ vẫn gắn người cũ. Người mới được tính phần phát sinh thuộc trách nhiệm mới và chỉ thấy khoản được phân bổ rõ qua phụ lục đã ký, không thấy hóa đơn gốc của người cũ nếu thiếu căn cứ riêng (D57-151). Gửi lời mời cư trú trùng không tạo thêm khoảng ở. |
 | Q16 | Gia hạn dùng phụ lục đã ký trước ngày kết thúc và kiểm tra cam kết thuê tiếp theo. Nếu không gia hạn kịp, giữ luồng kết thúc hiện hành. Kết thúc sớm theo thỏa thuận dùng tài liệu hai bên xác nhận, ghi ngày kết thúc mới và khoản thanh toán/cọc cần xử lý. Từ ngày kết thúc mới, dùng cùng luồng bàn giao và hóa đơn kỳ cuối. Yêu cầu đơn phương hoặc tranh chấp chuyển vận hành theo điều khoản áp dụng. | Phụ lục gia hạn đụng thời gian của người thuê kế tiếp thì không thể áp dụng. Hai bên chốt kết thúc sớm ngày 15 thì hóa đơn cuối dùng mốc ngày 15. |
 
 #### Hóa đơn và hoa hồng
@@ -378,7 +465,7 @@ Các bảng dưới đây là quy tắc nghiệp vụ đã duyệt. Cột kiểm
 | Q05 | Dùng 1–5 sao và bình luận tùy chọn. Tác giả được sửa hoặc gỡ đánh giá. Giữ bản ghi đã gỡ để duy trì giới hạn mỗi người một đánh giá trên mỗi hợp đồng. Cho đánh giá riêng khi thực sự cư trú qua hợp đồng khác. Admin có quyền ẩn nội dung vi phạm và ghi người xử lý, thời điểm, lý do. | Người ở cùng đủ điều kiện có thể đánh giá. Gỡ rồi gửi lại trên cùng hợp đồng không tạo bản ghi thứ hai. Đánh giá đã gỡ hoặc bị ẩn không hiện công khai. |
 | Q06 | MVP dùng Chat để trao đổi lịch xem. Mở quản lý lịch xem khi có Agent hoặc khi Product xác định nghiệp vụ cần lịch có cấu trúc. Thiết kế lịch xem đã chốt được dùng lúc mở tính năng. | Hai khách hẹn cùng giờ qua Chat vẫn được chủ trọ xử lý bình thường. Phạm vi nghiệm thu lịch tự động bắt đầu khi có Agent. |
 | Q14 | Một nhóm tạo nhanh mỗi khu, chủ trọ là quản trị mặc định. Lúc tạo lấy danh sách cư trú hiện hành. Sau đó thêm/gỡ thủ công. Chỉ cho thêm tài khoản có căn cứ cư trú, thành viên được tự rời, chủ trọ quản lý thành viên. Khi mở luồng đổi chủ, quyền quản trị nhóm được chuyển qua thao tác có kiểm tra quyền. Chat trực tiếp hỗ trợ hai bên trong luồng liên hệ và hợp đồng. Giai đoạn đầu hỗ trợ ảnh và PDF, tối đa bốn tệp mỗi tin và 10 MB mỗi tệp. Agent và tự động trả lời nâng cao triển khai sau. | Gọi tạo nhóm hai lần trả cùng nhóm. Thành viên đã rời ngừng nhận tin mới. Người ngoài khu không có quyền đọc nhóm. |
-| Q15 | Thông báo app khi có hành động tiếp theo hoặc kết quả có ảnh hưởng. Yêu cầu thuê mới gửi chủ trọ. Kết quả xử lý, hạn và đối soát cọc gửi người thuê liên quan. Phát hành/hủy hóa đơn gửi người trả, kết quả thanh toán gửi hai bên. Bàn giao, đề xuất cọc và kết quả hoàn/chuyển gửi các bên tương ứng. Cư dân cùng ở nhận thông báo lời mời liên kết và thay đổi liên quan trực tiếp đến họ. Giữ ba nhóm email đã chốt. Mỗi loại sự kiện phải có đích điều hướng và kiểm tra quyền khi mở. | Người ở cùng không nhận thông báo hóa đơn/cọc nếu không phải bên có nghĩa vụ hoặc người hưởng. Webhook lặp không tạo hai thông báo cho cùng người nhận. |
+| Q15 | Thông báo app khi có hành động tiếp theo hoặc kết quả có ảnh hưởng. Yêu cầu thuê mới gửi chủ trọ. Kết quả xử lý, hạn và đối soát cọc gửi người thuê liên quan. Phát hành/hủy hóa đơn gửi người trả, kết quả thanh toán gửi hai bên. Bàn giao, đề xuất cọc và kết quả hoàn/chuyển gửi các bên tương ứng. Cư dân cùng ở nhận thông báo lời mời liên kết và thay đổi liên quan trực tiếp đến họ. Giữ ba nhóm email đã chốt. Mỗi loại sự kiện phải có đích điều hướng và kiểm tra quyền khi mở. Hiển thị ở trung tâm cấp tài khoản và phân loại theo workspace, ngữ cảnh tại mục 9 (D57-147). | Người ở cùng không nhận thông báo hóa đơn/cọc nếu không phải bên có nghĩa vụ hoặc người hưởng. Webhook lặp không tạo hai thông báo cho cùng người nhận. |
 
 #### Bằng chứng cần có từ tích hợp
 
@@ -425,16 +512,16 @@ Mỗi gói có một đầu mối FE và BE thống nhất quyền, trạng thá
 
 | Gói | Phạm vi và đầu ra | Phụ thuộc tích hợp | Case bàn giao |
 | --- | --- | --- | --- |
-| T01 | Tài khoản, role, đăng nhập và KYC. FE luồng tài khoản/xác minh. BE quyền actor, phiên, liên kết provider, hết hạn danh tính. | Auth nền có sẵn. Bổ sung quy tắc xác minh email Google. Phối hợp T10 chuyển email xác minh và giới hạn gửi lại sang outbox chung. T02 gọi thao tác đổi role khi duyệt hồ sơ đầu. | AUTH-01 đến AUTH-08, NOTIF-05 |
+| T01 | Tài khoản, workspace, đăng nhập và KYC. FE luồng tài khoản/xác minh. BE quyền actor, phiên, liên kết provider và hết hạn danh tính. Nền quyền chi tiết, MFA và audit Admin (D57-146, D57-149). | Auth nền có sẵn. Bổ sung quy tắc xác minh email Google. Phối hợp T10 chuyển email xác minh và giới hạn gửi lại sang outbox chung. T02 gọi thao tác đổi role khi duyệt hồ sơ đầu. | AUTH-01 đến AUTH-10, ADMIN-01, NOTIF-05 |
 | T02 | Catalog loại/địa giới, tài sản, phòng, giấy tờ và duyệt. FE màn nộp hồ sơ, phòng, Admin duyệt. BE vòng đời tài sản và phân quyền object. | T01 cho owner/Admin và nâng role. Có thể làm catalog, phòng và dữ liệu mẫu trước tích hợp quét. | AUTH-04, PROP-01, PROP-02, PROP-03, PROP-04, PROP-05, PROP-07, PROP-09, PROP-10, PROP-11 |
 | T03 | Danh sách tin, chi tiết và bản đồ, media, tiện ích, yêu thích, đánh giá. | T02 cho danh mục và quyền công khai. Đánh giá tích hợp T06 cho hợp đồng/cư dân. | PROP-04, PROP-05, PROP-06, PROP-08, PROP-12, PROP-13 |
 | T04 | Chính sách, giá dịch vụ và catalog template. FE form cấu hình và xem trước. BE tính giá/cọc và trả template đã chọn. | T02 cho đối tượng tài sản. Catalog template và dịch vụ có thể làm độc lập. | CFG-01, CFG-02, CFG-03 |
 | T05 | Yêu cầu thuê, giữ khoảng thuê, thời hạn cọc và màn hành trình. | T01/T02/T04 cho actor, đối tượng và snapshot. T08 báo kết quả đối soát cọc. T06 trả tiến trình ký. | RENT-01, RENT-02, RENT-03, RENT-04, RENT-05, RENT-07, RENT-08, RENT-09, RENT-10, RENT-11, RENT-12, RENT-13, RENT-14 |
 | T06 | Sinh tài liệu, phiên ký, hợp đồng hiện hành, phụ lục, cư dân và bàn giao. FE trang ký/trạng thái và bàn giao. BE công nhận chữ ký, áp dụng phụ lục, ghi nhận bàn giao và điều phối hoàn tất hồ sơ. | T04 cho template. T05 cung cấp request bất biến và cọc Held. T07 cung cấp hóa đơn cuối và T08 xử lý trả cọc. Có thể làm render và validate phụ lục với dữ liệu giả. | SIGN-01, SIGN-02, SIGN-03, SIGN-04, SIGN-05, SIGN-06, SIGN-07, SIGN-08, SIGN-09, SIGN-10, RENT-08, RENT-09, HAND-01, HAND-02, HAND-03, HAND-04, HAND-05, HAND-06, HAND-07, HAND-08, HAND-10, APPX-01, APPX-02, APPX-03 |
-| T07 | Lập hóa đơn, phát hành, hủy, hiển thị chi tiết kỳ và hóa đơn bàn giao. | T04 cho giá dịch vụ, T06 cho điều khoản hiện hành và mốc kết thúc, T08 cho thanh toán. Biểu mẫu tạo và phát hành cùng cấu trúc dòng có thể làm trước công thức phân kỳ. | INV-01, INV-02, INV-03, INV-04, INV-05, INV-06, INV-07, INV-08, INV-09, INV-10, INV-11, INV-12, INV-13, HAND-01, HAND-02, HAND-09, HAND-10, PAY-19, PAY-20, PAY-21, PAY-22 |
+| T07 | Lập hóa đơn, phát hành, hủy, hiển thị chi tiết kỳ và hóa đơn bàn giao. | T04 cho giá dịch vụ, T06 cho điều khoản hiện hành và mốc kết thúc, T08 cho thanh toán. Biểu mẫu tạo và phát hành cùng cấu trúc dòng có thể làm trước công thức phân kỳ. | INV-01, INV-02, INV-03, INV-04, INV-05, INV-06, INV-07, INV-08, INV-09, INV-10, INV-11, INV-12, INV-13, INV-14, HAND-01, HAND-02, HAND-09, HAND-10, PAY-19, PAY-20, PAY-21, PAY-22 |
 | T08 | Kết nối ngân hàng, đối soát, thu phí kỳ, đề xuất trả cọc và Admin xử lý ngoại lệ. FE hướng dẫn thanh toán, tra cứu kết quả và màn hình Admin. BE adapter, công nhận giao dịch, đối soát và chi. | T05 cho nghĩa vụ cọc, T06 cho tiến trình ký và bàn giao, T07 cho hóa đơn. Phát triển adapter và contract test song song với các gói nguồn. | RENT-04, RENT-10, RENT-11, SIGN-04, SIGN-05, SIGN-06, HAND-02, HAND-03, HAND-10, PAY-01, PAY-02, PAY-03, PAY-04, PAY-05, PAY-06, PAY-07, PAY-08, PAY-09, PAY-10, PAY-11, PAY-12, PAY-13, PAY-14, PAY-15, PAY-16, PAY-17, PAY-18, PAY-19, PAY-20, PAY-21, PAY-22 |
-| T09 | Chat nội bộ, thành viên nhóm, tạo nhanh nhóm khu trọ. Lịch xem MVP trao đổi qua Chat theo Q06. | T01 cho user, T02 cho chủ khu, T06 cho danh sách cư trú lúc tạo. Chat trực tiếp và quyền thành viên có thể làm trước query cư trú. | CHAT-01, CHAT-02, CHAT-03, RENT-06 |
-| T10 | Inbox app, đã đọc, liên kết mục đích, outbox dùng chung và gửi email nghiệp vụ. Email hợp đồng sẵn sàng ký bắt buộc trong MVP. | T01 cho user/email/trạng thái xác minh và chuyển hàng đợi email Auth. T02 và T06 phát ba sự kiện app/email. Các gói khác phát sự kiện tương ứng theo Q15. | NOTIF-01 đến NOTIF-05 |
+| T09 | Chat nội bộ, thành viên nhóm, tạo nhanh nhóm khu trọ. Lịch xem MVP trao đổi qua Chat theo Q06. Tái dùng Chat cho hồ sơ hỗ trợ (đề xuất D57-152). | T01 cho user và quyền hỗ trợ, T02 cho chủ khu, T06 cho danh sách cư trú lúc tạo. Chat trực tiếp và quyền thành viên có thể làm trước query cư trú. Kết hợp T10 khi đổi trạng thái hỗ trợ. | CHAT-01, CHAT-02, CHAT-03, RENT-06, SUPPORT-01 |
+| T10 | Inbox cấp tài khoản, đã đọc sau mở đích, deep link, outbox dùng chung và gửi email nghiệp vụ (D57-147, D57-148, D57-155). Email hợp đồng sẵn sàng ký bắt buộc trong MVP. | T01 cho user/email/trạng thái xác minh, khôi phục đích qua đăng nhập và chuyển hàng đợi email Auth. T02 và T06 phát ba sự kiện app/email. Các gói khác phát sự kiện theo Q15, gồm đổi trạng thái hỗ trợ theo đề xuất D57-152. | NOTIF-01 đến NOTIF-08, SUPPORT-01 |
 
 Thứ tự tích hợp đề xuất cho QA:
 
