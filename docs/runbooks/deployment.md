@@ -66,6 +66,39 @@ arbitrary commands, image repositories, Compose flags, paths, environment,
 mounts or network names. Authenticate the request and keep one rollout in
 flight. Preserve Docker socket, sudo, firewall and AppArmor restrictions.
 
+## Optional Android App Links on Development
+
+Use this override only after approval of an isolated Development HTTPS
+hostname reachable by the Android verifier, with a trusted certificate and no
+redirect or authentication challenge on the association request. The ingress
+must preserve the approved hostname in the upstream Host header, without a
+port suffix. Keep the ingress restricted to approved Development access and
+do not route production or Testing through this override.
+
+Create an administrator-owned directory with read access for the Web container.
+Put a single map entry of the form `<approved-hostname> 1;` in
+`hosts/dev.conf`, using the DNS hostname without a scheme or wildcard. Put
+the Digital Asset Links statement array in `web/.well-known/assetlinks.json`.
+Use relation `delegate_permission/common.handle_all_urls`, namespace
+`android_app`, package `vn.tronee.development`, and SHA-256 fingerprints
+verified against the certificates of the authorized Development APKs. Keep
+signing keys outside this directory. Before registering Android App Links,
+verify that the Mobile app can receive and authorize the HTTPS routes on the
+same hostname. Until that integration is ready, deliver these links through Web.
+
+Set `TRONEE_DEV_APP_LINKS_DIR` to the absolute directory path and append
+`-f infra/app/compose.dev-app-links.yaml` to the approved Development Compose
+file list. The override mounts the statement data and the two Nginx fragments
+read-only. Without it, the shared Web config uses its existing SPA and proxy
+routes, including the normal SPA response at `/.well-known/assetlinks.json`.
+Hold the Development rollout lock and use the same file list for validation and
+application. Before enabling links, confirm HTTPS 200 with
+`application/json` for `/.well-known/assetlinks.json`, content matching the
+APK signer, and 404 on the overlay when the request host is outside the
+allowlist or the file is absent. Verify that other projects have no statement.
+Also check Web fallback on the link routes. To remove the association, apply
+the approved Web configuration using the original Development Compose file list.
+
 ## Prepare a candidate
 
 1. Verify the authorized merge into `develop`. Where server enforcement is unavailable, retain the Maintainer approval. Record the PR, independent exact-head review receipt, approved check set including workflow file identities, squash SHA and
@@ -108,8 +141,10 @@ GitHub currently documents GHCR image storage and bandwidth as free. Actions
 usage for the private repository depends on the owner's included compute and
 storage allowance and spending limits. The owner must confirm private package
 access, current quota and zero overage before activation. Use standard GitHub
-runners and the existing VPS. [GitHub Packages billing](https://docs.github.com/en/billing/concepts/product-billing/github-packages)
-· [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+runners and the existing VPS.
+
+- [GitHub Packages billing](https://docs.github.com/en/billing/concepts/product-billing/github-packages)
+- [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
 
 ## Approved administrator rollout
 
