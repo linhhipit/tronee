@@ -1,0 +1,86 @@
+/* Tronee Design Tokens (Brand Kit v1.1, D57-157) */
+
+:root {
+  color-scheme: light dark;
+
+  /* Màu thương hiệu */
+  --tronee-gold: #d9b46a;
+  --tronee-gold-dark: #9c7a3c;
+  --tronee-gold-text: #7d5f26;
+  --tronee-ink: #2b2416;
+  --tronee-cream: #faf6ec;
+
+  /* Màu giao diện bổ trợ */
+  --tronee-surface: #f1eee6;
+  --tronee-border: #e8e1d2;
+  --tronee-muted: #5c5040;
+  --tronee-white: #ffffff;
+
+  /* Vai trò ngữ nghĩa (chế độ sáng) */
+  --color-bg: var(--tronee-cream);
+  --color-surface: var(--tronee-surface);
+  --color-card: var(--tronee-white);
+  --color-text: var(--tronee-ink);
+  --color-text-muted: var(--tronee-muted);
+  --color-link: var(--tronee-gold-text);
+  --color-primary: var(--tronee-gold);
+  --color-primary-hover: #cfa65a;
+  --color-on-primary: var(--tronee-ink);
+  --color-border: var(--tronee-border);
+  --color-focus: var(--tronee-gold-dark);
+
+  /* Vòng focus */
+  --focus-ring-width: 3px;
+  --focus-ring-offset: 2px;
+
+  /* Thang chữ */
+  --font-sans:
+    'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', Roboto, Arial,
+    sans-serif;
+  --fs-display: 48px;
+  --lh-display: 56px;
+  --fs-h1: 36px;
+  --lh-h1: 44px;
+  --fs-h2: 28px;
+  --lh-h2: 36px;
+  --fs-h3: 20px;
+  --lh-h3: 28px;
+  --fs-body: 16px;
+  --lh-body: 24px;
+  --fs-small: 14px;
+  --lh-small: 20px;
+  --fs-caption: 13px;
+  --lh-caption: 18px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* Bo góc và khoảng cách */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+}
+
+/* Chế độ tối */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: var(--tronee-ink);
+    --color-surface: var(--tronee-ink);
+    --color-card: #3a3120;
+    --color-text: var(--tronee-cream);
+    --color-text-muted: #cfc4ae;
+    --color-link: var(--tronee-gold);
+    --color-border: #4a3f2b;
+    --color-focus: var(--tronee-gold);
+  }
+}
