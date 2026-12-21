@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Tronee.Api.Features.Auth.Persistence;
 
@@ -5,7 +7,7 @@ namespace Tronee.Api.Features.Communication.Notifications;
 
 internal sealed record NotificationEmailJob(
     Guid NoticeId, string SourceKey, Guid RecipientAccountId, NotificationKind Kind,
-    string Title, string Body, DateTimeOffset? SigningDeadline, DateTimeOffset CreatedAt);
+    string Title, string Body, DateTimeOffset? SigningDeadline, DateTimeOffset CreatedAt, Guid? TargetId = null);
 
 // Bound to the business writer's transaction. Stage the notice and optional job atomically,
 // without committing. The writer rolls back its whole transaction on failure.
@@ -71,18 +73,28 @@ internal sealed class NotificationPublisher(INotificationTransaction transaction
             }
         }
 
-        var notice = new Notification(Guid.NewGuid(), sourceKey, accountId, workspace, kind, policy.Context,
+        var notice = new Notification(NoticeId(sourceKey, accountId), sourceKey, accountId, workspace, kind, policy.Context,
             new(policy.TargetType, targetId), policy.Title, body, occurredAt);
         return transaction.StageOnceAsync(notice, policy.Email ? CreateOutboxMessage(notice, deadline) : null, token);
+    }
+
+    private static Guid NoticeId(string sourceKey, Guid accountId)
+    {
+        var input = Encoding.UTF8.GetBytes($"tronee:notification:v1/{accountId:N}/{sourceKey}");
+        var hash = SHA256.HashData(input);
+        // RFC 9562 custom UUID. Keep byte order and namespace fixed for replay.
+        hash[6] = (byte)((hash[6] & 0x0F) | 0x80);
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
     }
 
     private static OutboxMessage CreateOutboxMessage(Notification notice, DateTimeOffset? deadline)
     {
         var type = notice.Kind switch
         {
-            NotificationKind.ContractReady => "ContractSigningReadyEmail",
-            NotificationKind.AppendixReady => "AppendixSigningReadyEmail",
-            NotificationKind.LandlordApproved or NotificationKind.LandlordRejected => "LandlordRegistrationResultEmail",
+            NotificationKind.ContractReady => NotificationEmailQueue.Contract,
+            NotificationKind.AppendixReady => NotificationEmailQueue.Appendix,
+            NotificationKind.LandlordApproved or NotificationKind.LandlordRejected => NotificationEmailQueue.LandlordRegistration,
             _ => throw new ArgumentOutOfRangeException(nameof(notice))
         };
         return new OutboxMessage
@@ -94,7 +106,7 @@ internal sealed class NotificationPublisher(INotificationTransaction transaction
             CreatedAt = notice.CreatedAt,
             NextAttemptAt = notice.CreatedAt,
             Payload = JsonSerializer.Serialize(new NotificationEmailJob(notice.Id, notice.SourceKey,
-                notice.RecipientAccountId, notice.Kind, notice.Title, notice.Body, deadline, notice.CreatedAt))
+                notice.RecipientAccountId, notice.Kind, notice.Title, notice.Body, deadline, notice.CreatedAt, notice.TargetHint.Id))
         };
     }
 }

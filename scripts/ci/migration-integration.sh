@@ -12,7 +12,9 @@ export ASPNETCORE_ENVIRONMENT=Testing DOTNET_ENVIRONMENT=Testing DOTNET_CLI_TELE
 unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGOPTIONS PGPASSWORD
 export PGSERVICEFILE=/dev/null PGPASSFILE="$output/no-pgpass"
 export PGSSLMODE=disable PGGSSENCMODE=disable PGCONNECT_TIMEOUT=8
-migration=20261221034246_CreateAuthFoundation
+auth_migration=20261221034246_CreateAuthFoundation
+migration=20261221155322_CreateNotifications
+expected_history=$(printf '%s\n%s' "$auth_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -106,11 +108,11 @@ history() {
 printf 'PostgreSQL %s; separate SCRAM migrator and runtime roles.\n' "$(migrator_sql -At -c 'SHOW server_version')"
 test "$(migrator_sql -At -c "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" = 0
 step 'Up from an empty database' migrate
-test "$(history)" = "$migration"
+test "$(history)" = "$expected_history"
 step 'Dump schema after Up' schema_dump "$output/up-first.sql"
 
 step 'Run the same migration runner again' migrate
-test "$(history)" = "$migration"
+test "$(history)" = "$expected_history"
 step 'Dump schema after the second run' schema_dump "$output/up-again.sql"
 step 'Compare Up and second Up byte for byte' cmp "$output/up-first.sql" "$output/up-again.sql"
 
@@ -125,7 +127,7 @@ step 'Apply EF Down SQL' migrator_sql < "$output/down.sql"
 test "$(migrator_sql -At -c "SELECT tablename FROM pg_tables WHERE schemaname='public'")" = __EFMigrationsHistory
 test -z "$(history)"
 step 'Up after Down' migrate
-test "$(history)" = "$migration"
+test "$(history)" = "$expected_history"
 step 'Dump schema after Down and Up' schema_dump "$output/up-after-down.sql"
 step 'Compare original Up and Up after Down byte for byte' cmp "$output/up-first.sql" "$output/up-after-down.sql"
 sha256sum "$output/up-first.sql" "$output/up-again.sql" "$output/up-after-down.sql"
@@ -136,7 +138,7 @@ grant_runtime_tables() {
 GRANT USAGE ON SCHEMA public TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     "AdminMfaEnrollments", "AdminPermissionGrants", "AuthSessions", "AuthUsers",
-    "ExternalLogins", "OutboxMessages", "RefreshCredentials" TO tronee_runtime;
+    "ExternalLogins", "Notifications", "OutboxMessages", "RefreshCredentials" TO tronee_runtime;
 SQL
 }
 grant_runtime_tables "$database"
@@ -168,7 +170,7 @@ run_identity_tests() (
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter 'FullyQualifiedName~Tronee.IntegrationTests.Identity.AuthPostgres' \
+        --filter 'FullyQualifiedName~Tronee.IntegrationTests.Identity.AuthPostgres|FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests' \
         --results-directory "$test_results" --logger 'trx;LogFileName=identity-postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
     python3 - "$test_results/identity-postgres.trx" <<'PY' || return
@@ -181,16 +183,16 @@ try:
         int(summary.attrib[name]) for name in ("total", "executed", "passed", "notExecuted")
     )
 except (OSError, ET.ParseError, AttributeError, KeyError, ValueError):
-    sys.exit("Missing or invalid TRX counters for Identity PostgreSQL tests.")
-print(f"Identity PostgreSQL totals: total={total} executed={executed} passed={passed} skipped={skipped}")
+    sys.exit("Missing or invalid TRX counters for Identity and Notifications PostgreSQL tests.")
+print(f"Identity and Notifications PostgreSQL totals: total={total} executed={executed} passed={passed} skipped={skipped}")
 if not (total == executed == passed and passed > 0 and skipped == 0):
-    sys.exit("Identity PostgreSQL tests must run, all pass and have zero skips.")
+    sys.exit("Identity and Notifications PostgreSQL tests must run, all pass and have zero skips.")
 PY
     return "$rc"
 )
 
 # Preserve the console and verified TRX counts, without retaining raw TRX or credentials.
-step 'Run Identity PostgreSQL integration tests' run_identity_tests 2>&1 |
+step 'Run Identity and Notifications PostgreSQL integration tests' run_identity_tests 2>&1 |
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line//"$migrator_password"/[REDACTED]}
         printf '%s\n' "${line//"$runtime_password"/[REDACTED]}"
