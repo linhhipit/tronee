@@ -1,5 +1,7 @@
 import {
+  acknowledgeNoticeRead,
   beginNoticeNavigation,
+  confirmNoticeDestinationOpened,
   completeNoticeNavigation,
   createNoticeNavigation,
   enterNoticeInbox,
@@ -8,9 +10,10 @@ import {
   type NoticeInbox,
   type NoticeLookup,
   type NoticeNavigation,
+  type NoticeReadRequest,
 } from "./noticeNavigation.ts";
 
-type CustomerMode = "tenant" | "landlord";
+export type CustomerMode = "tenant" | "landlord";
 type ShellMode = "guest" | CustomerMode;
 
 const explore = { id: "find", label: "Khám phá", reads: [] } as const;
@@ -25,6 +28,9 @@ const account = {
   reads: ["profile.read"],
 } as const;
 const rentalReads = ["rental.read", "viewing.read"] as const;
+const notifications = { id: "notifications", label: "Thông báo" } as const;
+const assistantCapabilities = ["read", "draft"] as const;
+type AssistantCapability = (typeof assistantCapabilities)[number];
 
 const tenantTabs = [
   explore,
@@ -34,10 +40,10 @@ const tenantTabs = [
 ] as const;
 
 const landlordTabs = [
-  { id: "landlord-work", label: "Việc cần làm", reads: rentalReads },
-  { id: "property", label: "Tài sản", reads: ["property.read"] },
+  { id: "overview", label: "Tổng quan", reads: rentalReads },
+  { id: "property", label: "Khu trọ", reads: ["property.read"] },
   { id: "contracts", label: "Hợp đồng", reads: ["contract.read"] },
-  messages,
+  { id: "finance", label: "Thu chi", reads: ["invoice.read", "payment.read"] },
   account,
 ] as const;
 
@@ -50,6 +56,8 @@ type Workspace = {
   readonly label: string;
   readonly tabs: readonly Tab[];
   readonly awaitingPermissions: boolean;
+  readonly chat: boolean;
+  readonly assistant: readonly AssistantCapability[];
 };
 
 export type MobileShellProjection = {
@@ -75,7 +83,11 @@ type Access =
       readonly accountId: string;
       readonly preferredMode: CustomerMode | null;
     }
-  | { readonly status: "ready"; readonly accountId: string };
+  | {
+      readonly status: "ready";
+      readonly accountId: string;
+      readonly request: ShellAccessRequest;
+    };
 
 export type MobileShellState = {
   readonly access: Access;
@@ -83,6 +95,7 @@ export type MobileShellState = {
   readonly mode: ShellMode | null;
   readonly history: readonly Destination[];
   readonly notices: NoticeNavigation;
+  readonly landlordApproved: boolean;
   // Key the consumer's navigation subtree by this value.
   readonly navigationEpoch: number;
 };
@@ -92,6 +105,12 @@ export type MobileShellAction =
   | { readonly type: "refresh-access" }
   | {
       readonly type: "access-resolved";
+      readonly request: ShellAccessRequest;
+      readonly projection: MobileShellProjection;
+      readonly rememberedMode?: CustomerMode | null;
+    }
+  | {
+      readonly type: "landlord-approval-received";
       readonly request: ShellAccessRequest;
       readonly projection: MobileShellProjection;
     }
@@ -113,6 +132,11 @@ export type MobileShellAction =
       readonly check: NoticeLookup;
       readonly result: ContractRead | null;
     }
+  | { readonly type: "notice-destination-opened"; readonly check: NoticeLookup }
+  | {
+      readonly type: "notice-read-saved" | "notice-read-failed";
+      readonly request: NoticeReadRequest;
+    }
   | { readonly type: "recheck-notice" }
   | { readonly type: "enter-notice-inbox" }
   | { readonly type: "back" };
@@ -124,6 +148,7 @@ export function createMobileShell(): MobileShellState {
     mode: null,
     history: [],
     notices: createNoticeNavigation(null),
+    landlordApproved: false,
     navigationEpoch: 0,
   };
 }
@@ -145,6 +170,14 @@ function customerWorkspace(
       )
       .map(({ id, label }) => ({ id, label })),
     awaitingPermissions: permissions === undefined,
+    chat: messages.reads.some((permission) =>
+      permissions?.includes(permission),
+    ),
+    assistant: landlord
+      ? assistantCapabilities.filter((capability) =>
+          permissions?.includes(`assistant.${capability}`),
+        )
+      : [],
   };
 }
 
@@ -171,6 +204,14 @@ function atWorkspaceRoot(
   return { mode: workspace?.mode ?? null, history: root ? [root.id] : [] };
 }
 
+function resolvedCustomerModes(
+  workspaces: readonly Workspace[],
+): CustomerMode[] {
+  return workspaces.flatMap(({ mode, awaitingPermissions }) =>
+    mode !== "guest" && !awaitingPermissions ? [mode] : [],
+  );
+}
+
 function enterCustomerWorkspace(
   state: MobileShellState,
   workspace: Workspace | undefined,
@@ -187,10 +228,22 @@ function enterCustomerWorkspace(
           workspace: workspace.mode,
         }
       : null;
+  const notices = createNoticeNavigation(
+    context,
+    resolvedCustomerModes(state.workspaces),
+  );
+  const sameAccount =
+    context && state.notices.scope?.accountId === context.accountId;
   return {
     ...state,
     ...atWorkspaceRoot(workspace),
-    notices: createNoticeNavigation(context),
+    notices: sameAccount
+      ? {
+          ...notices,
+          pendingReads: state.notices.pendingReads,
+          readIds: state.notices.readIds,
+        }
+      : notices,
   };
 }
 
@@ -200,12 +253,15 @@ function enterGuest(state: MobileShellState): MobileShellState {
     label: "Khách",
     tabs: [{ id: explore.id, label: explore.label }],
     awaitingPermissions: false,
+    chat: false,
+    assistant: [],
   };
   return {
     access: { status: "guest" },
     workspaces: [guest],
     ...atWorkspaceRoot(guest),
     notices: createNoticeNavigation(null),
+    landlordApproved: false,
     navigationEpoch: state.navigationEpoch + 1,
   };
 }
@@ -224,6 +280,7 @@ function startAccessCheck(
     workspaces: [],
     ...atWorkspaceRoot(undefined),
     notices: createNoticeNavigation(null),
+    landlordApproved: false,
     navigationEpoch: state.navigationEpoch + 1,
   };
 }
@@ -255,11 +312,44 @@ function shellNotice(access: Access, workspace: Workspace | undefined) {
 
 export function getMobileShellView(state: MobileShellState) {
   const workspace = currentWorkspace(state);
+  const active = state.history.at(-1) ?? null;
+  const persistentEntries: { id: "chat" | "notifications"; label: string }[] =
+    [];
+  if (workspace?.chat) {
+    persistentEntries.push({ id: messages.id, label: messages.label });
+  }
+  if (state.notices.scope) persistentEntries.push({ ...notifications });
   return {
     tabs: workspace?.tabs.map((tab) => ({ ...tab })) ?? [],
-    active: state.history.at(-1) ?? null,
-    canGoBack: state.history.length > 1,
+    active,
+    canGoBack: state.history.length > 1 || state.notices.selection !== null,
     notice: shellNotice(state.access, workspace),
+    persistentEntries,
+    assistant:
+      workspace?.assistant.length &&
+      (active === "overview" ||
+        active === "property" ||
+        active === "finance" ||
+        active === "contracts")
+        ? {
+            id: "assistant" as const,
+            label: "Trợ lý AI",
+            context: active,
+            capabilities: [...workspace.assistant],
+          }
+        : null,
+    landlordApproval:
+      state.landlordApproved &&
+      state.mode === "tenant" &&
+      state.workspaces.some(
+        ({ mode, awaitingPermissions }) =>
+          mode === "landlord" && !awaitingPermissions,
+      )
+        ? {
+            label: "Chuyển sang Chủ trọ",
+            action: { type: "switch-mode", mode: "landlord" } as const,
+          }
+        : null,
   };
 }
 
@@ -315,12 +405,47 @@ export function updateMobileShell(
       }
       const workspaces = customerWorkspaces(action.projection);
       const preferred = workspaces.find(
-        ({ mode }) => mode === access.preferredMode,
+        ({ mode }) => mode === (access.preferredMode ?? action.rememberedMode),
       );
       return enterCustomerWorkspace(
-        { ...state, access: { status: "ready", accountId }, workspaces },
-        preferred ?? workspaces[0],
+        {
+          ...state,
+          access: { status: "ready", accountId, request: access.request },
+          workspaces,
+        },
+        preferred ??
+          workspaces.find(({ mode }) => mode === "tenant") ??
+          workspaces[0],
       );
+    }
+    case "landlord-approval-received": {
+      if (
+        access.status !== "ready" ||
+        action.request !== access.request ||
+        state.mode !== "tenant" ||
+        !action.projection.capabilities.includes("LANDLORD")
+      )
+        return state;
+      const permissions = action.projection.permissions?.landlord;
+      if (permissions === undefined) {
+        const owner = state.workspaces.find(({ mode }) => mode === "landlord");
+        return owner && !owner.awaitingPermissions
+          ? { ...state, landlordApproved: true }
+          : state;
+      }
+      const workspaces = [
+        customerWorkspace("landlord", permissions),
+        ...state.workspaces.filter(({ mode }) => mode !== "landlord"),
+      ];
+      return {
+        ...state,
+        workspaces,
+        landlordApproved: true,
+        notices: {
+          ...state.notices,
+          allowedWorkspaces: resolvedCustomerModes(workspaces),
+        },
+      };
     }
     case "switch-mode": {
       const workspace = state.workspaces.find(
@@ -328,7 +453,12 @@ export function updateMobileShell(
       );
       if (!workspace || workspace.mode === state.mode) return state;
       return enterCustomerWorkspace(
-        { ...state, navigationEpoch: state.navigationEpoch + 1 },
+        {
+          ...state,
+          landlordApproved:
+            action.mode === "landlord" ? false : state.landlordApproved,
+          navigationEpoch: state.navigationEpoch + 1,
+        },
         workspace,
       );
     }
@@ -366,8 +496,44 @@ export function updateMobileShell(
         action.result,
       );
       if (state.notices.scope && !notices.scope) return enterGuest(state);
+      const destination =
+        notices.selection?.status === "open"
+          ? notices.selection.destinationWorkspace
+          : null;
+      if (
+        notices !== state.notices &&
+        destination &&
+        destination !== state.mode
+      ) {
+        const workspace = state.workspaces.find(
+          ({ mode, awaitingPermissions }) =>
+            mode === destination && !awaitingPermissions,
+        );
+        if (!workspace) return state;
+        return {
+          ...state,
+          ...atWorkspaceRoot(workspace),
+          notices,
+          navigationEpoch: state.navigationEpoch + 1,
+        };
+      }
       return withNoticeNavigation(state, notices);
     }
+    case "notice-destination-opened":
+      return withNoticeNavigation(
+        state,
+        confirmNoticeDestinationOpened(state.notices, action.check),
+      );
+    case "notice-read-saved":
+    case "notice-read-failed":
+      return withNoticeNavigation(
+        state,
+        acknowledgeNoticeRead(
+          state.notices,
+          action.request,
+          action.type === "notice-read-saved",
+        ),
+      );
     case "recheck-notice":
       return withNoticeNavigation(
         state,
@@ -376,6 +542,9 @@ export function updateMobileShell(
     case "enter-notice-inbox":
       return withNoticeNavigation(state, enterNoticeInbox(state.notices));
     case "back":
+      if (state.notices.selection) {
+        return withNoticeNavigation(state, enterNoticeInbox(state.notices));
+      }
       return state.history.length > 1
         ? { ...state, history: state.history.slice(0, -1) }
         : state;

@@ -27,10 +27,10 @@ test('lets a landlord switch to renting and back with either capability projecti
       },
     };
 
-    const landlord = buildShellNavigation(session);
+    const landlord = buildShellNavigation(session, 'landlord');
     assert.deepEqual(landlord.workspaces, [
-      { id: 'landlord', label: 'Chủ trọ' },
       { id: 'tenant', label: 'Người thuê' },
+      { id: 'landlord', label: 'Chủ trọ' },
     ]);
     assert.equal(landlord.workspace, 'landlord');
     assert.deepEqual(landlord.items, [
@@ -64,11 +64,14 @@ test('preserves landlord task order and Vietnamese labels when destinations are 
   ];
 
   assert.deepEqual(
-    buildShellNavigation({
-      kind: 'customer',
-      capabilities: ['LANDLORD'],
-      destinations: { landlord },
-    }).items.map(({ label }) => label),
+    buildShellNavigation(
+      {
+        kind: 'customer',
+        capabilities: ['LANDLORD'],
+        destinations: { landlord },
+      },
+      'landlord',
+    ).items.map(({ label }) => label),
     [
       'Việc cần làm',
       'Tài sản',
@@ -161,11 +164,11 @@ test('distinguishes unresolved session and workspace projections from an empty m
   }
 
   assert.equal(
-    buildShellNavigation({ kind: 'admin', destinations: null }).state,
+    buildShellNavigation({ kind: 'admin', permissions: null }).state,
     'unknown',
   );
   assert.equal(
-    buildShellNavigation({ kind: 'admin', destinations: [] }).state,
+    buildShellNavigation({ kind: 'admin', permissions: [] }).state,
     'empty',
   );
 });
@@ -186,8 +189,8 @@ test('removes stale menu items and rejects a revoked workspace', () => {
   assert.deepEqual(buildShellNavigation(narrowed, 'tenant').items, [
     { id: 'search', label: 'Tìm chỗ thuê' },
   ]);
-  assert.equal(buildShellNavigation(narrowed).state, 'unknown');
-  assert.deepEqual(buildShellNavigation(narrowed).items, []);
+  assert.equal(buildShellNavigation(narrowed, 'landlord').state, 'unknown');
+  assert.deepEqual(buildShellNavigation(narrowed, 'landlord').items, []);
 
   const tenantOnly = { ...session, capabilities: ['TENANT'] };
   const revoked = buildShellNavigation(tenantOnly, 'landlord');
@@ -200,10 +203,10 @@ test('removes stale menu items and rejects a revoked workspace', () => {
 test('keeps Admin in its own realm and ignores mismatched destinations', () => {
   const admin: ShellSession = {
     kind: 'admin',
-    destinations: ['reconciliation', 'property-review', 'account', 'search'],
+    permissions: ['reconciliation', 'property-review', 'account', 'search'],
   };
   assert.deepEqual(buildShellNavigation(admin).items, [
-    { id: 'property-review', label: 'Duyệt tài sản' },
+    { id: 'property-review', label: 'Duyệt tài sản và tin đăng' },
     { id: 'reconciliation', label: 'Đối soát' },
   ]);
   for (const workspace of ['public', 'tenant', 'landlord']) {
@@ -242,7 +245,7 @@ test('ignores future capability and destination values and rejects unrecognized 
     capabilities: ['LANDLORD'],
     destinations: { landlord: ['future-id', '__proto__'] },
   };
-  assert.deepEqual(buildShellNavigation(session).items, []);
+  assert.deepEqual(buildShellNavigation(session, 'landlord').items, []);
   for (const workspace of ['public', '', 'constructor', '__proto__']) {
     assert.equal(buildShellNavigation(session, workspace).state, 'forbidden');
   }
@@ -260,3 +263,94 @@ test('returns fresh workspaces and menu items on each call', () => {
   assert.equal(next.items[0]?.label, 'Tìm chỗ thuê');
   assert.equal(next.workspaces[0]?.label, 'Khám phá');
 });
+
+test('D57-149 only exposes the destinations of explicitly projected Admin grants', () => {
+  const ids = [
+    'account-management',
+    'landlord-verification',
+    'property-review',
+    'catalog',
+    'support',
+    'disputes',
+    'reconciliation',
+    'deposit-exceptions',
+  ];
+  for (const id of ids) {
+    const nav = buildShellNavigation({
+      kind: 'admin',
+      destinations: ids,
+      permissions: [id],
+    });
+    assert.equal(nav.workspace, 'admin');
+    assert.deepEqual(
+      nav.items.map((item) => item.id),
+      [id],
+    );
+  }
+  const dual = {
+    kind: 'customer',
+    capabilities: ['TENANT', 'LANDLORD', 'ADMIN'],
+    destinations: { tenant: [], landlord: [] },
+    adminPermissions: ['support'],
+  } satisfies ShellSession;
+  assert.equal(buildShellNavigation(dual).workspace, 'tenant');
+  assert.deepEqual(
+    buildShellNavigation(dual, 'admin').items.map((item) => item.id),
+    ['support'],
+  );
+  assert.equal(
+    buildShellNavigation({ ...dual, adminPermissions: ['future'] }, 'admin')
+      .state,
+    'forbidden',
+  );
+  assert.equal(
+    buildShellNavigation({ kind: 'admin', destinations: ids }).workspaces
+      .length,
+    0,
+  );
+});
+
+for (const kind of ['admin', 'customer'] as const) {
+  function session(permissions: readonly string[]): ShellSession {
+    return kind === 'admin'
+      ? { kind, permissions, destinations: ['review-moderation'] }
+      : {
+          kind,
+          capabilities: ['TENANT', 'ADMIN'],
+          destinations: { tenant: ['review-moderation'] },
+          adminPermissions: permissions,
+        };
+  }
+
+  test(`PROP-13 shows review moderation with its own grant in the ${kind} session`, () => {
+    const moderation = {
+      id: 'review-moderation',
+      label: 'Kiểm duyệt đánh giá',
+    };
+    const navigation = buildShellNavigation(
+      session(['review-moderation']),
+      'admin',
+    );
+    assert.equal(navigation.state, 'ready');
+    assert.equal(navigation.workspace, 'admin');
+    assert.ok(navigation.workspaces.some(({ id }) => id === 'admin'));
+    assert.deepEqual(navigation.items, [moderation]);
+
+    const withCatalog = buildShellNavigation(
+      session(['review-moderation', 'catalog']),
+      'admin',
+    );
+    assert.deepEqual(withCatalog.items, [
+      { id: 'catalog', label: 'Danh mục' },
+      moderation,
+    ]);
+  });
+
+  test(`PROP-13 hides review moderation without its grant in the ${kind} session`, () => {
+    assert.deepEqual(
+      buildShellNavigation(session(['catalog']), 'admin').items,
+      [{ id: 'catalog', label: 'Danh mục' }],
+    );
+    assert.equal(buildShellNavigation(session([]), 'admin').state, 'forbidden');
+  });
+}

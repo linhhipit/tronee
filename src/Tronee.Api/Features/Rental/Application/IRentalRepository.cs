@@ -1,0 +1,114 @@
+using Tronee.Api.Features.Rental.Domain;
+
+namespace Tronee.Api.Features.Rental.Application;
+
+internal sealed record RentalOffer(
+    decimal MonthlyRent, int MinimumMonths, int? MaximumMonths, int PaymentDay,
+    string? RulesText, DepositPolicy Deposit);
+
+internal abstract record DepositPolicy
+{
+    private DepositPolicy() { }
+
+    internal sealed record ByRentMonths(int Months) : DepositPolicy;
+    internal sealed record FixedAmount(decimal Amount) : DepositPolicy;
+}
+
+internal sealed record RentalListing(
+    Guid OwnerUserId, bool CanReceiveRentalRequests, bool HasRequiredContractData, RentalOffer? Offer, int? MaxOccupants);
+
+internal enum SigningResolution { Pending, Finalizing, NeedsReview, Finalized, ExpiredConfirmed }
+
+internal sealed record GenerateRentalContract(
+    Guid RentalRequestId, RentalTarget Target, Guid ApplicantUserId, RentalTerms Terms,
+    Guid LandlordUserId, int? MaxOccupantsSnapshot)
+{
+    public Guid DepositId => RentalRequestId;
+
+    // Use this projection for a committed Held obligation when adapting to T06's source.
+    public static GenerateRentalContract? FromHeld(RentalRequest request, RentalDeposit deposit) =>
+        request.Status == RentalRequestStatus.Accepted && deposit.Status == RentalDepositStatus.Held &&
+        request.Id == deposit.RentalRequestId
+            ? new(request.Id, request.Target, request.ApplicantUserId, request.Terms,
+                request.LandlordUserId, request.MaxOccupantsSnapshot)
+            : null;
+}
+
+internal enum DepositExceptionReason { AfterRelease, IncorrectAmount, OutsidePaymentWindow, DuplicatePayment }
+internal sealed record DepositException(Guid RentalRequestId, Guid TransactionId, DepositExceptionReason Reason);
+
+internal interface IRentalRepository
+{
+    // Immutable routing hint only. Reload protected data after acquiring both locks.
+    Task<RentalTarget?> FindTargetAsync(Guid rentalRequestId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Opens the transaction scoped to the canonical target. The operation must acquire the shared
+    /// target lock before request locks and business reads. Commit state, receipts and intents together.
+    /// </summary>
+    Task<TResult> ForTargetAsync<TResult>(
+        RentalTarget target, Func<IRentalTransaction, Task<TResult>> operation, CancellationToken cancellationToken);
+}
+
+internal interface IRentalTransaction : IDepositReconciliation, IRentalTargetLock
+{
+    // Lock by request identity after the target lock, including a new ID before its first write.
+    Task LockRequestAsync(Guid rentalRequestId, CancellationToken cancellationToken);
+    // Use current account/workspace authorization from the current transaction.
+    Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken cancellationToken);
+
+    // T06 authoritative unfinished-handover intervals, read with the shared lock. The request's own hold is excluded.
+    Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken);
+
+    // Persist a simulated T08 opening under the same guard, unique on RentalRequestId. No provider I/O.
+    Task StageDepositPaymentOpeningOnceAsync(
+        RentalDeposit deposit, decimal amount, CancellationToken cancellationToken);
+
+    // Resolve SourceKey to a stable event GUID and stage with unique (event GUID, recipient account).
+    // Share this transaction with T10 or stage a durable app intent for T10 to consume after commit.
+    Task StageNotificationOnceAsync(RentalNotification notice, CancellationToken cancellationToken);
+
+    // Resolve the canonical target and current owner even when the listing cannot receive requests.
+    Task<RentalListing?> GetListingAsync(
+        Guid applicantId, RentalPeriod period, int occupants, CancellationToken cancellationToken);
+
+    // Current holds and committed contracts.
+    Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken);
+    Task<RentalRequest?> GetRequestAsync(Guid id, CancellationToken cancellationToken);
+    Task<IReadOnlyList<RentalRequest>> GetPendingRequestsAsync(CancellationToken cancellationToken);
+    Task SaveRequestAsync(RentalRequest request, CancellationToken cancellationToken);
+    Task<RentalDeposit?> GetDepositAsync(Guid rentalRequestId, CancellationToken cancellationToken);
+    Task SaveDepositAsync(RentalDeposit deposit, CancellationToken cancellationToken);
+
+    // T06 owns proof, signing expiry and settlement. Finalized and ExpiredConfirmed are terminal.
+    Task<SigningResolution> GetSigningResolutionAsync(Guid rentalRequestId, CancellationToken cancellationToken);
+
+    // Unique by RentalRequestId. T06 consumes after commit and chooses the then-current template.
+    Task EnqueueContractOnceAsync(GenerateRentalContract intent, CancellationToken cancellationToken);
+}
+
+internal sealed record ReconciledDepositTransaction(
+    Guid Id, Guid RentalRequestId, decimal Amount, DateTimeOffset ReceivedAt, DateTimeOffset ReconciledAt);
+
+internal sealed record DepositReconciliation(
+    bool HasUnresolvedTransfer, bool WasUnresolvedAtPaymentDeadline,
+    IReadOnlyList<ReconciledDepositTransaction> Transactions);
+
+internal interface IDepositReconciliation
+{
+    // T08's local, authoritative intake for this obligation. Receipts are verified inbound transfers
+    // to the expected account and reference. The flag covers in-flight or indeterminate reconciliation.
+    // WasUnresolvedAtPaymentDeadline comes from T08 evidence at the original deadline.
+    // Serialize this snapshot and acceptance with T08 intake; no provider I/O in this transaction.
+    Task<DepositReconciliation> ReadDepositReconciliationAsync(
+        Guid rentalRequestId, CancellationToken cancellationToken);
+
+    Task<Guid?> GetAcceptedTransactionAsync(Guid rentalRequestId, CancellationToken cancellationToken);
+
+    // Unique on both the rental obligation and the source transaction; false means already linked.
+    Task<bool> TryAcceptTransactionAsync(
+        Guid rentalRequestId, Guid transactionId, CancellationToken cancellationToken);
+
+    // Idempotent per source transaction. T08/Admin own subsequent reconciliation and simulated payout.
+    Task RecordDepositExceptionOnceAsync(DepositException exception, CancellationToken cancellationToken);
+}
