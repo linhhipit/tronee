@@ -92,7 +92,6 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1);
   min-height: max(44px, 2.75rem);
   max-width: 100%;
   padding: var(--space-2) var(--space-4);
@@ -123,16 +122,11 @@ button[aria-disabled='true'] {
   cursor: wait;
 }
 
-/* Selected toggle buttons (workspace switcher, notice filters): shape + border + weight, never color alone. */
+/* Selected toggle buttons (workspace switcher, notice filters): 2px border + bold weight + distinct surface/border, no CSS generated content. */
 button[aria-pressed='true'] {
   background: var(--color-card);
   color: var(--color-link);
   border: 2px solid var(--color-focus);
-  font-weight: var(--fw-bold);
-}
-
-button[aria-pressed='true']::before {
-  content: '✓';
   font-weight: var(--fw-bold);
 }
 
@@ -146,7 +140,6 @@ button[aria-pressed='true']:hover:not([aria-disabled='true']) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1);
   min-height: max(44px, 2.75rem);
   max-width: 100%;
   padding: var(--space-2) var(--space-5);
@@ -180,7 +173,6 @@ button[aria-pressed='true']:hover:not([aria-disabled='true']) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1);
   min-height: max(44px, 2.75rem);
   max-width: 100%;
   padding: var(--space-2) var(--space-5);
