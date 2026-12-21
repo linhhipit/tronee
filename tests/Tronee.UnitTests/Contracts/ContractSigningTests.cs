@@ -8,9 +8,9 @@ public sealed class ContractSigningTests
     public async Task Generation_uses_current_template_and_replays_original_even_concurrently()
     {
         var f = new ContractFixture();
-        f.Input = f.Input with { DepositHeld = false };
+        f.DepositHeld = false;
         Assert.Null(await f.Generate());
-        f.Input = f.Input with { DepositHeld = true };
+        f.DepositHeld = true;
         f.Template = "layout-b";
 
         var results = await Task.WhenAll(Task.Run(async () => await f.Generate()),
@@ -21,7 +21,7 @@ public sealed class ContractSigningTests
         Assert.Equal(f.Clock.GetUtcNow().AddHours(48), started.Deadline);
         Assert.Equal(f.Input.Terms, f.RenderedTerms);
         f.Template = "layout-c";
-        f.Input = f.Input with { DepositHeld = false };
+        f.DepositHeld = false;
         Assert.Equal(started.Original, (await f.Generate())!.Original);
         Assert.Equal(1, f.RenderCount);
         Assert.Single(f.Events.OfType<SigningReady>());
@@ -74,7 +74,7 @@ public sealed class ContractSigningTests
         Assert.Equal(final, completed.FinalDocument);
         Assert.Equal(final, (await f.Reconcile(started, [receipt], new(Guid.NewGuid(), "fixture/duplicate")))!.FinalDocument);
         Assert.Single(f.Events.OfType<ContractSigned>());
-        Assert.Equal(f.Input.TargetId, f.Events.OfType<ContractSigned>().Single().TargetId);
+        Assert.Equal(f.Input.Target, f.Events.OfType<ContractSigned>().Single().Target);
     }
 
     [Theory]
@@ -94,7 +94,9 @@ public sealed class ContractSigningTests
         f.Clock.Now = f.Clock.Now.AddSeconds(1);
         Assert.Equal(SigningStage.Expired, (await f.Reconcile(started, [], closed: true))!.Stage);
         await f.Reconcile(started, [], closed: true);
-        Assert.Equal(disposition, Assert.Single(f.Events.OfType<SigningExpired>()).Disposition);
+        var expiry = Assert.Single(f.Events.OfType<SigningExpired>());
+        Assert.Equal(disposition, expiry.Disposition);
+        Assert.Equal(f.Id, expiry.DepositId);
     }
 
     [Theory]
@@ -105,9 +107,9 @@ public sealed class ContractSigningTests
         var f = new ContractFixture();
         var started = (await f.Generate())!;
         await f.Sign(started, f.Tenant);
-        await f.Signing.ReportInterruptionAsync(f.Id, started.SessionId!.Value);
+        await f.Interrupt(started);
         f.Clock.Now = f.Clock.Now.AddHours(12);
-        var recovered = (await f.Signing.RecoverAsync(f.Id, started.SessionId.Value, replace))!;
+        var recovered = (await f.Signing.RecoverAsync(f.Id, started.SessionId!.Value, replace))!;
         Assert.Equal(f.Clock.Now.AddHours(48), recovered.Deadline);
         Assert.Equal(replace ? 0 : 1, recovered.Signatures.Count);
         if (replace)
@@ -122,7 +124,8 @@ public sealed class ContractSigningTests
             Assert.Equal(started.Original, recovered.Original);
         }
         Assert.Single(f.Events.OfType<SigningReady>(), x => x.IsRecovery);
-        await f.Signing.ReportInterruptionAsync(f.Id, recovered.SessionId!.Value);
+        f.Clock.Now = f.Clock.Now.AddSeconds(1);
+        await f.Interrupt(recovered);
         Assert.Equal(SigningStage.OperationalReview, (await f.Timeout(recovered))!.Stage);
     }
 
@@ -131,11 +134,11 @@ public sealed class ContractSigningTests
     {
         var f = new ContractFixture();
         var started = (await f.Generate())!;
-        await f.Signing.ReportInterruptionAsync(f.Id, started.SessionId!.Value);
+        await f.Interrupt(started);
         f.Clock.Now = f.Clock.Now.AddHours(23);
-        await f.Signing.ReportInterruptionAsync(f.Id, started.SessionId.Value);
-        Assert.Null(await f.Signing.ReconcileAsync(f.Id, started.SessionId.Value, Guid.NewGuid(), [],
-            new(Guid.NewGuid(), "fixture/unbound"), null));
+        await f.Interrupt(started);
+        Assert.Null(await f.Signing.ReconcileAsync(f.Id, started.SessionId!.Value, Guid.NewGuid(), [],
+            new(new(Guid.NewGuid(), "fixture/unbound"), started.SessionId!.Value, started.Original!.Id), null));
         f.Clock.Now = f.Clock.Now.AddHours(1);
         var result = (await f.Timeout(started))!;
         Assert.Equal(SigningStage.OperationalReview, result.Stage);
@@ -150,9 +153,9 @@ public sealed class ContractSigningTests
     {
         var f = new ContractFixture();
         var started = (await f.Generate())!;
-        await f.Signing.ReportInterruptionAsync(f.Id, started.SessionId!.Value);
+        await f.Interrupt(started);
         f.Clock.Now = f.Clock.Now.AddHours(2);
-        var recovered = (await f.Signing.RecoverAsync(f.Id, started.SessionId.Value, false))!;
+        var recovered = (await f.Signing.RecoverAsync(f.Id, started.SessionId!.Value, false))!;
         f.Clock.Now = recovered.Deadline!.Value.AddMinutes(1);
         Assert.Equal(SigningStage.VerifyingSignatures, (await f.Reconcile(started, [], closed: true))!.Stage);
         Assert.Empty(f.Events.OfType<SigningExpired>());

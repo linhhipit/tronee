@@ -1,19 +1,25 @@
 using System.Text.Json;
+using Tronee.Api.Features.Rental.Domain;
 
 namespace Tronee.Api.Features.Contracts;
 
-public interface IFixtureContractFiles
+internal interface IFixtureContractFiles
 {
-    string? FindCurrentLayout(Guid targetId);
+    string? FindCurrentLayout(RentalTarget target);
     SigningDocument? WriteImmutableOriginal(Guid rentalRequestId, string content);
 }
 
-public sealed class FixtureContractDocuments(IFixtureContractFiles files) : ISigningDocumentFixture
+internal sealed class FixtureContractDocuments(IFixtureContractFiles files) : ISigningDocumentFixture
 {
     public SigningDocument? RenderOriginal(HeldRentalRequest input)
     {
-        var layout = files.FindCurrentLayout(input.TargetId);
-        if (string.IsNullOrWhiteSpace(layout) || !input.IsValid())
+        if (!input.IsValid())
+        {
+            return null;
+        }
+
+        var layout = files.FindCurrentLayout(input.Target);
+        if (string.IsNullOrWhiteSpace(layout))
         {
             return null;
         }
@@ -23,11 +29,11 @@ public sealed class FixtureContractDocuments(IFixtureContractFiles files) : ISig
         {
             Layout = layout,
             input.RentalRequestId,
-            input.TargetId,
+            Target = new { input.Target.Kind, input.Target.Id },
             input.LandlordUserId,
             input.TenantUserId,
             input.DepositAmount,
-            input.Terms
+            Terms = input.Terms with { Rules = input.Terms.Rules ?? "không có nội quy" }
         });
         return files.WriteImmutableOriginal(input.RentalRequestId, content);
     }

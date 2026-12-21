@@ -1,0 +1,141 @@
+using Tronee.Api.Features.Contracts;
+
+namespace Tronee.UnitTests.Contracts;
+
+public sealed class ContractSigningReviewTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Foreign_final_document_requires_review_and_never_signs_contract(bool wrongOriginal)
+    {
+        var f = new ContractFixture();
+        var session = (await f.Generate())!;
+        await f.Sign(session, f.Tenant);
+        await f.Sign(session, f.Landlord);
+
+        var file = new SigningDocument(Guid.NewGuid(), "fixture/foreign-final");
+        var sourceSession = wrongOriginal ? session.SessionId!.Value : Guid.NewGuid();
+        var sourceOriginal = wrongOriginal ? Guid.NewGuid() : session.Original!.Id;
+        var evidence = new FinalSigningEvidence(file, sourceSession, sourceOriginal);
+        var result = (await Reconcile(f, session, [], evidence))!;
+
+        AssertPendingReview(f, result);
+        var review = (await GetReview(f, session))!;
+        Assert.Contains(evidence, review.FinalDocuments);
+    }
+
+    [Fact]
+    public async Task File_from_replaced_session_cannot_finalize_replacement_using_same_original()
+    {
+        var f = new ContractFixture();
+        var original = (await f.Generate())!;
+        var outage = new SigningInterruption(Guid.NewGuid(), f.Clock.Now);
+        await Interrupt(f, original, outage);
+        f.Clock.Now = f.Clock.Now.AddHours(2);
+        var replacement = (await f.Signing.RecoverAsync(f.Id, original.SessionId!.Value, true))!;
+        Assert.Equal(original.Original, replacement.Original);
+        var evidence = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/old-final"),
+            original.SessionId.Value, original.Original!.Id);
+
+        Assert.Null(await Reconcile(f, original, [], evidence));
+        Assert.Equal(SigningStage.AwaitingSignatures, (await f.Signing.GetAsync(f.Id, f.Tenant))!.Stage);
+        await f.Sign(replacement, f.Tenant);
+        await f.Sign(replacement, f.Landlord);
+        AssertPendingReview(f, (await Reconcile(f, replacement, [], evidence))!);
+        Assert.Contains(evidence, (await GetReview(f, replacement))!.FinalDocuments);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Old_interruption_after_same_session_recovery_keeps_new_signing_window(bool changedId)
+    {
+        var f = new ContractFixture();
+        var original = (await f.Generate())!;
+        var issue = new SigningInterruption(Guid.NewGuid(), f.Clock.Now);
+        await Interrupt(f, original, issue);
+        f.Clock.Now = f.Clock.Now.AddHours(2);
+        var recovered = (await f.Signing.RecoverAsync(f.Id, original.SessionId!.Value, false))!;
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        var replay = changedId ? issue with { Id = Guid.NewGuid() } : issue;
+        var result = (await Interrupt(f, recovered, replay))!;
+
+        Assert.Equal(recovered.SessionId, result.SessionId);
+        Assert.Equal(recovered.Deadline, result.Deadline);
+        Assert.Equal(SigningStage.AwaitingSignatures, result.Stage);
+        Assert.DoesNotContain(f.Events, item => item is SigningAttention { Stage: SigningStage.OperationalReview });
+        Assert.Single((await f.Sign(recovered, f.Tenant))!.Signatures);
+    }
+
+    [Fact]
+    public async Task New_interruption_after_same_session_recovery_escalates_once()
+    {
+        var f = new ContractFixture();
+        var original = (await f.Generate())!;
+        var issue = new SigningInterruption(Guid.NewGuid(), f.Clock.Now);
+        await Interrupt(f, original, issue);
+        f.Clock.Now = f.Clock.Now.AddHours(2);
+        var recovered = (await f.Signing.RecoverAsync(f.Id, original.SessionId!.Value, false))!;
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        var newIssue = new SigningInterruption(Guid.NewGuid(), f.Clock.Now);
+
+        AssertPendingReview(f, (await Interrupt(f, recovered, newIssue))!);
+        AssertPendingReview(f, (await Interrupt(f, recovered, newIssue))!);
+        Assert.Single(f.Events.OfType<SigningAttention>(), item => item.Stage == SigningStage.OperationalReview);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Evidence_received_at_or_after_escalation_is_retained_for_operations(int hoursAfter)
+    {
+        var f = new ContractFixture();
+        var original = (await f.Generate())!;
+        await f.Sign(original, f.Tenant);
+        var issue = new SigningInterruption(Guid.NewGuid(), f.Clock.Now.AddHours(1));
+        f.Clock.Now = issue.OccurredAt;
+        await Interrupt(f, original, issue);
+        var late = new SimulatedSignature(f.Landlord, f.Clock.Now.AddMinutes(1));
+        var final = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/late-final"),
+            original.SessionId!.Value, original.Original!.Id);
+        f.Clock.Now = f.Clock.Now.AddHours(24 + hoursAfter);
+        if (hoursAfter > 0)
+        {
+            AssertPendingReview(f, (await f.Timeout(original))!);
+        }
+
+        AssertPendingReview(f, (await Reconcile(f, original, [late], final, closed: true))!);
+        AssertPendingReview(f, (await Reconcile(f, original, [late], final, closed: true))!);
+        var review = (await GetReview(f, original))!;
+        Assert.Contains(review.Signatures, signature => signature.SignerUserId == f.Tenant);
+        Assert.Single(review.Signatures, signature => signature == late);
+        Assert.Equal(final, Assert.Single(review.FinalDocuments));
+        Assert.Single(f.Events.OfType<SigningAttention>(), item => item.Stage == SigningStage.OperationalReview);
+
+        var tenantView = (await f.Signing.GetAsync(f.Id, f.Tenant))!;
+        Assert.Null(tenantView.FinalDocument);
+        Assert.DoesNotContain(tenantView.Signatures, signature => signature.SignerUserId == f.Landlord);
+    }
+
+    private static void AssertPendingReview(ContractFixture fixture, ContractSigningView result)
+    {
+        Assert.Equal(SigningStage.OperationalReview, result.Stage);
+        Assert.Equal(RentalContractStatus.PendingSignatures, result.Status);
+        Assert.Null(result.FinalDocument);
+        Assert.Empty(fixture.Events.OfType<ContractSigned>());
+        Assert.Empty(fixture.Events.OfType<SigningExpired>());
+    }
+
+    private static ValueTask<ContractSigningView?> Interrupt(ContractFixture fixture, ContractSigningView view,
+        SigningInterruption interruption) =>
+        fixture.Signing.ReportInterruptionAsync(fixture.Id, view.SessionId!.Value, interruption);
+
+    private static ValueTask<ContractSigningView?> Reconcile(ContractFixture fixture, ContractSigningView view,
+        IReadOnlyList<SimulatedSignature> signatures, FinalSigningEvidence final, bool closed = false) =>
+        fixture.Signing.ReconcileAsync(fixture.Id, view.SessionId!.Value, view.Original!.Id,
+            signatures, final, closed ? view.Deadline : null);
+
+    private static ValueTask<SigningReviewEvidence?> GetReview(ContractFixture fixture, ContractSigningView view) =>
+        fixture.Signing.GetReviewEvidenceAsync(fixture.Id, view.SessionId!.Value);
+}

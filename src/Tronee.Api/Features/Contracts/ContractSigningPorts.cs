@@ -1,29 +1,35 @@
+using Tronee.Api.Features.Rental.Application;
+using Tronee.Api.Features.Rental.Domain;
+
 namespace Tronee.Api.Features.Contracts;
 
 public sealed record ContractTerms(DateOnly StartDate, DateOnly EndDate, decimal MonthlyRent,
-    int PaymentDay, int OccupantCount, string Rules)
+    int PaymentDay, int OccupantCount, string? Rules)
 {
     internal bool IsValid(int? capacity) =>
         StartDate < EndDate && MonthlyRent is > 0 and <= 999_999_999_999.99m &&
         decimal.Round(MonthlyRent, 2) == MonthlyRent && PaymentDay is >= 1 and <= 28 &&
-        OccupantCount > 0 && (capacity is null || OccupantCount <= capacity) && Rules is not null;
+        OccupantCount > 0 && (capacity is null || OccupantCount <= capacity);
 }
 
-public sealed record HeldRentalRequest(Guid RentalRequestId, Guid TargetId, Guid LandlordUserId,
-    Guid TenantUserId, Guid DepositId, bool DepositHeld, decimal DepositAmount, int? MaxOccupants,
-    ContractTerms Terms)
+internal sealed record HeldRentalRequest(Guid RentalRequestId, RentalTarget Target, Guid LandlordUserId,
+    Guid TenantUserId, decimal DepositAmount, int? MaxOccupants, ContractTerms Terms)
 {
+    public Guid DepositId => RentalRequestId;
+
     internal bool IsValid() =>
-        RentalRequestId != Guid.Empty && TargetId != Guid.Empty && LandlordUserId != Guid.Empty &&
-        TenantUserId != Guid.Empty && LandlordUserId != TenantUserId && DepositId != Guid.Empty &&
+        RentalRequestId != Guid.Empty && LandlordUserId != Guid.Empty &&
+        TenantUserId != Guid.Empty && LandlordUserId != TenantUserId &&
+        (Target.Kind != RentalTargetKind.Room || MaxOccupants is > 0) &&
         DepositAmount is > 0 and <= 999_999_999_999.99m && decimal.Round(DepositAmount, 2) == DepositAmount &&
         Terms is not null && Terms.IsValid(MaxOccupants);
 }
 
-public interface IHeldRentalRequestSource
+internal interface IHeldRentalRequestSource
 {
-    // T05 supplies the accepted immutable snapshot and the authoritative Held fact.
-    HeldRentalRequest? Find(Guid rentalRequestId);
+    // Both locks are held. The request was reloaded in this transaction.
+    Task<HeldRentalRequest?> FindAsync(IRentalTransaction transaction, RentalRequest request,
+        CancellationToken cancellationToken);
 }
 
 public sealed record SigningDocument(Guid Id, string ObjectKey)
@@ -31,24 +37,34 @@ public sealed record SigningDocument(Guid Id, string ObjectKey)
     internal bool IsValid() => Id != Guid.Empty && !string.IsNullOrWhiteSpace(ObjectKey);
 }
 
-public interface ISigningDocumentFixture
+// The trusted simulation attaches the source bindings to the artifact itself.
+public sealed record FinalSigningEvidence(SigningDocument Document, Guid SessionId, Guid OriginalId);
+public sealed record SigningInterruption(Guid Id, DateTimeOffset OccurredAt);
+
+internal sealed record SigningReviewEvidence(IReadOnlyCollection<SimulatedSignature> Signatures,
+    IReadOnlyCollection<FinalSigningEvidence> FinalDocuments);
+
+internal interface ISigningDocumentFixture
 {
     // Uses the target's current template. Returns null until an immutable original is readable.
     SigningDocument? RenderOriginal(HeldRentalRequest input);
 }
 
-public interface IContractRepository
+internal interface IContractStore
 {
-    // Serialize on RentalRequestId even before a row exists. Commit aggregate changes and all
-    // enqueue operations atomically, roll back on failure, and keep transaction objects private.
-    ValueTask<TResult> TransactAsync<TResult>(Guid rentalRequestId, Func<IContractTransaction, TResult> change,
+    // Bind tracked contract state and staged writes to this rental transaction.
+    // Its owner commits or rolls back the aggregate, resolution and intents together.
+    Task<IContractTransaction> LoadAsync(IRentalTransaction rental, Guid rentalRequestId,
         CancellationToken cancellationToken);
 }
 
-public interface IContractTransaction
+internal interface IContractTransaction
 {
+    IRentalTransaction Rental { get; }
     RentalContract? Contract { get; }
     void Create(RentalContract contract);
+    // Rental.GetSigningResolutionAsync must see this staged value before commit.
+    void StageSigningResolution(SigningResolution resolution);
     void Enqueue(ContractEvent intent);
 }
 
@@ -58,8 +74,8 @@ public sealed record SigningReady(Guid RentalRequestId, Guid SessionId, Guid Ten
 public sealed record SigningAttention(Guid RentalRequestId, Guid? SessionId, Guid TenantUserId,
     Guid LandlordUserId, SigningStage Stage, DateTimeOffset FirstObservedAt) : ContractEvent(RentalRequestId);
 
-// T05 rejects only still-Pending requests for this target that overlap [StartDate, EndDate).
-public sealed record ContractSigned(Guid RentalRequestId, Guid SessionId, Guid TargetId,
+// Published after T05 has applied the signing resolution in the same transaction.
+internal sealed record ContractSigned(Guid RentalRequestId, Guid SessionId, RentalTarget Target,
     DateOnly StartDate, DateOnly EndDate) : ContractEvent(RentalRequestId);
 public sealed record SigningExpired(Guid RentalRequestId, Guid SessionId, Guid DepositId,
     SigningExpiryDisposition Disposition) : ContractEvent(RentalRequestId);

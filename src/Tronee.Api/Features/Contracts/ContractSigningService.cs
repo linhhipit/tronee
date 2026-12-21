@@ -1,16 +1,18 @@
+using Tronee.Api.Features.Rental.Application;
+
 namespace Tronee.Api.Features.Contracts;
 
-public sealed class ContractSigningService(IContractRepository repository, IHeldRentalRequestSource rentals,
-    ISigningDocumentFixture documents, TimeProvider clock)
+internal sealed class ContractSigningService(ContractTransactions repository, IHeldRentalRequestSource rentals,
+    ISigningDocumentFixture documents, RentalRequestService rentalSigning, TimeProvider clock)
 {
     public ValueTask<ContractSigningView?> GenerateAsync(Guid rentalRequestId, CancellationToken cancellationToken = default) =>
-        repository.TransactAsync<ContractSigningView?>(rentalRequestId, tx =>
+        repository.TransactLockedAsync<ContractSigningView?>(rentalRequestId, async (tx, rentalRequest) =>
         {
             var contract = tx.Contract;
             if (contract is null)
             {
-                var request = rentals.Find(rentalRequestId);
-                if (request is null || request.RentalRequestId != rentalRequestId || !request.DepositHeld || !request.IsValid())
+                var request = await rentals.FindAsync(tx.Rental, rentalRequest, cancellationToken);
+                if (request is null || request.RentalRequestId != rentalRequestId || !request.IsValid())
                 {
                     return null;
                 }
@@ -33,6 +35,7 @@ public sealed class ContractSigningService(IContractRepository repository, IHeld
                 if (original is not null && original.IsValid())
                 {
                     contract.OpenSigning(original, now);
+                    tx.StageSigningResolution(SigningResolution.Pending);
                     EnqueueReady(tx, contract, isRecovery: false);
                 }
                 else
@@ -75,11 +78,12 @@ public sealed class ContractSigningService(IContractRepository repository, IHeld
             return true;
         }, cancellationToken);
 
+    // Trusted occurrence identifier and clock from simulation. Delivery time can differ on a replay.
     public ValueTask<ContractSigningView?> ReportInterruptionAsync(Guid rentalRequestId, Guid sessionId,
-        CancellationToken cancellationToken = default) =>
+        SigningInterruption interruption, CancellationToken cancellationToken = default) =>
         Change(rentalRequestId, sessionId, (_, session, now) =>
         {
-            session.Interrupt(now);
+            session.Interrupt(interruption, now);
             return true;
         }, cancellationToken);
 
@@ -119,7 +123,8 @@ public sealed class ContractSigningService(IContractRepository repository, IHeld
     // Trusted simulation/reconciliation input, never a route that accepts client claims.
     // A closedDeadline attests authoritative closure of the current published deadline.
     public ValueTask<ContractSigningView?> ReconcileAsync(Guid rentalRequestId, Guid sessionId,
-        Guid originalId, IReadOnlyList<SimulatedSignature> receipts, SigningDocument? final, DateTimeOffset? closedDeadline,
+        Guid originalId, IReadOnlyList<SimulatedSignature> receipts, FinalSigningEvidence? final,
+        DateTimeOffset? closedDeadline,
         CancellationToken cancellationToken = default) =>
         Change(rentalRequestId, sessionId, (contract, session, now) =>
         {
@@ -144,9 +149,16 @@ public sealed class ContractSigningService(IContractRepository repository, IHeld
             return true;
         }, cancellationToken);
 
+    // Internal operations projection. Party-facing signing views omit evidence pending review.
+    internal ValueTask<SigningReviewEvidence?> GetReviewEvidenceAsync(Guid rentalRequestId, Guid sessionId,
+        CancellationToken cancellationToken = default) =>
+        repository.TransactAsync(rentalRequestId,
+            tx => tx.Contract?.Session is { } session && session.Id == sessionId
+                ? session.GetReviewEvidence() : null, cancellationToken);
+
     private ValueTask<ContractSigningView?> Change(Guid rentalRequestId, Guid sessionId,
         Func<RentalContract, SigningSession, DateTimeOffset, bool> change, CancellationToken cancellationToken) =>
-        repository.TransactAsync<ContractSigningView?>(rentalRequestId, tx =>
+        repository.TransactLockedAsync<ContractSigningView?>(rentalRequestId, async (tx, _) =>
         {
             var contract = tx.Contract;
             if (contract?.Session is not { } session || session.Id != sessionId)
@@ -170,33 +182,58 @@ public sealed class ContractSigningService(IContractRepository repository, IHeld
 
             if (prior != session.Stage)
             {
-                PublishTransition(tx, contract, session, now);
+                await PublishTransitionAsync(tx, contract, session, now, cancellationToken);
             }
 
             return contract.SigningView();
         }, cancellationToken);
 
-    private static void PublishTransition(IContractTransaction tx, RentalContract contract, SigningSession session,
-        DateTimeOffset now)
+    private async Task PublishTransitionAsync(IContractTransaction tx, RentalContract contract, SigningSession session,
+        DateTimeOffset now, CancellationToken cancellationToken)
     {
         var input = contract.Source;
         if (session.Stage == SigningStage.Completed)
         {
             contract.CompleteSigning(now);
-            tx.Enqueue(new ContractSigned(input.RentalRequestId, session.Id, input.TargetId,
+            await ApplyRentalResolutionAsync(tx, contract, SigningResolution.Finalized,
+                RentalOutcome.SigningFinalized, cancellationToken);
+            tx.Enqueue(new ContractSigned(input.RentalRequestId, session.Id, input.Target,
                 input.Terms.StartDate, input.Terms.EndDate));
         }
         else if (session.Stage == SigningStage.Expired)
         {
             contract.ExpireSigning();
+            await ApplyRentalResolutionAsync(tx, contract, SigningResolution.ExpiredConfirmed,
+                RentalOutcome.Expired, cancellationToken);
             var disposition = session.Signatures.Any(s => s.Party == SignerParty.Landlord)
                 ? SigningExpiryDisposition.TransferToLandlord : SigningExpiryDisposition.RefundTenant;
             tx.Enqueue(new SigningExpired(input.RentalRequestId, session.Id, input.DepositId, disposition));
         }
-        else if (session.FirstIssueAt is { } issue)
+        else
         {
-            tx.Enqueue(new SigningAttention(input.RentalRequestId, session.Id, input.TenantUserId,
-                input.LandlordUserId, session.Stage, issue));
+            tx.StageSigningResolution(session.Stage switch
+            {
+                SigningStage.AwaitingSignatures => SigningResolution.Pending,
+                SigningStage.OperationalReview => SigningResolution.NeedsReview,
+                _ => SigningResolution.Finalizing
+            });
+            if (session.FirstIssueAt is { } issue)
+            {
+                tx.Enqueue(new SigningAttention(input.RentalRequestId, session.Id, input.TenantUserId,
+                    input.LandlordUserId, session.Stage, issue));
+            }
+        }
+    }
+
+    private async Task ApplyRentalResolutionAsync(IContractTransaction tx, RentalContract contract,
+        SigningResolution resolution, RentalOutcome expected, CancellationToken cancellationToken)
+    {
+        tx.StageSigningResolution(resolution);
+        var outcome = await rentalSigning.ApplyLockedSigningResolutionAsync(tx.Rental, contract.Source.Target,
+            contract.RentalRequestId, cancellationToken);
+        if (outcome != expected)
+        {
+            throw new InvalidOperationException($"Unexpected rental outcome {outcome} after signing resolution {resolution}.");
         }
     }
 
@@ -205,6 +242,7 @@ public sealed class ContractSigningService(IContractRepository repository, IHeld
         if (contract.DocumentIssueAt is null)
         {
             contract.DocumentIssueAt = now;
+            tx.StageSigningResolution(SigningResolution.Finalizing);
             var input = contract.Source;
             tx.Enqueue(new SigningAttention(input.RentalRequestId, null, input.TenantUserId, input.LandlordUserId,
                 SigningStage.DocumentRecovery, now));
@@ -212,6 +250,7 @@ public sealed class ContractSigningService(IContractRepository repository, IHeld
         else if (!contract.DocumentIssueEscalated && now >= contract.DocumentIssueAt.Value.AddHours(24))
         {
             contract.DocumentIssueEscalated = true;
+            tx.StageSigningResolution(SigningResolution.NeedsReview);
             var input = contract.Source;
             tx.Enqueue(new SigningAttention(input.RentalRequestId, null, input.TenantUserId, input.LandlordUserId,
                 SigningStage.OperationalReview, contract.DocumentIssueAt.Value));

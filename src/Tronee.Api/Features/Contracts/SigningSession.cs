@@ -3,8 +3,12 @@ namespace Tronee.Api.Features.Contracts;
 internal sealed class SigningSession
 {
     private readonly Dictionary<SignerParty, ContractSignature> signatures = [];
-    private SigningDocument? finalCandidate;
+    private readonly HashSet<Guid> interruptionIds = [];
+    private readonly HashSet<SimulatedSignature> reviewSignatures = [];
+    private readonly HashSet<FinalSigningEvidence> reviewDocuments = [];
     private readonly DateTimeOffset openedAt;
+    private DateTimeOffset? recoveredAt;
+    private FinalSigningEvidence? finalCandidate;
     private bool interrupted;
 
     internal SigningSession(SigningDocument original, DateTimeOffset at)
@@ -20,13 +24,17 @@ internal sealed class SigningSession
     internal SigningStage Stage { get; private set; } = SigningStage.AwaitingSignatures;
     internal DateTimeOffset Deadline { get; private set; }
     internal DateTimeOffset? FirstIssueAt { get; private set; }
-    internal bool Recovered { get; private set; }
+    internal bool Recovered => recoveredAt is not null;
     internal IReadOnlyCollection<ContractSignature> Signatures => signatures.Values;
     internal bool IsTerminal => Stage is SigningStage.Completed or SigningStage.Expired;
 
-    internal void Interrupt(DateTimeOffset now)
+    internal void Interrupt(SigningInterruption interruption, DateTimeOffset now)
     {
-        if (IsTerminal || Stage == SigningStage.OperationalReview)
+        if (IsTerminal || Stage == SigningStage.OperationalReview ||
+            interruption.Id == Guid.Empty || interruption.OccurredAt < openedAt ||
+            interruption.OccurredAt > now ||
+            (recoveredAt is { } restored && interruption.OccurredAt <= restored) ||
+            !interruptionIds.Add(interruption.Id))
         {
             return;
         }
@@ -39,12 +47,12 @@ internal sealed class SigningSession
         !Recovered && now < FirstIssueAt!.Value.AddHours(24) && signatures.Count < 2;
 
     internal SigningSession Replace(SigningDocument original, DateTimeOffset now) =>
-        new(original, now) { Recovered = true };
+        new(original, now) { recoveredAt = now };
 
     internal void Recover(DateTimeOffset now)
     {
         finalCandidate = null;
-        Recovered = true;
+        recoveredAt = now;
         interrupted = false;
         FirstIssueAt = null;
         Deadline = now.AddHours(48);
@@ -80,11 +88,24 @@ internal sealed class SigningSession
         }
     }
 
-    internal void Reconcile(IEnumerable<(SignerParty Party, SimulatedSignature Receipt)> receipts,
-        SigningDocument? final, bool closed, DateTimeOffset now)
+    internal void Reconcile(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
+        FinalSigningEvidence? final, bool closed, DateTimeOffset now)
     {
-        if (IsTerminal || Stage == SigningStage.OperationalReview)
+        if (IsTerminal)
         {
+            return;
+        }
+
+        if (Stage == SigningStage.OperationalReview)
+        {
+            RetainReviewEvidence(receipts, final);
+            return;
+        }
+
+        if (final is not null && (!MatchesDocument(final) || (finalCandidate is not null && finalCandidate != final)))
+        {
+            SetAttention(SigningStage.OperationalReview, now);
+            RetainReviewEvidence(receipts, final);
             return;
         }
 
@@ -93,23 +114,40 @@ internal sealed class SigningSession
             AddEvidence(party, receipt, now);
             if (Stage == SigningStage.OperationalReview)
             {
+                RetainReviewEvidence(receipts, final);
                 return;
             }
         }
 
+        finalCandidate = final ?? finalCandidate;
+        Advance(now, closed);
+    }
+
+    internal SigningReviewEvidence? GetReviewEvidence()
+    {
+        if (Stage != SigningStage.OperationalReview)
+        {
+            return null;
+        }
+
+        var accepted = signatures.Values.Select(x => new SimulatedSignature(x.SignerUserId, x.SignedAt));
+        var documents = finalCandidate is { } candidate ? reviewDocuments.Append(candidate) : reviewDocuments;
+        return new(accepted.Concat(reviewSignatures).Distinct().ToArray(), documents.Distinct().ToArray());
+    }
+
+    private bool MatchesDocument(FinalSigningEvidence evidence) =>
+        evidence.SessionId == Id && evidence.OriginalId == Original.Id &&
+        evidence.Document is { } document && document.IsValid() &&
+        document.Id != Original.Id && document.ObjectKey != Original.ObjectKey;
+
+    private void RetainReviewEvidence(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
+        FinalSigningEvidence? final)
+    {
+        reviewSignatures.UnionWith(receipts.Select(x => x.Receipt));
         if (final is not null)
         {
-            if (!final.IsValid() || final.Id == Original.Id || final.ObjectKey == Original.ObjectKey ||
-                (finalCandidate is not null && finalCandidate != final))
-            {
-                SetAttention(SigningStage.OperationalReview, now);
-                return;
-            }
-
-            finalCandidate = final;
+            reviewDocuments.Add(final);
         }
-
-        Advance(now, closed);
     }
 
     private void AddEvidence(SignerParty party, SimulatedSignature receipt, DateTimeOffset now)
@@ -147,7 +185,7 @@ internal sealed class SigningSession
             }
             else
             {
-                FinalDocument = finalCandidate;
+                FinalDocument = finalCandidate.Document;
                 Stage = SigningStage.Completed;
             }
         }

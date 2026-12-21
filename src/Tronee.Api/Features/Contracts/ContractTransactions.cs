@@ -1,0 +1,54 @@
+using Tronee.Api.Features.Rental.Application;
+using Tronee.Api.Features.Rental.Domain;
+
+namespace Tronee.Api.Features.Contracts;
+
+internal sealed class ContractTransactions(IRentalRepository rentals, IContractStore contracts)
+{
+    public ValueTask<TResult> TransactAsync<TResult>(Guid rentalRequestId, Func<IContractTransaction, TResult> change,
+        CancellationToken cancellationToken, TResult unavailable = default!) =>
+        TransactLockedAsync(rentalRequestId, (tx, _) => Task.FromResult(change(tx)), cancellationToken, unavailable);
+
+    public async ValueTask<TResult> TransactLockedAsync<TResult>(Guid rentalRequestId,
+        Func<IContractTransaction, RentalRequest, Task<TResult>> change, CancellationToken cancellationToken,
+        TResult unavailable = default!)
+    {
+        var target = await rentals.FindTargetAsync(rentalRequestId, cancellationToken);
+        if (target is null)
+        {
+            return unavailable;
+        }
+
+        return await rentals.ForTargetAsync(target, async tx =>
+        {
+            await tx.AcquireTargetAsync(target, cancellationToken);
+            await tx.LockRequestAsync(rentalRequestId, cancellationToken);
+            var request = await tx.GetRequestAsync(rentalRequestId, cancellationToken);
+            if (request is null || request.Target != target)
+            {
+                return unavailable;
+            }
+
+            var contract = await contracts.LoadAsync(tx, rentalRequestId, cancellationToken);
+            return await change(contract, request);
+        }, cancellationToken);
+    }
+}
+
+internal sealed class HeldRentalRequestSource : IHeldRentalRequestSource
+{
+    public async Task<HeldRentalRequest?> FindAsync(IRentalTransaction transaction, RentalRequest request,
+        CancellationToken cancellationToken)
+    {
+        var deposit = await transaction.GetDepositAsync(request.Id, cancellationToken);
+        if (deposit is null || GenerateRentalContract.FromHeld(request, deposit) is not { } snapshot)
+        {
+            return null;
+        }
+
+        var terms = snapshot.Terms;
+        return new(snapshot.RentalRequestId, snapshot.Target, snapshot.LandlordUserId, snapshot.ApplicantUserId,
+            terms.DepositAmount, snapshot.MaxOccupantsSnapshot, new(terms.Period.Start,
+                terms.Period.EndExclusive, terms.MonthlyRent, terms.PaymentDay, terms.Occupants, terms.RulesText));
+    }
+}
