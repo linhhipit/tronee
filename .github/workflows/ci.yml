@@ -135,6 +135,10 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: '**/package-lock.json'
+      - name: Check banned brand separators
+        run: |
+          node --test --test-isolation=none scripts/check-banned-separators.test.mjs
+          node scripts/check-banned-separators.mjs
       - run: npm --prefix src/Tronee.Web ci --ignore-scripts
       - run: npm --prefix src/Tronee.Web run lint
       - run: npm --prefix src/Tronee.Web run format:check
