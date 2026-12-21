@@ -25,11 +25,19 @@ public static class Program
     internal static WebApplication CreateApplication(string[] args, Action<WebApplicationBuilder>? configureBuilder = null)
     {
         var builder = WebApplication.CreateBuilder(args);
+        // The framework switch installs forwarding without this application's peer allowlist.
+        if (builder.Configuration.GetValue<bool>("ForwardedHeaders_Enabled"))
+        {
+            throw new InvalidOperationException(
+                "Configure trusted peers with ForwardedHeaders instead of ASPNETCORE_FORWARDEDHEADERS_ENABLED.");
+        }
+
         configureBuilder?.Invoke(builder);
         var postgres = InfrastructureSettings.Postgres(builder.Configuration.GetConnectionString("Postgres"));
         var redis = InfrastructureSettings.Redis(builder.Configuration.GetConnectionString("Redis"));
         var smtp = InfrastructureSettings.Smtp(builder.Configuration.GetSection("Smtp"));
         var allowedOrigins = InfrastructureSettings.CorsOrigins(builder.Configuration.GetSection("Cors:AllowedOrigins"));
+        var forwarding = InfrastructureSettings.TrustedForwarding(builder.Configuration.GetSection("ForwardedHeaders"));
 
         builder.Logging.ClearProviders();
         builder.Logging.AddJsonConsole(options =>
@@ -67,6 +75,11 @@ public static class Program
         builder.Services.AddNotificationRuntime(builder.Environment, builder.Configuration);
 
         var app = builder.Build();
+
+        if (forwarding is not null)
+        {
+            app.UseForwardedHeaders(forwarding);
+        }
 
         app.UseRouting();
         app.Use(async (context, next) =>

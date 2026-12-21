@@ -1,4 +1,4 @@
-"""Run the Web image and a deterministic health upstream on a private CI network."""
+"""Run the Web image and a deterministic API upstream on a private CI network."""
 
 import argparse
 from dataclasses import dataclass
@@ -17,6 +17,17 @@ dev_host = "app-links-dev.tronee.test"
 SPA_PATHS = ("/thong-bao", "/hop-dong/00000000-0000-4000-8000-000000000001")
 health_responses = {"/health/live": {"status": "live"}, "/health/ready": {"status": "ready"}}
 unknown_health_path = "/health/other"
+api_requests = (
+    ("POST", "/api/auth/refresh"),
+    ("GET", "/api/notifications?workspace=tenant&limit=20"),
+    ("GET", "/api/notifications/00000000-0000-4000-8000-000000000001/resolve"),
+)
+client_forwarded_headers = (
+    ("Forwarded", "for=203.0.113.23"),
+    ("X-Forwarded-For", "203.0.113.23, 203.0.113.24"),
+    ("X-Forwarded-Host", "fixture.example.invalid"),
+    ("X-Forwarded-Proto", "https"),
+)
 DAL = [{
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
@@ -54,11 +65,16 @@ def parse_wget(result):
     return Response(status, content_type[1].strip().lower() if content_type else "", result.stdout)
 
 
-def request(container, path, host=dev_host):
+def request(container, path, host=dev_host, *, server="127.0.0.1", headers=(), method="GET"):
+    options = ["--header", f"Host: {host}"]
+    for name, value in headers:
+        options += ["--header", f"{name}: {value}"]
+    if method == "POST":
+        options += ["--post-data", ""]
     result = subprocess.run(
         [
             "docker", "exec", container, "wget", "-S", "-T", "2", "-O", "-",
-            "--header", f"Host: {host}", f"http://127.0.0.1:8080{path}",
+            *options, f"http://{server}:8080{path}",
         ],
         capture_output=True,
         timeout=10,
@@ -108,6 +124,15 @@ def stub_configuration():
         f"location = {path} {{ return 200 '{json.dumps(body)}'; }}"
         for path, body in health_responses.items()
     ]
+    echo = json.dumps({
+        "method": "$request_method",
+        "uri": "$request_uri",
+        "forwarded": "$http_forwarded",
+        "for": "$http_x_forwarded_for",
+        "host": "$http_x_forwarded_host",
+        "proto": "$http_x_forwarded_proto",
+    })
+    routes.append(f"location ~ ^/api/(auth/|notifications(?:/|$)) {{ return 200 '{echo}'; }}")
     return (
         "pid /tmp/nginx.pid; events {} http {\n"
         "client_body_temp_path /tmp/client; proxy_temp_path /tmp/proxy;\n"
@@ -204,6 +229,26 @@ def compare_with_base(smoke, label, container, baseline, skip=()):
             )
 
 
+def check_api_forwarding(smoke, client, web):
+    response = run("docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}",
+                   client, capture_output=True)
+    client_ip = json.loads(response.stdout)[smoke.name]["IPAddress"]
+    if not client_ip or client_ip.startswith("127."):
+        raise AssertionError("API smoke client needs its internal bridge address")
+    for method, path in api_requests:
+        def check():
+            result = expect(request(client, path, server=web, headers=client_forwarded_headers,
+                                    method=method), 200, "application/json")
+            upstream = json.loads(result.body)
+            if upstream != {
+                "method": method, "uri": path, "forwarded": "", "for": client_ip,
+                "host": "", "proto": "http",
+            }:
+                raise AssertionError("upstream route, method, or forwarded header differs")
+
+        smoke.verify(f"{web} API forwarding {method} {path}", check)
+
+
 def run_smoke(smoke, directory, head, base):
     baseline_conf = directory / "base-nginx.conf"
     original = run("git", "show", f"{base}:infra/app/nginx.conf", capture_output=True)
@@ -240,9 +285,11 @@ def run_smoke(smoke, directory, head, base):
     plain_web = smoke.start("plain", [])
     wait_for_http(plain_web)
     compare_with_base(smoke, "no overlay", plain_web, baseline)
+    check_api_forwarding(smoke, stub, plain_web)
     overlay_web = smoke.start("overlay", overlay_mounts)
     wait_for_http(overlay_web)
     compare_with_base(smoke, "overlay", overlay_web, baseline, skip=(asset_links_path,))
+    check_api_forwarding(smoke, stub, overlay_web)
     smoke.verify("overlay serves exact DAL JSON for allowed Host",
                  lambda: expect(request(overlay_web, asset_links_path), 200, "application/json", dal_body))
     smoke.verify("overlay returns 404 for another Host",
