@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Tronee.Api.Features.Property.Domain;
 
 internal enum PropertyReviewSubmission { Unknown, FirstProperty, AdditionalProperty }
@@ -9,7 +11,8 @@ internal enum PropertyEvidenceCheck
     RequiresManualReview,
     Conflicting,
     ManuallyCleared,
-    ManuallyConfirmedAdverse
+    ManuallyConfirmedAdverse,
+    RequiresReplacement
 }
 
 [Flags]
@@ -70,7 +73,8 @@ internal sealed record PropertyReviewResolution(
     Guid AdminUserId,
     DateTimeOffset ReviewedAt,
     string Reason,
-    Guid EvidenceSnapshotId);
+    Guid EvidenceSnapshotId,
+    string? ExceptionReason = null);
 
 // Screening, KYC and the documented rental authority are independent server-verified facts.
 // Manual conclusions come from an authorized exception review of this evidence snapshot.
@@ -87,7 +91,8 @@ internal readonly record struct PropertyReviewDecision(
     long ExpectedVersion,
     Guid EvidenceSnapshotId,
     bool Approve,
-    string? Reason);
+    string? Reason,
+    string? ExceptionReason = null);
 
 internal sealed record RejectedPropertyApplication(
     Guid PropertyId,
@@ -108,6 +113,11 @@ internal readonly record struct PropertyResubmissionChecks(
 
 internal static class PropertyReviewPolicy
 {
+    internal const int MaximumExceptionReasonLength = 2000;
+
+    internal static bool IsQueuedForReview(PropertyEvidenceCheck check) =>
+        check is PropertyEvidenceCheck.Checked or PropertyEvidenceCheck.RequiresManualReview;
+
     // Limit the version to integers that clients can represent exactly.
     private const long MaximumVersion = 9_007_199_254_740_991;
 
@@ -159,21 +169,28 @@ internal static class PropertyReviewPolicy
             return PropertyReviewOutcome.EvidenceConflict;
         }
 
-        if (evidence.Check == PropertyEvidenceCheck.ManuallyCleared &&
-            !actor.Permissions.HasFlag(PropertyReviewPermission.ResolveEvidenceException))
+        var exceptionApproval = decision.Approve &&
+            evidence.Check is (PropertyEvidenceCheck.RequiresManualReview or PropertyEvidenceCheck.ManuallyCleared);
+        var needsExceptionPermission = exceptionApproval || evidence.Check == PropertyEvidenceCheck.ManuallyCleared;
+        if (needsExceptionPermission && !actor.Permissions.HasFlag(PropertyReviewPermission.ResolveEvidenceException))
         {
             return PropertyReviewOutcome.ResourceUnavailable;
         }
 
-        if (evidence.Check is not (PropertyEvidenceCheck.Checked or PropertyEvidenceCheck.ManuallyCleared
-                or PropertyEvidenceCheck.ManuallyConfirmedAdverse) ||
+        if (!(IsQueuedForReview(evidence.Check) ||
+                evidence.Check is PropertyEvidenceCheck.ManuallyCleared or PropertyEvidenceCheck.ManuallyConfirmedAdverse) ||
             (decision.Approve && (confirmedAdverse ||
                 !(evidence.IsComplete && evidence.HasCurrentKyc && evidence.RentalAuthorityConfirmed))))
         {
             return PropertyReviewOutcome.EvidenceNotReady;
         }
 
-        if (string.IsNullOrWhiteSpace(decision.Reason) || reviewedAt == default)
+        var exceptionReason = decision.ExceptionReason?.Trim();
+        if (string.IsNullOrWhiteSpace(decision.Reason) || reviewedAt == default ||
+            (exceptionApproval
+                ? string.IsNullOrEmpty(exceptionReason) || exceptionReason.Contains('\0') ||
+                    exceptionReason.EnumerateRunes().Count() > MaximumExceptionReasonLength
+                : decision.ExceptionReason is not null))
         {
             return PropertyReviewOutcome.InvalidDecision;
         }
@@ -182,7 +199,7 @@ internal static class PropertyReviewPolicy
         {
             Status = decision.Approve ? PropertyStatus.Hidden : PropertyStatus.Rejected,
             Version = current.Version + 1,
-            Resolution = new(actor.UserId, reviewedAt, decision.Reason, evidence.SnapshotId)
+            Resolution = new(actor.UserId, reviewedAt, decision.Reason, evidence.SnapshotId, exceptionReason)
         };
         return PropertyReviewOutcome.Applied;
     }
@@ -205,7 +222,16 @@ internal static class PropertyReviewPolicy
         PropertyReviewSnapshot current,
         PropertyResubmission submission,
         PropertyResubmissionChecks checks,
-        out PropertyReviewSnapshot updated)
+        out PropertyReviewSnapshot updated) => ApplySubmission(actor, current, submission, checks, null, out updated);
+
+    public static PropertyReviewOutcome ReplacePendingEvidence(PropertyActor actor,
+        PropertyReviewSnapshot current, PropertyResubmission submission, PropertyResubmissionChecks checks,
+        PropertyEvidenceCheck currentCheck, out PropertyReviewSnapshot updated) =>
+        ApplySubmission(actor, current, submission, checks, currentCheck, out updated);
+
+    private static PropertyReviewOutcome ApplySubmission(PropertyActor actor,
+        PropertyReviewSnapshot current, PropertyResubmission submission, PropertyResubmissionChecks checks,
+        PropertyEvidenceCheck? currentCheck, out PropertyReviewSnapshot updated)
     {
         updated = current;
         if (!CanAccessApplication(actor, current, submission.PropertyId))
@@ -214,7 +240,11 @@ internal static class PropertyReviewPolicy
         if (!MatchesVersion(current.Version, submission.ExpectedVersion))
             return PropertyReviewOutcome.StaleVersion;
 
-        if (current.Status != PropertyStatus.Rejected || current.Resolution is null || current.Version == MaximumVersion)
+        var allowed = currentCheck is null
+            ? current.Status == PropertyStatus.Rejected && current.Resolution is not null
+            : current.Status == PropertyStatus.Pending && current.Resolution is null &&
+                currentCheck == PropertyEvidenceCheck.RequiresReplacement;
+        if (!allowed || current.Version == MaximumVersion)
             return PropertyReviewOutcome.StateConflict;
 
         if (submission.EvidenceSnapshotId == Guid.Empty || submission.EvidenceSnapshotId == current.CurrentEvidenceSnapshotId ||
