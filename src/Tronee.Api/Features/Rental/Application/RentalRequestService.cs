@@ -151,9 +151,15 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 return RentalOutcome.Unavailable;
 
             var outcome = await ReconcileAsync(tx, request, deposit, null, now, token);
-            if (outcome == RentalOutcome.AwaitingPayment)
-                await tx.StageDepositPaymentOpeningOnceAsync(deposit, request.Terms.DepositAmount, token);
-            return outcome;
+            if (outcome != RentalOutcome.AwaitingPayment)
+                return outcome;
+
+            var listing = await GetListingAsync(tx, request, token);
+            if (listing?.HasRequiredContractData != true)
+                return RentalOutcome.MissingContractData;
+
+            await tx.StageDepositPaymentOpeningOnceAsync(deposit, request.Terms.DepositAmount, token);
+            return RentalOutcome.AwaitingPayment;
         }, token);
 
     // T10 must recheck an old notification against the current record and requested workspace.

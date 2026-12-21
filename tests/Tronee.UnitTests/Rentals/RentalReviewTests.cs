@@ -79,6 +79,69 @@ public sealed class RentalReviewTests
     }
 
     [Fact]
+    public async Task Q08_MissingContractDataAfterAcceptBlocksPaymentOpeningWithoutChangingState()
+    {
+        var id = await fixture.AcceptNewAsync();
+        var request = fixture.Requests[id];
+        var deposit = fixture.Deposits[id];
+        var listing = fixture.Listing;
+        fixture.Listing = listing with { HasRequiredContractData = false };
+
+        Assert.Equal(new(RentalOutcome.MissingContractData, id),
+            await fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant));
+        Assert.Empty(fixture.PaymentOpenings);
+        Assert.Equal(request, fixture.Requests[id]);
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Empty(fixture.Jobs);
+
+        fixture.Listing = listing;
+        Assert.Equal(RentalOutcome.AwaitingPayment,
+            (await fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant)).Outcome);
+        Assert.Equal(id, Assert.Single(fixture.PaymentOpenings));
+    }
+
+    [Fact]
+    public async Task Q08_MissingContractDataDoesNotBlockReconciliationOfAnInitiatedPayment()
+    {
+        var id = await fixture.AcceptNewAsync();
+        Assert.Equal(RentalOutcome.AwaitingPayment,
+            (await fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant)).Outcome);
+        fixture.Unresolved.Add(id);
+        fixture.Listing = fixture.Listing with { HasRequiredContractData = false };
+
+        Assert.Equal(RentalOutcome.VerifyingPayment,
+            (await fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant)).Outcome);
+        var receipt = fixture.Pay(id);
+        Assert.Equal(RentalOutcome.Held,
+            (await fixture.Service.ApplyReconciledTransactionAsync(id, receipt)).Outcome);
+        Assert.Equal(RentalOutcome.Held, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        Assert.Equal(receipt, fixture.AcceptedTransactions[id]);
+        Assert.Equal(RentalDepositStatus.Held, fixture.Deposits[id].Status);
+        Assert.Equal(id, Assert.Single(fixture.PaymentOpenings));
+        Assert.Equal(id, Assert.Single(fixture.Jobs.Values).RentalRequestId);
+    }
+
+    [Fact]
+    public async Task Q08_MissingContractDataDoesNotHideALatePaymentFromReconciliation()
+    {
+        var id = await fixture.AcceptNewAsync();
+        fixture.Listing = fixture.Listing with { HasRequiredContractData = false };
+        fixture.Clock.Now = fixture.Deposits[id].PaymentDeadlineAt;
+        Assert.Equal(RentalOutcome.Expired, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+
+        fixture.Clock.Now = fixture.Clock.Now.AddMinutes(1);
+        var receipt = fixture.Pay(id);
+        Assert.Equal(RentalOutcome.Expired,
+            (await fixture.Service.ApplyReconciledTransactionAsync(id, receipt)).Outcome);
+        Assert.Equal(new DepositException(id, receipt, DepositExceptionReason.AfterRelease),
+            Assert.Single(fixture.Exceptions.Values));
+        Assert.Equal(RentalRequestStatus.Expired, fixture.Requests[id].Status);
+        Assert.Equal(RentalDepositStatus.Expired, fixture.Deposits[id].Status);
+        Assert.Empty(fixture.PaymentOpenings);
+        Assert.Empty(fixture.Jobs);
+    }
+
+    [Fact]
     public async Task Q15_PublishesAppIntentsForTheRightAccountOncePerEventAndRecipient()
     {
         var id = await fixture.SubmitAsync();
