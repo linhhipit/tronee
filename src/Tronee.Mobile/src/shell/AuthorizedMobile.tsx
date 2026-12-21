@@ -38,10 +38,25 @@ type Screen =
   | { type: "notifications" }
   | { type: "contract"; destination: Destination };
 type LinkFeedback = { text: string; retry?: boolean; switchAccount?: boolean };
+type InboxScope = InboxPage["inbox"]["scope"];
+type InboxPages = { scope: InboxScope; pages: ReadonlyMap<string, InboxPage> };
+type InboxError = { scope: InboxScope; key: string; message: string };
 
 const workspaceLabels = { tenant: "Người thuê", landlord: "Chủ trọ" } as const;
 const home = { type: "account" } as const;
 const notifications = { type: "notifications" } as const;
+const initialInboxKey = "all/";
+
+function saveInboxPage(
+  current: InboxPages | undefined,
+  key: string,
+  page: InboxPage,
+): InboxPages {
+  const scope = page.inbox.scope;
+  const pages = new Map(current?.scope === scope ? current.pages : undefined);
+  pages.set(key, page);
+  return { scope, pages };
+}
 
 const failureLabels: Record<DestinationFailure, string> = {
   401: "Bạn cần đăng nhập lại.",
@@ -89,21 +104,28 @@ export function AuthorizedMobile({
   const [retry, setRetry] = useState(0);
   const [filter, setFilter] = useState<NoticeFilter>("all");
   const [cursor, setCursor] = useState<string>();
-  const [inbox, setInbox] = useState<{ key: string; page: InboxPage }>();
-  const [inboxError, setInboxError] = useState("");
+  const [inbox, setInbox] = useState<InboxPages>();
+  const [inboxError, setInboxError] = useState<InboxError>();
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState("");
   const [workspaceMessage, setWorkspaceMessage] = useState("");
   const [opening, setOpening] = useState(false);
   const noticeOpen = useRef<AbortController | null>(null);
+  const prefetchedInbox = useRef<{
+    screen: Screen;
+    scope: InboxScope;
+    sessionId: number;
+  } | null>(null);
   const accountId = account.profile.id;
   const workspaceModes = account.workspaces.join(",");
   const scope = shell.notices.scope;
   const mode = shell.mode;
   const inboxKey = filter + "/" + (cursor ?? "");
   const matchingInbox =
-    inbox?.key === inboxKey && inbox.page.inbox.scope === scope
-      ? inbox.page
+    inbox?.scope === scope ? inbox.pages.get(inboxKey) : undefined;
+  const matchingError =
+    inboxError?.scope === scope && inboxError.key === inboxKey
+      ? inboxError.message
       : undefined;
 
   useEffect(() => {
@@ -210,11 +232,24 @@ export function AuthorizedMobile({
         if (target.status === "open") {
           setFeedback(null);
           if (target.destination.screen === "notifications") {
+            // Give this deep-link opening its own screen identity.
+            const opened = { type: "notifications" } as const;
             setNoticeMessage("");
+            setInboxError(undefined);
+            setLoadingInbox(false);
             setFilter("all");
             setCursor(undefined);
-            setInbox(page ? { key: "all/", page } : undefined);
-            setScreen(notifications);
+            if (page) {
+              prefetchedInbox.current = {
+                screen: opened,
+                scope: page.inbox.scope,
+                sessionId,
+              };
+              setInbox((current) =>
+                saveInboxPage(current, initialInboxKey, page),
+              );
+            }
+            setScreen(opened);
           } else if (title) {
             const workspace = target.destination.workspace;
             setShell((current) =>
@@ -251,21 +286,36 @@ export function AuthorizedMobile({
   useEffect(() => {
     if (!scope || screen.type !== "notifications" || !appActive || feedback)
       return;
+    const prefetched = prefetchedInbox.current;
+    prefetchedInbox.current = null;
+    if (
+      prefetched?.screen === screen &&
+      prefetched.scope === scope &&
+      prefetched.sessionId === sessionId &&
+      inboxKey === initialInboxKey
+    )
+      return;
+
     const controller = new AbortController();
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
-      setInboxError("");
+      setInboxError(undefined);
       setLoadingInbox(true);
       void inboxReader
         .page(sessionId, scope, filter, controller.signal, cursor)
         .then(
           (page) => {
-            if (!controller.signal.aborted) setInbox({ key: inboxKey, page });
+            if (!controller.signal.aborted) {
+              setInbox((current) => saveInboxPage(current, inboxKey, page));
+            }
           },
           (error: unknown) => {
             if (controller.signal.aborted) return;
-            setInbox(undefined);
-            setInboxError(failureLabels[destinationFailure(error)]);
+            setInboxError({
+              scope,
+              key: inboxKey,
+              message: failureLabels[destinationFailure(error)],
+            });
           },
         )
         .finally(() => {
@@ -276,7 +326,7 @@ export function AuthorizedMobile({
   }, [
     appActive,
     scope,
-    screen.type,
+    screen,
     filter,
     cursor,
     inboxKey,
@@ -314,6 +364,7 @@ export function AuthorizedMobile({
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) => {
       if (next === "active") return;
+      prefetchedInbox.current = null;
       noticeOpen.current?.abort();
       noticeOpen.current = null;
       setOpening(false);
@@ -512,8 +563,21 @@ export function AuthorizedMobile({
         {noticeMessage.length > 0 && (
           <AccountText status>{noticeMessage}</AccountText>
         )}
-        {inboxError.length > 0 && (
-          <AccountText status>{inboxError}</AccountText>
+        {matchingError && (
+          <>
+            <AccountText status>
+              {matchingInbox ? "Chưa cập nhật được thông báo." : matchingError}
+            </AccountText>
+            <AccountAction
+              primary={!matchingInbox}
+              disabled={opening}
+              label="Thử tải lại"
+              onPress={() => {
+                setInboxError(undefined);
+                setRetry((value) => value + 1);
+              }}
+            />
+          </>
         )}
         {opening && (
           <AccountText status>Đang kiểm tra quyền truy cập.</AccountText>
@@ -521,19 +585,9 @@ export function AuthorizedMobile({
         {matchingInbox && loadingInbox && (
           <AccountText status>Đang cập nhật thông báo.</AccountText>
         )}
-        {!matchingInbox &&
-          (inboxError ? (
-            <AccountAction
-              primary
-              label="Thử tải lại"
-              onPress={() => {
-                setInboxError("");
-                setRetry((value) => value + 1);
-              }}
-            />
-          ) : (
-            <AccountText status>Đang tải thông báo.</AccountText>
-          ))}
+        {!matchingInbox && !matchingError && (
+          <AccountText status>Đang tải thông báo.</AccountText>
+        )}
         {matchingInbox && center.items.length === 0 && (
           <AccountText>Chưa có thông báo.</AccountText>
         )}

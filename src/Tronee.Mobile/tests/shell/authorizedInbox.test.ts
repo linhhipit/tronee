@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createDeepLinkIntentStore } from "../../src/shell/deepLink.ts";
 import * as navigation from "../../src/shell/navigation.ts";
 import * as notices from "../../src/shell/noticeNavigation.ts";
 import type { InboxPage } from "../../src/shell/runtimeDestinations.ts";
+import { readRuntimeLink } from "../../src/shell/runtimeLinkCheck.ts";
 import { createWorkspaceMemory } from "../../src/shell/workspaceMemory.ts";
 import { loadShellFixture } from "./loadShellFixture.ts";
 
@@ -48,6 +50,14 @@ function fixture() {
   let rendered: Rendered;
   let titles = ["Thông báo đầu tiên"];
   let pending: Promise<void> | undefined;
+  let failNextRead = false;
+  let linkRevision = 0;
+  const webOrigin = "https://app.example.invalid";
+  const link = createDeepLinkIntentStore({
+    now: () => 1000,
+    webOrigin,
+    storage: { read: async () => null, write: async () => {} },
+  });
   const requests: { filter: string; signal: AbortSignal }[] = [];
   const jsx = (type: string, props: object) => ({ type, props });
   const { AuthorizedMobile } = loadShellFixture<
@@ -121,7 +131,7 @@ function fixture() {
     "./navigation": navigation,
     "./noticeNavigation": notices,
     "./runtimeDestinations": { destinationFailure: () => "unavailable" },
-    "./runtimeLinkCheck": {},
+    "./runtimeLinkCheck": { readRuntimeLink },
   });
 
   const props = {
@@ -134,8 +144,7 @@ function fixture() {
       workspaces: ["tenant"] as const,
     },
     sessionId: 1,
-    link: { resume: () => ({ status: "idle" }), cancel: async () => {} },
-    linkRevision: 0,
+    link,
     workspaceMemory: createWorkspaceMemory(
       { read: async () => null, write: async () => {} },
       "device",
@@ -148,6 +157,10 @@ function fixture() {
         signal: AbortSignal,
       ): Promise<InboxPage> {
         requests.push({ filter, signal });
+        if (failNextRead) {
+          failNextRead = false;
+          throw new Error("Máy chủ thử chưa phản hồi");
+        }
         await pending;
         return {
           inbox: {
@@ -177,6 +190,7 @@ function fixture() {
         rendered = AuthorizedMobile({
           ...props,
           appActive: active,
+          linkRevision,
         } as unknown as Parameters<
           typeof AuthorizedMobile
         >[0]) as unknown as Rendered;
@@ -202,6 +216,15 @@ function fixture() {
   return {
     requests,
     flush,
+    async openInboxLink() {
+      assert.equal(link.capture(webOrigin + "/thong-bao").accepted, true);
+      linkRevision++;
+      dirty = true;
+      await flush();
+    },
+    failNextRead: () => {
+      failNextRead = true;
+    },
     addNotice: (title: string) => {
       titles = [...titles, title];
     },
@@ -263,4 +286,51 @@ test("NOTIF-03 returning to foreground refreshes the active filter and cancels o
   assert.ok(app.requests[1]?.signal.aborted);
   assert.ok(app.visible("Thông báo đến khi chạy nền"));
   assert.ok(app.buttonVisible("Người thuê, 2 chưa đọc"));
+});
+
+test("NOTIF-07 an inbox deep link displays the loaded page with a single GET", async () => {
+  const app = fixture();
+  await app.openInboxLink();
+  assert.ok(app.visible("Thông báo đầu tiên"));
+  assert.ok(app.buttonVisible("Tất cả, 1 chưa đọc"));
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.requests[0]?.filter, "all");
+});
+
+test("NOTIF-07 a failed foreground refresh preserves the deep-link page and can be retried", async () => {
+  const app = fixture();
+  await app.openInboxLink();
+  assert.ok(app.visible("Thông báo đầu tiên"));
+  const previousReads = app.requests.length;
+  app.foreground(false);
+  await app.flush();
+  app.failNextRead();
+  app.foreground(true);
+  await app.flush();
+  assert.equal(app.requests.length, previousReads + 1);
+  assert.ok(app.visible("Thông báo đầu tiên"));
+  assert.ok(app.buttonVisible("Tất cả, 1 chưa đọc"));
+  assert.ok(app.visible("Chưa cập nhật được thông báo."));
+  app.addNotice("Thông báo mới sau khi thử lại");
+  await app.press("Thử tải lại");
+  assert.equal(app.requests.length, previousReads + 2);
+  assert.ok(app.visible("Thông báo mới sau khi thử lại"));
+  assert.ok(app.buttonVisible("Tất cả, 2 chưa đọc"));
+  assert.equal(app.visible("Chưa cập nhật được thông báo."), false);
+});
+
+test("NOTIF-03 a failed filter refresh keeps only its own last successful page", async () => {
+  const app = fixture();
+  await app.openInboxLink();
+  await app.press("Người thuê, 1 chưa đọc");
+  app.failNextRead();
+  await app.press("Tất cả, 1 chưa đọc");
+  assert.ok(app.visible("Thông báo đầu tiên"));
+  assert.ok(app.visible("Chưa cập nhật được thông báo."));
+
+  app.failNextRead();
+  await app.press("Chủ trọ, 0 chưa đọc");
+  assert.equal(app.visible("Thông báo đầu tiên"), false);
+  assert.ok(app.visible("Mục này hiện chưa khả dụng."));
+  assert.ok(app.buttonVisible("Thử tải lại"));
 });
