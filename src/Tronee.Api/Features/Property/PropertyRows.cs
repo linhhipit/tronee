@@ -67,6 +67,7 @@ internal sealed class PropertyDecisionRow
     public Guid ReviewerId { get; init; }
     public DateTimeOffset ReviewedAt { get; init; }
     public string Reason { get; init; } = "";
+    public string? ExceptionReason { get; init; }
     public bool Approved { get; init; }
     public PropertyEvidenceCheck EvidenceCheck { get; init; }
     public bool AuthorityConfirmed { get; init; }
@@ -112,8 +113,6 @@ internal sealed class RoomRow
     public DateTimeOffset UpdatedAt { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public List<RoomPriceTierRow> PriceTiers { get; init; } = [];
-
-    public RentalRoom Visibility() => new(Id, RentalPropertyId, RoomNumber, Status, DeletedAt != null);
 }
 
 internal sealed class RoomPriceTierRow

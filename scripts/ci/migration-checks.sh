@@ -52,6 +52,7 @@ BEGIN
         ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f'),
         ('RentalProperties', 'CK_RentalProperties_Decision', 'c'),
         ('RentalPropertyPolicies', 'CK_RentalPropertyPolicies_Terms', 'c'),
+        ('RentalPropertyReviewDecisions', 'CK_RentalPropertyReviewDecisions_ExceptionReason', 'c'),
         ('RentalPropertyServicePrices', 'CK_RentalPropertyServicePrices_Values', 'c'),
         ('Rooms', 'CK_Rooms_Values', 'c')
     ) AS want(table_name, name, kind)

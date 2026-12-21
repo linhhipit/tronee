@@ -321,6 +321,7 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     ReviewerId = table.Column<Guid>(type: "uuid", nullable: false),
                     ReviewedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
                     Reason = table.Column<string>(type: "text", nullable: false),
+                    ExceptionReason = table.Column<string>(type: "character varying(2000)", maxLength: 2000, nullable: true),
                     Approved = table.Column<bool>(type: "boolean", nullable: false),
                     EvidenceCheck = table.Column<string>(type: "character varying(30)", maxLength: 30, nullable: false),
                     AuthorityConfirmed = table.Column<bool>(type: "boolean", nullable: false),
@@ -329,6 +330,7 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_RentalPropertyReviewDecisions", x => x.Id);
+                    table.CheckConstraint("CK_RentalPropertyReviewDecisions_ExceptionReason", "CASE WHEN \"Approved\" AND \"EvidenceCheck\" IN ('RequiresManualReview', 'ManuallyCleared')\n    THEN \"ExceptionReason\" IS NOT NULL AND btrim(\"ExceptionReason\") <> ''\n    ELSE \"ExceptionReason\" IS NULL\nEND");
                     table.CheckConstraint("CK_RentalPropertyReviewDecisions_Reason", "btrim(\"Reason\") <> ''");
                     table.ForeignKey(
                         name: "FK_RentalPropertyReviewDecisions_AuthUsers_ReviewerId",

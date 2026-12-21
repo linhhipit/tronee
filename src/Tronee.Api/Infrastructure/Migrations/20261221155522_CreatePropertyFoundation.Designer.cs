@@ -463,6 +463,10 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.Property<Guid>("EvidenceId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ExceptionReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
                     b.Property<bool>("NotificationStaged")
                         .HasColumnType("boolean");
 
@@ -490,6 +494,8 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
 
                     b.ToTable("RentalPropertyReviewDecisions", null, t =>
                         {
+                            t.HasCheckConstraint("CK_RentalPropertyReviewDecisions_ExceptionReason", "CASE WHEN \"Approved\" AND \"EvidenceCheck\" IN ('RequiresManualReview', 'ManuallyCleared')\n    THEN \"ExceptionReason\" IS NOT NULL AND btrim(\"ExceptionReason\") <> ''\n    ELSE \"ExceptionReason\" IS NULL\nEND");
+
                             t.HasCheckConstraint("CK_RentalPropertyReviewDecisions_Reason", "btrim(\"Reason\") <> ''");
                         });
                 });

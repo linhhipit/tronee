@@ -119,7 +119,16 @@ internal static class PropertyPersistence
 
         var decisions = model.Entity<PropertyDecisionRow>();
         decisions.ToTable("RentalPropertyReviewDecisions", table =>
-            table.HasCheckConstraint("CK_RentalPropertyReviewDecisions_Reason", """btrim("Reason") <> ''"""));
+        {
+            table.HasCheckConstraint("CK_RentalPropertyReviewDecisions_Reason", """btrim("Reason") <> ''""");
+            table.HasCheckConstraint("CK_RentalPropertyReviewDecisions_ExceptionReason", """
+                CASE WHEN "Approved" AND "EvidenceCheck" IN ('RequiresManualReview', 'ManuallyCleared')
+                    THEN "ExceptionReason" IS NOT NULL AND btrim("ExceptionReason") <> ''
+                    ELSE "ExceptionReason" IS NULL
+                END
+                """);
+        });
+        decisions.Property(row => row.ExceptionReason).HasMaxLength(PropertyReviewPolicy.MaximumExceptionReasonLength);
         decisions.Property(row => row.EvidenceCheck).HasConversion<string>().HasMaxLength(30);
         decisions.HasOne<PropertyEvidenceRow>().WithMany().HasForeignKey(row => new { row.RentalPropertyId, row.EvidenceId })
             .HasPrincipalKey(row => new { row.RentalPropertyId, row.Id }).OnDelete(DeleteBehavior.Restrict);

@@ -31,17 +31,12 @@ internal static class PropertyEndpoints
             PropertyApplications apps, CancellationToken token) => apps.SubmitAsync(Actor(user), id, input, token));
 
         var landlord = owners.MapGroup("/{propertyId:guid}").RequireAuthorization(IdentityPolicies.Landlord);
-        landlord.MapPost("/publication", (Guid propertyId, SetPublicationRequest input, ClaimsPrincipal user, PropertyRooms rooms,
-            CancellationToken token) => Publication(input, publish => rooms.PublishPropertyAsync(Actor(user), propertyId, publish, token)));
         landlord.MapPost("/rooms", (Guid propertyId, SaveRoomRequest input, ClaimsPrincipal user, PropertyRooms rooms,
             CancellationToken token) => rooms.SaveDraftAsync(Actor(user), propertyId, null, input, token));
         landlord.MapGet("/rooms/{roomId:guid}", (Guid propertyId, Guid roomId, ClaimsPrincipal user, PropertyRooms rooms,
             CancellationToken token) => rooms.GetOwnedRoomAsync(Actor(user), propertyId, roomId, token));
         landlord.MapPost("/rooms/{roomId:guid}/draft", (Guid propertyId, Guid roomId, SaveRoomRequest input, ClaimsPrincipal user,
             PropertyRooms rooms, CancellationToken token) => rooms.SaveDraftAsync(Actor(user), propertyId, roomId, input, token));
-        landlord.MapPost("/rooms/{roomId:guid}/publication", (Guid propertyId, Guid roomId, SetPublicationRequest input,
-            ClaimsPrincipal user, PropertyRooms rooms, CancellationToken token) =>
-            Publication(input, publish => rooms.PublishRoomAsync(Actor(user), propertyId, roomId, publish, token)));
         landlord.MapGet("/rental-policy", (Guid propertyId, ClaimsPrincipal user, PropertyRentalSettings settings,
             CancellationToken token) => settings.GetPolicyAsync(Actor(user), propertyId, token));
         landlord.MapPost("/rental-policy", (Guid propertyId, SaveRentalPolicyRequest input, ClaimsPrincipal user,
@@ -63,11 +58,6 @@ internal static class PropertyEndpoints
             apps.GetForReviewAsync(user, id, token));
         review.MapPost("/{id:guid}/decision", (Guid id, ReviewPropertyRequest input, ClaimsPrincipal user,
             PropertyApplications apps, CancellationToken token) => apps.ReviewAsync(user, id, input, token));
-
-        endpoints.MapGet("/api/public/properties/{propertyId:guid}/rooms/{roomId:guid}",
-            (Guid propertyId, Guid roomId, PropertyRooms rooms, CancellationToken token) =>
-                rooms.GetPublicRoomAsync(propertyId, roomId, token)).WithTags("Public property").AllowAnonymous()
-            .AddEndpointFilter(NoStore);
     }
 
     internal static Guid ActorId(ClaimsPrincipal user) => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -90,15 +80,11 @@ internal static class PropertyEndpoints
     };
 
     internal static bool OwnsPath(PathString path) => path.StartsWithSegments("/api/properties") ||
-        path.StartsWithSegments("/api/admin/property-applications") || path.StartsWithSegments("/api/public/properties");
+        path.StartsWithSegments("/api/admin/property-applications");
 
     private static Task<IResult> Page(int? offset, Func<int, Task<IResult>> read) =>
         offset is < 0 ? Task.FromResult(Invalid("property_invalid_offset", "Vị trí bắt đầu danh sách không hợp lệ."))
             : read(offset ?? 0);
-
-    private static Task<IResult> Publication(SetPublicationRequest input, Func<bool, Task<IResult>> save) =>
-        input.Published is { } published ? save(published)
-            : Task.FromResult(Invalid("property_invalid_publication", "Vui lòng chọn công khai hoặc ẩn."));
 
     private static ValueTask<object?> NoStore(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {

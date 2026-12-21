@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -44,7 +45,7 @@ public sealed class PropertyPostgresTests
     }
 
     [FixtureFact(OptIn)]
-    public async Task FirstApprovalIsAtomicAndRoomBecomesVisibleOnlyAfterBothPublications()
+    public async Task FirstApprovalIsAtomicAndNotifiesTheOwner()
     {
         await using var fixture = await PropertyFixture.StartAsync();
         var owner = await fixture.AccountAsync(AuthRoles.Tenant);
@@ -112,23 +113,129 @@ public sealed class PropertyPostgresTests
         var strangerInbox = await fixture.ReadAsync("/api/notifications", stranger.Token);
         Assert.Empty(strangerInbox.GetProperty("items").EnumerateArray());
 
-        var draft = new { RoomNumber = "  A01 ", Floor = 1, AreaM2 = 20m, MaxOccupants = 2, PricingMode = "Fixed" };
-        var created = await fixture.SendAsync($"{address}/rooms", owner.Token, draft);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Q04_PublicationIsUnavailableAndDraftsStayHidden()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var id = await fixture.SubmitAsync(owner.Token);
+        await fixture.EnableAdminAsync(admin.Id, id);
+        var application = (await fixture.ReadAsync($"/api/properties/{id}", owner.Token)).GetProperty("property");
+        using var approval = await fixture.SendAsync($"/api/admin/property-applications/{id}/decision", admin.Token,
+            Decision(application.GetProperty("evidenceId").GetGuid()));
+        Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+
+        var address = $"/api/properties/{id}";
+        var draft = new { RoomNumber = "A01", Floor = 1, AreaM2 = 20m, MaxOccupants = 2, PricingMode = "Fixed" };
+        using var created = await fixture.SendAsync($"{address}/rooms", owner.Token, draft);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var room = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
-        var publicRoom = $"/api/public/properties/{id}/rooms/{room}";
-        var roomUrl = $"{address}/rooms/{room}";
-        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync(publicRoom)).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await fixture.SendAsync($"{roomUrl}/publication", owner.Token, new { Published = true })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{roomUrl}/draft", owner.Token,
-            new { draft.RoomNumber, draft.Floor, draft.AreaM2, draft.MaxOccupants, draft.PricingMode, MonthlyRent = 4_000_000m })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{roomUrl}/publication", owner.Token, new { Published = true })).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync(publicRoom)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = true })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync(publicRoom)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = false })).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync(publicRoom)).StatusCode);
+        using var edited = await fixture.SendAsync($"{address}/rooms/{room}/draft", owner.Token,
+            new { draft.RoomNumber, draft.Floor, draft.AreaM2, draft.MaxOccupants, draft.PricingMode, MonthlyRent = 4_000_000m });
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+
+        using var propertyPublication = await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = true });
+        using var roomPublication = await fixture.SendAsync($"{address}/rooms/{room}/publication", owner.Token, new { Published = true });
+        using var publicRoom = await fixture.SendAsync($"/api/public/properties/{id}/rooms/{room}");
+        foreach (var response in new[] { propertyPublication, roomPublication, publicRoom })
+            Assert.Contains(response.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        Assert.Equal(PropertyStatus.Hidden, (await db.Set<PropertyRow>().SingleAsync()).Status);
+        Assert.Equal(RoomStatus.Hidden, (await db.Set<RoomRow>().SingleAsync()).Status);
     }
+
+    [FixtureFact(OptIn)]
+    public async Task Q03_QueueFiltersBeforeOffsetAndBlocksRescanDetailsAndDecision()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var ids = new List<Guid>();
+        for (var index = 0; index < 28; index++)
+            ids.Add(await fixture.SubmitAsync(owner.Token));
+        ids.Sort();
+
+        const string queue = "/api/admin/property-applications";
+        await fixture.EnableAdminAsync(admin.Id, null, canVerify: false);
+        fixture.Verification.Checks[ids[0]] = PropertyEvidenceCheck.RequiresRescan;
+        fixture.Verification.Checks[ids[13]] = PropertyEvidenceCheck.Unknown;
+        fixture.Verification.Checks[ids[26]] = PropertyEvidenceCheck.RequiresManualReview;
+        var eligible = ids.Where((_, index) => index is not (0 or 13)).ToArray();
+
+        var page = await fixture.ReadAsync(queue, admin.Token);
+        var next = await fixture.ReadAsync($"{queue}?offset=25", admin.Token);
+        Assert.Equal(eligible.Take(25), QueueIds(page));
+        Assert.Equal(eligible.Skip(25), QueueIds(next));
+        Assert.Contains(page.EnumerateArray(), item => item.GetProperty("screening").GetString() == "RequiresManualReview");
+
+        var blocked = $"{queue}/{ids[0]}";
+        var application = (await fixture.ReadAsync($"/api/properties/{ids[0]}", owner.Token)).GetProperty("property");
+        using var details = await fixture.SendAsync(blocked, admin.Token);
+        using var decision = await fixture.SendAsync($"{blocked}/decision", admin.Token,
+            Decision(application.GetProperty("evidenceId").GetGuid()));
+        Assert.Equal(HttpStatusCode.Conflict, details.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, decision.StatusCode);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Q03_ExceptionApprovalRequiresReasonAndGrantAndKeepsAudit()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var reviewer = await fixture.AccountAsync(AuthRoles.Admin);
+        var id = await fixture.SubmitAsync(owner.Token);
+        await fixture.EnableAdminAsync(admin.Id, id, canVerify: false);
+        await fixture.EnableAdminAsync(reviewer.Id, id);
+        var application = (await fixture.ReadAsync($"/api/properties/{id}", owner.Token)).GetProperty("property");
+        var evidence = application.GetProperty("evidenceId").GetGuid();
+        var route = $"/api/admin/property-applications/{id}/decision";
+
+        const string reason = "Đã đối chiếu chứng cứ bổ sung.";
+        using var checkedWithReason = await fixture.SendAsync(route, reviewer.Token, Decision(evidence, reason));
+        Assert.Equal(HttpStatusCode.BadRequest, checkedWithReason.StatusCode);
+        fixture.Verification.Check = PropertyEvidenceCheck.RequiresManualReview;
+        using var withoutGrant = await fixture.SendAsync(route, admin.Token, Decision(evidence, reason));
+        Assert.Equal(HttpStatusCode.NotFound, withoutGrant.StatusCode);
+        using var missing = await fixture.SendAsync(route, reviewer.Token, Decision(evidence));
+        using var blank = await fixture.SendAsync(route, reviewer.Token, Decision(evidence, "  "));
+        using var tooLong = await fixture.SendAsync(route, reviewer.Token, Decision(evidence, new string('x', 2001)));
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, blank.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+
+        using var approved = await fixture.SendAsync(route, reviewer.Token, Decision(evidence, $"  {reason}  "));
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        var audit = await db.Set<PropertyDecisionRow>().SingleAsync();
+        Assert.Equal(reviewer.Id, audit.ReviewerId);
+        Assert.Equal(evidence, audit.EvidenceId);
+        Assert.Equal(PropertyEvidenceCheck.RequiresManualReview, audit.EvidenceCheck);
+        Assert.True(audit.Approved);
+        Assert.True(audit.NotificationStaged);
+        var stored = await db.Database.SqlQueryRaw<string>(
+            """SELECT "ExceptionReason" AS "Value" FROM "RentalPropertyReviewDecisions" """).SingleAsync();
+        Assert.Equal(reason, stored);
+    }
+
+    private static IEnumerable<Guid> QueueIds(JsonElement page) =>
+        page.EnumerateArray().Select(item => item.GetProperty("property").GetProperty("id").GetGuid());
+
+    private static object Decision(Guid evidenceId, string? exceptionReason = null) => new
+    {
+        ExpectedVersion = 1,
+        EvidenceId = evidenceId,
+        Approve = true,
+        Reason = "Đã đối chiếu quyền cho thuê.",
+        RentalAuthorityConfirmed = true,
+        ExceptionReason = exceptionReason
+    };
 
     [FixtureFact(OptIn)]
     public async Task RejectionResubmissionAndRentalSettingsKeepTheirHistory()
@@ -308,7 +415,7 @@ public sealed class PropertyPostgresTests
             return (id, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!);
         }
 
-        public async Task EnableAdminAsync(Guid adminId, Guid propertyId)
+        public async Task EnableAdminAsync(Guid adminId, Guid? propertyId, bool canVerify = true)
         {
             await using var scope = App.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
@@ -325,17 +432,20 @@ public sealed class PropertyPostgresTests
                 AdminUserId = adminId,
                 GrantedAt = Now,
                 Permission = AdminPermissions.PropertyReview,
-                ScopeType = AdminAuthorizationScope.RentalProperty,
+                ScopeType = propertyId is null ? AdminAuthorizationScope.Global : AdminAuthorizationScope.RentalProperty,
                 ScopeId = propertyId
             });
-            db.Add(new AdminPermissionGrant
+            if (canVerify)
             {
-                Id = Guid.NewGuid(),
-                AdminUserId = adminId,
-                GrantedAt = Now,
-                Permission = AdminPermissions.LandlordVerification,
-                ScopeType = AdminAuthorizationScope.Global
-            });
+                db.Add(new AdminPermissionGrant
+                {
+                    Id = Guid.NewGuid(),
+                    AdminUserId = adminId,
+                    GrantedAt = Now,
+                    Permission = AdminPermissions.LandlordVerification,
+                    ScopeType = AdminAuthorizationScope.Global
+                });
+            }
             await db.SaveChangesAsync();
             await db.Set<AuthSession>().Where(row => row.UserId == adminId)
                 .ExecuteUpdateAsync(update => update.SetProperty(row => row.AdminMfaVerifiedAt, Now));
@@ -410,12 +520,13 @@ public sealed class PropertyPostgresTests
     {
         public bool CurrentKyc { get; set; } = true;
         public PropertyEvidenceCheck Check { get; set; } = PropertyEvidenceCheck.Checked;
+        public ConcurrentDictionary<Guid, PropertyEvidenceCheck> Checks { get; } = new();
 
         public Task<bool> HasCurrentKycAsync(Guid ownerId, DateTimeOffset now, CancellationToken token) =>
             Task.FromResult(CurrentKyc);
 
         public Task<PropertyEvidenceCheck> GetScreeningAsync(Guid propertyId, Guid evidenceId,
-            IReadOnlyList<PrivatePropertyObject> documents, CancellationToken token) => Task.FromResult(Check);
+            IReadOnlyList<PrivatePropertyObject> documents, CancellationToken token) => Task.FromResult(Checks.GetValueOrDefault(propertyId, Check));
 
         public Task<PrivatePropertyObject?> ResolveAsync(Guid ownerId, Guid propertyId, Guid uploadId, CancellationToken token) =>
             Task.FromResult<PrivatePropertyObject?>(new($"fixtures/{ownerId:N}/{propertyId:N}/{uploadId:N}", DateTimeOffset.UnixEpoch));

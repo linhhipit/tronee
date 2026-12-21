@@ -11,7 +11,7 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.Api.Features.Property;
 
 internal sealed record ReviewPropertyRequest(long ExpectedVersion, Guid EvidenceId, bool? Approve, string? Reason,
-    bool RentalAuthorityConfirmed);
+    bool RentalAuthorityConfirmed, string? ExceptionReason = null);
 
 internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider clock, IPropertyVerification verification,
     IPrivatePropertyStorage storage, LandlordCapability landlord, IAuthorizationService authorization,
@@ -157,15 +157,19 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
     private async Task<IResult> DescribeAsync(PropertyRow property, CancellationToken token)
     {
         var evidence = await LoadEvidenceAsync(property, token);
-        return Results.Ok(new
+        var check = await GetScreeningAsync(evidence, token);
+        return Describe(property, evidence, check);
+    }
+
+    private static IResult Describe(PropertyRow property, PropertyEvidenceRow evidence, PropertyEvidenceCheck check) =>
+        Results.Ok(new
         {
             Property = Project(property),
             evidence.ApplicantCapacity,
             Documents = evidence.Documents.OrderBy(document => document.Id).Select(document =>
                 new { document.Id, document.DocumentType, document.UploadedAt }),
-            Screening = (await GetScreeningAsync(evidence, token)).ToString()
+            Screening = check.ToString()
         });
-    }
 
     public async Task<IResult> ListOwnedAsync(PropertyActor actor, int offset, CancellationToken token)
     {
@@ -193,16 +197,51 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             grant.GrantedAt <= now).Select(grant => grant.ScopeId);
         var canVerifyFirst = (await authorization.AuthorizeAsync(user,
             IdentityPolicies.ForAdmin(AdminPermissions.LandlordVerification))).Succeeded;
-        var queue = await db.Set<PropertyRow>().AsNoTracking().Include(row => row.Application)
-            .Where(row => row.Status == PropertyStatus.Pending && row.DeletedAt == null &&
-                (global || scopedIds.Contains(row.Id)) &&
-                (canVerifyFirst || row.Application.Submission == PropertyReviewSubmission.AdditionalProperty))
-            .OrderBy(row => row.CreatedAt).ThenBy(row => row.Id).Skip(offset).Take(25).ToArrayAsync(token);
-        var items = new List<object>(queue.Length);
-        foreach (var property in queue)
+        var candidates =
+            from property in db.Set<PropertyRow>().AsNoTracking()
+            join evidence in db.Set<PropertyEvidenceRow>().AsNoTracking().Include(row => row.Documents)
+                on new { RentalPropertyId = property.Id, property.Application.EvidenceId }
+                equals new { evidence.RentalPropertyId, EvidenceId = evidence.Id }
+            where property.Status == PropertyStatus.Pending && property.DeletedAt == null &&
+                (global || scopedIds.Contains(property.Id)) &&
+                (canVerifyFirst || property.Application.Submission == PropertyReviewSubmission.AdditionalProperty)
+            select new { Property = property, property.Application, Evidence = evidence };
+        const int pageSize = 25;
+        var items = new List<object>(pageSize);
+        (DateTimeOffset CreatedAt, Guid Id)? cursor = null;
+        var remainingOffset = offset;
+
+        // Screening is supplied by the verification adapter. Apply the offset only to eligible candidates.
+        while (items.Count < pageSize)
         {
-            var evidence = await LoadEvidenceAsync(property, token);
-            items.Add(new { Property = Project(property), Screening = (await GetScreeningAsync(evidence, token)).ToString() });
+            var window = cursor is { } after
+                ? candidates.Where(row => EF.Functions.GreaterThan(
+                    ValueTuple.Create(row.Property.CreatedAt, row.Property.Id), ValueTuple.Create(after.CreatedAt, after.Id)))
+                : candidates;
+            var batch = await window.OrderBy(row => row.Property.CreatedAt).ThenBy(row => row.Property.Id)
+                .Take(pageSize).ToArrayAsync(token);
+
+            foreach (var candidate in batch)
+            {
+                var screening = await GetScreeningAsync(candidate.Evidence, token);
+                if (!PropertyReviewPolicy.IsQueuedForReview(screening))
+                    continue;
+                if (remainingOffset > 0)
+                {
+                    remainingOffset--;
+                    continue;
+                }
+
+                candidate.Property.Application = candidate.Application;
+                items.Add(new { Property = Project(candidate.Property), Screening = screening.ToString() });
+                if (items.Count == pageSize)
+                    break;
+            }
+
+            if (batch.Length < pageSize)
+                break;
+            var last = batch[^1].Property;
+            cursor = (last.CreatedAt, last.Id);
         }
         logger.LogInformation("Property review queue opened by {AdminId}, offset {Offset}, returned {ApplicationCount}",
             adminId, offset, items.Count);
@@ -218,8 +257,13 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         if (property is null || property.Application.Submission == PropertyReviewSubmission.FirstProperty &&
             !await CanVerifyLandlordAsync(user))
             return PropertyEndpoints.NotFound();
+        var evidence = await LoadEvidenceAsync(property, token);
+        var check = await GetScreeningAsync(evidence, token);
+        if (property.Status == PropertyStatus.Pending && !PropertyReviewPolicy.IsQueuedForReview(check))
+            return ReviewError(PropertyReviewOutcome.EvidenceNotReady);
+
         logger.LogInformation("Property application {PropertyId} opened for review by {AdminId}", id, PropertyEndpoints.ActorId(user));
-        return await DescribeAsync(property, token);
+        return Describe(property, evidence, check);
     }
 
     public async Task<IResult> ReviewAsync(ClaimsPrincipal user, Guid id, ReviewPropertyRequest input, CancellationToken token)
@@ -250,7 +294,8 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         if (verify)
             permissions |= PropertyReviewPermission.VerifyLandlordApplication | PropertyReviewPermission.ResolveEvidenceException;
         var outcome = PropertyReviewPolicy.Review(new(adminId, PropertyActorRole.Admin, true, id, permissions),
-            property.ReviewSnapshot(), new(id, input.ExpectedVersion, input.EvidenceId, input.Approve.Value, input.Reason!.Trim()),
+            property.ReviewSnapshot(),
+            new(id, input.ExpectedVersion, input.EvidenceId, input.Approve.Value, input.Reason!.Trim(), input.ExceptionReason),
             new(id, evidence.Id, true, check,
                 input.Approve.Value && await verification.HasCurrentKycAsync(property.OwnerUserId, now, token),
                 input.RentalAuthorityConfirmed), now, out var updated);
@@ -275,6 +320,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             ReviewerId = adminId,
             ReviewedAt = now,
             Reason = resolution.Reason,
+            ExceptionReason = resolution.ExceptionReason,
             Approved = input.Approve.Value,
             EvidenceCheck = check,
             AuthorityConfirmed = input.RentalAuthorityConfirmed

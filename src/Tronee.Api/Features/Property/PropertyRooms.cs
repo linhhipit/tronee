@@ -8,7 +8,6 @@ namespace Tronee.Api.Features.Property;
 internal sealed record RoomPriceRequest(int OccupantCount, decimal MonthlyRent);
 internal sealed record SaveRoomRequest(string? RoomNumber, int? Floor, decimal? AreaM2, int? MaxOccupants,
     string? PricingMode, decimal? MonthlyRent, IReadOnlyList<RoomPriceRequest>? PriceTiers);
-internal sealed record SetPublicationRequest(bool? Published);
 
 internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications applications, TimeProvider clock)
 {
@@ -92,66 +91,11 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         return roomId is null ? Results.Created($"/api/properties/{propertyId}/rooms/{room.Id}", Project(room)) : Results.Ok(Project(room));
     }
 
-    public async Task<IResult> PublishPropertyAsync(PropertyActor actor, Guid id, bool publish, CancellationToken token)
-    {
-        await using var transaction = await db.Database.BeginTransactionAsync(token);
-        var property = await applications.FindOwnedAsync(actor, id, forUpdate: true, token);
-        if (property is null)
-            return PropertyEndpoints.NotFound();
-        var change = PropertyVisibility.SetPropertyPublication(actor, id, property.Visibility(), publish,
-            property.Type.RentalMode == "ByRoom" || PropertySubmission.IsRent(property.MonthlyRent), out var updated);
-        if (change != VisibilityChange.Applied)
-            return VisibilityError(change);
-        property.Status = updated.Status;
-        property.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(token);
-        await transaction.CommitAsync(token);
-        return Results.Ok(PropertyApplications.Project(property));
-    }
-
-    public async Task<IResult> PublishRoomAsync(PropertyActor actor, Guid propertyId, Guid id, bool publish,
-        CancellationToken token)
-    {
-        await using var transaction = await db.Database.BeginTransactionAsync(token);
-        var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate: true, token);
-        var room = property is null ? null : await LoadRoomAsync(propertyId, id, token);
-        if (property is null || room is null)
-            return PropertyEndpoints.NotFound();
-        var ready = room.PricingMode == RoomDraftCreation.PricingMode.Fixed
-            ? PropertySubmission.IsRent(room.MonthlyRent) : room.PriceTiers.Count == room.MaxOccupants;
-        var change = PropertyVisibility.SetRoomPublication(actor, propertyId, id, property.Visibility(), room.Visibility(),
-            publish, !publish || ready, out var updated);
-        if (change != VisibilityChange.Applied)
-            return VisibilityError(change);
-        room.Status = updated.Status;
-        room.UpdatedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(token);
-        await transaction.CommitAsync(token);
-        return Results.Ok(Project(room));
-    }
-
     public async Task<IResult> GetOwnedRoomAsync(PropertyActor actor, Guid propertyId, Guid id, CancellationToken token)
     {
         var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate: false, token);
         var room = property is null ? null : await LoadRoomAsync(propertyId, id, token);
         return room is null ? PropertyEndpoints.NotFound() : Results.Ok(Project(room));
-    }
-
-    public async Task<IResult> GetPublicRoomAsync(Guid propertyId, Guid id, CancellationToken token)
-    {
-        // One query keeps property visibility and room data consistent even if the owner is hiding the parent.
-        var record = await (from room in db.Set<RoomRow>().AsNoTracking()
-                            join property in db.Set<PropertyRow>().AsNoTracking() on room.RentalPropertyId equals property.Id
-                            where room.Id == id && property.Id == propertyId && room.DeletedAt == null &&
-                                property.DeletedAt == null && property.Status == PropertyStatus.Published &&
-                                room.Status != RoomStatus.Hidden
-                            select new { Room = room, Tiers = room.PriceTiers, property.OwnerUserId, property.Status })
-            .SingleOrDefaultAsync(token);
-        if (record is null || !PropertyVisibility.GetRoomAccess(default, propertyId, id,
-            new(propertyId, record.OwnerUserId, record.Status), record.Room.Visibility()).CanView)
-            return PropertyEndpoints.NotFound();
-
-        return Results.Ok(Project(record.Room, record.Tiers));
     }
 
     private Task<RoomRow?> LoadRoomAsync(Guid propertyId, Guid id, CancellationToken token) =>
@@ -161,14 +105,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
     private static IResult RoomNumberConflict() =>
         PropertyEndpoints.Conflict("room_duplicate_number", "Số phòng đã được sử dụng trong tài sản này.");
 
-    private static IResult VisibilityError(VisibilityChange change) => change switch
-    {
-        VisibilityChange.ResourceUnavailable => PropertyEndpoints.NotFound(),
-        VisibilityChange.PreconditionsNotMet => PropertyEndpoints.Conflict("listing_not_ready", "Vui lòng cấu hình giá trước khi công khai."),
-        _ => PropertyEndpoints.Conflict("listing_state_conflict", "Trạng thái hiện tại không cho phép thay đổi hiển thị.")
-    };
-
-    private static object Project(RoomRow row, IEnumerable<RoomPriceTierRow>? tiers = null) => new
+    private static object Project(RoomRow row) => new
     {
         row.Id,
         row.RentalPropertyId,
@@ -179,7 +116,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         Status = row.Status.ToString(),
         PricingMode = row.PricingMode.ToString(),
         row.MonthlyRent,
-        PriceTiers = (tiers ?? row.PriceTiers).OrderBy(tier => tier.OccupantCount)
+        PriceTiers = row.PriceTiers.OrderBy(tier => tier.OccupantCount)
             .Select(tier => new { tier.OccupantCount, tier.MonthlyRent })
     };
 }
