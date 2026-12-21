@@ -42,7 +42,7 @@ function AuthenticationPrompt({
   const { auth } = useWebShell();
   return (
     <>
-      <p role="status">
+      <p role="status" aria-label="Trạng thái xác thực">
         {switchAccount
           ? 'Hãy dùng tài khoản có quyền mở liên kết này.'
           : noticeNavigationLabel('sign-in')}
@@ -62,11 +62,9 @@ function AuthenticationPrompt({
 function Inbox({
   client,
   workspace,
-  announcement,
 }: {
   client: NoticeClient;
   workspace: CustomerWorkspace;
-  announcement: string | null;
 }) {
   const {
     navigation,
@@ -201,7 +199,12 @@ function Inbox({
       </>
     );
   }
-  if (!items) return <p role="status">{describeViewState('loading').label}</p>;
+  if (!items)
+    return (
+      <p role="status" aria-label="Trạng thái thông báo">
+        {describeViewState('loading').label}
+      </p>
+    );
 
   const center = projectNoticeCenter(items, filter);
   const hasRetryError =
@@ -225,10 +228,12 @@ function Inbox({
         ))}
       </div>
       {items.length === 0 ? (
-        <p role="status">Bạn chưa có thông báo.</p>
+        <p role="status" aria-label="Trạng thái thông báo">
+          Bạn chưa có thông báo.
+        </p>
       ) : center.items.length === 0 ? (
         <>
-          <p role="status">
+          <p role="status" aria-label="Trạng thái thông báo">
             Không có thông báo trong mục {noticeFilterLabels[filter]}.
           </p>
           <button type="button" onClick={() => setFilter('all')}>
@@ -290,10 +295,8 @@ function Inbox({
       ) : (
         items.length > 0 &&
         center.items.length > 0 && (
-          <p role="status">
-            {state.view.status === 'idle'
-              ? (announcement ?? '')
-              : state.view.label}
+          <p role="status" aria-label="Trạng thái thông báo">
+            {state.view.status === 'idle' ? '' : state.view.label}
           </p>
         )
       )}
@@ -412,14 +415,21 @@ function ContractPage({
     if (noticeId) void markOpenedRead(noticeId);
   }, [intent, markOpenedRead, openId, pendingNoticeRef, retained, result]);
 
-  if (!result) return <p role="status">{describeViewState('loading').label}</p>;
+  if (!result)
+    return (
+      <p role="status" aria-label="Trạng thái hợp đồng">
+        {describeViewState('loading').label}
+      </p>
+    );
   if (result.status === 'ready') return <h2>{result.record.title}</h2>;
   if (result.status === 'sign-in') return <AuthenticationPrompt />;
   const canSwitch =
     result.status === 'blocked' || result.status === 'unavailable';
   return (
     <>
-      <p role="status">{noticeNavigationLabel(result.status)}</p>
+      <p role="status" aria-label="Trạng thái hợp đồng">
+        {noticeNavigationLabel(result.status)}
+      </p>
       {(result.status === 'retry' || result.status === 'offline') && (
         <Link
           to={path}
@@ -537,14 +547,21 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
       <h1 ref={headingRef} tabIndex={-1}>
         {contract ? 'Hợp đồng' : 'Thông báo'}
       </h1>
+      <p role="status" aria-label="Trạng thái không gian làm việc">
+        {workspaceNotice ?? ''}
+      </p>
       {gate.status === 'loading' ? (
-        <p role="status">{describeViewState('loading').label}</p>
+        <p role="status" aria-label="Trạng thái tải trang">
+          {describeViewState('loading').label}
+        </p>
       ) : gate.status === 'sign-in' || gate.status === 'switch-account' ? (
         <AuthenticationPrompt
           switchAccount={gate.status === 'switch-account'}
         />
       ) : gate.status !== 'ready' ? (
-        <p role="status">{noticeNavigationLabel(gate.status)}</p>
+        <p role="status" aria-label="Trạng thái tải trang">
+          {noticeNavigationLabel(gate.status)}
+        </p>
       ) : client && id ? (
         <ContractPage
           key={workspaceKey}
@@ -554,14 +571,11 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
           retained={gate.retained}
         />
       ) : client && (workspace === 'tenant' || workspace === 'landlord') ? (
-        <Inbox
-          key={workspaceKey}
-          client={client}
-          workspace={workspace}
-          announcement={workspaceNotice}
-        />
+        <Inbox key={workspaceKey} client={client} workspace={workspace} />
       ) : (
-        <p role="status">{noticeNavigationLabel('blocked')}</p>
+        <p role="status" aria-label="Trạng thái thông báo">
+          {noticeNavigationLabel('blocked')}
+        </p>
       )}
       {contract && gate.status === 'ready' && (
         <Link to="/thong-bao">Về thông báo</Link>

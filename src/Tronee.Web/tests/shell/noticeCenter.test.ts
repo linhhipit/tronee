@@ -10,6 +10,7 @@ import {
   reconcileNoticeOpen,
   switchWorkspaceFromNotice,
   unclassifiedDestinationNotice,
+  workspaceStatusAnnouncement,
   workspaceSwitchAnnouncement,
   landlordApprovalAction,
 } from '../../src/shell/noticeCenter.ts';
@@ -400,6 +401,14 @@ test('AUTH-04 / D57-146 shows only switch-to-landlord on tenant onboarding appro
   );
   assert.equal(activeElement, 'page-heading');
   assert.equal(announcement, 'Đã chuyển sang không gian Chủ trọ.');
+  for (const inboxState of ['error', 'empty', 'loading', 'ready'] as const) {
+    assert.deepEqual(workspaceStatusAnnouncement(inboxState, announcement), {
+      role: 'status',
+      visible: true,
+      text: 'Đã chuyển sang không gian Chủ trọ.',
+      inboxState,
+    });
+  }
   assert.equal(
     focusAfterWorkspaceSwitch(
       headingTarget,
@@ -546,5 +555,77 @@ for (const readAt of [null, '2026-12-21T00:00:00Z'] as const) {
     assert.ok(!serialized.includes(legacy.target.url));
     assert.ok(!serialized.includes(legacy.target.id));
     assert.ok(!serialized.includes(legacy.preview));
+  });
+
+  test(`D57-147 / schema §8 blocks target open when workspace field is omitted on initial load or reload (ReadAt ${readAt ?? 'null'})`, () => {
+    const missingWorkspace = {
+      id: '00000000-0000-4000-8000-000000000097',
+      context: 'contract' as const,
+      title: 'Thông báo thiếu trường không gian',
+      body: 'Nội dung đã duyệt của thông báo thiếu trường workspace.',
+      readAt,
+      target: {
+        type: 'contract',
+        id: '00000000-0000-4000-8000-000000000096',
+      },
+    };
+    assert.equal('workspace' in missingWorkspace, false);
+
+    const all = projectNoticeCenter([missingWorkspace], 'all');
+    assert.equal(all.items.length, 1);
+    assert.equal(all.items[0]?.workspace, null);
+    assert.equal(all.items[0]?.title, missingWorkspace.title);
+    assert.equal(all.items[0]?.body, missingWorkspace.body);
+    assert.equal(all.items[0]?.readAt, readAt);
+    assert.equal(all.unread.all, readAt === null ? 1 : 0);
+    assert.equal(all.unread.tenant, 0);
+    assert.equal(all.unread.landlord, 0);
+    assert.deepEqual(
+      projectNoticeCenter([missingWorkspace], 'tenant').items,
+      [],
+    );
+    assert.deepEqual(
+      projectNoticeCenter([missingWorkspace], 'landlord').items,
+      [],
+    );
+
+    const nav = createNoticeNavigation({
+      kind: 'active',
+      accountId: 'account-a',
+      workspace: 'tenant',
+    });
+    assert.ok(nav.scope);
+    const initialAttempt = beginNoticeNavigation(
+      nav,
+      { scope: nav.scope, items: [missingWorkspace] },
+      missingWorkspace.id,
+    );
+    assert.equal(initialAttempt.check, null);
+    assert.equal(initialAttempt.view.status, 'blocked');
+    assert.equal(initialAttempt.view.noticeVisible, true);
+
+    const classifiedRow = { ...missingWorkspace, workspace: 'tenant' as const };
+    const pending = beginNoticeNavigation(
+      nav,
+      { scope: nav.scope, items: [classifiedRow] },
+      classifiedRow.id,
+    );
+    assert.ok(pending.check);
+    const completed = completeNoticeNavigation(
+      pending,
+      { scope: nav.scope, items: [missingWorkspace] },
+      {
+        check: pending.check,
+        scope: nav.scope,
+        kind: 'authorized',
+        contractId: missingWorkspace.target.id,
+        workspace: 'tenant',
+      },
+      ['tenant', 'landlord'],
+    );
+    assert.equal(completed.destination, null);
+    assert.equal(completed.state.view.status, 'blocked');
+    assert.equal(completed.state.view.noticeVisible, true);
+    assert.equal(missingWorkspace.readAt, readAt);
   });
 }

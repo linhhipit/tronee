@@ -137,11 +137,7 @@ export function retainPendingNotice(
 function hasUnclassifiedWorkspace(item: {
   readonly workspace?: unknown;
 }): boolean {
-  return (
-    'workspace' in item &&
-    item.workspace !== 'tenant' &&
-    item.workspace !== 'landlord'
-  );
+  return item.workspace !== 'tenant' && item.workspace !== 'landlord';
 }
 
 function navigation(

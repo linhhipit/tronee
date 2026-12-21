@@ -28,7 +28,13 @@ function inboxFor(
   assert.ok(current.scope);
   const inbox: NoticeInbox = {
     scope: current.scope,
-    items: [{ id: noticeId, target: contractHint }],
+    items: [
+      {
+        id: noticeId,
+        workspace: current.scope.workspace,
+        target: contractHint,
+      },
+    ],
   };
   return { current, inbox };
 }
@@ -344,7 +350,13 @@ test('the inbox must still authorize the original notice when the check complete
   const removedNotice = { ...inbox, items: [] };
   const changedHint = {
     ...inbox,
-    items: [{ id: noticeId, target: { ...contractHint, id: otherId } }],
+    items: [
+      {
+        id: noticeId,
+        workspace: inbox.scope.workspace,
+        target: { ...contractHint, id: otherId },
+      },
+    ],
   };
 
   const { inbox: staleInbox } = inboxFor();
@@ -383,7 +395,10 @@ test('unknown and malformed hints stay in S17 without target details', () => {
     { type: 'contract', id: 'https://example.invalid/private' },
     { type: 'contract', id: contractId + '\n' },
   ]) {
-    const projected = { ...inbox, items: [{ id: noticeId, target }] };
+    const projected = {
+      ...inbox,
+      items: [{ id: noticeId, workspace: inbox.scope.workspace, target }],
+    };
     const blocked = beginNoticeNavigation(current, projected, noticeId);
     assert.equal(blocked.check, null);
     assert.deepEqual(blocked.view, {
@@ -399,7 +414,13 @@ test('extra URL fields on authorized sources are never used as navigation destin
   const url = 'https://example.invalid/private';
   const projected = {
     ...inbox,
-    items: [{ id: noticeId, target: { ...contractHint, url } }],
+    items: [
+      {
+        id: noticeId,
+        workspace: inbox.scope.workspace,
+        target: { ...contractHint, url },
+      },
+    ],
   };
   const pending = beginNoticeNavigation(current, projected, noticeId);
   assert.ok(pending.check);
@@ -499,5 +520,36 @@ test('NOTIF-06 retains pending notice link across transient retry/offline failur
     const cleared = retainPendingNotice(pending, terminal);
     assert.equal(cleared, null);
     assert.equal(openedNoticeId(cleared, 'open-retry', record), null);
+  }
+});
+
+test('D57-147 blocks notices whose workspace field is missing, null, undefined or unrecognized on initial load and reload', () => {
+  const { current, inbox, pending, allowed } = pendingCheck();
+  const unclassifiedItems: readonly NoticeInbox['items'][number][] = [
+    { id: noticeId, target: contractHint },
+    { id: noticeId, workspace: undefined, target: contractHint },
+    { id: noticeId, workspace: null, target: contractHint },
+    { id: noticeId, workspace: '', target: contractHint },
+    { id: noticeId, workspace: 'admin', target: contractHint },
+  ];
+  for (const item of unclassifiedItems) {
+    const start = beginNoticeNavigation(
+      current,
+      { scope: inbox.scope, items: [item] },
+      noticeId,
+    );
+    assert.equal(start.check, null);
+    assert.equal(start.view.status, 'blocked');
+    assert.equal(start.view.noticeVisible, true);
+
+    const finish = completeNoticeNavigation(
+      pending,
+      { scope: inbox.scope, items: [item] },
+      allowed,
+      ['tenant', 'landlord'],
+    );
+    assert.equal(finish.destination, null);
+    assert.equal(finish.state.view.status, 'blocked');
+    assert.equal(finish.state.view.noticeVisible, true);
   }
 });

@@ -150,6 +150,25 @@ export function workspaceSwitchAnnouncement(
   return null;
 }
 
+export type InboxLoadState = 'loading' | 'error' | 'empty' | 'ready';
+
+export function workspaceStatusAnnouncement(
+  inboxState: InboxLoadState,
+  announcement: string | null,
+): {
+  readonly role: 'status';
+  readonly visible: boolean;
+  readonly text: string;
+  readonly inboxState: InboxLoadState;
+} {
+  return {
+    role: 'status',
+    visible: true,
+    text: announcement ?? '',
+    inboxState,
+  };
+}
+
 export function focusAfterWorkspaceSwitch(
   target: { focus(): void } | null,
   previous: AccountWorkspace | null,

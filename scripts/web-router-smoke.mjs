@@ -108,6 +108,7 @@ async function journey(browser, profile, origin, synthetic) {
   let revokeOnOpen = false;
   let failSecondContractOnce = false;
   let failNextInbox = false;
+  let emptyNextInbox = false;
   let reads = 0;
   let contractReadAt = null;
   let readNoticeReadAt = storedReadAt;
@@ -129,6 +130,10 @@ async function journey(browser, profile, origin, synthetic) {
       if (failNextInbox) {
         failNextInbox = false;
         return route.fulfill({ status: 500, json: {} });
+      }
+      if (emptyNextInbox) {
+        emptyNextInbox = false;
+        return route.fulfill({ json: [] });
       }
       return route.fulfill({
         json: [
@@ -161,7 +166,6 @@ async function journey(browser, profile, origin, synthetic) {
           },
           {
             id: legacyUnreadNoticeId,
-            workspace: null,
             context: "contract",
             title: legacyUnreadTitle,
             body: legacyUnreadBody,
@@ -235,6 +239,18 @@ async function journey(browser, profile, origin, synthetic) {
   const link = (name) => page.getByRole("link", { name, exact: true });
   const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
   const filterGroup = page.getByRole("group", { name: "Lọc thông báo" });
+  const workspaceStatus = page.getByRole("status", {
+    name: "Trạng thái không gian làm việc",
+  });
+  const noticeStatus = page.getByRole("status", {
+    name: "Trạng thái thông báo",
+  });
+  const contractStatus = page.getByRole("status", {
+    name: "Trạng thái hợp đồng",
+  });
+  const authStatus = page.getByRole("status", {
+    name: "Trạng thái xác thực",
+  });
   const open = page.getByRole("button", {
     name: "Mở thông báo " + notice,
     exact: true,
@@ -259,13 +275,9 @@ async function journey(browser, profile, origin, synthetic) {
       await expect(page).toHaveURL(origin + "/thong-bao");
       await expect(page).toHaveTitle("Thông báo, Tronee");
       await expect(page.getByRole("main")).toBeFocused();
-      await expect(page.getByRole("status")).toHaveText(
-        "Đăng nhập lại để tiếp tục",
-      );
+      await expect(authStatus).toHaveText("Đăng nhập lại để tiếp tục");
       await page.goto(contractPath);
-      await expect(page.getByRole("status")).toHaveText(
-        "Đăng nhập lại để tiếp tục",
-      );
+      await expect(authStatus).toHaveText("Đăng nhập lại để tiếp tục");
       await expect(heading(title)).toHaveCount(0);
       await page.goto("/khong-ton-tai");
       await expect(heading("Không tìm thấy trang")).toBeVisible();
@@ -293,7 +305,7 @@ async function journey(browser, profile, origin, synthetic) {
         filterGroup.getByRole("button", { name: "Chủ trọ (0)", exact: true }),
       ).toBeVisible();
 
-      // Unclassified legacy notices appear in All with approved text and blocked note, no open action.
+      // Unclassified legacy notices (missing workspace field & workspace: null) appear in All only.
       await expect(
         page.getByText(legacyUnreadTitle, { exact: true }),
       ).toBeVisible();
@@ -357,7 +369,7 @@ async function journey(browser, profile, origin, synthetic) {
       ).toBeVisible();
       assert.deepEqual(markReads, []);
 
-      // AUTH-04 approval notice: only Switch to Landlord, keyboard Enter preserves focus and announces status.
+      // AUTH-04: keyboard Enter switches to Landlord; status announcement & H1 focus persist even on empty or failed inbox.
       await expect(page.getByText(approvalTitle, { exact: true })).toBeVisible();
       await expect(page.getByText(approvalBody, { exact: true })).toBeVisible();
       await expect(
@@ -373,48 +385,51 @@ async function journey(browser, profile, origin, synthetic) {
         exact: true,
       });
       await expect(switchButton).toBeVisible();
+      emptyNextInbox = true;
       await switchButton.focus();
       await page.keyboard.press("Enter");
       await expect(
         nav.getByRole("button", { name: "Chủ trọ", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(workspaceStatus).toHaveText(
         "Đã chuyển sang không gian Chủ trọ.",
       );
-      const focusAfterSwitch = await page.evaluate(() => ({
+      await expect(noticeStatus).toHaveText("Bạn chưa có thông báo.");
+      const focusAfterEmptySwitch = await page.evaluate(() => ({
         tag: document.activeElement?.tagName ?? null,
         isBody: document.activeElement === document.body,
       }));
-      assert.deepEqual(focusAfterSwitch, { tag: "H1", isBody: false });
-      await expect(page.getByText("3 thông báo chưa đọc")).toBeVisible();
-      await expect(
-        page.getByText("Người thuê, Hồ sơ chủ trọ đã được duyệt, Chưa đọc", {
-          exact: true,
-        }),
-      ).toBeVisible();
+      assert.deepEqual(focusAfterEmptySwitch, { tag: "H1", isBody: false });
       assert.deepEqual(markReads, []);
       assert.equal(approvalReadAt, null);
 
+      failNextInbox = true;
       await nav.getByRole("button", { name: "Người thuê", exact: true }).click();
       await expect(
         nav.getByRole("button", { name: "Người thuê", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(workspaceStatus).toHaveText(
         "Đã chuyển sang không gian Người thuê.",
       );
-      const focusAfterReturn = await page.evaluate(() => ({
+      await expect(page.getByRole("alert")).toHaveText(
+        "Chưa tải được thông báo.",
+      );
+      const focusAfterErrorSwitch = await page.evaluate(() => ({
         tag: document.activeElement?.tagName ?? null,
         isBody: document.activeElement === document.body,
       }));
-      assert.deepEqual(focusAfterReturn, { tag: "H1", isBody: false });
+      assert.deepEqual(focusAfterErrorSwitch, { tag: "H1", isBody: false });
+      await page.getByRole("button", { name: "Thử lại", exact: true }).click();
+      await expect(page.getByText("3 thông báo chưa đọc")).toBeVisible();
+      await expect(workspaceStatus).toHaveText(
+        "Đã chuyển sang không gian Người thuê.",
+      );
 
       for (const code of [403, 404]) {
         status = code;
         await page.goto("/thong-bao");
         await open.click();
-        await expect(page.getByRole("status")).toHaveText(
-          "Không thể mở nội dung này",
-        );
+        await expect(noticeStatus).toHaveText("Không thể mở nội dung này");
         await expect(open).toBeVisible();
         await expect(page.getByText(notice, { exact: true })).toBeVisible();
         await expect(page.getByText(noticeBody, { exact: true })).toBeVisible();
@@ -465,9 +480,7 @@ async function journey(browser, profile, origin, synthetic) {
       revokeOnOpen = true;
       await open.click();
       await expect(page).toHaveURL(origin + contractPath);
-      await expect(page.getByRole("status")).toHaveText(
-        "Không thể mở nội dung này",
-      );
+      await expect(contractStatus).toHaveText("Không thể mở nội dung này");
       await expect(heading(title)).toHaveCount(0);
       assert.equal(attempts, 2);
       assert.deepEqual(markReads, []);
@@ -482,7 +495,7 @@ async function journey(browser, profile, origin, synthetic) {
       await open.focus();
       await page.keyboard.press("Enter");
       await expect(page).toHaveURL(origin + contractPath);
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(contractStatus).toHaveText(
         "Chưa tải được nội dung. Vui lòng thử lại.",
       );
       await expect(heading(title)).toHaveCount(0);
@@ -499,22 +512,18 @@ async function journey(browser, profile, origin, synthetic) {
 
       status = 403;
       await page.reload();
-      await expect(page.getByRole("status")).toHaveText(
-        "Không thể mở nội dung này",
-      );
+      await expect(contractStatus).toHaveText("Không thể mở nội dung này");
       await expect(heading(title)).toHaveCount(0);
       await link("Về thông báo").click();
       await expect(page.getByText("2 thông báo chưa đọc")).toBeVisible();
 
       status = 401;
       await open.click();
-      await expect(page.getByRole("status")).toHaveText(
-        "Đăng nhập lại để tiếp tục",
-      );
+      await expect(authStatus).toHaveText("Đăng nhập lại để tiếp tục");
       await expect(open).toHaveCount(0);
       assert.ok(reads >= 8);
       console.log(
-        "PASS synthetic S17/S40/S12, legacy unclassified, approval focus, reload retry, NOTIF-06 retry, revoke, sign-out",
+        "PASS synthetic S17/S40/S12, missing/null legacy, empty/error switch focus, reload retry, NOTIF-06 retry, revoke, sign-out",
         profile.name,
       );
     }
