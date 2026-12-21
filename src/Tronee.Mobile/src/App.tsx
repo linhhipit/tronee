@@ -1,12 +1,11 @@
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { StatusBar } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
-import { FoundationScreen } from "./FoundationScreen";
+import { AccountRuntime } from "./shell/AccountRuntime";
 
 type RootStackParams = {
-  Foundation: undefined;
+  Account: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParams>();
@@ -14,10 +13,9 @@ const Stack = createNativeStackNavigator<RootStackParams>();
 export function App() {
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle="dark-content" />
       <NavigationContainer>
         <Stack.Navigator screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="Foundation" component={FoundationScreen} />
+          <Stack.Screen name="Account" component={AccountRuntime} />
         </Stack.Navigator>
       </NavigationContainer>
     </SafeAreaProvider>
