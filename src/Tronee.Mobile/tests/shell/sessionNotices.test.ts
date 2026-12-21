@@ -45,7 +45,12 @@ function startNotice(state: MobileShellState) {
   const inbox: NoticeInbox = {
     scope,
     items: [
-      { id: noticeId, target: { type: "contract", id: contractId }, summary },
+      {
+        id: noticeId,
+        workspace: scope.workspace,
+        target: { type: "contract", id: contractId },
+        summary,
+      },
     ],
   };
   const checking = update(state, { type: "open-notice", inbox, noticeId });
@@ -149,6 +154,8 @@ for (const status of [403, 404] as const) {
       screen: "S17",
       label: "Không thể mở mục này",
       notice: summary,
+      workspace: "landlord",
+      workspaceLabel: "Chủ trọ",
       canGoBack: true,
       canRetry: false,
     });
@@ -329,6 +336,8 @@ test("NOTIF-03 a newer foreground lookup takes precedence over a late 200 or 401
     screen: "S17",
     label: "Không thể mở mục này",
     notice: summary,
+    workspace: "landlord",
+    workspaceLabel: "Chủ trọ",
     canGoBack: true,
     canRetry: false,
   });

@@ -31,7 +31,12 @@ function draft(
   const inbox: NoticeInbox = {
     scope: state.scope,
     items: [
-      { id: noticeId, target: { type: "contract", id: contractId }, summary },
+      {
+        id: noticeId,
+        workspace: state.scope.workspace,
+        target: { type: "contract", id: contractId },
+        summary,
+      },
     ],
   };
   return { state, inbox };
@@ -60,6 +65,8 @@ test("NOTIF-03 selection from S17 starts a current access check", () => {
     status: "checking",
     label: "Đang kiểm tra quyền truy cập",
     notice: summary,
+    workspace: "tenant",
+    workspaceLabel: "Người thuê",
     canGoBack: true,
     canRetry: false,
   });
@@ -78,6 +85,8 @@ test("NOTIF-03 keeps the old notice when access was revoked or the record disapp
       status: "blocked",
       label: "Không thể mở mục này",
       notice: summary,
+      workspace: "tenant",
+      workspaceLabel: "Người thuê",
       canGoBack: true,
       canRetry: false,
     });
@@ -147,7 +156,12 @@ test("the current inbox remains the source after a push and ignores arbitrary UR
   ]) {
     const invalid = beginNoticeNavigation(
       state,
-      { ...inbox, items: [{ id: noticeId, target, summary }] },
+      {
+        ...inbox,
+        items: [
+          { id: noticeId, workspace: inbox.scope.workspace, target, summary },
+        ],
+      },
       noticeId,
     );
     assert.equal(getPendingNoticeCheck(invalid), null);
@@ -162,6 +176,7 @@ test("the current inbox remains the source after a push and ignores arbitrary UR
       items: [
         {
           id: noticeId,
+          workspace: inbox.scope.workspace,
           target: {
             type: "contract",
             id: contractId,
@@ -174,7 +189,11 @@ test("the current inbox remains the source after a push and ignores arbitrary UR
   );
   const check = getPendingNoticeCheck(withExtraUrl);
   assert.ok(check);
-  assert.deepEqual(check, { scope: inbox.scope, contractId });
+  assert.deepEqual(check, {
+    scope: inbox.scope,
+    contractId,
+    workspace: "tenant",
+  });
 });
 
 test("a signed-out entry or expired session hides both the notice and the destination", () => {
@@ -252,6 +271,8 @@ test("foreground rechecks S12 and retry after offline uses a new check", () => {
     status: "offline",
     label: "Mất kết nối. Hãy kết nối lại và thử lại.",
     notice: summary,
+    workspace: "tenant",
+    workspaceLabel: "Người thuê",
     canGoBack: true,
     canRetry: true,
   });
@@ -307,6 +328,7 @@ test("a refreshed inbox can remove a notice or replace its hint during a check",
     items: [
       {
         id: noticeId,
+        workspace: inbox.scope.workspace,
         target: { type: "contract", id: otherContractId },
         summary,
       },
