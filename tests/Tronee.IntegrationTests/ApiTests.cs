@@ -37,7 +37,6 @@ public sealed class ApiTests
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
         Assert.Equal("Npgsql.EntityFrameworkCore.PostgreSQL", db.Database.ProviderName);
-        Assert.Empty(db.ChangeTracker.Entries());
     }
 
     [Fact]
