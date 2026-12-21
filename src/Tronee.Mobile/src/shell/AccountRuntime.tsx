@@ -10,14 +10,13 @@ import { AppState, Linking } from "react-native";
 
 import { readApiConfiguration } from "../config";
 import { createIdentityApi } from "../features/auth/api/identityApi";
-import { createAccountSession } from "../features/auth/session/accountSession";
-import { AccountForm } from "../features/auth/ui/AccountForm";
 import {
-  AccountAction,
-  AccountPage,
-  AccountText,
-} from "../features/auth/ui/AccountPage";
-import { AuthorizedMobile } from "./AuthorizedMobile";
+  createAccountSession,
+  type SessionState,
+} from "../features/auth/session/accountSession";
+import { AccountForm } from "../features/auth/ui/AccountForm";
+import { AccountPage, AccountText } from "../features/auth/ui/AccountPage";
+import { AuthorizedMobile, SessionVerificationPage } from "./AuthorizedMobile";
 import { createDeepLinkIntentStore } from "./deepLink";
 import { createDevicePreferences } from "./devicePreferences";
 import {
@@ -77,13 +76,28 @@ function ConfiguredRuntime({
     runtime.session.subscribe,
     runtime.session.getSnapshot,
   );
+  // The session adapter returns to ready only for the same principal and ID.
+  // Keep its mounted view during a transient verification failure.
+  const [lastReady, setLastReady] =
+    useState<Extract<SessionState, { status: "ready" }>>();
+  if (state.status === "ready" && lastReady !== state) {
+    setLastReady(state);
+  } else if (state.status === "guest" && lastReady) {
+    setLastReady(undefined);
+  }
   const [linkRevision, setLinkRevision] = useState(0);
   const [appActive, setAppActive] = useState(
     AppState.currentState !== "background",
   );
   const [signingOut, setSigningOut] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
   const updateLink = useCallback(() => setLinkRevision((n) => n + 1), []);
+  const checkSession = useCallback(() => {
+    setCheckingSession(true);
+    const complete = () => setCheckingSession(false);
+    void runtime.session.refresh().then(complete, complete);
+  }, [runtime]);
 
   useEffect(() => {
     const subscription = subscribeRuntimeLinks(
@@ -98,21 +112,21 @@ function ConfiguredRuntime({
     void subscription.ready.then(updateLink);
     const appState = AppState.addEventListener("change", (next) => {
       const active = next === "active";
-      setAppActive(active);
       if (active) {
         void runtime.link.expireIfDue();
         updateLink();
         const current = runtime.session.getSnapshot();
         if (current.status === "ready" || current.status === "unavailable") {
-          void runtime.session.refresh();
+          checkSession();
         }
       }
+      setAppActive(active);
     });
     return () => {
       subscription.remove();
       appState.remove();
     };
-  }, [runtime, updateLink]);
+  }, [runtime, updateLink, checkSession]);
 
   useEffect(() => {
     const remaining = runtime.link.remainingMs();
@@ -127,11 +141,11 @@ function ConfiguredRuntime({
   useEffect(() => {
     if (!appActive || state.status !== "ready") return;
     const timer = setTimeout(
-      () => void runtime.session.refresh(),
+      checkSession,
       Math.min(Math.max(0, state.expiresAt - Date.now()), 2_147_483_647),
     );
     return () => clearTimeout(timer);
-  }, [runtime, appActive, state]);
+  }, [appActive, state, checkSession]);
 
   async function logout(keepLink: boolean) {
     if (!keepLink) {
@@ -157,22 +171,6 @@ function ConfiguredRuntime({
     );
   }
 
-  if (state.status === "unavailable") {
-    return (
-      <AccountPage title="Tài khoản">
-        <AccountText status>
-          Chưa thể xác nhận phiên. Hãy kiểm tra kết nối.
-        </AccountText>
-        <AccountAction
-          primary
-          label="Thử lại kết nối"
-          onPress={() => void runtime.session.refresh()}
-        />
-        <AccountAction label="Đăng xuất" onPress={() => void logout(false)} />
-      </AccountPage>
-    );
-  }
-
   if (state.status === "guest") {
     const remaining = runtime.link.remainingMs();
     const linkHint =
@@ -193,17 +191,33 @@ function ConfiguredRuntime({
     );
   }
 
+  const accountSession = state.status === "ready" ? state : lastReady;
+  if (!accountSession) {
+    return (
+      <SessionVerificationPage
+        checking={checkingSession}
+        retry={checkSession}
+        logout={() => void logout(false)}
+      />
+    );
+  }
+
   return (
     <AuthorizedMobile
-      key={state.id}
-      account={state.account}
-      sessionId={state.id}
+      key={accountSession.id}
+      account={accountSession.account}
+      sessionId={accountSession.id}
       link={runtime.link}
       linkRevision={linkRevision}
       workspaceMemory={runtime.workspace}
       inboxReader={runtime.inbox}
       contracts={contracts}
       appActive={appActive}
+      sessionCheck={
+        state.status === "unavailable" || checkingSession
+          ? { checking: checkingSession, retry: checkSession }
+          : undefined
+      }
       logout={logout}
     />
   );

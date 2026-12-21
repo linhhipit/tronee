@@ -76,6 +76,33 @@ function project(modes: readonly CustomerMode[]): MobileShellProjection {
   };
 }
 
+export function SessionVerificationPage({
+  checking,
+  retry,
+  logout,
+}: {
+  checking: boolean;
+  retry: () => void;
+  logout: () => void;
+}) {
+  return (
+    <AccountPage title="Tài khoản">
+      <AccountText status>
+        {checking
+          ? "Đang xác nhận phiên."
+          : "Chưa thể xác nhận phiên. Hãy kiểm tra kết nối."}
+      </AccountText>
+      <AccountAction
+        primary
+        label="Thử lại kết nối"
+        disabled={checking}
+        onPress={retry}
+      />
+      <AccountAction label="Đăng xuất" onPress={logout} />
+    </AccountPage>
+  );
+}
+
 export function AuthorizedMobile({
   account,
   sessionId,
@@ -85,6 +112,7 @@ export function AuthorizedMobile({
   inboxReader,
   contracts,
   appActive,
+  sessionCheck,
   logout,
 }: {
   account: AccountAccess;
@@ -95,6 +123,7 @@ export function AuthorizedMobile({
   inboxReader: Reader;
   contracts: ContractDestinationPort;
   appActive: boolean;
+  sessionCheck?: { checking: boolean; retry: () => void };
   logout: (keepLink: boolean) => Promise<void>;
 }) {
   const { space, colors, radius } = useTroneeTheme();
@@ -111,6 +140,7 @@ export function AuthorizedMobile({
   const [workspaceMessage, setWorkspaceMessage] = useState("");
   const [opening, setOpening] = useState(false);
   const noticeOpen = useRef<AbortController | null>(null);
+  const canRead = appActive && !sessionCheck;
   const prefetchedInbox = useRef<{
     screen: Screen;
     scope: InboxScope;
@@ -189,7 +219,7 @@ export function AuthorizedMobile({
   }, [accountId, workspaceModes, workspaceMemory]);
 
   useEffect(() => {
-    if (!appActive) return;
+    if (!canRead) return;
     const controller = new AbortController();
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
@@ -272,7 +302,7 @@ export function AuthorizedMobile({
     });
     return () => controller.abort();
   }, [
-    appActive,
+    canRead,
     shell,
     scope,
     link,
@@ -284,7 +314,7 @@ export function AuthorizedMobile({
   ]);
 
   useEffect(() => {
-    if (!scope || screen.type !== "notifications" || !appActive || feedback)
+    if (!scope || screen.type !== "notifications" || !canRead || feedback)
       return;
     const prefetched = prefetchedInbox.current;
     prefetchedInbox.current = null;
@@ -324,7 +354,7 @@ export function AuthorizedMobile({
     });
     return () => controller.abort();
   }, [
-    appActive,
+    canRead,
     scope,
     screen,
     filter,
@@ -337,7 +367,7 @@ export function AuthorizedMobile({
   ]);
 
   useEffect(() => {
-    if (!appActive || feedback || screen.type !== "contract") return;
+    if (!canRead || feedback || screen.type !== "contract") return;
     const { destination } = screen;
     const origin = destination.openedFrom;
     if (!origin || !workspaceModes.split(",").includes(destination.workspace))
@@ -359,7 +389,7 @@ export function AuthorizedMobile({
         },
       );
     return () => controller.abort();
-  }, [appActive, feedback, inboxReader, screen, sessionId, workspaceModes]);
+  }, [canRead, feedback, inboxReader, screen, sessionId, workspaceModes]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) => {
@@ -380,7 +410,9 @@ export function AuthorizedMobile({
     return () => subscription.remove();
   }, []);
 
-  useEffect(() => () => noticeOpen.current?.abort(), []);
+  useEffect(() => {
+    if (canRead) return () => noticeOpen.current?.abort();
+  }, [canRead]);
 
   function goHome() {
     noticeOpen.current?.abort();
@@ -395,6 +427,7 @@ export function AuthorizedMobile({
     const subscription = BackHandler.addEventListener(
       "hardwareBackPress",
       () => {
+        if (!canRead) return true;
         if (opening) {
           noticeOpen.current?.abort();
           setOpening(false);
@@ -412,10 +445,10 @@ export function AuthorizedMobile({
       },
     );
     return () => subscription.remove();
-  }, [feedback, link, opening, screen]);
+  }, [canRead, feedback, link, opening, screen]);
 
   function chooseWorkspace(next: CustomerMode) {
-    if (!account.workspaces.includes(next)) return;
+    if (!canRead || !account.workspaces.includes(next)) return;
     const changed = workspaceMemory.apply(shell, {
       type: "switch-mode",
       mode: next,
@@ -430,7 +463,7 @@ export function AuthorizedMobile({
   }
 
   async function openNotice(noticeId: string) {
-    if (noticeOpen.current || !scope) return;
+    if (!canRead || noticeOpen.current || !scope) return;
     const controller = new AbortController();
     noticeOpen.current = controller;
     setNoticeMessage("");
@@ -489,6 +522,14 @@ export function AuthorizedMobile({
   }
 
   if (!appActive) return <AccountPage title="Tronee" />;
+  if (sessionCheck) {
+    return (
+      <SessionVerificationPage
+        {...sessionCheck}
+        logout={() => void logout(false)}
+      />
+    );
+  }
   if (feedback) {
     return (
       <AccountPage title="Mở liên kết">
