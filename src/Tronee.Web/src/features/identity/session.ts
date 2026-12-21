@@ -16,7 +16,7 @@ export type Account = {
 type Snapshot =
   | { kind: 'loading' | 'guest' | 'expired' | 'signing-out' }
   | { kind: 'error'; error: unknown }
-  | { kind: 'logout-error'; error: unknown }
+  | { kind: 'logout-error'; error: unknown; persisted?: boolean }
   | { kind: 'active'; account: Account };
 
 export type PendingLogoutState = 'absent' | 'present' | 'unavailable';
@@ -25,9 +25,11 @@ export type PendingLogoutStorage = {
   read(): PendingLogoutState;
   mark(): boolean;
   clear(): boolean;
+  probe(): boolean;
 };
 
 export const pendingLogoutStorageKey = 'tronee.logout-pending.v1';
+const storageProbeKeyPrefix = 'tronee.logout-probe.v1.';
 
 const expired = () => new IdentityError(401, 'session_invalid');
 const pendingRevocationError = () =>
@@ -54,8 +56,9 @@ export function browserPendingLogoutStorage(
         const storage = readStorage();
         if (!storage) return false;
         // Persist only an opaque random marker, never tokens or profile data.
-        storage.setItem(pendingLogoutStorageKey, crypto.randomUUID());
-        return true;
+        const marker = crypto.randomUUID();
+        storage.setItem(pendingLogoutStorageKey, marker);
+        return storage.getItem(pendingLogoutStorageKey) === marker;
       } catch {
         return false;
       }
@@ -67,6 +70,34 @@ export function browserPendingLogoutStorage(
         storage.removeItem(pendingLogoutStorageKey);
         return true;
       } catch {
+        return false;
+      }
+    },
+    probe() {
+      let storage:
+        Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null | undefined;
+      const probeKey = storageProbeKeyPrefix + crypto.randomUUID();
+      try {
+        storage = readStorage();
+        if (!storage) return false;
+        const value = crypto.randomUUID();
+        storage.setItem(probeKey, value);
+        if (storage.getItem(probeKey) !== value) {
+          try {
+            storage.removeItem(probeKey);
+          } catch {
+            /* ignore probe cleanup failure */
+          }
+          return false;
+        }
+        storage.removeItem(probeKey);
+        return storage.getItem(probeKey) === null;
+      } catch {
+        try {
+          storage?.removeItem(probeKey);
+        } catch {
+          /* ignore probe cleanup failure */
+        }
         return false;
       }
     },
@@ -85,6 +116,7 @@ function memoryPendingLogoutStorage(): PendingLogoutStorage {
       present = false;
       return true;
     },
+    probe: () => true,
   };
 }
 
@@ -123,8 +155,13 @@ export function createAccountSession(
   pendingLogout: PendingLogoutStorage = defaultPendingLogoutStorage(),
 ) {
   let revocationPending = pendingLogout.read() === 'present';
+  let revocationUnpersisted = false;
   let snapshot: Snapshot = revocationPending
-    ? { kind: 'logout-error', error: pendingRevocationError() }
+    ? {
+        kind: 'logout-error',
+        error: pendingRevocationError(),
+        persisted: true,
+      }
     : { kind: 'loading' };
   let access: Access | null = null;
   let generation = 0;
@@ -144,6 +181,7 @@ export function createAccountSession(
     access = null;
     renewal = undefined;
     revocationPending = false;
+    revocationUnpersisted = false;
     cookieRevision = readChange();
     publish({ kind });
   }
@@ -154,10 +192,36 @@ export function createAccountSession(
       access = null;
       renewal = undefined;
       revocationPending = true;
+      revocationUnpersisted = false;
       cookieRevision = revision;
-      publish({ kind: 'logout-error', error: pendingRevocationError() });
+      publish({
+        kind: 'logout-error',
+        error: pendingRevocationError(),
+        persisted: true,
+      });
     } else {
       cookieRevision = revision;
+    }
+  }
+
+  function requireNoPendingRevocation(requireWritableStorage = false) {
+    if (revocationPending) {
+      if (snapshot.kind !== 'logout-error') {
+        lockForPendingRevocation();
+      }
+      throw pendingRevocationError();
+    }
+    const pendingState = pendingLogout.read();
+    if (pendingState === 'present') {
+      lockForPendingRevocation();
+      throw pendingRevocationError();
+    }
+    if (
+      requireWritableStorage &&
+      (pendingState === 'unavailable' || !pendingLogout.probe())
+    ) {
+      clear('guest');
+      throw expired();
     }
   }
 
@@ -180,17 +244,22 @@ export function createAccountSession(
   ) {
     let token = current;
     let canRefresh = allowRefresh;
+    requireCurrent(key);
+    requireNoPendingRevocation();
+    requireCurrentCookie();
     if (canRefresh && isAccessExpired(token)) {
       token = await refresh(key, token);
       canRefresh = false;
     }
     requireCurrent(key);
+    requireNoPendingRevocation();
     requireCurrentCookie();
     let [profileResponse, workspacesResponse] = await Promise.all([
       api.protectedRequest('/api/auth/me', token.accessToken),
       api.protectedRequest('/api/auth/workspaces', token.accessToken),
     ]);
     requireCurrent(key);
+    requireNoPendingRevocation();
     requireCurrentCookie();
     if (
       (profileResponse.status === 401 || workspacesResponse.status === 401) &&
@@ -199,12 +268,14 @@ export function createAccountSession(
       const next =
         access && access !== token ? access : await refresh(key, token);
       requireCurrent(key);
+      requireNoPendingRevocation();
       requireCurrentCookie();
       [profileResponse, workspacesResponse] = await Promise.all([
         api.protectedRequest('/api/auth/me', next.accessToken),
         api.protectedRequest('/api/auth/workspaces', next.accessToken),
       ]);
       requireCurrent(key);
+      requireNoPendingRevocation();
       requireCurrentCookie();
     }
     if (profileResponse.status === 401)
@@ -216,6 +287,7 @@ export function createAccountSession(
       accountResponse<WorkspaceAccess>(workspacesResponse),
     ]);
     requireCurrent(key);
+    requireNoPendingRevocation();
     requireCurrentCookie();
     if (
       !profile ||
@@ -230,6 +302,9 @@ export function createAccountSession(
     ) {
       throw new IdentityError(502, 'response_invalid');
     }
+    requireCurrent(key);
+    requireNoPendingRevocation();
+    requireCurrentCookie();
     publish({ kind: 'active', account: { key, profile, workspaces } });
   }
 
@@ -240,8 +315,8 @@ export function createAccountSession(
       lockForPendingRevocation();
       return Promise.resolve();
     }
-    if (pendingState === 'unavailable' && !access) {
-      // Fail closed when persistent logout state cannot be read on startup.
+    if (!access && (pendingState === 'unavailable' || !pendingLogout.probe())) {
+      // Fail closed when persistent logout storage cannot be read, written and removed.
       clear('guest');
       return Promise.resolve();
     }
@@ -255,14 +330,17 @@ export function createAccountSession(
         if (!access) {
           await lock(async () => {
             requireCurrent(key);
+            requireNoPendingRevocation(true);
             const issued = await api.refresh();
             requireCurrent(key);
+            requireNoPendingRevocation(false);
             access = issued;
             cookieRevision = readChange();
           });
           allowRefresh = false;
         }
         requireCurrent(key);
+        requireNoPendingRevocation(false);
         if (access) await loadAccount(key, access, allowRefresh);
       } catch (error) {
         if (key !== generation) return;
@@ -282,10 +360,12 @@ export function createAccountSession(
     if (renewal) return renewal;
     const pending = lock(async () => {
       requireCurrent(key);
+      requireNoPendingRevocation();
       requireCurrentCookie();
       try {
         const next = await api.refresh();
         requireCurrent(key);
+        requireNoPendingRevocation();
         const id = sessionId(previous);
         if (!id || id !== sessionId(next)) throw expired();
         access = next;
@@ -312,6 +392,7 @@ export function createAccountSession(
     requireCurrent(key);
     init?.signal?.throwIfAborted();
     if (!access || snapshot.kind !== 'active') throw expired();
+    requireNoPendingRevocation();
     requireCurrentCookie();
     const previous = access;
     const first = isAccessExpired(previous)
@@ -319,17 +400,21 @@ export function createAccountSession(
       : previous;
     init?.signal?.throwIfAborted();
     requireCurrent(key);
+    requireNoPendingRevocation();
     const response = await api.protectedRequest(path, first.accessToken, init);
     requireCurrent(key);
+    requireNoPendingRevocation();
     requireCurrentCookie();
     if (response.status !== 401) return response;
     init?.signal?.throwIfAborted();
     const next =
       access !== first && access ? access : await refresh(key, first);
     requireCurrent(key);
+    requireNoPendingRevocation();
     init?.signal?.throwIfAborted();
     const retry = await api.protectedRequest(path, next.accessToken, init);
     requireCurrent(key);
+    requireNoPendingRevocation();
     requireCurrentCookie();
     if (retry.status === 401) {
       clear('expired');
@@ -356,6 +441,7 @@ export function createAccountSession(
         access = issued;
         renewal = undefined;
         revocationPending = false;
+        revocationUnpersisted = false;
         pendingLogout.clear();
         notifyChange();
         cookieRevision = readChange();
@@ -390,8 +476,8 @@ export function createAccountSession(
       access = null;
       renewal = undefined;
       revocationPending = true;
-      // Persist the pending-revocation flag before contacting the server.
-      pendingLogout.mark();
+      // Persist and verify the pending-revocation flag before contacting the server.
+      revocationUnpersisted = !pendingLogout.mark();
       publish({ kind: 'signing-out' });
       notifyChange();
       cookieRevision = readChange();
@@ -411,13 +497,18 @@ export function createAccountSession(
             requireCurrent(key);
             pendingLogout.clear();
             revocationPending = false;
+            revocationUnpersisted = false;
             notifyChange();
             cookieRevision = readChange();
             publish({ kind: 'guest' });
           });
         } catch (error) {
           if (key === generation) {
-            publish({ kind: 'logout-error', error });
+            publish({
+              kind: 'logout-error',
+              error,
+              persisted: !revocationUnpersisted,
+            });
           }
           throw error;
         }

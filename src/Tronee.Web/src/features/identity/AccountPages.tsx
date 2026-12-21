@@ -437,6 +437,12 @@ function LogoutRecovery({
   return (
     <>
       <p role="alert">{logoutErrorMessage(state.error)}</p>
+      {state.persisted === false && (
+        <p role="status">
+          Trình duyệt không lưu bền được trạng thái chờ thu hồi. Hãy thử lại thu
+          hồi trước khi đóng trang.
+        </p>
+      )}
       <div className="account-links">
         <button
           type="button"

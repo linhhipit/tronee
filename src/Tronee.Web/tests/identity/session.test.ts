@@ -945,3 +945,219 @@ test('unavailable localStorage fails closed on restore and preserves in-run logo
     restoreStorage();
   }
 });
+
+test('read-only localStorage where setItem fails blocks cookie restore after reload', async () => {
+  for (const mode of ['throws', 'drops'] as const) {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem(key: string) {
+        return map.get(key) ?? null;
+      },
+      setItem() {
+        if (mode === 'throws') throw new Error('Synthetic QuotaExceededError');
+        // In 'drops' mode, setItem silently fails to persist.
+      },
+      removeItem(key: string) {
+        map.delete(key);
+      },
+    };
+    const restoreStorage = withLocalStorage(storage);
+    try {
+      let refreshes = 0;
+      let profileReads = 0;
+      const makeSession = () => {
+        const api = createIdentityApi(async (path) => {
+          if (path === '/api/auth/login')
+            return Response.json(access('session-a', 'initial'));
+          if (path === '/api/auth/refresh') {
+            refreshes++;
+            return Response.json(access('session-a', 'rotated'));
+          }
+          if (path === '/api/auth/me') {
+            profileReads++;
+            return Response.json({
+              id: profile.id,
+              email: profile.email,
+              displayName: profile.displayName,
+            });
+          }
+          if (path === '/api/auth/workspaces') return Response.json(workspaces);
+          if (path === '/api/auth/logout') {
+            throw new TypeError('Synthetic network offline');
+          }
+          return new Response(null, { status: 200 });
+        });
+        return createAccountSession(api, (operation) => operation());
+      };
+
+      const first = makeSession();
+      await first.login(input);
+      assert.equal(first.snapshot().kind, 'active');
+      await assert.rejects(first.logout(), TypeError);
+      const afterLogout = first.snapshot();
+      assert.equal(afterLogout.kind, 'logout-error');
+      assert.equal(afterLogout.persisted, false);
+      await first.restore();
+      assert.equal(first.snapshot().kind, 'logout-error');
+
+      // Simulate reload with a still-valid cookie: probe must fail -> guest, no refresh, no profile.
+      refreshes = 0;
+      profileReads = 0;
+      const reloaded = makeSession();
+      await reloaded.restore();
+      assert.equal(refreshes, 0);
+      assert.equal(profileReads, 0);
+      assert.equal(reloaded.snapshot().kind, 'guest');
+    } finally {
+      restoreStorage();
+    }
+  }
+});
+
+test('restore waiting on lock aborts without refresh when another tab sets pending-logout flag first', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    let refreshes = 0;
+    let profileReads = 0;
+    let releaseLockA: () => void = () => {};
+    let lockARequested: () => void = () => {};
+    const waitLockARequested = new Promise<void>((resolve) => {
+      lockARequested = resolve;
+    });
+    const gateLockA = new Promise<void>((resolve) => {
+      releaseLockA = resolve;
+    });
+
+    const apiA = createIdentityApi(async (path) => {
+      if (path === '/api/auth/refresh') {
+        refreshes++;
+        return Response.json(access('session-a', 'rotated'));
+      }
+      if (path === '/api/auth/me') {
+        profileReads++;
+        return Response.json({
+          id: profile.id,
+          email: profile.email,
+          displayName: profile.displayName,
+        });
+      }
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: 200 });
+    });
+    const tabA = createAccountSession(apiA, async (operation) => {
+      lockARequested();
+      await gateLockA;
+      return operation();
+    });
+
+    const apiB = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('session-a', 'initial'));
+      if (path === '/api/auth/me') {
+        return Response.json({
+          id: profile.id,
+          email: profile.email,
+          displayName: profile.displayName,
+        });
+      }
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      if (path === '/api/auth/logout') {
+        throw new TypeError('Synthetic network offline');
+      }
+      return new Response(null, { status: 200 });
+    });
+    const tabB = createAccountSession(apiB, (operation) => operation());
+    await tabB.login(input);
+
+    let sawActive = false;
+    tabA.subscribe(() => {
+      if (tabA.snapshot().kind === 'active') sawActive = true;
+    });
+
+    // Tab A begins restore and blocks waiting for the session lock.
+    const restoreA = tabA.restore();
+    await waitLockARequested;
+
+    // Tab B writes the pending-logout flag before Tab A acquires the lock (no sync event sent to A).
+    await assert.rejects(tabB.logout(), TypeError);
+    assert.ok(storage.getItem(pendingLogoutKey));
+
+    // Grant lock to Tab A: it must re-read the flag inside the lock and abort.
+    releaseLockA();
+    await restoreA;
+    assert.equal(refreshes, 0);
+    assert.equal(profileReads, 0);
+    assert.equal(sawActive, false);
+    assert.equal(tabA.snapshot().kind, 'logout-error');
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('pending-logout flag appearing between refresh and loadAccount blocks publishing active profile', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    // Sub-case 1: flag appears during fresh restore between refresh and loadAccount publish.
+    let sawActive = false;
+    const api1 = createIdentityApi(async (path) => {
+      if (path === '/api/auth/refresh') {
+        return Response.json(access('session-a', 'rotated'));
+      }
+      if (path === '/api/auth/me') {
+        // Another tab sets the pending-logout flag while profile is in flight (no sync event).
+        storage.setItem(pendingLogoutKey, crypto.randomUUID());
+        return Response.json({
+          id: profile.id,
+          email: profile.email,
+          displayName: profile.displayName,
+        });
+      }
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: 200 });
+    });
+    const session1 = createAccountSession(api1, (operation) => operation());
+    session1.subscribe(() => {
+      if (session1.snapshot().kind === 'active') sawActive = true;
+    });
+    await session1.restore();
+    assert.equal(sawActive, false);
+    assert.equal(session1.snapshot().kind, 'logout-error');
+
+    // Sub-case 2: flag appears during restore retry when access already exists in memory.
+    storage.removeItem(pendingLogoutKey);
+    let sawActive2 = false;
+    let firstMe = true;
+    const api2 = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login') {
+        return Response.json(access('session-a', 'initial'));
+      }
+      if (path === '/api/auth/me') {
+        if (firstMe) {
+          firstMe = false;
+          return new Response(null, { status: 503 });
+        }
+        storage.setItem(pendingLogoutKey, crypto.randomUUID());
+        return Response.json({
+          id: profile.id,
+          email: profile.email,
+          displayName: profile.displayName,
+        });
+      }
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: 200 });
+    });
+    const session2 = createAccountSession(api2, (operation) => operation());
+    session2.subscribe(() => {
+      if (session2.snapshot().kind === 'active') sawActive2 = true;
+    });
+    await assert.rejects(session2.login(input), { status: 503 });
+    assert.equal(session2.snapshot().kind, 'error');
+    await session2.restore();
+    assert.equal(sawActive2, false);
+    assert.equal(session2.snapshot().kind, 'logout-error');
+  } finally {
+    restoreStorage();
+  }
+});
