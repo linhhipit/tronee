@@ -10,10 +10,10 @@ DECLARE
     expected_tables text[] := ARRAY[
         'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ContractTemplates', 'ExternalLogins',
-        'Notifications', 'OutboxMessages', 'RefreshCredentials', 'RentalProperties', 'RentalPropertyApplications',
-        'RentalPropertyEvidence', 'RentalPropertyLegalDocuments', 'RentalPropertyPolicies',
-        'RentalPropertyReviewDecisions', 'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices',
-        'RentalPropertyTypes', 'RoomPriceTiers', 'Rooms', '__EFMigrationsHistory'
+        'ListingMedia', 'Notifications', 'OutboxMessages', 'RefreshCredentials', 'RentalProperties',
+        'RentalPropertyApplications', 'RentalPropertyEvidence', 'RentalPropertyLegalDocuments',
+        'RentalPropertyPolicies', 'RentalPropertyReviewDecisions', 'RentalPropertyServicePricePublications',
+        'RentalPropertyServicePrices', 'RentalPropertyTypes', 'RoomPriceTiers', 'Rooms', '__EFMigrationsHistory'
     ];
     missing text;
 BEGIN
@@ -26,7 +26,8 @@ BEGIN
         IS DISTINCT FROM ARRAY[
             '20261221034246_CreateAuthFoundation',
             '20261221155322_CreateNotifications',
-            '20261221155522_CreatePropertyFoundation'
+            '20261221155522_CreatePropertyFoundation',
+            '20261221204013_CreateListingMedia'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -44,6 +45,12 @@ BEGIN
         ('AuthUsers', 'CK_AuthUsers_Role', 'c'),
         ('AuthUsers', 'CK_AuthUsers_Verification', 'c'),
         ('ExternalLogins', 'FK_ExternalLogins_AuthUsers_UserId', 'f'),
+        ('ListingMedia', 'CK_ListingMedia_CoverImage', 'c'),
+        ('ListingMedia', 'CK_ListingMedia_MediaType', 'c'),
+        ('ListingMedia', 'CK_ListingMedia_ObjectKey', 'c'),
+        ('ListingMedia', 'CK_ListingMedia_Owner', 'c'),
+        ('ListingMedia', 'FK_ListingMedia_RentalProperties_RentalPropertyId', 'f'),
+        ('ListingMedia', 'FK_ListingMedia_Rooms_RoomId', 'f'),
         ('Notifications', 'CK_Notifications_ReadAt', 'c'),
         ('Notifications', 'CK_Notifications_Workspace', 'c'),
         ('Notifications', 'FK_Notifications_AuthUsers_RecipientUserId', 'f'),
@@ -89,6 +96,18 @@ BEGIN
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_Notifications_RecipientUserId_Workspace'
           AND indexdef LIKE '%("RecipientUserId", "Workspace") WHERE ("ReadAt" IS NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ListingMedia_ObjectKey'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ListingMedia_PropertyCover'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ListingMedia_RoomCover'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE%'
     ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'AuthSessions' AND column_name = 'AdminMfaVerifiedAt'

@@ -403,6 +403,61 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Property.ListingMediaRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsCover")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("MediaType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("ObjectKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex(new[] { "ObjectKey" }, "IX_ListingMedia_ObjectKey")
+                        .IsUnique();
+
+                    b.HasIndex(new[] { "RentalPropertyId" }, "IX_ListingMedia_PropertyCover")
+                        .IsUnique()
+                        .HasFilter("\"RentalPropertyId\" IS NOT NULL AND \"IsCover\" = true");
+
+                    b.HasIndex(new[] { "RentalPropertyId" }, "IX_ListingMedia_RentalPropertyId");
+
+                    b.HasIndex(new[] { "RoomId" }, "IX_ListingMedia_RoomCover")
+                        .IsUnique()
+                        .HasFilter("\"RoomId\" IS NOT NULL AND \"IsCover\" = true");
+
+                    b.HasIndex(new[] { "RoomId" }, "IX_ListingMedia_RoomId");
+
+                    b.ToTable("ListingMedia", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ListingMedia_CoverImage", "NOT \"IsCover\" OR \"MediaType\" = 'Image'");
+
+                            t.HasCheckConstraint("CK_ListingMedia_MediaType", "\"MediaType\" IN ('Image', 'Panorama360', 'Video')");
+
+                            t.HasCheckConstraint("CK_ListingMedia_ObjectKey", "btrim(\"ObjectKey\") <> ''");
+
+                            t.HasCheckConstraint("CK_ListingMedia_Owner", "(\"RentalPropertyId\" IS NOT NULL) <> (\"RoomId\" IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Property.PropertyApplicationRow", b =>
                 {
                     b.Property<Guid>("RentalPropertyId")
@@ -969,6 +1024,19 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .HasForeignKey("RecipientUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.ListingMediaRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Property.RoomRow", null)
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Property.PropertyApplicationRow", b =>
