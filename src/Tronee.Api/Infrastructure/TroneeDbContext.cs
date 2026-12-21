@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Communication.Notifications;
 
 namespace Tronee.Api.Infrastructure;
 
@@ -9,5 +10,9 @@ public sealed class TroneeDbContext(DbContextOptions<TroneeDbContext> options) :
     internal static void ConfigurePostgres(DbContextOptionsBuilder options, NpgsqlDataSource source) =>
         options.UseNpgsql(source, database => database.SetPostgresVersion(17, 0));
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder) => AuthPersistence.Configure(modelBuilder);
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        AuthPersistence.Configure(modelBuilder);
+        NotificationRow.Configure(modelBuilder);
+    }
 }

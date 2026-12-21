@@ -80,19 +80,19 @@ internal sealed record NotificationPolicy(
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 
-    internal static NotificationWorkspace? Workspace(NotificationKind kind, IEnumerable<NotificationParty> parties) =>
+    internal static NotificationWorkspace Workspace(NotificationKind kind, IEnumerable<NotificationParty> parties) =>
         kind switch
         {
             NotificationKind.LandlordApproved or NotificationKind.LandlordRejected => NotificationWorkspace.Tenant,
             NotificationKind.PropertyReview => NotificationWorkspace.Landlord,
-            NotificationKind.SupportStatusChanged => null,
             _ => WorkspaceFromParties(parties)
         };
 
-    private static NotificationWorkspace? WorkspaceFromParties(IEnumerable<NotificationParty> parties)
+    private static NotificationWorkspace WorkspaceFromParties(IEnumerable<NotificationParty> parties)
     {
         var workspaces = parties.Select(party => party.Workspace).Distinct().ToArray();
-        // A dual relationship still yields one account notice.
-        return workspaces.Length == 1 ? workspaces[0] : null;
+        // A source with multiple relationships must select its business workspace before publication.
+        return workspaces.Length == 1 ? workspaces[0]
+            : throw new ArgumentException("The source must identify one workspace for each recipient.", nameof(parties));
     }
 }

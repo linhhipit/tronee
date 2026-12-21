@@ -74,21 +74,30 @@ internal sealed class NotificationInbox(
     }
 
     internal async Task<DateTimeOffset?> ConfirmOpenedAsync(ClaimsPrincipal actor, Guid noticeId,
-        NotificationTargetHint? openedTarget, CancellationToken cancellationToken)
+        NotificationTargetHint? openedTarget, CancellationToken cancellationToken) =>
+        (await ConfirmDestinationOpenedAsync(actor, noticeId, openedTarget, cancellationToken)).ReadAt;
+
+    internal async Task<(NotificationTargetStatus Status, DateTimeOffset? ReadAt)> ConfirmDestinationOpenedAsync(
+        ClaimsPrincipal actor, Guid noticeId, NotificationTargetHint? openedTarget, CancellationToken cancellationToken)
     {
         if (openedTarget is null)
-            return null;
+            return (NotificationTargetStatus.Unavailable, null);
 
         var accountId = AccountId(actor);
         var notice = await FindAsync(accountId, noticeId, cancellationToken);
         if (notice is null || notice.TargetHint != openedTarget)
-            return null;
+            return (NotificationTargetStatus.Unavailable, null);
 
         var destination = await ResolveTargetAsync(actor, notice, cancellationToken);
+        if (destination is not { Status: NotificationTargetStatus.Available, Workspace: not null })
+            return (destination.Status, null);
+
         var now = clock.GetUtcNow();
-        return destination.Status == NotificationTargetStatus.Available && now >= notice.CreatedAt
-            ? await store.MarkReadAsync(accountId, noticeId, now, cancellationToken)
-            : null;
+        if (now < notice.CreatedAt)
+            return (NotificationTargetStatus.Unavailable, null);
+
+        var readAt = await store.MarkReadAsync(accountId, noticeId, now, cancellationToken);
+        return readAt is null ? (NotificationTargetStatus.Unavailable, null) : (destination.Status, readAt);
     }
 
     private async Task<Notification?> FindAsync(Guid accountId, Guid noticeId, CancellationToken cancellationToken)
@@ -125,7 +134,8 @@ internal sealed class NotificationInbox(
 
         return target.Status switch
         {
-            NotificationTargetStatus.Available => new NotificationDestination(target.Status, notice.TargetHint, workspace),
+            NotificationTargetStatus.Available when workspace is not null =>
+                new NotificationDestination(target.Status, notice.TargetHint, workspace),
             NotificationTargetStatus.Expired or NotificationTargetStatus.Deleted or NotificationTargetStatus.Forbidden =>
                 new NotificationDestination(target.Status),
             _ => new NotificationDestination(NotificationTargetStatus.Unavailable)
