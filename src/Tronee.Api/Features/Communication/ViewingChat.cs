@@ -7,24 +7,47 @@ internal readonly record struct ViewingChatActor(Guid AccountId, bool IsHuman);
 internal sealed record ViewingChatConversation(RentalTarget Target, Guid RequesterId);
 internal enum ViewingCardAction { Confirm, Decline, Cancel, ReportNoShow, DisputeNoShow }
 
-// Resolve current membership of a direct listing conversation. When appointmentId is provided,
-// also verify the immutable association of that exact Rental appointment with this conversation.
+// Resolve the current actor's membership in a direct listing conversation and return the
+// server-owned Rental target and requester. An appointmentId requires that exact appointment's
+// immutable card binding in this conversation. Missing membership or binding returns null.
 internal interface IViewingChatConversations
 {
     Task<ViewingChatConversation?> FindAsync(Guid conversationId, Guid actorId, Guid? appointmentId,
         CancellationToken cancellationToken);
 }
 
-internal sealed class ViewingChat(ViewingAppointmentService rental, IViewingChatConversations conversations)
+internal sealed class ViewingChat(ViewingAppointmentService rental, IViewingChatConversations conversations,
+    IViewingChatProposalStore proposals, TimeProvider clock)
 {
-    public async Task<ViewingResult> ProposeAsync(Guid conversationId, ViewingChatActor actor, DateTimeOffset scheduledAt,
-        Guid? replacementId, CancellationToken token = default)
+    public async Task<ViewingResult> ProposeAsync(Guid conversationId, ViewingChatActor actor, Guid clientOperationId,
+        DateTimeOffset scheduledAt, Guid? replacementId, CancellationToken token = default)
     {
+        if (clientOperationId == Guid.Empty)
+            return new(ViewingOutcome.InvalidState);
+
         var conversation = await FindAsync(conversationId, actor, replacementId, token);
-        return conversation is null
-            ? new(ViewingOutcome.ResourceUnavailable)
-            : await rental.ProposeAsync(actor.AccountId,
-                new(conversation.Target, conversation.RequesterId, scheduledAt, replacementId), token);
+        if (conversation is null)
+            return new(ViewingOutcome.ResourceUnavailable);
+
+        var key = new ViewingChatProposalKey(conversationId, actor.AccountId, clientOperationId);
+        var input = new ProposeViewing(conversation.Target, conversation.RequesterId, scheduledAt.ToUniversalTime(), replacementId);
+        return await proposals.ForProposalAsync(key, input.Target, async transaction =>
+        {
+            var receipt = await transaction.FindReceiptAsync(token);
+            if (receipt is not null)
+            {
+                return receipt.Input == input
+                    ? new ViewingResult(ViewingOutcome.Proposed, receipt.AppointmentId)
+                    : new ViewingResult(ViewingOutcome.InvalidState);
+            }
+
+            var service = new ViewingAppointmentService(new LockedCalendar(input.Target, transaction), clock);
+            var proposed = await service.ProposeAsync(actor.AccountId, input, token);
+            if (proposed is { Outcome: ViewingOutcome.Proposed, AppointmentId: Guid appointmentId })
+                await transaction.SaveReceiptAsync(new(input, appointmentId), token);
+
+            return proposed;
+        }, token);
     }
 
     public async Task<ViewingResult> ApplyCardAsync(Guid conversationId, Guid appointmentId, ViewingChatActor actor,
@@ -49,4 +72,20 @@ internal sealed class ViewingChat(ViewingAppointmentService rental, IViewingChat
         actor.IsHuman && actor.AccountId != Guid.Empty && conversationId != Guid.Empty && appointmentId != Guid.Empty
             ? conversations.FindAsync(conversationId, actor.AccountId, appointmentId, token)
             : Task.FromResult<ViewingChatConversation?>(null);
+
+    // Rental runs the proposal on the calendar already locked by the operation store.
+    private sealed class LockedCalendar(RentalTarget target, IViewingTransaction transaction) : IViewingRepository
+    {
+        public Task<TResult> ForCalendarAsync<TResult>(RentalTarget requestedTarget,
+            Func<IViewingTransaction, Task<TResult>> operation, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (requestedTarget != target)
+                throw new ArgumentException("The proposal must use its locked calendar.", nameof(requestedTarget));
+            return operation(transaction);
+        }
+
+        public Task<RentalTarget?> FindTargetAsync(Guid appointmentId, CancellationToken token) =>
+            throw new NotSupportedException("The locked calendar is only used to create a proposal.");
+    }
 }
