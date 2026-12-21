@@ -1,6 +1,6 @@
 # Schema database MVP của Tronee
 
-Tài liệu tổng hợp cấu trúc đích của PostgreSQL. Mỗi nhóm ghi field, kiểu và ràng buộc theo tài liệu đã chốt hoặc ghi rõ phần còn mở. Đây là đặc tả schema đích. Foundation chưa có bảng, DbSet hoặc migration nghiệp vụ.
+Tài liệu tổng hợp cấu trúc đích của PostgreSQL. Mỗi nhóm ghi field, kiểu và ràng buộc theo tài liệu đã chốt hoặc ghi rõ phần còn mở. Đây là đặc tả schema đích. Các cấu trúc đích bổ sung theo D57-146 đến D57-152 được ghi theo từng mục.
 
 | Nhóm | Bảng |
 | --- | --- |
@@ -12,6 +12,8 @@ Tài liệu tổng hợp cấu trúc đích của PostgreSQL. Mỗi nhóm ghi fi
 | Hợp đồng và ký | ContractTemplates, RentalContracts, ContractAppendices, ContractAppendixChanges, ContractFiles, ContractSigningSessions, ContractSignatures, ContractOccupants |
 | Hóa đơn | BillingServiceTypes, Invoices, InvoiceItems |
 | Chat và thông báo | Conversations, ConversationParticipants, ChatMessages, ChatMessageAttachments, Notifications |
+| Quản trị (D57-149) | AdminPermissionGrants, AdminMfaEnrollments, AdminAuditEvents |
+| Hỗ trợ (D57-152, đề xuất MVP) | SupportCases, SupportCaseStatusHistory |
 | Hạ tầng dùng chung | OutboxMessages |
 | Thanh toán | BankAccounts, BankAccountConnections, PaymentRequests, BankTransactions, CommissionPolicies, CommissionStatements, CommissionStatementItems, DepositSettlements, DepositPayouts, PayoutAttempts |
 
@@ -23,7 +25,9 @@ Nguồn schema tài khoản và KYC (tài liệu tham chiếu gốc: `account-id
 
 ### Quy tắc đã chốt
 
-- Mỗi user có đúng một role: `Tenant`, `Landlord` hoặc `Admin`. Tài khoản mới là `Tenant`; duyệt đăng ký chủ trọ đầu tiên đổi `Tenant` thành `Landlord` trong cùng transaction với quyết định duyệt bất động sản đầu tiên. `Landlord` cũng được dùng các chức năng thuê trọ.
+- `AuthUsers.Role` giữ một giá trị phân loại tài khoản. Tài khoản mới là `Tenant`. Duyệt đăng ký chủ trọ đầu tiên đổi `Tenant` thành `Landlord` trong cùng transaction với quyết định duyệt tài sản. Tài khoản `Landlord` có thể hoạt động trong cả workspace Người thuê và Chủ trọ theo quyền hiện hành (D57-146).
+- Workspace được chọn rõ gần nhất là tùy chọn theo thiết bị và tài khoản. Lưu tùy chọn tại thiết bị, tách theo định danh tài khoản, kiểm lại quyền qua BE trước khi dùng. Không thêm cột mặc định toàn cục vào `AuthUsers`. Việc tự chuyển tạm khi mở thông báo không ghi lại tùy chọn (D57-146, D57-147).
+- `Role = Admin` xác định loại tài khoản quản trị. Quyền, phạm vi thao tác và điều kiện MFA được kiểm riêng theo mô hình quản trị bên dưới (D57-149).
 - Có thể liên kết nhiều nhà cung cấp đăng nhập ngoài như Google và Facebook. Email do provider trả về không tự động gộp tài khoản.
 - Tronee không lưu ảnh KYC hay từng bước retry. Provider quản lý luồng xác minh; Tronee lưu phiên hiện hành và kết quả danh tính hiện hành.
 - KYC còn hiệu lực là điều kiện để gửi yêu cầu thuê hoặc nộp hồ sơ đăng ký trở thành chủ trọ. Giấy tờ hết hạn không làm user mất role `Landlord` hoặc quyền đối với hợp đồng hiện có. Nếu giấy tờ hết hạn khi chờ ký và dịch vụ ký vẫn xác thực được người ký, giữ phiên và hạn đã công bố. Trường hợp dịch vụ ký chặn thuộc [luồng ngoại lệ](../business-flow.md#cần-chốt).
@@ -39,7 +43,7 @@ Nguồn schema tài khoản và KYC (tài liệu tham chiếu gốc: `account-id
 | `NormalizedEmail` | `varchar(254)` unique | Tra cứu và chống email trùng theo quy tắc chuẩn hóa đã đặc tả. |
 | `DisplayName` | `varchar(100)` | Tên hiển thị do user chọn; không phải tên pháp lý. |
 | `PasswordHash` | `text null` | Đăng nhập mật khẩu; null nếu chỉ dùng provider. |
-| `Role` | `varchar(20)` NOT NULL, mặc định `Tenant` | Quyền hiện hành duy nhất của user. CHECK thuộc `Tenant`, `Landlord`, `Admin`. |
+| `Role` | `varchar(20)` NOT NULL, mặc định `Tenant` | Phân loại tài khoản. CHECK thuộc `Tenant`, `Landlord`, `Admin`. D57-146 và D57-149 quy định quyền theo workspace, hồ sơ và thao tác. |
 | `CreatedAt` | `timestamptz` | Tính hạn tài khoản chưa xác minh email. |
 | `VerifiedAt` | `timestamptz null` | Thời điểm Tronee công nhận email đã xác minh. Null trong lúc chờ xác minh. Kết quả KYC lưu tại `UserIdentities`. |
 | `VerificationHash` | `text null` unique | Link xác minh email đang có hiệu lực. |
@@ -50,9 +54,11 @@ Schema đích dùng `ExternalLogins` cho định danh Google. Chỉ áp dụng c
 
 Quy tắc Google đã chốt dùng các field xác minh email đã đặc tả. Với địa chỉ bên thứ ba, `VerifiedAt` giữ null cho đến khi link do Tronee gửi được xác minh. BE đánh giá `email_verified` và `hd` từ ID token hợp lệ tại thời điểm xử lý. Không cần thêm cột lưu các claim này. [Luồng Auth](../business-flow.md#2-tài-khoản-đăng-nhập-và-kyc).
 
-### 2. `AuthSessions` — giữ nguyên
+### 2. `AuthSessions` — bổ sung dấu mốc MFA Admin (D57-149)
 
 `Id uuid` PK; `UserId uuid` FK; `CreatedAt timestamptz`; `ExpiresAt timestamptz`; `RevokedAt timestamptz null`. Mỗi field đang phục vụ định danh, giới hạn hoặc thu hồi phiên. Một user có thể có nhiều phiên.
+
+Bổ sung `AdminMfaVerifiedAt timestamptz null` cho thời điểm BE xác nhận MFA thành công trên phiên đang dùng (D57-149). Phiên cũ hoặc chưa xác minh MFA có giá trị null và chưa đủ điều kiện vào cổng Admin. BE kiểm lại phiên còn hiệu lực, trạng thái đăng ký MFA và quyền hiện hành. Khi đổi hoặc thu hồi đăng ký MFA, vô hiệu bằng chứng MFA của các phiên liên quan trong cùng transaction.
 
 ### 3. `RefreshCredentials` — giữ nguyên
 
@@ -143,6 +149,45 @@ Không lưu số giấy tờ cũ có thể giải mã ở bảng này. Khi user 
 4. Xác minh lại thành công thay kết quả hiện hành và thêm claim trong một transaction; thất bại không thay `UserIdentities`. Giấy tờ hết hạn không đổi role và không hủy hợp đồng hiện có.
 
 Chưa thay đổi entity, migration, dữ liệu hoặc cấu hình provider trong repo.
+
+### 9. `AdminPermissionGrants` — đề xuất schema đích (D57-149)
+
+| Field | Kiểu | Lý do |
+| --- | --- | --- |
+| `Id` | `uuid` PK | Định danh lần cấp quyền để audit và thu hồi. |
+| `AdminUserId` | `uuid` NOT NULL FK → `AuthUsers.Id` | Tài khoản Admin nhận quyền. |
+| `Permission` | `varchar(50)` NOT NULL | Mã thao tác từ danh mục BE, tách các quyền nhạy cảm như đọc giấy tờ, đối soát, duyệt ngoại lệ và duyệt chi. |
+| `ScopeType` | `varchar(30)` NOT NULL | Loại phạm vi do BE định nghĩa, ví dụ `RentalProperty`, `SupportCase` hoặc `Global` cho thao tác được phép cấp toàn hệ thống. |
+| `ScopeId` | `uuid` NULL | Đối tượng hoặc hồ sơ thuộc phạm vi. Null chỉ dùng với `Global`. |
+| `GrantedAt` | `timestamptz` NOT NULL | Thời điểm cấp. |
+| `RevokedAt` | `timestamptz` NULL | Thu hồi quyền, giữ lịch sử lần cấp. |
+
+CHECK cặp `ScopeType`/`ScopeId` và `RevokedAt >= GrantedAt` nếu đã thu hồi. Unique partial trên `(AdminUserId, Permission, ScopeType, ScopeId) NULLS NOT DISTINCT WHERE RevokedAt IS NULL`. BE kiểm kiểu phạm vi và đối tượng theo mã quyền, kiểm Admin còn đủ điều kiện và áp dụng tách nhiệm vụ khi luồng yêu cầu. Cấp/thu hồi quyền và audit tương ứng ghi cùng transaction. Phải cấp rõ từng quyền cần dùng cho Admin hiện có khi chuyển tiếp. Danh mục mã và phạm vi cụ thể do TL thống nhất khi triển khai (D57-149).
+
+### 10. `AdminMfaEnrollments` — đề xuất schema đích (D57-149)
+
+| Field | Kiểu | Lý do |
+| --- | --- | --- |
+| `AdminUserId` | `uuid` PK, FK → `AuthUsers.Id` | Đăng ký MFA hiện hành của từng Admin. |
+| `Method` | `varchar(30)` NOT NULL | Phương thức xác minh đã cấu hình. |
+| `Status` | `varchar(20)` NOT NULL | `Pending`, `Active` hoặc `Disabled`. |
+| `CredentialRef` | `varchar(255)` NULL | Tham chiếu mờ đến chứng cứ xác thực tại nơi quản lý bảo vệ. |
+
+Đăng ký `Active` cần chứng cứ xác thực hợp lệ và tham chiếu tương ứng. Không lưu bí mật MFA, mã khôi phục hoặc mã xác thực dạng rõ trong bảng, phiên hay audit. Việc kích hoạt, đặt lại và vô hiệu đăng ký phải có audit, kiểm quyền và thu hồi bằng chứng MFA cũ. Phương thức và quy trình khôi phục cần TL duyệt trước khi triển khai (D57-149).
+
+### 11. `AdminAuditEvents` — đề xuất schema đích (D57-149)
+
+| Field | Kiểu | Lý do |
+| --- | --- | --- |
+| `Id` | `uuid` PK | Định danh bất biến của sự kiện. |
+| `ActorUserId` | `uuid` NOT NULL FK → `AuthUsers.Id` | Admin thực hiện. |
+| `OccurredAt` | `timestamptz` NOT NULL | Giờ server khi thực hiện. |
+| `Action` | `varchar(50)` NOT NULL | Thao tác và kết quả, gồm xem dữ liệu hạn chế, cấp quyền và quyết định ngoại lệ. |
+| `TargetType` | `varchar(30)` NOT NULL | Loại đối tượng hoặc hồ sơ được thao tác. |
+| `TargetId` | `uuid` NULL | Định danh đối tượng khi có, hoặc định danh hồ sơ chứa quyết định. |
+| `Reason` | `text` NOT NULL | Căn cứ tác nghiệp đã tối thiểu hóa. Phê duyệt ngoại lệ lưu tham chiếu đến chứng cứ quyết định được phép. |
+
+Bảng append-only. Quyền ghi của ứng dụng chỉ cho thêm bản ghi, không sửa, xóa hoặc cascade xóa audit. Ghi audit cùng transaction khi thao tác làm thay đổi dữ liệu. Với lượt xem dữ liệu hạn chế, ghi vết trước khi trả dữ liệu. Giới hạn người đọc audit, tránh sao chép bí mật, giấy tờ hay payload provider. Index `(ActorUserId, OccurredAt DESC, Id DESC)` và `(TargetType, TargetId, OccurredAt DESC, Id DESC)` để truy vết theo người và đối tượng (D57-149).
 
 ## 2. Địa giới, tài sản và phòng
 
@@ -707,6 +752,8 @@ Nguồn mẫu hợp đồng (tài liệu tham chiếu gốc: `contract-template-
 - Đề xuất một hóa đơn chưa hủy cho mỗi `(RentalContractId, BillToUserId, BillingMonth)`; unique partial có thể thực thi khi chốt luồng hủy/thay thế. Một hợp đồng có thể có hai `BillToUserId` trong cùng tháng do phụ lục chuyển giao; các dòng phải chia khoảng trong tháng theo nghĩa vụ mỗi bên. Không đặt unique chỉ trên `(RentalContractId, BillingMonth)`.
 - Mọi hóa đơn có `IssuedAt` và `InvoiceNumber`. Hóa đơn `Unpaid` và `Paid` có `DueDate`. Hóa đơn `Cancelled` có `CancelledAt` và `CancellationReason`. Chỉ `Paid` có `PaidAt`. Tổng tiền lấy từ các dòng hóa đơn. Quá hạn suy từ `DueDate < today AND Status = Unpaid`.
 
+Quyền xem theo nghĩa vụ, quan hệ hợp đồng và chứng cứ lịch sử. `BillToUserId` của hóa đơn đã phát hành giữ người trả gốc qua chuyển giao. `ContractOccupants` ghi nhận cư trú và không tự cấp quyền xem tài chính. Nếu phụ lục chuyển giao ghi rõ và được ký theo Q11, người mới chỉ xem khoản được phân bổ cho mình, quyền đối với hóa đơn gốc cần căn cứ riêng. Xem [quyền xem và lịch sử hóa đơn](../business-flow.md#quyền-xem-và-lịch-sử-hóa-đơn) (D57-151).
+
 ### `InvoiceItems` — 9 field
 
 | Field | Kiểu | Vai trò |
@@ -788,14 +835,14 @@ Nguồn catalog dịch vụ (tài liệu tham chiếu gốc: `billing-service-ty
 | Field | Kiểu | Lý do |
 | --- | --- | --- |
 | `Id` | `uuid` PK | Định danh cuộc Chat để thành viên và tin nhắn tham chiếu. |
-| `Type` | `varchar(20)` | Phân biệt `Direct` và `PropertyGroup`, từ đó áp ràng buộc tạo/đọc khác nhau. |
+| `Type` | `varchar(20)` | Phân biệt `Direct`, `PropertyGroup` và `Support` (đề xuất D57-152), từ đó áp ràng buộc tạo/đọc theo loại. |
 | `DirectUserLowId` | `uuid` NULL FK `AuthUsers.Id` | Người thứ nhất của cặp Direct sau khi chuẩn hóa thứ tự UUID; cho phép unique cặp trong DB. |
 | `DirectUserHighId` | `uuid` NULL FK `AuthUsers.Id` | Người thứ hai; cùng LowId chặn hai cuộc Chat 1:1 giữa cùng hai người. |
 | `RentalPropertyId` | `uuid` NULL FK `RentalProperties.Id` | Chỉ nhóm khu trọ cần bối cảnh tài sản; Chat Direct không gắn cứng một tin đăng. |
 | `Title` | `varchar(150)` NULL | Tên nhóm mặc định theo tên khu và có thể đổi; Direct hiển thị tên người còn lại. |
 | `CreatedAt` | `timestamptz` | Mốc tạo để truy vết và phân trang hộp thư khi chưa có tin. |
 
-CHECK theo `Type`: Direct có hai user FK khác nhau, sắp thứ tự `Low < High`, không có property/title. PropertyGroup có property/title, không có hai user FK. Unique partial cho cặp Direct. Đề xuất unique partial `RentalPropertyId` của PropertyGroup nếu chốt **một nhóm cộng đồng mặc định/khu trọ**. Kiểm tra tài sản có `RentalMode = ByRoom` tại use case ghi. Cặp Direct trùng FK thành viên ở mức biểu diễn nhưng có vai trò riêng: tạo khóa unique ở DB; bảng thành viên bên dưới giữ lịch sử/quyền đọc. Hai dòng phải được tạo cùng transaction.
+CHECK theo `Type`: Direct có hai user FK khác nhau, sắp thứ tự `Low < High`, không có property/title. PropertyGroup có property/title, không có hai user FK. Với loại Support, hai user FK, property và title đều null. Dữ liệu hiển thị lấy từ hồ sơ hỗ trợ, quyền đọc và gửi xét theo hồ sơ và thành viên (đề xuất D57-152). Unique partial cho cặp Direct. Đề xuất unique partial `RentalPropertyId` của PropertyGroup nếu chốt **một nhóm cộng đồng mặc định/khu trọ**. Kiểm tra tài sản có `RentalMode = ByRoom` tại use case ghi. Cặp Direct trùng FK thành viên ở mức biểu diễn nhưng có vai trò riêng: tạo khóa unique ở DB; bảng thành viên bên dưới giữ lịch sử/quyền đọc. Hai dòng phải được tạo cùng transaction.
 
 ### `ConversationParticipants` (7 field)
 
@@ -850,22 +897,23 @@ Lúc tạo nhóm lần đầu, thêm chủ trọ và các tài khoản hiện c�
 - Thành viên có được tự rời nhóm không, và ai có quyền đổi Admin khi chủ khu trọ thay đổi? Đề xuất cho rời, chuyển quyền Admin theo một thao tác rõ ràng, không suy từ việc đổi owner FK.
 - Có cho mỗi tin nhiều attachment không? Schema đề xuất hỗ trợ; nếu sản phẩm chỉ cho một, có thể gộp vào tin và bỏ bảng attachment.
 
-### `Notifications` — 8 field
+### `Notifications` — 9 field
 
 | Field | Kiểu | Lý do |
 | --- | --- | --- |
 | `Id` | `uuid` PK | Định danh thông báo để mở/đánh dấu đã đọc; có thể cấp UUID ổn định theo event-recipient khi phát bất đồng bộ để chống tạo lặp. |
 | `RecipientUserId` | `uuid` FK `AuthUsers.Id` | Inbox riêng và quyền đọc; không dùng vai trò hiện hành làm người nhận vì vai trò có thể đổi sau sự kiện. |
-| `Type` | `varchar(50)` | Mã sự kiện cố định của backend, điều khiển icon, nhãn và cách mở target; không nhận chuỗi tự do từ FE. |
-| `Title` | `varchar(255)` | Tiêu đề đã hiển thị tại lúc tạo; không phụ thuộc tên tài sản/điều khoản có thể đổi. |
-| `Body` | `text` | Nội dung ngắn tại lúc tạo; giữ thông điệp lịch sử nếu dữ liệu nguồn đổi. |
+| `Type` | `varchar(50)` | Mã sự kiện cố định của backend; cùng `TargetId` xác định ngữ cảnh nghiệp vụ và đích nội bộ được phép (D57-147, D57-148). |
+| `Workspace` | `varchar(15)` NOT NULL | Ngữ cảnh lúc phát sự kiện, CHECK thuộc `Tenant` hoặc `Landlord`. Dùng để lọc và đếm chưa đọc theo workspace của tài khoản (D57-147). |
+| `Title` | `varchar(255)` | Tiêu đề đã duyệt cho inbox của người nhận, được chụp khi tạo để giữ nội dung lịch sử (D57-147). |
+| `Body` | `text` | Nội dung đã duyệt cho inbox của người nhận, lưu khi tạo với dữ liệu đã tối thiểu hóa (D57-147). |
 | `TargetId` | `uuid` NULL | Định danh nguồn cần mở; bảng đích suy từ `Type`, không cần `ReferenceType` tự do. Null cho thông báo không dẫn tới bản ghi cụ thể. |
 | `CreatedAt` | `timestamptz` | Sắp xếp inbox và xác định thời điểm phát. |
 | `ReadAt` | `timestamptz` NULL | Null là chưa đọc; có giá trị là đã đọc và ghi thời điểm, không cần `IsRead`. |
 
-`TargetId` là gợi ý điều hướng của read model, **không** là quan hệ nghiệp vụ có thẩm quyền. Không cố tạo FK đa hình. Khi mở, backend/FE phải kiểm tra target còn tồn tại và user còn quyền xem; nếu không, hiển thị nội dung notification và giải thích mục tiêu không còn khả dụng. Nếu sau này một target type trở thành dữ liệu bắt buộc cho xử lý nghiệp vụ, dùng FK riêng ở bảng nghiệp vụ, không dùng `Notifications.TargetId` thay thế.
+Quyền đọc thông báo theo `RecipientUserId` được kiểm tra riêng với quyền mở đích. Người nhận vẫn đọc được tiêu đề và nội dung đã duyệt (`Title` và `Body`) trong inbox của chính họ khi đích hết hạn, không khả dụng, đã xóa hoặc không còn quyền truy cập. `TargetId` là tham chiếu điều hướng, `Type` xác định loại đích trong allowlist của BE. BE kiểm tra workspace và quyền trên bản ghi khi mở. Nếu chặn đích, không trả tài liệu hợp đồng hoặc dữ liệu bản ghi đích và không lộ thêm dữ liệu qua bản xem trước, URL hoặc cache. Nguồn dữ liệu nghiệp vụ vẫn ở bảng sở hữu bản ghi. Không lưu URL tùy ý hay ý định điều hướng 30 phút trong `Notifications` (D57-147, D57-148).
 
-Tạo thông báo trong cùng transaction với hành động nghiệp vụ, dùng `Id` ổn định theo lần phát sự kiện và người nhận. Với sự kiện có email, ghi thêm công việc vào `OutboxMessages` trong transaction đó. Index `(RecipientUserId, CreatedAt DESC, Id DESC)` cho inbox và partial index `(RecipientUserId, CreatedAt DESC) WHERE ReadAt IS NULL` nếu lượng thông báo cần tối ưu. `ReadAt >= CreatedAt`; đánh dấu đã đọc lặp là idempotent, không viết lại `ReadAt`.
+Tạo thông báo trong cùng transaction với hành động nghiệp vụ, dùng `Id` ổn định theo lần phát sự kiện và người nhận. Với sự kiện có email, ghi thêm công việc vào `OutboxMessages` trong transaction đó. Index `(RecipientUserId, CreatedAt DESC, Id DESC)` cho inbox và partial index `(RecipientUserId, Workspace) WHERE ReadAt IS NULL` để đếm tổng và theo workspace khi cần tối ưu. Giữ `ReadAt >= CreatedAt`. Ghi `ReadAt` lần đầu sau khi mở đích thành công và kiểm quyền người nhận, đánh dấu lặp giữ thời điểm cũ. Mở đích thất bại giữ nguyên `ReadAt`, kể cả null hoặc mốc đã lưu. Khi có thông báo kế thừa, điền `Workspace` từ sự kiện/quan hệ có căn cứ trước khi áp NOT NULL. Không suy từ workspace đang mở hoặc role hiện tại. Trong giai đoạn chuyển tiếp, giữ tiêu đề, nội dung đã duyệt và mốc đọc đã lưu của thông báo chưa phân loại cho chính người nhận. Chỉ mở đích sau khi xác định workspace và kiểm quyền hiện hành (D57-147).
 
 ### Phân kênh app và email đã chốt
 
@@ -875,9 +923,9 @@ Email **thông báo nghiệp vụ** chỉ dành cho ba loại sự kiện dướ
 | --- | --- | --- | --- |
 | Hợp đồng đã được hệ thống tạo và sẵn sàng ký | Các bên phải ký | App + email | Gửi một lần khi bản hợp đồng bất biến sẵn sàng và phiên ký đã mở; email nêu hạn ký, dẫn vào hợp đồng. Không gửi lại chỉ vì một bên ký trước. |
 | Phụ lục đã sẵn sàng ký | Tất cả người phải ký phụ lục, gồm bên chuyển giao nếu áp dụng | App + email | Gửi một lần khi nội dung phụ lục đã chốt và phiên ký mở; không gửi khi mới lưu bản nháp. |
-| Kết quả đăng ký trở thành chủ trọ thông qua tài sản đầu tiên | Tenant nộp hồ sơ | App + email | Gửi kết quả duyệt hoặc từ chối của hồ sơ onboarding. Khi đã trở thành Landlord, kết quả duyệt các tài sản tiếp theo chỉ thông báo trong app. Nếu hồ sơ đầu bị từ chối và user vẫn là Tenant, lần nộp lại vẫn thuộc luồng đăng ký chủ trọ, không coi là tài sản bổ sung của Landlord. |
+| Kết quả đăng ký trở thành chủ trọ thông qua tài sản đầu tiên | Tenant nộp hồ sơ | App + email | Gửi kết quả duyệt hoặc từ chối của hồ sơ onboarding. Khi đã trở thành Landlord, kết quả duyệt các tài sản tiếp theo chỉ thông báo trong app. Thông báo onboarding thuộc ngữ cảnh `Tenant`. Kết quả duyệt đầu tiên có hành động chuyển sang Chủ trọ do người dùng chọn (D57-146). Nếu hồ sơ đầu bị từ chối và user vẫn là Tenant, lần nộp lại vẫn thuộc luồng đăng ký chủ trọ, không coi là tài sản bổ sung của Landlord. |
 
-Các sự kiện nghiệp vụ khác (yêu cầu thuê, cọc, kết quả ký, lịch xem, KYC thông thường, tài sản bổ sung, hóa đơn, thanh toán, đánh giá) dùng app; Chat dùng inbox Chat. Email xác minh địa chỉ, đặt lại mật khẩu và mã đăng nhập là **email phục vụ thao tác tài khoản**, không thuộc ba loại email thông báo nghiệp vụ trên. Đề xuất về email tổng hợp Chat trước đây không thuộc phạm vi đã chốt.
+Các sự kiện nghiệp vụ khác (yêu cầu thuê, cọc, kết quả ký, lịch xem, KYC thông thường, tài sản bổ sung, hóa đơn, thanh toán, đánh giá, đổi trạng thái hỗ trợ theo đề xuất D57-152) dùng app; Chat dùng inbox Chat. Email xác minh địa chỉ, đặt lại mật khẩu và mã đăng nhập là **email phục vụ thao tác tài khoản**, không thuộc ba loại email thông báo nghiệp vụ trên. Đề xuất về email tổng hợp Chat trước đây không thuộc phạm vi đã chốt.
 
 Chỉ gửi email thông báo nghiệp vụ tới địa chỉ đã xác minh. Một sự kiện nghiệp vụ tạo tối đa một thông báo app và một công việc gửi email cho mỗi người nhận. `Notifications.ReadAt` phục vụ inbox. Lịch thử lại và kết quả gửi nằm tại `OutboxMessages`. Nếu sau này Tronee muốn email nhắc hạn, biên nhận thanh toán hoặc email tổng hợp Chat thì cần chốt mở rộng riêng. Khi thiết kế kênh email, tuân thủ cấu hình xác thực domain và theo dõi tỷ lệ thư lỗi/spam theo hướng dẫn của nhà cung cấp email.
 
@@ -908,7 +956,7 @@ Tiền thuê và dịch vụ đi từ người thuê vào ngân hàng chủ tr�
 - Khi công nhận giao dịch, khóa nghĩa vụ và kiểm tra nguyên tử giao dịch thuộc yêu cầu, đúng tài khoản, chiều vào, đủ tiền và đáp ứng điều kiện thời hạn. Hoàn tất ghi nhận và cập nhật trạng thái nghĩa vụ cùng transaction. Giao dịch đã được công nhận phải duy nhất và giữ lịch sử. Webhook trùng dùng cùng định danh giao dịch. Chỉ cần inbox `ProviderEvents` nếu xác nhận webhook trước khi ghi nghiệp vụ hoặc cần phát lại độc lập. Nếu xử lý đồng bộ, chỉ ACK sau commit và phải có cơ chế chủ động truy vấn bù sự kiện mất.
 - `AccountNumberFingerprint` chỉ cần khi có quy tắc bắt buộc kiểm tra trùng tài khoản bằng khóa đối chiếu. `CredentialRef` và `Purpose` chỉ thêm khi có bí mật riêng theo kết nối hoặc cần cấu hình quyền nhiều mục đích trên cùng tài khoản. `BankReference`/nội dung chuyển cần lưu phần thực sự dùng để ghép và đối soát theo hợp đồng tích hợp. Tránh hai bản sao của cùng thông tin tài khoản đích. `DestinationBankAccountId` trên lần chi đã đủ nếu bản ghi tài khoản bất biến và được lưu trong suốt thời hạn tra soát.
 - Cọc MVP có thể đối soát từ giao dịch được công nhận và các khoản phân bổ/chi còn hiệu lực. Khóa dòng cọc khi duyệt để tổng đã chi và đã dành chi không vượt tiền được phép giải ngân. Chỉ cho một lần chi đang xử lý hoặc chưa rõ kết quả cho mỗi phần. Lỗi cuối cho thử lại cùng nghĩa vụ. Dùng tra cứu mã cũ khi timeout. Chỉ tất toán sau khi mọi phần được xác nhận thành công. Ba bảng sổ kép chỉ xem xét khi cần đối soát quỹ và phí ngân hàng trong hệ thống, hạch toán nhiều tài khoản hoặc hỗ trợ các điều chỉnh mà sổ chi tiết hiện tại không biểu diễn được.
-- Với ngoại lệ cọc, cần truy xuất được Admin đã duyệt, thời điểm, căn cứ và khoản chi đã duyệt. Rà soát cách ghi vết phê duyệt trong thiết kế triển khai. [Luồng Admin xử lý cọc](../business-flow.md#admin-xử-lý-ngoại-lệ-tiền-cọc).
+- Với ngoại lệ cọc, `AdminAuditEvents` ghi người duyệt, thời điểm và căn cứ, tham chiếu hồ sơ hoặc quyết định có khoản chi đã duyệt. Ghi audit cùng transaction của quyết định quản trị (D57-149). [Luồng Admin xử lý cọc](../business-flow.md#admin-xử-lý-ngoại-lệ-tiền-cọc).
 - Tronee chịu phí lệnh chi cọc trong MVP. `DepositPayouts.Amount` là số tiền đã duyệt người nhận được hưởng. Đối soát phí riêng theo từng lệnh chi, giữ nguyên số tiền đã duyệt và số dư tiền cọc. Cách lấy dữ liệu phí phụ thuộc đặc tả provider.
 - Khoản đến muộn, trùng hoặc sai số tiền vẫn là tiền thật. Nếu hoàn tự động, cần căn cứ trỏ tới đúng giao dịch thu bất thường và giới hạn hoàn theo giao dịch đó. Không lấy hạn mức từ khoản cọc hợp lệ.
 - Ghi nhận khoản cọc hợp lệ và xếp công việc sinh hợp đồng vào `OutboxMessages` trong cùng transaction. Khóa chống trùng và ràng buộc một hợp đồng mỗi yêu cầu áp dụng theo `RentalRequestId`.
@@ -921,4 +969,35 @@ Nguồn schema thanh toán đã chốt (tài liệu tham chiếu gốc: `payment
 - `RentalPropertyLegalDocuments` là cấu trúc tham khảo cho nghiệp vụ bằng chứng quyền cho thuê.
 - `ContractAppendices` giữ cấu trúc chính 6 field ở mức đề xuất. Danh sách trạng thái cuối và bộ `ChangeKey` ngoài các kiểu đã mô tả cần đặc tả khi triển khai.
 - Căn cứ tính hoa hồng, tỷ lệ khởi điểm và lịch phí theo Q12 đã chốt trong [business flow](../business-flow.md#quy-tắc-mvp-đã-chốt). Mỗi hóa đơn chỉ có một nguồn phí hợp lệ. Quy trình sửa kỳ phí sau chốt thuộc phạm vi sau MVP. Tài khoản thu và chi cọc, quyền chi tự động, mã giao dịch và cơ chế tra soát phụ thuộc hợp đồng provider.
-- `ReviewReports`, lịch sử xét duyệt tài sản, lịch sử KYC dài hạn, `RentalReservations`, `AcceptedRentalTerms`, `AcceptedRentalServiceTerms`, `MeterReadings`, ví nội bộ, bảng xác nhận tiền mặt, bộ sổ kép và bảng inbox webhook riêng nằm ngoài danh sách bảng MVP đã chốt.
+- `ReviewReports`, tính năng xem lịch sử xét duyệt tài sản (audit quản trị áp dụng theo D57-149), lịch sử KYC dài hạn, `RentalReservations`, `AcceptedRentalTerms`, `AcceptedRentalServiceTerms`, `MeterReadings`, ví nội bộ, bảng xác nhận tiền mặt, bộ sổ kép và bảng inbox webhook riêng nằm ngoài danh sách bảng MVP đã chốt.
+
+## 11. Trung tâm hỗ trợ — đề xuất schema đích MVP (D57-152)
+
+### `SupportCases`
+
+| Field | Kiểu | Lý do |
+| --- | --- | --- |
+| `Id` | `uuid` PK | Khoá hồ sơ cho API và lịch sử. |
+| `CaseNumber` | `varchar(50)` NOT NULL UNIQUE | Mã hồ sơ để người dùng theo dõi, độc lập với quyền mở hồ sơ. |
+| `RequesterUserId` | `uuid` NOT NULL FK → `AuthUsers.Id` | Người nộp yêu cầu. |
+| `Workspace` | `varchar(15)` NOT NULL | Workspace lúc mở hồ sơ, dùng cùng tập mã với `Notifications.Workspace`. |
+| `ContextType` | `varchar(30)` NOT NULL | Loại ngoại lệ/ngữ cảnh từ danh mục BE. |
+| `ContextId` | `uuid` NULL | Tham chiếu nghiệp vụ theo loại, ví dụ phiên KYC, hợp đồng hoặc yêu cầu thanh toán. Null nếu không có tham chiếu được phép. |
+| `DiagnosticRef` | `uuid` NULL | Mã đối chiếu nội bộ được phép, không phục vụ hiển thị cho người nộp. |
+| `ConversationId` | `uuid` NOT NULL UNIQUE FK → `Conversations.Id` | Một cuộc Chat loại `Support` cho mỗi hồ sơ. |
+| `Status` | `varchar(20)` NOT NULL | Trạng thái hiện hành đề xuất là `Received`, `InProgress`, `AwaitingRequester` hoặc `Closed`. |
+| `CreatedAt` | `timestamptz` NOT NULL | Giờ tiếp nhận và sắp xếp danh sách. |
+
+Index `(RequesterUserId, CreatedAt DESC, Id DESC)` cho danh sách cấp tài khoản và `(Status, CreatedAt, Id)` cho hàng chờ xử lý. Khi tạo hồ sơ, BE kiểm tham chiếu theo danh mục loại và quyền người nộp, rồi tạo hồ sơ, cuộc Chat, thành viên người nộp và dòng lịch sử đầu trong cùng transaction. Các hành động hiển thị theo trạng thái, ngữ cảnh và quyền hiện hành. Nhân sự hỗ trợ cần quyền trên hồ sơ và quyền thành viên liên quan để dùng Chat. Khi mở bản ghi nguồn, kiểm lại quyền riêng trên bản ghi. Chỉ lưu tham chiếu tối thiểu. Không ghi credential, thông tin bảo mật nội bộ, payload provider nhạy cảm hoặc dữ liệu cá nhân không liên quan (D57-149, D57-152).
+
+### `SupportCaseStatusHistory`
+
+| Field | Kiểu | Lý do |
+| --- | --- | --- |
+| `SupportCaseId` | `uuid` PK (thành phần), FK → `SupportCases.Id` | Hồ sơ có thay đổi. |
+| `Sequence` | `integer` PK (thành phần) | Thứ tự chuyển trạng thái theo hồ sơ, bắt đầu từ 1. |
+| `Status` | `varchar(20)` NOT NULL | Trạng thái sau lần chuyển, cùng tập mã với `SupportCases.Status`. |
+| `ChangedByUserId` | `uuid` NULL FK → `AuthUsers.Id` | Người thực hiện, null khi do tác vụ hệ thống được phép. |
+| `ChangedAt` | `timestamptz` NOT NULL | Thời điểm server ghi thay đổi. |
+
+Khóa hồ sơ, kiểm quyền và trạng thái nguồn trước khi ghi chuyển trạng thái. Cập nhật `SupportCases.Status`, thêm dòng lịch sử và tạo `Notifications` cho người nộp trong cùng transaction khi trạng thái đổi, dùng định danh sự kiện ổn định theo hồ sơ và số thứ tự để chống phát trùng. Thông báo dẫn về hồ sơ hỗ trợ và mở sau khi kiểm quyền. Lịch sử giữ các dòng đã ghi. Thao tác quản trị có audit riêng theo D57-149 (D57-152).
