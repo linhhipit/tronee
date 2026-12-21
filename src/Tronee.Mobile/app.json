@@ -5,7 +5,15 @@
     "scheme": "tronee-dev",
     "version": "0.1.0",
     "platforms": ["android", "ios"],
-    "android": { "package": "vn.tronee.development" },
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "android": {
+      "package": "vn.tronee.development",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#2B2416"
+      }
+    },
     "ios": { "bundleIdentifier": "vn.tronee.development" },
     "plugins": ["expo-dev-client"]
   }
