@@ -59,6 +59,34 @@ public sealed class NotificationEmailWorkerTests
         Assert.Equal(Now, completion.CompletedAt);
     }
 
+    [Fact]
+    public void VerificationLinkUsesConfiguredOriginAndKeepsTokenInFragment()
+    {
+        var factory = new NotificationEmailContentFactory(
+            NotificationEmailContentFactory.ParseOrigin("https://fixture.example.invalid"));
+        const string synthetic = "verification+fixture";
+        var content = factory.ForVerification(synthetic);
+
+        Assert.Equal("https://fixture.example.invalid/xac-minh-email", content.Link.GetLeftPart(UriPartial.Path));
+        Assert.Equal("#token=verification%2Bfixture", content.Link.Fragment);
+        Assert.Empty(content.Link.Query);
+        Assert.DoesNotContain(synthetic, content.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain(synthetic, content.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SigningEmailNamesTheCommonDeadlineAndUsesTheInternalContractRoute()
+    {
+        var factory = new NotificationEmailContentFactory(
+            NotificationEmailContentFactory.ParseOrigin("https://fixture.example.invalid"));
+        var contractId = Guid.NewGuid();
+        var content = factory.ForNotification(Job with { TargetId = contractId });
+
+        Assert.Equal($"/hop-dong/{contractId:D}", content.Link.AbsolutePath);
+        Assert.Contains("19:00 03/06/2030", content.Body, StringComparison.Ordinal);
+        Assert.Empty(content.Link.Query);
+    }
+
     private sealed class QueueFake : INotificationEmailQueue
     {
         internal int Attempts { get; set; }

@@ -44,13 +44,28 @@ public sealed class NotificationPublisherTests
             Assert.Single(transaction.Pending.Values, item => item.Notice.RecipientAccountId == Landlord).Notice.Workspace);
     }
 
+    [Fact]
+    public async Task Notif05_replay_keeps_notice_identity_across_publisher_instances()
+    {
+        var first = new TransactionFake();
+        var replay = new TransactionFake();
+        var source = new SigningReady(Guid.NewGuid(), Guid.NewGuid(), Tenant, Landlord, Now.AddHours(48), false);
+
+        await new BusinessNotificationPublisher(new(first)).PublishAsync(source, Now, default);
+        await new BusinessNotificationPublisher(new(replay)).PublishAsync(source, Now, default);
+
+        foreach (var (key, published) in first.Pending)
+            Assert.Equal(published.Notice.Id, replay.Pending[key].Notice.Id);
+        Assert.Equal(2, first.Pending.Values.Select(item => item.Notice.Id).Distinct().Count());
+    }
+
     [Theory]
     [InlineData("LandlordApproved", "landlord-registration", true, "Tenant")]
     [InlineData("LandlordRejected", "landlord-registration", true, "Tenant")]
     [InlineData("PropertyReview", "property", false, "Landlord")]
-    [InlineData("SupportStatusChanged", "support-case", false, null)]
+    [InlineData("SupportStatusChanged", "support-case", false, "Tenant")]
     public async Task Notif02_and_support_use_approved_channels_and_context(
-        string kindName, string targetType, bool emailExpected, string? workspace)
+        string kindName, string targetType, bool emailExpected, string workspace)
     {
         var kind = Enum.Parse<NotificationKind>(kindName);
         var role = kind switch
@@ -65,8 +80,7 @@ public sealed class NotificationPublisherTests
 
         Assert.Equal(targetType, notice.TargetHint.Type);
         Assert.Equal(emailExpected, email is not null);
-        Assert.Equal(workspace is null ? (NotificationWorkspace?)null : Enum.Parse<NotificationWorkspace>(workspace),
-            notice.Workspace);
+        Assert.Equal(Enum.Parse<NotificationWorkspace>(workspace), notice.Workspace);
         Assert.False(string.IsNullOrWhiteSpace(notice.Body));
     }
 
