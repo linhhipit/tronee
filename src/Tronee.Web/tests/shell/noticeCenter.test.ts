@@ -4,7 +4,9 @@ import {
   noticeContextLabel,
   noticeFilterLabels,
   noticeMetadataLabel,
+  noticeRowActions,
   projectNoticeCenter,
+  reconcileNoticeOpen,
   landlordApprovalAction,
 } from '../../src/shell/noticeCenter.ts';
 import type { AccountNotice } from '../../src/shell/noticeCenter.ts';
@@ -33,9 +35,12 @@ const landlord = {
   workspace: 'landlord',
 } as const;
 const approval = {
-  ...landlord,
+  ...tenant,
   id: 'approval',
+  workspace: 'tenant',
   context: 'landlord-approved',
+  title: 'Hồ sơ chủ trọ đã được duyệt',
+  body: 'Bạn có thể chuyển sang không gian Chủ trọ bất cứ lúc nào.',
   readAt: '2026-12-21T00:00:00Z',
 } as const;
 
@@ -48,9 +53,12 @@ test('D57-147 filters the same account snapshot while keeping account and worksp
     landlord,
     approval,
   ]);
-  assert.deepEqual(projectNoticeCenter(notices, 'tenant').items, [tenant]);
+  assert.deepEqual(projectNoticeCenter(notices, 'tenant').items, [
+    tenant,
+    approval,
+  ]);
   const owner = projectNoticeCenter(notices, 'landlord');
-  assert.deepEqual(owner.items, [landlord, approval]);
+  assert.deepEqual(owner.items, [landlord]);
   assert.deepEqual(owner.unread, { all: 2, tenant: 1, landlord: 1 });
   assert.deepEqual(
     projectNoticeCenter(
@@ -201,15 +209,120 @@ for (const readAt of [null, '2026-12-21T00:00:00Z'] as const) {
     assert.deepEqual(projectNoticeCenter(inbox.items, 'all').items, [summary]);
     assert.equal(inbox.items[0]?.readAt, readAt);
   });
+
+  test(`NOTIF-03a keeps approved inbox items and ReadAt ${readAt ?? 'null'} when inbox reload fails temporarily after open`, () => {
+    const summary = {
+      ...tenant,
+      id: '00000000-0000-4000-8000-000000000001',
+      title: 'Hợp đồng sẵn sàng ký',
+      body: 'Bạn có thông báo hợp đồng trong hộp thư của mình.',
+      readAt,
+    };
+    const target = {
+      type: 'contract',
+      id: '00000000-0000-4000-8000-000000000002',
+      url: 'https://example.invalid/private',
+    };
+    const row: AccountNotice = {
+      ...summary,
+      target,
+    };
+    const state = createNoticeNavigation({
+      kind: 'active',
+      accountId: 'account-a',
+      workspace: 'tenant',
+    });
+    assert.ok(state.scope);
+    const inbox = { scope: state.scope, items: [row] };
+    const pending = beginNoticeNavigation(state, inbox, row.id);
+    assert.ok(pending.check);
+
+    for (const result of [
+      {
+        check: pending.check,
+        scope: state.scope,
+        kind: 'authorized' as const,
+        contractId: target.id,
+        workspace: 'tenant' as const,
+      },
+      { check: pending.check, scope: state.scope, kind: 'denied' as const },
+      { check: pending.check, scope: state.scope, kind: 'missing' as const },
+      { check: pending.check, scope: state.scope, kind: 'expired' as const },
+      { check: pending.check, scope: state.scope, kind: 'deleted' as const },
+      {
+        check: pending.check,
+        scope: state.scope,
+        kind: 'unavailable' as const,
+      },
+      { check: pending.check, scope: state.scope, kind: 'failed' as const },
+      { check: pending.check, scope: state.scope, kind: 'offline' as const },
+    ]) {
+      const outcome = reconcileNoticeOpen(pending, inbox.items, null, result, [
+        'tenant',
+        'landlord',
+      ]);
+      assert.equal(outcome.destination, null);
+      assert.equal(outcome.refreshFailed, true);
+      assert.equal(outcome.state.check, null);
+      assert.equal(outcome.state.view.noticeVisible, true);
+      assert.equal(
+        outcome.state.view.status,
+        result.kind === 'offline' ? 'offline' : 'retry',
+      );
+      assert.ok(outcome.items);
+      const center = projectNoticeCenter(outcome.items, 'all');
+      assert.deepEqual(center.items, [summary]);
+      assert.equal(center.unread.all, readAt === null ? 1 : 0);
+      assert.equal(outcome.items[0]?.readAt, readAt);
+      const retry = beginNoticeNavigation(
+        outcome.state,
+        { scope: state.scope, items: outcome.items },
+        row.id,
+      );
+      assert.ok(retry.check);
+    }
+
+    const signedOut = reconcileNoticeOpen(
+      pending,
+      inbox.items,
+      null,
+      { check: pending.check, scope: state.scope, kind: 'signed-out' },
+      ['tenant', 'landlord'],
+    );
+    assert.equal(signedOut.items, null);
+    assert.equal(signedOut.destination, null);
+    assert.equal(signedOut.refreshFailed, false);
+    assert.equal(signedOut.state.scope, null);
+    assert.equal(signedOut.state.view.status, 'sign-in');
+  });
 }
 
-test('D57-146 exposes an explicit approval action only with a landlord grant', () => {
+test('AUTH-04 / D57-146 exposes switch-to-landlord and open-result actions on tenant onboarding approval when landlord grant exists', () => {
   assert.equal(
     landlordApprovalAction(approval, ['tenant', 'landlord']),
     'Chuyển sang Chủ trọ',
   );
+  assert.deepEqual(noticeRowActions(approval, ['tenant', 'landlord']), {
+    switchToLandlord: 'Chuyển sang Chủ trọ',
+    openResult: true,
+  });
   assert.equal(landlordApprovalAction(approval, ['tenant']), null);
+  assert.deepEqual(noticeRowActions(approval, ['tenant']), {
+    switchToLandlord: null,
+    openResult: false,
+  });
+  assert.equal(
+    landlordApprovalAction({ ...approval, workspace: 'landlord' }, [
+      'tenant',
+      'landlord',
+    ]),
+    null,
+  );
   assert.equal(landlordApprovalAction(landlord, ['landlord']), null);
+  assert.deepEqual(noticeRowActions(tenant, ['tenant']), {
+    switchToLandlord: null,
+    openResult: true,
+  });
 });
 
 test('brand 7.4 formats notice metadata and page titles without forbidden middle dots', () => {
@@ -225,7 +338,7 @@ test('brand 7.4 formats notice metadata and page titles without forbidden middle
   assert.equal(noticeMetadataLabel(tenant), 'Người thuê, Hợp đồng, Chưa đọc');
   assert.equal(
     noticeMetadataLabel(approval),
-    'Chủ trọ, Hồ sơ chủ trọ đã được duyệt',
+    'Người thuê, Hồ sơ chủ trọ đã được duyệt',
   );
   assert.equal(formatPageTitle('/', 'Chào mừng'), 'Tronee');
   assert.equal(formatPageTitle('/thong-bao', 'Thông báo'), 'Thông báo, Tronee');

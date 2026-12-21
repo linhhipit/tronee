@@ -1,3 +1,9 @@
+import {
+  completeNoticeNavigation,
+  noticeNavigationLabel,
+  type ContractCheckResult,
+  type NoticeNavigation,
+} from './noticeNavigation.ts';
 import type { AccountWorkspace } from './workspacePreference.ts';
 
 export const noticeFilterLabels = {
@@ -79,9 +85,78 @@ export function landlordApprovalAction(
   notice: NoticeSummary,
   allowedWorkspaces: readonly AccountWorkspace[],
 ): string | null {
-  return notice.workspace === 'landlord' &&
+  return notice.workspace === 'tenant' &&
     notice.context === 'landlord-approved' &&
     allowedWorkspaces.includes('landlord')
     ? 'Chuyển sang Chủ trọ'
     : null;
+}
+
+export type NoticeRowActions = {
+  readonly switchToLandlord: string | null;
+  readonly openResult: boolean;
+};
+
+export function noticeRowActions(
+  notice: NoticeSummary,
+  allowedWorkspaces: readonly AccountWorkspace[],
+): NoticeRowActions {
+  const switchToLandlord = landlordApprovalAction(notice, allowedWorkspaces);
+  return {
+    switchToLandlord,
+    openResult:
+      notice.context !== 'landlord-approved' || switchToLandlord !== null,
+  };
+}
+
+export function reconcileNoticeOpen(
+  pending: NoticeNavigation,
+  currentItems: readonly AccountNotice[],
+  refreshedItems: readonly AccountNotice[] | null,
+  result: ContractCheckResult,
+  allowedWorkspaces: readonly CustomerWorkspace[],
+) {
+  const completed = completeNoticeNavigation(
+    pending,
+    refreshedItems && pending.scope
+      ? { scope: pending.scope, items: refreshedItems }
+      : null,
+    result,
+    allowedWorkspaces,
+  );
+  if (result.kind === 'signed-out') {
+    return {
+      state: completed.state,
+      items: null as readonly AccountNotice[] | null,
+      destination: null,
+      refreshFailed: false,
+    };
+  }
+  if (refreshedItems === null) {
+    const scope = completed.state.scope;
+    const retryStatus =
+      result.kind === 'offline' ? ('offline' as const) : ('retry' as const);
+    return {
+      state: scope
+        ? {
+            scope,
+            check: null,
+            view: {
+              status: retryStatus,
+              label: noticeNavigationLabel(retryStatus),
+              noticeVisible: true,
+            },
+          }
+        : completed.state,
+      items: currentItems,
+      destination: null,
+      refreshFailed: true,
+    };
+  }
+  return {
+    state: completed.state,
+    items: refreshedItems,
+    destination: completed.destination,
+    refreshFailed: false,
+  };
 }

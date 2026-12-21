@@ -48,7 +48,7 @@ export type ContractCheckResult = {
 );
 
 const labels = {
-  inbox: 'Thông báo',
+  idle: 'Thông báo',
   checking: 'Đang kiểm tra quyền truy cập',
   unverified: 'Chưa xác minh được quyền truy cập',
   'sign-in': 'Đăng nhập lại để tiếp tục',
@@ -89,7 +89,7 @@ export function destinationStatus(
   }
 }
 
-type NoticeNavigation = {
+export type NoticeNavigation = {
   readonly scope: Scope | null;
   readonly check: ContractCheck | null;
   readonly view: {
@@ -143,7 +143,7 @@ export function createNoticeNavigation(context: Context): NoticeNavigation {
       accountId: context.accountId,
       workspace: context.workspace,
     });
-    return navigation(scope, 'inbox');
+    return navigation(scope, 'idle');
   }
   return navigation(
     null,
@@ -208,7 +208,7 @@ export function beginNoticeNavigation(
 export function cancelNoticeNavigation(
   state: NoticeNavigation,
 ): NoticeNavigation {
-  return state.scope ? navigation(state.scope, 'inbox') : state;
+  return state.scope ? navigation(state.scope, 'idle') : state;
 }
 
 // Supply the latest state and inbox. The destination is an immediate

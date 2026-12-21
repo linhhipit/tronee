@@ -246,7 +246,7 @@ test('a new open or a return to S17 invalidates an outstanding check', () => {
   );
 
   const returned = cancelNoticeNavigation(pending);
-  assert.equal(returned.view.status, 'inbox');
+  assert.equal(returned.view.status, 'idle');
   assert.equal(returned.scope, inbox.scope);
   assert.equal(
     completeNoticeNavigation(returned, inbox, allowed).destination,

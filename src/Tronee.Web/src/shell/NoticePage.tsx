@@ -4,7 +4,6 @@ import { describeViewState } from '../design/viewState';
 import {
   beginNoticeNavigation,
   cancelNoticeNavigation,
-  completeNoticeNavigation,
   contractIdFrom,
   createNoticeNavigation,
   destinationStatus,
@@ -12,11 +11,12 @@ import {
   openedNoticeId,
 } from './noticeNavigation';
 import {
-  landlordApprovalAction,
   noticeContextLabel,
   noticeFilterLabels,
   noticeMetadataLabel,
+  noticeRowActions,
   projectNoticeCenter,
+  reconcileNoticeOpen,
   type AccountNotice,
   type CustomerWorkspace,
 } from './noticeCenter';
@@ -80,6 +80,7 @@ function Inbox({
   );
   const [items, setItems] = useState<readonly AccountNotice[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState<(typeof filters)[number]>('all');
   const current = useRef<AbortController | null>(null);
@@ -97,6 +98,7 @@ function Inbox({
         if (!signal.aborted) {
           setItems(rows);
           setFailed(false);
+          setRefreshFailed(false);
         }
       })
       .catch(() => {
@@ -111,6 +113,7 @@ function Inbox({
     if (!state.scope || !items) return;
     pendingNoticeRef.current = null;
     current.current?.abort();
+    setRefreshFailed(false);
     const pending = beginNoticeNavigation(
       state,
       { scope: state.scope, items },
@@ -133,9 +136,10 @@ function Inbox({
         : await client.inbox(signal).catch(() => null);
     if (signal.aborted) return;
     const scope = check.scope;
-    const next = completeNoticeNavigation(
+    const next = reconcileNoticeOpen(
       pending,
-      fresh && { scope, items: fresh },
+      items,
+      fresh,
       { ...result, check, scope },
       allowedCustomers,
     );
@@ -144,7 +148,8 @@ function Inbox({
     if (next.destination) {
       if (changeWorkspace(next.destination.workspace, false)) {
         setState(next.state);
-        setItems(fresh);
+        setItems(next.items);
+        setRefreshFailed(false);
         const navigationId = crypto.randomUUID();
         pendingNoticeRef.current = {
           ...next.destination,
@@ -164,26 +169,28 @@ function Inbox({
           noticeVisible: true,
         },
       });
-      setItems(fresh);
+      setItems(next.items);
+      setRefreshFailed(false);
       return;
     }
     setState(next.state);
-    setItems(fresh);
+    setItems(next.items);
+    setRefreshFailed(next.refreshFailed);
+  }
+
+  function retryInbox() {
+    setFailed(false);
+    setRefreshFailed(false);
+    setState((currentState) => cancelNoticeNavigation(currentState));
+    setReload((value) => value + 1);
   }
 
   if (!state.scope) return <AuthenticationPrompt />;
-  if (failed || (!items && state.view.status !== 'inbox')) {
+  if (!items && (failed || state.view.status !== 'idle')) {
     return (
       <>
         <p role="alert">Chưa tải được thông báo.</p>
-        <button
-          type="button"
-          onClick={() => {
-            setFailed(false);
-            setState((current) => cancelNoticeNavigation(current));
-            setReload(reload + 1);
-          }}
-        >
+        <button type="button" onClick={retryInbox}>
           Thử lại
         </button>
       </>
@@ -192,6 +199,11 @@ function Inbox({
   if (!items) return <p role="status">{describeViewState('loading').label}</p>;
 
   const center = projectNoticeCenter(items, filter);
+  const hasRetryError =
+    failed ||
+    refreshFailed ||
+    state.view.status === 'retry' ||
+    state.view.status === 'offline';
   return (
     <>
       <p>{center.unread.all} thông báo chưa đọc</p>
@@ -208,13 +220,23 @@ function Inbox({
           </button>
         ))}
       </fieldset>
-      {center.items.length === 0 ? (
+      {items.length === 0 ? (
         <p role="status">Bạn chưa có thông báo.</p>
+      ) : center.items.length === 0 ? (
+        <>
+          <p role="status">
+            Không có thông báo trong mục {noticeFilterLabels[filter]}.
+          </p>
+          <button type="button" onClick={() => setFilter('all')}>
+            Xem tất cả
+          </button>
+        </>
       ) : (
-        <ul className="notices">
+        <ul className="notices" aria-busy={state.view.status === 'checking'}>
           {center.items.map((item) => {
-            const action = landlordApprovalAction(item, allowedCustomers);
+            const actions = noticeRowActions(item, allowedCustomers);
             const openLabel = item.title.trim() || noticeContextLabel(item);
+            const isApproval = item.context === 'landlord-approved';
             return (
               <li key={item.id}>
                 <span>{noticeMetadataLabel(item)}</span>
@@ -222,32 +244,46 @@ function Inbox({
                   <strong>{item.title}</strong>
                 </p>
                 {item.body && <p>{item.body}</p>}
-                {action ? (
+                {actions.switchToLandlord && (
                   <button
                     type="button"
                     onClick={() => openLandlordApproval(item.id)}
                   >
-                    {action}
+                    {actions.switchToLandlord}
                   </button>
-                ) : (
-                  item.context !== 'landlord-approved' && (
-                    <button
-                      type="button"
-                      onClick={() => void open(item.id)}
-                      aria-label={'Mở thông báo ' + openLabel}
-                    >
-                      Mở
-                    </button>
-                  )
+                )}
+                {actions.openResult && (
+                  <button
+                    type="button"
+                    onClick={() => void open(item.id)}
+                    aria-label={
+                      (isApproval ? 'Mở kết quả ' : 'Mở thông báo ') + openLabel
+                    }
+                  >
+                    {isApproval ? 'Mở kết quả' : 'Mở thông báo'}
+                  </button>
                 )}
               </li>
             );
           })}
         </ul>
       )}
-      <p role="status">
-        {state.view.status === 'inbox' ? '' : state.view.label}
-      </p>
+      {hasRetryError ? (
+        <>
+          <p role="alert">
+            {state.view.status === 'idle'
+              ? 'Chưa làm mới được thông báo. Vui lòng thử lại.'
+              : state.view.label}
+          </p>
+          <button type="button" onClick={retryInbox}>
+            Thử lại
+          </button>
+        </>
+      ) : (
+        <p role="status">
+          {state.view.status === 'idle' ? '' : state.view.label}
+        </p>
+      )}
     </>
   );
 }
