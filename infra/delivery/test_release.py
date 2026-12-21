@@ -13,6 +13,7 @@ DELIVERY = Path(__file__).resolve().parent
 REPO = "ghcr.io/linhhipit/tronee"
 CURRENT = "a" * 40
 KNOWN_GOOD = "b" * 40
+REQUIRED_WORKFLOWS = "ci.yml e2e.yml mobile-ci.yml security.yml"
 
 GITHUB_FIXTURE = """#!/usr/bin/env python3
 import json
@@ -25,22 +26,66 @@ revision = "a" * 40
 other = "b" * 40
 mode = os.environ["SCENARIO"]
 repo = "linhhipit/tronee"
+attempt = 2
+jobs_by_workflow = {
+    "ci.yml": (42, ["backend", "web"]),
+    "e2e.yml": (43, ["browser-harness"]),
+    "mobile-ci.yml": (44, ["mobile-javascript"]),
+    "security.yml": (45, ["security"]),
+}
 if any("/git/ref/heads/develop" in arg for arg in args):
     print(other if mode == "stale" else revision)
 elif any(arg.endswith("/pulls") for arg in args):
     print("[]")
     print(json.dumps([{"merged_at": "a timestamp", "merge_commit_sha": revision,
                       "base": {"ref": "main" if mode == "wrong-base" else "develop",
-                               "repo": {"full_name": repo}}}]))
+                               "repo": {"full_name": repo}},
+                      "head": {"repo": {"full_name": "fork/tronee"
+                                        if mode in ("fork-head", "r1-repro1") else repo}}}]))
 elif any("workflows/" in arg for arg in args):
     assert "head_sha=" + revision in args
     assert "branch=develop" in args and "event=push" in args
+    endpoint = next(arg for arg in args if "/workflows/" in arg)
+    run_id, _ = jobs_by_workflow[endpoint.split("/")[-2]]
     print(json.dumps({"workflow_runs": [
         {"head_sha": other if mode == "wrong-ci-sha" else revision, "head_branch": "develop",
-         "event": "push", "head_repository": {"full_name": repo}, "id": 42,
+         "event": "push", "head_repository": {"full_name": repo},
+         "id": "invalid" if mode == "invalid-run-id" else run_id,
+         "run_attempt": 0 if mode == "invalid-attempt" else attempt,
          "status": "completed", "conclusion": "failure" if mode == "failed-ci" else "success"}]}))
-elif any("actions/runs/42/jobs?filter=latest" in arg for arg in args):
-    print(json.dumps({"jobs": [{"conclusion": "skipped" if mode == "skipped-ci" else "success"}]}))
+elif any(arg.endswith("/jobs") for arg in args):
+    endpoint = next(arg for arg in args if arg.endswith("/jobs"))
+    run, attempt_segment, attempt_value, _ = endpoint.split("/")[-4:]
+    assert attempt_segment == "attempts" and attempt_value == str(attempt)
+    run_id = int(run)
+    names = next(names for identifier, names in jobs_by_workflow.values() if identifier == run_id)
+    if run_id == 42:
+        names = {
+            "missing-web": ["backend"],
+            "renamed-web": ["backend", "unrelated"],
+            "duplicate-web": ["backend", "web", "web"],
+        }.get(mode, names)
+    if run_id == 44 and mode == "renamed-mobile":
+        names = ["unrelated"]
+    if run_id == 45 and mode == "missing-security":
+        names = []
+    conclusion = "skipped" if mode == "skipped-ci" else "success"
+    if not names:
+        print(json.dumps({"jobs": []}))
+    for name in names:
+        step = {"name": "Verify and record checked-out SHA", "status": "completed",
+                "conclusion": "failure" if mode == "failed-checkout-step" else "success"}
+        steps = [] if mode in ("missing-checkout-step", "r1-repro1") else [step]
+        if mode == "duplicate-checkout-step":
+            steps.append(step)
+        job = {"name": name, "conclusion": conclusion,
+               "status": "in_progress" if mode in ("running-job", "r1-repro1") else "completed",
+               "head_sha": "f" * 40 if mode in ("wrong-job-sha", "r1-repro1") else revision,
+               "run_id": run_id + 1 if mode == "wrong-job-run" else run_id,
+               "steps": steps}
+        if mode != "no-job-attempt-field":
+            job["run_attempt"] = attempt + 1 if mode in ("wrong-job-attempt", "r1-repro1") else attempt
+        print(json.dumps({"jobs": [job]}))
 else:
     raise AssertionError(args)
 """
@@ -194,21 +239,59 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("blob checksum mismatch",
                       self.release("from-archives", self.directory, CURRENT).stderr)
 
-    def test_github_gate_requires_exact_successful_integration(self):
+    def github_gate(self, scenario, workflows=REQUIRED_WORKFLOWS):
         fixture = self.directory / "gh"
         fixture.write_text(GITHUB_FIXTURE)
         fixture.chmod(0o700)
-        command = ["bash", str(DELIVERY / "check-github-candidate.sh"), "linhhipit/tronee", CURRENT]
-        env = os.environ | {"PATH": str(self.directory) + os.pathsep + os.environ["PATH"]}
-        for scenario in ("valid", "stale", "wrong-base", "wrong-ci-sha", "failed-ci", "skipped-ci"):
+        command = ["bash", str(DELIVERY / "check-github-candidate.sh"), "linhhipit/tronee", CURRENT, workflows]
+        env = os.environ | {"PATH": str(self.directory) + os.pathsep + os.environ["PATH"],
+                            "SCENARIO": scenario}
+        return subprocess.run(command, env=env, check=False, capture_output=True, text=True)
+
+    def test_github_gate_requires_exact_successful_integration(self):
+        job_failures = {
+            "skipped-ci": "ci.yml",
+            "missing-web": "ci.yml",
+            "renamed-web": "ci.yml",
+            "duplicate-web": "ci.yml",
+            "renamed-mobile": "mobile-ci.yml",
+            "missing-security": "security.yml",
+        }
+        for scenario in ("valid", "stale", "wrong-base", "wrong-ci-sha", "failed-ci", "skipped-ci",
+                         "missing-web", "renamed-web", "duplicate-web", "renamed-mobile",
+                         "missing-security"):
             with self.subTest(scenario=scenario):
-                result = subprocess.run([*command, "ci.yml security.yml"],
-                                        env=env | {"SCENARIO": scenario}, check=False,
-                                        capture_output=True, text=True)
+                result = self.github_gate(scenario)
                 self.assertEqual(result.returncode == 0, scenario == "valid", result.stderr)
-        result = subprocess.run([*command, "security.yml"], env=env | {"SCENARIO": "valid"},
-                                check=False, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
+                if scenario in job_failures:
+                    self.assertIn(f"required job in {job_failures[scenario]} run", result.stderr)
+        for workflows in ("security.yml", "ci.yml security.yml"):
+            with self.subTest(workflows=workflows):
+                result = self.github_gate("valid", workflows)
+                self.assertEqual(result.returncode, 2)
+
+    def test_github_gate_rejects_mismatched_run_and_job_metadata(self):
+        for scenario in ("fork-head", "invalid-run-id", "invalid-attempt", "running-job",
+                         "wrong-job-sha", "wrong-job-run", "wrong-job-attempt",
+                         "missing-checkout-step", "failed-checkout-step", "duplicate-checkout-step"):
+            with self.subTest(scenario=scenario):
+                result = self.github_gate(scenario)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn("Verified", result.stdout)
+                if scenario == "invalid-run-id":
+                    self.assertIn("numeric ID and attempt", result.stderr)
+                if scenario == "invalid-attempt":
+                    self.assertIn("Invalid run ID or attempt", result.stderr)
+
+    def test_github_gate_rejects_r1_repro1(self):
+        result = self.github_gate("r1-repro1")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Verified", result.stdout)
+
+    def test_github_gate_accepts_attempt_scoped_jobs_without_attempt_field(self):
+        result = self.github_gate("no-job-attempt-field")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run 42 attempt 2", result.stdout)
 
     def test_runtime_verifier_requires_tls_mount_digest_health_routes_and_revision(self):
         fixture = self.directory / "docker"

@@ -77,8 +77,12 @@ flight. Preserve Docker socket, sudo, firewall and AppArmor restrictions.
    `develop` push runs and jobs for `ci.yml`, `e2e.yml`, `mobile-ci.yml`, and
    `security.yml`. Keep the workflow list aligned with the approved checks.
    Dispatch from `develop` with the full SHA. The gate checks the dispatch SHA,
-   current branch head, associated merged PR, and the latest matching
-   successful push run from the same repository for each configured workflow.
+   current branch head, associated same-repository merged PR, and the latest
+   matching successful push run from the same repository for each configured
+   workflow. It queries jobs for the selected run attempt, verifies their
+   candidate SHA and run ID, and requires each expected job to have a successful
+   `Verify and record checked-out SHA` step. The separate P3 checkout-proof
+   verifier validates the `tronee-checkout-v2` record in the job log.
    The runner records the SHA and both manifest digests in its job summary. OCI
    archives remain on the temporary runner. A later local build is a separate artifact: approve and record the digest pair of the exact archives that will be published, rather than using the summary as build provenance. [GitHub manual workflow runs](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/manually-running-a-workflow)
 3. On an authorized, isolated build machine with a Buildx OCI-capable builder,
