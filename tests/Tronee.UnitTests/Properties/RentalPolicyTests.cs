@@ -69,8 +69,12 @@ public sealed class RentalPolicyTests
     {
         var repository = new PolicyRepository(Property);
         Assert.Equal(RentalPolicyStatus.InvalidDeposit, (await Save(repository,
-            Valid with { DepositMode = RentalDepositMode.FixedAmount, DepositMonths = null,
-                DepositAmountVnd = (decimal)amount })).Status);
+            Valid with
+            {
+                DepositMode = RentalDepositMode.FixedAmount,
+                DepositMonths = null,
+                DepositAmountVnd = (decimal)amount
+            })).Status);
     }
 
     [Fact]
@@ -119,8 +123,12 @@ public sealed class RentalPolicyTests
 
         var updated = (await Save(repository, Valid with
         {
-            PaymentDay = 28, RulesText = "Nội quy mới", DepositMode = RentalDepositMode.FixedAmount,
-            DepositMonths = null, DepositAmountVnd = 5_000_000m, TemplateId = Guid.NewGuid()
+            PaymentDay = 28,
+            RulesText = "Nội quy mới",
+            DepositMode = RentalDepositMode.FixedAmount,
+            DepositMonths = null,
+            DepositAmountVnd = 5_000_000m,
+            TemplateId = Guid.NewGuid()
         })).Policy!;
         var newQuote = RentalTerms.Quote(updated, FixedPrice(4_000_000m), offer);
         Assert.Equal(new(offer.Start, offer.EndExclusive, 2, 4_000_000m, 8_000_000m, 5, Valid.RulesText), quote.Snapshot);
