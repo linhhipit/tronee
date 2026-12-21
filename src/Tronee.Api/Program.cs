@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Tronee.Api.Features.Identity;
 using Tronee.Api.Infrastructure;
 using Tronee.Api.Infrastructure.MigrationRunner;
 using Tronee.Api.Technical;
@@ -50,7 +50,7 @@ public static class Program
         {
             if (allowedOrigins.Length > 0)
             {
-                policy.WithOrigins(allowedOrigins).WithMethods("GET").AllowAnyHeader();
+                policy.WithOrigins(allowedOrigins).WithMethods("GET", "POST").AllowAnyHeader().AllowCredentials();
             }
         }));
         builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
@@ -61,6 +61,7 @@ public static class Program
             .AddCheck<PostgresHealthCheck>("postgres", tags: [HealthEndpoints.ReadyTag], timeout: HealthEndpoints.ProbeTimeout)
             .AddCheck<RedisHealthCheck>("redis", tags: [HealthEndpoints.ReadyTag], timeout: HealthEndpoints.ProbeTimeout);
         builder.Services.AddOpenApi();
+        builder.AddIdentityApi();
 
         var app = builder.Build();
 
@@ -102,7 +103,11 @@ public static class Program
         }
 
         app.UseCors();
+        app.UseRateLimiter();
+        app.UseAuthentication();
+        app.UseAuthorization();
         app.MapTechnicalHealth();
+        app.MapIdentityEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
         {
             app.MapOpenApi();
