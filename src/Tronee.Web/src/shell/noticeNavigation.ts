@@ -12,7 +12,11 @@ type Scope = { readonly accountId: string; readonly workspace: Workspace };
 
 export type NoticeInbox = {
   readonly scope: Scope;
-  readonly items: readonly { readonly id: string; readonly target: unknown }[];
+  readonly items: readonly {
+    readonly id: string;
+    readonly target: unknown;
+    readonly workspace?: unknown;
+  }[];
 };
 
 type ContractCheck = {
@@ -34,7 +38,16 @@ export type ContractCheckResult = {
       readonly workspace: Workspace;
     }
   | {
-      readonly kind: 'denied' | 'missing' | 'signed-out' | 'failed' | 'unknown';
+      readonly kind:
+        | 'denied'
+        | 'missing'
+        | 'deleted'
+        | 'expired'
+        | 'unavailable'
+        | 'signed-out'
+        | 'offline'
+        | 'failed'
+        | 'unknown';
     }
 );
 
@@ -44,14 +57,43 @@ const labels = {
   unverified: 'Chưa xác minh được quyền truy cập',
   'sign-in': 'Đăng nhập lại để tiếp tục',
   unsupported: 'Liên kết này không khả dụng',
+  blocked: 'Không thể mở nội dung này',
+  expired: 'Liên kết đã hết hạn.',
+  deleted: 'Nội dung này đã bị xóa.',
   unavailable: 'Không thể mở nội dung này',
+  offline: 'Mất kết nối. Hãy kết nối lại và thử lại.',
   retry: 'Chưa tải được nội dung. Vui lòng thử lại.',
-  ready: 'Mở hợp đồng',
+  open: 'Mở hợp đồng',
 } as const;
 
 type Status = keyof typeof labels;
 
-type NoticeNavigation = {
+export function noticeNavigationLabel<S extends Status>(
+  status: S,
+): (typeof labels)[S] {
+  return labels[status];
+}
+
+export function destinationStatus(
+  kind: Exclude<ContractCheckResult['kind'], 'authorized'>,
+) {
+  switch (kind) {
+    case 'signed-out':
+      return 'sign-in';
+    case 'missing':
+      return 'unavailable';
+    case 'denied':
+      return 'blocked';
+    case 'failed':
+      return 'retry';
+    case 'unknown':
+      return 'unverified';
+    default:
+      return kind;
+  }
+}
+
+export type NoticeNavigation = {
   readonly scope: Scope | null;
   readonly check: ContractCheck | null;
   readonly view: {
@@ -66,6 +108,37 @@ type ContractDestination = {
   readonly workspace: Workspace;
   readonly contractId: string;
 };
+
+export type PendingNotice = ContractDestination & {
+  readonly noticeId: string;
+  readonly navigationId: string;
+};
+
+export function openedNoticeId(
+  pending: PendingNotice | null,
+  navigationId: unknown,
+  record: { readonly contractId: string; readonly workspace: Workspace },
+): string | null {
+  return pending &&
+    pending.navigationId === navigationId &&
+    pending.contractId === contractIdFrom(record.contractId) &&
+    pending.workspace === record.workspace
+    ? pending.noticeId
+    : null;
+}
+
+export function retainPendingNotice(
+  pending: PendingNotice | null,
+  status: Status,
+): PendingNotice | null {
+  return status === 'retry' || status === 'offline' ? pending : null;
+}
+
+function hasUnclassifiedWorkspace(item: {
+  readonly workspace?: unknown;
+}): boolean {
+  return item.workspace !== 'tenant' && item.workspace !== 'landlord';
+}
 
 function navigation(
   scope: Scope | null,
@@ -95,7 +168,7 @@ export function createNoticeNavigation(context: Context): NoticeNavigation {
   );
 }
 
-function uuid(value: unknown): string | null {
+export function contractIdFrom(value: unknown): string | null {
   if (
     typeof value === 'string' &&
     value.length === 36 &&
@@ -117,7 +190,7 @@ function contractTarget(target: unknown): string | null {
     target.type === 'contract' &&
     'id' in target
   ) {
-    return uuid(target.id);
+    return contractIdFrom(target.id);
   }
   return null;
 }
@@ -134,11 +207,15 @@ export function beginNoticeNavigation(
   if (!inbox) return navigation(scope, 'unverified');
   if (inbox.scope !== scope) return state;
 
-  const noticeId = uuid(selectedNoticeId);
+  const noticeId = contractIdFrom(selectedNoticeId);
   if (!noticeId) return navigation(scope, 'unavailable');
 
-  const notice = inbox.items.find((item) => uuid(item.id) === noticeId);
+  const notice = inbox.items.find(
+    (item) => contractIdFrom(item.id) === noticeId,
+  );
   if (!notice) return navigation(scope, 'unavailable');
+  if (hasUnclassifiedWorkspace(notice))
+    return navigation(scope, 'blocked', true);
 
   const contractId = contractTarget(notice.target);
   if (!contractId) return navigation(scope, 'unsupported', true);
@@ -159,6 +236,9 @@ export function completeNoticeNavigation(
   state: NoticeNavigation,
   inbox: NoticeInbox | null,
   result: ContractCheckResult,
+  allowedWorkspaces: readonly Workspace[] = state.scope
+    ? [state.scope.workspace]
+    : [],
 ): {
   readonly state: NoticeNavigation;
   readonly destination: ContractDestination | null;
@@ -174,38 +254,45 @@ export function completeNoticeNavigation(
     return { state: navigation(scope, 'unverified'), destination: null };
   }
 
-  const notice = inbox.items.find((item) => uuid(item.id) === check.noticeId);
+  const notice = inbox.items.find(
+    (item) => contractIdFrom(item.id) === check.noticeId,
+  );
   if (!notice)
     return { state: navigation(scope, 'unavailable'), destination: null };
+  if (hasUnclassifiedWorkspace(notice))
+    return { state: navigation(scope, 'blocked', true), destination: null };
 
-  if (
-    result.scope === scope &&
-    contractTarget(notice.target) === check.contractId
-  ) {
-    switch (result.kind) {
-      case 'authorized':
-        if (
-          uuid(result.contractId) === check.contractId &&
-          result.workspace === scope.workspace
-        ) {
-          return {
-            state: navigation(scope, 'ready', true),
-            destination: {
-              screen: 'contract',
-              workspace: scope.workspace,
-              contractId: check.contractId,
-            },
-          };
-        }
-        break;
-      case 'denied':
-      case 'missing':
+  const target = contractTarget(notice.target);
+  if (result.scope === scope) {
+    // A failed read can still describe the open attempt if the inbox now omits the hint.
+    if (
+      result.kind !== 'authorized' &&
+      (target === null || target === check.contractId)
+    ) {
+      return {
+        state: navigation(scope, destinationStatus(result.kind), true),
+        destination: null,
+      };
+    }
+    if (
+      result.kind === 'authorized' &&
+      target === check.contractId &&
+      contractIdFrom(result.contractId) === check.contractId
+    ) {
+      if (!allowedWorkspaces.includes(result.workspace)) {
         return {
-          state: navigation(scope, 'unavailable', true),
+          state: navigation(scope, 'blocked', true),
           destination: null,
         };
-      case 'failed':
-        return { state: navigation(scope, 'retry', true), destination: null };
+      }
+      return {
+        state: navigation(scope, 'open', true),
+        destination: {
+          screen: 'contract',
+          workspace: result.workspace,
+          contractId: check.contractId,
+        },
+      };
     }
   }
   return { state: navigation(scope, 'unverified', true), destination: null };

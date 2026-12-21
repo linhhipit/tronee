@@ -4,11 +4,21 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Tronee.Api.Infrastructure;
+using Tronee.Api.Infrastructure.MigrationRunner;
 using Tronee.Api.Technical;
 
 public static class Program
 {
-    public static void Main(string[] args) => CreateApplication(args).Run();
+    public static async Task Main(string[] args)
+    {
+        if (args is ["--migrate-database"])
+        {
+            await ApplyMigrations.RunAsync(WebApplication.CreateBuilder([]).Configuration);
+            return;
+        }
+
+        await CreateApplication(args).RunAsync();
+    }
 
     internal static WebApplication CreateApplication(string[] args, Action<WebApplicationBuilder>? configureBuilder = null)
     {
@@ -33,8 +43,7 @@ public static class Program
         builder.Services.AddSingleton(smtp);
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgres.ConnectionString));
         builder.Services.AddDbContext<TroneeDbContext>((services, options) =>
-            options.UseNpgsql(services.GetRequiredService<NpgsqlDataSource>(), database =>
-                database.SetPostgresVersion(17, 0)));
+            TroneeDbContext.ConfigurePostgres(options, services.GetRequiredService<NpgsqlDataSource>()));
         builder.Services.AddSingleton(_ => new RedisConnection(redis));
 
         builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>

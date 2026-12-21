@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+: "${1:?Pass an output directory for synthetic migration evidence}"
+mkdir -p "$1"
+output=$(cd "$1" && pwd)
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# shellcheck source=scripts/ci/migration-checks.sh
+source scripts/ci/migration-checks.sh
+export ASPNETCORE_ENVIRONMENT=Testing DOTNET_ENVIRONMENT=Testing DOTNET_CLI_TELEMETRY_OPTOUT=1
+unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGOPTIONS PGPASSWORD
+export PGSERVICEFILE=/dev/null PGPASSFILE="$output/no-pgpass"
+export PGSSLMODE=disable PGGSSENCMODE=disable PGCONNECT_TIMEOUT=8
+migration=20261221034246_CreateAuthFoundation
+database=tronee_ci_migrations
+
+if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
+    container=$TRONEE_CI_POSTGRES_CONTAINER
+    [[ "$container" =~ ^[0-9a-f]{64}$ ]]
+    # The runner reaches the service on its private Docker bridge. No host port is published.
+    host=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
+    [[ "$host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    client=(docker exec -i --env PGPASSWORD --env PGAPPNAME "$container" psql -h 127.0.0.1)
+    dump=(docker exec -i --env PGPASSWORD "$container" pg_dump -h 127.0.0.1)
+    bootstrap=(docker exec -i --user postgres "$container" psql -U postgres)
+elif [[ -z ${TRONEE_CI_POSTGRES_CONTAINER:-} && ${TRONEE_CI_POSTGRES_SOCKET:-} == /tmp/tfpg* ]]; then
+    # EF-04 rehearsal uses only the socket of a freshly started fixture.
+    host=$TRONEE_CI_POSTGRES_SOCKET
+    [[ "$host" =~ ^/tmp/tfpg[0-9]+-[a-z0-9_]+$ ]]
+    [[ -S "$host/.s.PGSQL.5432" ]]
+    client=(psql -h "$host")
+    dump=(pg_dump -h "$host")
+    bootstrap=("${client[@]}" -U fixture_admin)
+else
+    printf '%s\n' 'Supply exactly one CI service container or EF-04 fixture socket.' >&2
+    exit 1
+fi
+
+bootstrap+=(-X -w -v ON_ERROR_STOP=1)
+client+=(-X -w -v ON_ERROR_STOP=1 -d "$database")
+
+step() {
+    local label=$1
+    shift
+    printf '\n%s\n' "$label"
+    local rc=0
+    "$@" || rc=$?
+    printf 'exit=%s\n' "$rc"
+    return "$rc"
+}
+
+printf 'Revision: %s\n' "$(git rev-parse HEAD)"
+printf 'Tree: %s\n' "$(git rev-parse HEAD^{tree})"
+printf 'Environment: %s\n' "$ASPNETCORE_ENVIRONMENT"
+
+restore=(dotnet restore Tronee.slnx --locked-mode)
+if [[ -n ${TRONEE_CI_NUGET_CONFIG:-} ]]; then
+    restore+=(--configfile "$TRONEE_CI_NUGET_CONFIG" -p:NuGetAudit=false --disable-parallel)
+fi
+step 'Restore locked dependencies' "${restore[@]}"
+step 'Build migration runner in Release' dotnet build src/Tronee.Api -c Release --no-restore -m:1 -p:UseSharedCompilation=false
+
+migrator_password=$(openssl rand -hex 24)
+runtime_password=$(openssl rand -hex 24)
+
+# Keep SQL input and connection credentials out of the evidence. Bootstrap via local peer authentication.
+if ! "${bootstrap[@]}" -d postgres > /dev/null 2>&1 <<SQL
+SET password_encryption = 'scram-sha-256';
+CREATE ROLE tronee_migrator LOGIN PASSWORD '$migrator_password';
+CREATE ROLE tronee_runtime LOGIN PASSWORD '$runtime_password';
+CREATE DATABASE $database OWNER tronee_migrator;
+REVOKE ALL ON DATABASE $database FROM PUBLIC;
+GRANT CONNECT ON DATABASE $database TO tronee_runtime;
+SQL
+then
+    printf '%s\n' 'Creating the isolated database and roles failed.' >&2
+    exit 1
+fi
+"${bootstrap[@]}" -d "$database" -c 'ALTER SCHEMA public OWNER TO tronee_migrator; REVOKE ALL ON SCHEMA public FROM PUBLIC;'
+verified=$("${bootstrap[@]}" -d postgres -At -c "
+    SELECT current_setting('server_version_num')::int / 10000 = 17
+        AND (SELECT count(*) = 2 AND bool_and(rolpassword LIKE 'SCRAM-SHA-256$%')
+            FROM pg_authid WHERE rolname IN ('tronee_migrator', 'tronee_runtime'));")
+test "$verified" = t
+
+migrator_sql() ( export PGPASSWORD=$migrator_password; "${client[@]}" -U tronee_migrator "$@" )
+runtime_sql() ( export PGPASSWORD=$runtime_password; "${client[@]}" -U tronee_runtime "$@" )
+schema_dump() (
+    export PGPASSWORD=$migrator_password
+    "${dump[@]}" --schema-only --no-password --restrict-key=TroneeMigrationIntegration17 \
+        -U tronee_migrator -d "$database" > "$1"
+)
+
+postgres="Host=$host;Port=5432;Database=$database;SSL Mode=Disable;GSS Encryption Mode=Disable"
+app=src/Tronee.Api/bin/Release/net10.0/Tronee.Api.dll
+migrate() (
+    export ConnectionStrings__Postgres="$postgres;Username=tronee_migrator;Password=$migrator_password"
+    dotnet "$app" --migrate-database
+)
+
+history() {
+    migrator_sql -At -c 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId"'
+}
+
+printf 'PostgreSQL %s; separate SCRAM migrator and runtime roles.\n' "$(migrator_sql -At -c 'SHOW server_version')"
+test "$(migrator_sql -At -c "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" = 0
+step 'Up from an empty database' migrate
+test "$(history)" = "$migration"
+step 'Dump schema after Up' schema_dump "$output/up-first.sql"
+
+step 'Run the same migration runner again' migrate
+test "$(history)" = "$migration"
+step 'Dump schema after the second run' schema_dump "$output/up-again.sql"
+step 'Compare Up and second Up byte for byte' cmp "$output/up-first.sql" "$output/up-again.sql"
+
+generate_down() (
+    export ConnectionStrings__Postgres="$postgres;Username=tronee_migrator;Password=$migrator_password"
+    export ConnectionStrings__Redis='!/tmp/tronee-ci-unused-redis.sock' Smtp__Host='mailpit-testing'
+    dotnet ef migrations script "$migration" 0 --project src/Tronee.Api --configuration Release \
+        --no-build --output "$output/down.sql"
+)
+step 'Generate EF Down SQL to migration 0' generate_down
+step 'Apply EF Down SQL' migrator_sql < "$output/down.sql"
+test "$(migrator_sql -At -c "SELECT tablename FROM pg_tables WHERE schemaname='public'")" = __EFMigrationsHistory
+test -z "$(history)"
+step 'Up after Down' migrate
+test "$(history)" = "$migration"
+step 'Dump schema after Down and Up' schema_dump "$output/up-after-down.sql"
+step 'Compare original Up and Up after Down byte for byte' cmp "$output/up-first.sql" "$output/up-after-down.sql"
+sha256sum "$output/up-first.sql" "$output/up-again.sql" "$output/up-after-down.sql"
+
+migration_catalog_sql | step 'Assert migration catalog and list live objects' migrator_sql > "$output/catalog.log"
+migrator_sql <<'SQL'
+GRANT USAGE ON SCHEMA public TO tronee_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    "AdminMfaEnrollments", "AdminPermissionGrants", "AuthSessions", "AuthUsers",
+    "ExternalLogins", "OutboxMessages", "RefreshCredentials" TO tronee_runtime;
+SQL
+migration_runtime_sql | step 'Check runtime DML and DDL rejection' runtime_sql > "$output/runtime-role.log" 2>&1
+migration_constraints_sql | step 'Check Admin grant and outbox constraints' migrator_sql > "$output/constraints.log" 2>&1
+
+race() (
+    export PGPASSWORD=$migrator_password
+    python3 -B scripts/ci/migration-grant-race.py "${client[@]}" -U tronee_migrator
+)
+step 'Race two transactions inserting the same active grant' race > "$output/grant-race.log" 2>&1
+printf '\nNOT RUN: TRONEE_RUN_POSTGRES_REDIS_FIXTURES requires a Redis service, absent in this job.\n'
+printf 'PASS: PostgreSQL 17 migration integration.\n'
