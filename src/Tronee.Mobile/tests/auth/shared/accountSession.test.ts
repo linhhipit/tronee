@@ -18,6 +18,8 @@ function fixture() {
   let restore = false;
   let offline = false;
   let valid = true;
+  let failedClearWrites = 0;
+  let clearAttempts = 0;
   let time = Date.parse("2026-12-21T01:00:00Z");
   let rotations = 0;
   let read: Promise<Response> | null = null;
@@ -29,6 +31,7 @@ function fixture() {
       events.push(path);
       const headers = new Headers(init.headers);
       if (path === "/api/auth/login" || path === "/api/auth/refresh") {
+        if (path === "/api/auth/login") valid = true;
         if (!valid)
           return Response.json({ code: "session_invalid" }, { status: 401 });
         if (path === "/api/auth/refresh") {
@@ -41,8 +44,8 @@ function fixture() {
         });
       }
       if (path === "/api/auth/logout") {
-        assert.equal(restore, false);
         if (offline) throw new TypeError("Synthetic transport offline");
+        valid = false;
         return new Response(null, { status: 204 });
       }
       if (path === "/api/auth/me") {
@@ -68,15 +71,17 @@ function fixture() {
       throw new Error("Unexpected route");
     },
   );
-  const preference = {
-    mayRestore: async () => restore,
-    setMayRestore: async (value: boolean) => {
-      restore = value;
-    },
+  const clearLegacyRestoreFlag = async () => {
+    clearAttempts++;
+    if (failedClearWrites > 0) {
+      failedClearWrites--;
+      throw new Error("Synthetic storage unavailable");
+    }
+    restore = false;
   };
-  const create = () => createAccountSession(transport, preference, () => time);
+  const create = () =>
+    createAccountSession(transport, clearLegacyRestoreFlag, () => time);
   async function login(session: ReturnType<typeof create>) {
-    await session.restore();
     await session.login("mobile@example.invalid", "mật khẩu tổng hợp");
     const snapshot = session.getSnapshot();
     assert.equal(snapshot.status, "ready");
@@ -95,6 +100,14 @@ function fixture() {
     makeOffline: () => {
       offline = true;
     },
+    failClearWrites: (count: number) => {
+      restore = true;
+      failedClearWrites = count;
+      clearAttempts = 0;
+    },
+    clearAttempts: () => clearAttempts,
+    legacyRestoreAllowed: () => restore,
+    cookieValid: () => valid,
     switchAccount: () => {
       principal = accountB;
     },
@@ -105,7 +118,7 @@ function fixture() {
   };
 }
 
-test("T01 restricts workspaces to Identity, refreshes once for concurrent 401s and restores after restart", async () => {
+test("T01 restricts workspaces to Identity and refreshes once for concurrent 401s", async () => {
   const testCase = fixture();
   const session = testCase.create();
   const ready = await testCase.login(session);
@@ -116,10 +129,17 @@ test("T01 restricts workspaces to Identity, refreshes once for concurrent 401s a
   ]);
   assert.deepEqual(values, [{ ok: true }, { ok: true }]);
   assert.equal(testCase.rotations(), 1);
+});
+
+test("T01 a fresh process requires explicit sign-in even with a valid cookie and legacy flag", async () => {
+  const testCase = fixture();
+  await testCase.login(testCase.create());
+  testCase.failClearWrites(0);
   const restarted = testCase.create();
-  await restarted.restore();
-  assert.equal(restarted.getSnapshot().status, "ready");
-  assert.equal(testCase.rotations(), 2);
+  await restarted.refresh();
+  assert.equal(restarted.getSnapshot().status, "guest");
+  assert.equal(testCase.rotations(), 0);
+  await testCase.login(restarted);
 });
 
 test("T01 expiry drops private session state and only attempts one rotation", async () => {
@@ -160,11 +180,80 @@ test("T01 offline logout closes local access and blocks cold-start cookie restor
   const testCase = fixture();
   const session = testCase.create();
   await testCase.login(session);
+  testCase.failClearWrites(0);
   testCase.makeOffline();
   await assert.rejects(session.logout(), IdentityError);
   assert.equal(session.getSnapshot().status, "guest");
   const restarted = testCase.create();
-  await restarted.restore();
+  await restarted.refresh();
   assert.equal(restarted.getSnapshot().status, "guest");
+  assert.equal(testCase.rotations(), 0);
+  assert.equal(testCase.clearAttempts(), 1);
+  assert.equal(testCase.legacyRestoreAllowed(), false);
+  assert.equal(testCase.cookieValid(), true);
+});
+
+test("PR #48 retries clearing the restore flag when the first write and revocation fail", async () => {
+  const testCase = fixture();
+  const session = testCase.create();
+  await testCase.login(session);
+  testCase.failClearWrites(1);
+  testCase.makeOffline();
+
+  await assert.rejects(session.logout(), IdentityError);
+  const restarted = testCase.create();
+  await restarted.refresh();
+  assert.equal(restarted.getSnapshot().status, "guest");
+  assert.equal(testCase.clearAttempts(), 2);
+  assert.equal(testCase.legacyRestoreAllowed(), false);
+  assert.equal(testCase.rotations(), 0);
+});
+
+test("PR #48 new process stays a guest when storage and revocation both fail permanently", async () => {
+  const testCase = fixture();
+  const session = testCase.create();
+  await testCase.login(session);
+  testCase.failClearWrites(Infinity);
+  testCase.makeOffline();
+
+  await assert.rejects(session.logout(), IdentityError);
+  assert.equal(session.getSnapshot().status, "guest");
+  assert.equal(testCase.legacyRestoreAllowed(), true);
+  assert.equal(testCase.cookieValid(), true);
+
+  const restarted = testCase.create();
+  await restarted.refresh();
+  assert.equal(restarted.getSnapshot().status, "guest");
+  assert.equal(testCase.clearAttempts(), 2);
+  assert.equal(testCase.rotations(), 0);
+});
+
+test("PR #48 server revocation succeeds despite repeated flag write errors", async () => {
+  const testCase = fixture();
+  const session = testCase.create();
+  await testCase.login(session);
+  testCase.failClearWrites(Infinity);
+
+  await session.logout();
+  const restarted = testCase.create();
+  await restarted.refresh();
+  assert.equal(restarted.getSnapshot().status, "guest");
+  assert.equal(testCase.clearAttempts(), 2);
+  assert.equal(testCase.cookieValid(), false);
+  assert.equal(
+    testCase.events.filter((path) => path.endsWith("/refresh")).length,
+    0,
+  );
+});
+
+test("PR #48 a guest can sign in explicitly after logout and restart", async () => {
+  const testCase = fixture();
+  const session = testCase.create();
+  await testCase.login(session);
+  await session.logout();
+
+  testCase.switchAccount();
+  const next = await testCase.login(testCase.create());
+  assert.equal(next.account.profile.id, accountB);
   assert.equal(testCase.rotations(), 0);
 });

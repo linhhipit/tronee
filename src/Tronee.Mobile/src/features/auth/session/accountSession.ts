@@ -5,13 +5,7 @@ import {
   type IdentityApi,
 } from "../api/identityApi.ts";
 
-export interface SessionPreference {
-  mayRestore(): Promise<boolean>;
-  setMayRestore(value: boolean): Promise<void>;
-}
-
 export type SessionState =
-  | { readonly status: "starting" }
   | { readonly status: "guest"; readonly expired?: boolean }
   | { readonly status: "unavailable" }
   | {
@@ -23,19 +17,19 @@ export type SessionState =
 
 export function createAccountSession(
   api: IdentityApi,
-  preference: SessionPreference,
+  clearLegacyRestoreFlag: () => Promise<void>,
   now: () => number = Date.now,
 ) {
-  let state: SessionState = { status: "starting" };
+  // A stale cookie and flag can survive a failed logout. Every new process
+  // requires explicit sign-in before it may use a cookie for refresh.
+  let state: SessionState = { status: "guest" };
   let credential: AccessCredential | null = null;
   let activeAccount: string | null = null;
   let generation = 0;
   let queue = Promise.resolve();
   let refreshOperation: Promise<void> | null = null;
-  let firstRestore: Promise<void> | null = null;
   let logoutOperation: Promise<void> | null = null;
   let loggingIn = false;
-  let lockedOut = false;
   const listeners = new Set<() => void>();
 
   function publish(value: SessionState) {
@@ -56,7 +50,6 @@ export function createAccountSession(
     generation++;
     credential = null;
     activeAccount = null;
-    lockedOut = true;
     publish({ status: "guest", expired });
   }
 
@@ -74,7 +67,7 @@ export function createAccountSession(
   }
 
   async function recover(id: number, rejected?: AccessCredential) {
-    if (id !== generation || lockedOut) return;
+    if (id !== generation || !activeAccount) return;
     try {
       let next = credential;
       const canRetryRead = !!next && !rejected && next.expiresAt > now();
@@ -106,7 +99,6 @@ export function createAccountSession(
       if (id !== generation) return;
       if (error instanceof IdentityError && error.status === 401) {
         clear(true);
-        await preference.setMayRestore(false).catch(() => {});
       } else {
         publish({ status: "unavailable" });
       }
@@ -114,7 +106,7 @@ export function createAccountSession(
   }
 
   function refresh(rejected?: AccessCredential) {
-    if (lockedOut) return Promise.resolve();
+    if (!activeAccount) return Promise.resolve();
     if (refreshOperation) return refreshOperation;
     const id = generation;
     const operation = serial(() => recover(id, rejected));
@@ -133,40 +125,21 @@ export function createAccountSession(
         listeners.delete(listener);
       };
     },
-    restore() {
-      firstRestore ??= serial(async () => {
-        const id = generation;
-        const restore = await preference.mayRestore().catch(() => false);
-        if (id !== generation || lockedOut) return;
-        if (!restore) {
-          clear();
-          return;
-        }
-        await recover(id);
-      });
-      return firstRestore;
-    },
     refresh: () => refresh(),
     async login(email: string, password: string) {
       if (state.status !== "guest" || logoutOperation || loggingIn) {
         throw new IdentityError(409);
       }
-      clear();
-      const id = generation;
       loggingIn = true;
+      const id = ++generation;
       return serial(async () => {
         try {
-          // A new or unconfirmed cookie must never restore an old account.
-          await preference.setMayRestore(false);
           if (id !== generation) return;
           const next = await api.login(email, password);
           if (id !== generation) return;
           if (next.expiresAt <= now()) throw new IdentityError(401);
           const account = await api.account(next.token);
           if (id !== generation) return;
-          await preference.setMayRestore(true);
-          if (id !== generation) return;
-          lockedOut = false;
           credential = next;
           activeAccount = account.profile.id;
           publish({ status: "ready", id, account, expiresAt: next.expiresAt });
@@ -180,17 +153,20 @@ export function createAccountSession(
     },
     logout() {
       if (logoutOperation) return logoutOperation;
-      clear();
       const operation = serial(async () => {
-        // Persist the local sign-out before revoking the server cookie.
-        const disabled = await preference.setMayRestore(false).then(
+        // Remove the marker written by older builds before revoking the cookie.
+        const cleared = await clearLegacyRestoreFlag().then(
           () => true,
           () => false,
         );
-        await api.logout();
-        if (!disabled) await preference.setMayRestore(false);
+        try {
+          await api.logout();
+        } finally {
+          if (!cleared) await clearLegacyRestoreFlag().catch(() => {});
+        }
       });
       logoutOperation = operation;
+      clear();
       function done() {
         if (logoutOperation === operation) logoutOperation = null;
       }
@@ -240,7 +216,6 @@ export function createAccountSession(
           error.status === 401
         ) {
           clear(true);
-          await preference.setMayRestore(false).catch(() => {});
         }
         throw error;
       }
