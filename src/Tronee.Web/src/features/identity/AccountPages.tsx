@@ -470,6 +470,25 @@ export function SessionRecovery() {
   if (state.kind === 'signing-out' || state.kind === 'logout-error') {
     return <LogoutRecovery />;
   }
+  if (state.kind === 'syncing') {
+    return (
+      <>
+        <p role="status">
+          Đang đồng bộ phiên từ tab khác… Hồ sơ tạm ẩn cho đến khi hoàn tất.
+        </p>
+        <div className="account-links">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => void session.otherTabChanged()}
+          >
+            Kiểm tra lại phiên
+          </button>
+          <Link to="/dang-nhap">Đăng nhập lại</Link>
+        </div>
+      </>
+    );
+  }
   return state.kind === 'loading' ? (
     <p role="status">Đang kiểm tra phiên…</p>
   ) : state.kind === 'error' ? (
@@ -523,7 +542,11 @@ export function AccountPage({
       />
     );
   }
-  if (state.kind === 'loading' || state.kind === 'error') {
+  if (
+    state.kind === 'loading' ||
+    state.kind === 'error' ||
+    state.kind === 'syncing'
+  ) {
     return (
       <div className="account-flow">
         <h1>{heading}</h1>

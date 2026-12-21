@@ -130,6 +130,10 @@ async function runModel(
     disposalChecks: 0,
     revocationLockChecks: 0,
     login4xxChecks: 0,
+    openTabRevocationLockChecks: 0,
+    fenceHideChecks: 0,
+    fenceRestore4xxChecks: 0,
+    remountNoPublishChecks: 0,
   };
 
   for (let schedule = 0; schedule < options.scheduleCount; schedule++) {
@@ -163,16 +167,23 @@ async function runModel(
     const currentMarker = () =>
       durable.get(pendingLogoutKey(storedEpoch() ?? ''));
 
-    type Action = { name: 'login' | 'restore' | 'logout'; target?: string };
+    type Action = {
+      name: 'login' | 'restore' | 'logout';
+      owner?: 'A' | 'B';
+      target?: string;
+    };
     type LockJob = { action: Action; start: () => void };
     let held: LockJob | undefined;
     const lockQueue: LockJob[] = [];
     let serverReply: ((status: number) => void) | undefined;
-    const messages: Array<() => void> = [];
+    const messages: Array<{
+      target: () => Tab;
+      deliver: () => Promise<void> | void;
+    }> = [];
     type Tab = ReturnType<typeof makeTab>;
     let b: Tab;
-    function makeTab(label: string) {
-      let action: Action = { name: 'restore' };
+    function makeTab(label: 'A' | 'B') {
+      let action: Action = { name: 'restore', owner: label };
       const issued = (sid: string) => ({
         accessToken:
           'fixture.' +
@@ -263,17 +274,23 @@ async function runModel(
             lockQueue.push(job);
           }),
         () => {
-          const peer = label === 'A' ? b : a;
-          if (peer) messages.push(() => peer.session.otherTabChanged());
+          const peer = label === 'A' ? () => b : () => a;
+          messages.push({
+            target: peer,
+            deliver: () => peer().session.otherTabChanged(),
+          });
         },
         sessionStorage(() => shared),
         revocationLock,
       );
       const tab = {
+        label,
         session,
         fresh: false,
+        suspendedKey: undefined as number | undefined,
+        suspendedEpoch: undefined as string | undefined,
         run(next: Action) {
-          action = next;
+          action = { ...next, owner: label };
           const result =
             next.name === 'login'
               ? session.login(credentials)
@@ -333,6 +350,45 @@ async function runModel(
         assert.equal(group.size, expected, 'I4 lifecycle listeners');
       coverage.disposalChecks++;
     }
+    async function notifyTab(target: Tab) {
+      const before = target.session.snapshot();
+      const hadFence = durable.has(sessionLoginKey);
+      const activeEpoch =
+        before.kind === 'active'
+          ? epochOf(before.account.profile.id)
+          : undefined;
+      const hadUnpersistedLock = Boolean(
+        activeEpoch &&
+        revocationEpochs.has(activeEpoch) &&
+        !currentMarker() &&
+        canRead &&
+        canWrite,
+      );
+      const hadFenceWhileActive = Boolean(
+        before.kind === 'active' && hadFence && canRead && canWrite,
+      );
+      if (hadFenceWhileActive && before.kind === 'active') {
+        target.suspendedKey = before.account.key;
+        target.suspendedEpoch = activeEpoch;
+      }
+      await target.session.otherTabChanged();
+      await settle();
+      const after = target.session.snapshot();
+      if (hadUnpersistedLock) {
+        coverage.openTabRevocationLockChecks++;
+        if (after.kind === 'active')
+          errors.push(
+            'I7 open active tab kept profile after notification while live revocation lock held',
+          );
+      }
+      if (hadFenceWhileActive) {
+        coverage.fenceHideChecks++;
+        if (after.kind === 'active' || after.kind === 'guest')
+          errors.push(
+            `I8 open active tab did not hide profile into syncing state during fence got=${after.kind}`,
+          );
+      }
+    }
     const a = makeTab('A');
     b = makeTab('B');
     a.run({ name: 'login' });
@@ -345,7 +401,7 @@ async function runModel(
       const epochBefore = storedEpoch();
       const markerBefore = currentMarker();
       const viewBefore = a.session.snapshot().kind;
-      const selected = options.fixedActions?.[step] ?? pick(18);
+      const selected = options.fixedActions?.[step] ?? pick(20);
       history.push(selected.toString());
       switch (selected) {
         case 0:
@@ -396,13 +452,14 @@ async function runModel(
           const failedLogin = held?.action.name === 'login';
           const beforeA = a.session.snapshot();
           const beforeB = b.session.snapshot();
+          const epochAt4xx = storedEpoch();
           reply(failedLogin ? 401 : pick(2) ? 503 : 401);
           if (failedLogin) {
             await settle();
             coverage.login4xxChecks++;
-            for (const [before, after] of [
-              [beforeA, a.session.snapshot()],
-              [beforeB, b.session.snapshot()],
+            for (const [tab, before, after] of [
+              [a, beforeA, a.session.snapshot()],
+              [b, beforeB, b.session.snapshot()],
             ] as const) {
               if (
                 before.kind === 'active' &&
@@ -410,6 +467,31 @@ async function runModel(
                   after.account.key !== before.account.key)
               )
                 errors.push('I5 sibling login 4xx changed an active account');
+              if (
+                before.kind === 'syncing' &&
+                tab.suspendedKey !== undefined &&
+                tab.suspendedEpoch === epochAt4xx &&
+                canRead &&
+                canWrite &&
+                !durable.has(sessionLoginKey) &&
+                !currentMarker() &&
+                !(epochAt4xx && revocationEpochs.has(epochAt4xx))
+              ) {
+                await tab.session.otherTabChanged();
+                await settle();
+                const recovered = tab.session.snapshot();
+                coverage.fenceRestore4xxChecks++;
+                if (
+                  recovered.kind !== 'active' ||
+                  recovered.account.key !== tab.suspendedKey
+                ) {
+                  errors.push(
+                    `I8 failed to restore original active account after sibling 4xx tab=${tab.label} got=${recovered.kind}`,
+                  );
+                }
+                tab.suspendedKey = undefined;
+                tab.suspendedEpoch = undefined;
+              }
             }
           }
           break;
@@ -424,8 +506,11 @@ async function runModel(
           break;
         case 14:
           if (messages.length) {
-            messages.splice(pick(messages.length), 1)[0]?.();
-            coverage.deliveredEvents++;
+            const msg = messages.splice(pick(messages.length), 1)[0];
+            if (msg) {
+              await notifyTab(msg.target());
+              coverage.deliveredEvents++;
+            }
           }
           break;
         case 15:
@@ -434,12 +519,63 @@ async function runModel(
             coverage.droppedEvents++;
           }
           break;
-        case 16:
-          for (const listener of events.get(pick(2) ? 'focus' : 'online') ?? [])
-            listener(new Event('fixture'));
+        case 16: {
+          const eventName = pick(2) ? 'focus' : 'online';
+          const beforeB = b.session.snapshot();
+          const activeEpochB =
+            beforeB.kind === 'active'
+              ? epochOf(beforeB.account.profile.id)
+              : undefined;
+          const hadUnpersistedLockB = Boolean(
+            activeEpochB &&
+            revocationEpochs.has(activeEpochB) &&
+            !currentMarker() &&
+            canRead &&
+            canWrite,
+          );
+          for (const listener of events.get(eventName) ?? [])
+            listener(new Event(eventName));
+          await settle();
+          if (hadUnpersistedLockB) {
+            coverage.openTabRevocationLockChecks++;
+            if (b.session.snapshot().kind === 'active')
+              errors.push(
+                'I7 open active tab kept profile after focus/online while live revocation lock held',
+              );
+          }
           break;
+        }
         case 17:
           b.run({ name: 'restore' });
+          break;
+        case 18: {
+          if (held?.action.name === 'login' && held.action.owner === 'B') {
+            b.session.dispose();
+            listeners(1);
+            b.session.attachLifecycle();
+            listeners(2);
+            const afterRemount = b.session.snapshot();
+            let stalePublishes = 0;
+            const unsub = b.session.subscribe(() => {
+              stalePublishes++;
+            });
+            reply(pick(2) ? 200 : 401);
+            await settle();
+            unsub();
+            coverage.remountNoPublishChecks++;
+            if (
+              stalePublishes !== 0 ||
+              b.session.snapshot().kind !== afterRemount.kind
+            ) {
+              errors.push(
+                `I9 stale login callback published or mutated state after remount publishes=${stalePublishes}`,
+              );
+            }
+          }
+          break;
+        }
+        case 19:
+          await notifyTab(pick(2) ? a : b);
           break;
       }
       await settle();
@@ -491,7 +627,7 @@ test('schedule 1519 regression: storage write failure before profile publish fai
   });
 });
 
-test('two-tab session model checks I1 to I6 across three seeded interleavings', async (t) => {
+test('two-tab session model checks I1 to I9 across three seeded interleavings', async (t) => {
   for (const seed of modelSeeds) {
     await t.test(`seed 0x${seed.toString(16)}`, (st) =>
       runModel(st, {

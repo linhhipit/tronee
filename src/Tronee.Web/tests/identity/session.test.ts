@@ -2192,3 +2192,166 @@ test('storage write failure across any async guard boundary blocks publish in re
     restoreStorage();
   }
 });
+
+test('stale login, guardUsable, and logout callbacks emit zero publishes and preserve state after remount', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  try {
+    // Subcase 1: Stale login resolves after dispose + remount -> revokes orphaned cookie
+    // under lock, emits 0 listener notifications, and does not alter remounted state.
+    let finishLogin!: (response: Response) => void;
+    let logoutCalls = 0;
+    const loginApi = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login') {
+        return await new Promise<Response>((resolve) => {
+          finishLogin = resolve;
+        });
+      }
+      if (path === '/api/auth/logout') {
+        logoutCalls++;
+        return new Response(null, { status: 204 });
+      }
+      if (path === '/api/auth/me') return Response.json(profile);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: 401 });
+    });
+    const loginSession = createAccountSession(loginApi, (operation) =>
+      operation(),
+    );
+    loginSession.attachLifecycle();
+    const staleLogin = loginSession.login(input);
+    await Promise.resolve();
+    loginSession.dispose();
+    loginSession.attachLifecycle();
+    const stateAfterRemount = loginSession.snapshot();
+    let loginPublishes = 0;
+    loginSession.subscribe(() => {
+      loginPublishes++;
+    });
+    finishLogin(Response.json(access('stale-remount-sid', 'old')));
+    await assert.rejects(staleLogin, { code: 'session_invalid' });
+    assert.equal(
+      logoutCalls,
+      1,
+      'stale login must still revoke the orphaned cookie under the cookie lock',
+    );
+    assert.equal(
+      loginPublishes,
+      0,
+      'stale login catch must emit zero publishes after remount',
+    );
+    assert.deepEqual(loginSession.snapshot(), stateAfterRemount);
+    assert.equal(storage.getItem(sessionEpochKey), null);
+    loginSession.dispose();
+
+    // Subcase 2: Stale guardUsable lock-held branch after dispose + remount emits 0 publishes
+    // and must not call adopt() on the remounted coordinator.
+    storage.map.clear();
+    let resolveHeld!: (held: boolean) => void;
+    let holdQuery = false;
+    const heldLock = {
+      available: true,
+      async held() {
+        if (!holdQuery) return false;
+        return await new Promise<boolean>((resolve) => {
+          resolveHeld = resolve;
+        });
+      },
+      async acquire() {
+        return true;
+      },
+      release() {},
+    };
+    const guardApi = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('guard-remount-sid', 'initial'));
+      if (path === '/api/auth/refresh')
+        return Response.json(access('guard-remount-sid', 'rotated'));
+      if (path === '/api/auth/me') return Response.json(profile);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: 401 });
+    });
+    const guardSession = createAccountSession(
+      guardApi,
+      (operation) => operation(),
+      () => {},
+      createSessionStorage(),
+      heldLock,
+    );
+    guardSession.attachLifecycle();
+    await guardSession.login(input);
+    assert.equal(guardSession.snapshot().kind, 'active');
+
+    holdQuery = true;
+    const staleNotify = guardSession.otherTabChanged();
+    await Promise.resolve();
+    guardSession.dispose();
+    guardSession.attachLifecycle();
+    holdQuery = false;
+    await guardSession.restore();
+    const remountedActive = guardSession.snapshot();
+    assert.equal(remountedActive.kind, 'active');
+
+    let guardPublishes = 0;
+    guardSession.subscribe(() => {
+      guardPublishes++;
+    });
+    resolveHeld(true);
+    await staleNotify;
+    assert.equal(
+      guardPublishes,
+      0,
+      'stale guardUsable lock-held callback must emit zero publishes after remount',
+    );
+    assert.deepEqual(guardSession.snapshot(), remountedActive);
+    guardSession.dispose();
+
+    // Subcase 3: Stale logout acquire/catch after dispose + remount emits 0 publishes.
+    storage.map.clear();
+    let resolveAcquire!: (ok: boolean) => void;
+    const acquireLock = {
+      available: true,
+      async held() {
+        return false;
+      },
+      async acquire() {
+        return await new Promise<boolean>((resolve) => {
+          resolveAcquire = resolve;
+        });
+      },
+      release() {},
+    };
+    const logoutSession = createAccountSession(
+      guardApi,
+      (operation) => operation(),
+      () => {},
+      createSessionStorage(),
+      acquireLock,
+    );
+    logoutSession.attachLifecycle();
+    await logoutSession.login(input);
+    const staleLogout = logoutSession.logout();
+    await Promise.resolve();
+    logoutSession.dispose();
+    logoutSession.attachLifecycle();
+    await logoutSession.restore();
+    const remountedAfterLogout = logoutSession.snapshot();
+    assert.equal(remountedAfterLogout.kind, 'active');
+
+    let logoutPublishes = 0;
+    logoutSession.subscribe(() => {
+      logoutPublishes++;
+    });
+    resolveAcquire(false);
+    await staleLogout;
+    assert.equal(
+      logoutPublishes,
+      0,
+      'stale logout acquire callback must emit zero publishes after remount',
+    );
+    assert.deepEqual(logoutSession.snapshot(), remountedAfterLogout);
+    logoutSession.dispose();
+  } finally {
+    restoreStorage();
+  }
+});

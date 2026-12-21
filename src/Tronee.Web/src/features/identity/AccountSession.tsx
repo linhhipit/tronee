@@ -50,7 +50,9 @@ export function AccountSessionProvider({
         } catch {
           /* Use storage events when the channel is unavailable. */
         }
-        const changed = () => session.otherTabChanged();
+        const changed = () => {
+          void session.otherTabChanged();
+        };
         const onStorage = (event: StorageEvent) => {
           if (
             event.key === null ||
@@ -100,9 +102,27 @@ export function AccountSessionProvider({
   );
 }
 
+export function AccountSessionScope({
+  session,
+  children,
+}: {
+  session: AccountSession;
+  children: ReactNode;
+}) {
+  return (
+    <AccountContext.Provider value={session}>
+      {children}
+    </AccountContext.Provider>
+  );
+}
+
 export function useAccountSession() {
   const session = useContext(AccountContext);
   if (!session) throw new Error('Missing account session.');
-  const state = useSyncExternalStore(session.subscribe, session.snapshot);
+  const state = useSyncExternalStore(
+    session.subscribe,
+    session.snapshot,
+    session.snapshot,
+  );
   return { session, state };
 }
