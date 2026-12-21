@@ -4,13 +4,20 @@ import type {
   MobileShellState,
   ShellAccessRequest,
 } from "./navigation.ts";
+import type { NoticeInbox } from "./noticeNavigation.ts";
 
 const retentionMs = 30 * 60 * 1000;
 const contractPrefix = "/contracts/";
 const nativePrefix = "tronee-dev://";
 
-export type DeepLinkIntent = {
-  readonly contractId: string;
+type ContractTarget = { readonly contractId: string; readonly screen?: never };
+type NotificationsTarget = {
+  readonly screen: "notifications";
+  readonly contractId?: never;
+};
+type DeepLinkTarget = ContractTarget | NotificationsTarget;
+
+export type DeepLinkIntent = DeepLinkTarget & {
   readonly capturedAt: number;
   readonly expectedAccountId: string | null;
 };
@@ -27,17 +34,22 @@ type DeepLinkOptions = {
   readonly webOrigin?: string;
 };
 
-export type DeepLinkCheck = {
+export type DeepLinkCheck = DeepLinkTarget & {
   readonly accountId: string;
-  readonly contractId: string;
 };
 
-export type DeepLinkRead = {
-  readonly accountId: string;
-  readonly contractId: string;
-} & (
-  | { readonly status: 200; readonly relationship: CustomerMode }
-  | { readonly status: 401 | 403 | 404 | "expired" | "offline" | "unavailable" }
+export type DeepLinkRead = { readonly accountId: string } & (
+  | ({
+      readonly status: 200;
+      readonly relationship: CustomerMode;
+    } & ContractTarget)
+  | ({
+      readonly status: 200;
+      readonly scope: NoticeInbox["scope"];
+    } & NotificationsTarget)
+  | ({
+      readonly status: 401 | 403 | 404 | "expired" | "offline" | "unavailable";
+    } & DeepLinkTarget)
 );
 
 type Pending = {
@@ -58,24 +70,30 @@ function home(state: MobileShellState) {
   } as const;
 }
 
-function parseLink(input: unknown, origin: string | undefined): string | null {
+function parseLink(
+  input: unknown,
+  origin: string | undefined,
+): DeepLinkTarget | null {
   if (typeof input !== "string") return null;
   let path = input;
+  let prefix = contractPrefix;
   if (input.startsWith(nativePrefix)) {
     path = `/${input.slice(nativePrefix.length)}`;
   } else if (origin && input.startsWith(`${origin}/`)) {
     path = input.slice(origin.length);
+    if (path === "/thong-bao") return { screen: "notifications" };
+    if (path.startsWith("/hop-dong/")) prefix = "/hop-dong/";
   }
-  return path.startsWith(contractPrefix)
-    ? parseContractId(path.slice(contractPrefix.length))
+  const contractId = path.startsWith(prefix)
+    ? parseContractId(path.slice(prefix.length))
     : null;
+  return contractId ? { contractId } : null;
 }
 
 function readStoredIntent(value: unknown): DeepLinkIntent | null {
   if (
     !value ||
     typeof value !== "object" ||
-    !("contractId" in value) ||
     !("capturedAt" in value) ||
     typeof value.capturedAt !== "number" ||
     !Number.isFinite(value.capturedAt) ||
@@ -85,14 +103,17 @@ function readStoredIntent(value: unknown): DeepLinkIntent | null {
   ) {
     return null;
   }
-  const contractId = parseContractId(value.contractId);
-  return contractId
-    ? {
-        contractId,
-        capturedAt: value.capturedAt,
-        expectedAccountId: value.expectedAccountId,
-      }
-    : null;
+  const metadata = {
+    capturedAt: value.capturedAt,
+    expectedAccountId: value.expectedAccountId,
+  };
+  if ("screen" in value) {
+    return value.screen === "notifications" && !("contractId" in value)
+      ? { ...metadata, screen: "notifications" }
+      : null;
+  }
+  const contractId = parseContractId("contractId" in value && value.contractId);
+  return contractId ? { ...metadata, contractId } : null;
 }
 
 function isCurrent(shell: MobileShellState, pending: Pending) {
@@ -188,20 +209,22 @@ export function createDeepLinkIntentStore({
     // An account hint may come from trusted application metadata. URLs never
     // carry an account hint, arbitrary redirect or business action.
     capture(input: unknown, expectedAccountId: string | null = null) {
-      const contractId = parseLink(input, origin);
+      const target = parseLink(input, origin);
       const capturedAt = now();
-      if (!contractId || !Number.isFinite(capturedAt)) {
+      if (!target || !Number.isFinite(capturedAt)) {
         return { accepted: false, saved: null };
       }
       if (
-        intent?.contractId === contractId &&
+        intent &&
+        intent.contractId === target.contractId &&
+        intent.screen === target.screen &&
         intent.expectedAccountId === expectedAccountId &&
         !hasExpired(intent)
       ) {
         return { accepted: true, saved: null };
       }
       revision += 1;
-      intent = { contractId, capturedAt, expectedAccountId };
+      intent = { ...target, capturedAt, expectedAccountId };
       pending = null;
       expired = false;
       return { accepted: true, saved: save() };
@@ -242,8 +265,11 @@ export function createDeepLinkIntentStore({
       )
         return denied(shell);
       if (!pending || !isCurrent(shell, pending)) {
+        const check: DeepLinkCheck = intent.screen
+          ? { accountId, screen: intent.screen }
+          : { accountId, contractId: intent.contractId };
         pending = {
-          check: Object.freeze({ accountId, contractId: intent.contractId }),
+          check: Object.freeze(check),
           session: request,
           navigationEpoch: shell.navigationEpoch,
         };
@@ -270,12 +296,25 @@ export function createDeepLinkIntentStore({
       }
       if (
         result?.accountId !== check.accountId ||
-        result.contractId !== check.contractId
+        result.contractId !== check.contractId ||
+        result.screen !== check.screen
       ) {
         return { view: unavailable(shell), saved: null };
       }
       switch (result.status) {
         case 200:
+          if (result.screen === "notifications") {
+            if (!shell.notices.scope || result.scope !== shell.notices.scope) {
+              return { view: unavailable(shell), saved: null };
+            }
+            return {
+              view: {
+                status: "open",
+                destination: { screen: "notifications" },
+              } as const,
+              saved: clear(),
+            };
+          }
           if (
             !shell.workspaces.some(
               ({ mode, awaitingPermissions }) =>
@@ -288,7 +327,7 @@ export function createDeepLinkIntentStore({
               status: "open",
               destination: {
                 screen: "S12",
-                contractId: check.contractId,
+                contractId: result.contractId,
                 workspace: result.relationship,
               },
             } as const,
