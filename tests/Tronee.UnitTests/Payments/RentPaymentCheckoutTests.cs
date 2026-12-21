@@ -163,12 +163,90 @@ public sealed class RentPaymentCheckoutTests
         var revised = Invoice with { Key = Key with { Version = 2 }, FinalVnd = 130_000, EffectiveAt = closedAt.AddMinutes(1) };
         Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.FinishEdit(Key, Owner, editSession, revised));
 
-        var late = simulator.ObserveTransfer(Transfer());
+        var observation = Transfer();
+        var late = simulator.ObserveTransfer(observation);
 
         Assert.Equal(SimulatedPaymentReason.InvoiceVersionMismatch, late.Reason);
-        Assert.Null(simulator.FindReceipt(Key.Id));
         Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation),
             simulator.RequestQr(revised.Key, Payer, Issued.AddMinutes(5)));
+
+        var reconciledAt = Issued.AddMinutes(6);
+        var pending = simulator.ReconcilePendingQrTransfer(Key, observation.Transfer.Id, reconciledAt);
+
+        Assert.Equal(SimulatedPaymentStatus.ReviewRequired, pending.Status);
+        Assert.Equal(SimulatedPaymentReason.InvoiceVersionMismatch, pending.Reason);
+        Assert.Equal(observation, pending.Observation);
+        var replay = pending with { IsReplay = true };
+        Assert.Equal(replay, simulator.ObserveTransfer(observation));
+        Assert.Equal(replay, simulator.ObserveTransfer(observation with { EventId = "sim_replaced_replay" }));
+        Assert.Equal(replay, simulator.ReconcilePendingQrTransfer(Key, observation.Transfer.Id, reconciledAt));
+        Assert.Null(simulator.FindReceipt(Key.Id));
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation),
+            simulator.RequestQr(revised.Key, Payer, reconciledAt));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation, simulator.StartEdit(revised.Key, Owner).Status);
+        var cash = new SimulatedCashConfirmation(Id(7), revised.Key, 130_000);
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation,
+            simulator.ConfirmCash(new(Owner.Id, true), cash, reconciledAt).Reason);
+
+        var dispositionAt = reconciledAt.AddMinutes(1);
+        const SimulatedTransferExclusionReason reason = SimulatedTransferExclusionReason.ReturnedToPayer;
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, dispositionAt, closedAt));
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed,
+            simulator.DismissUnmatchedTransfer(revised.Key, observation.Transfer.Id, dispositionAt, reason));
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed,
+            simulator.DismissUnmatchedTransfer(Key, observation.Transfer.Id, reconciledAt, reason));
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed,
+            simulator.DismissUnmatchedTransfer(Key, observation.Transfer.Id, dispositionAt));
+        Assert.Equal(new SimulatedQrResult(SimulatedCheckoutStatus.PendingReconciliation),
+            simulator.RequestQr(revised.Key, Payer, dispositionAt));
+
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.DismissUnmatchedTransfer(Key, observation.Transfer.Id, dispositionAt, reason));
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.DismissUnmatchedTransfer(Key, observation.Transfer.Id, dispositionAt, reason));
+        var excluded = new SimulatedPaymentResult(SimulatedPaymentStatus.Excluded, SimulatedPaymentReason.None,
+            Observation: observation, IsReplay: true, Exclusion: new(reason, dispositionAt));
+        Assert.Equal(excluded, simulator.ObserveTransfer(observation));
+        Assert.Equal(excluded, simulator.ObserveTransfer(observation with { EventId = "sim_replaced_replay" }));
+        Assert.Equal(excluded, simulator.ObserveTransfer(observation with { EventId = "sim_replaced_after_exclusion" }));
+        Assert.Equal(excluded, simulator.ReconcilePendingQrTransfer(Key, observation.Transfer.Id, dispositionAt));
+        Assert.Null(simulator.FindReceipt(Key.Id));
+
+        var revisedEdit = simulator.StartEdit(revised.Key, Owner);
+        Assert.Equal(SimulatedCheckoutStatus.Applied, revisedEdit.Status);
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.FinishEdit(revised.Key, Owner, revisedEdit.SessionId!.Value));
+        var replacement = simulator.RequestQr(revised.Key, Payer, dispositionAt);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, replacement.Status);
+        var instruction = Assert.IsType<SimulatedQrInstruction>(replacement.Instruction);
+        Assert.Equal(130_000, instruction.AmountVnd);
+        Assert.NotEqual(Destination, instruction.Destination);
+        Assert.True(simulator.ConfirmCash(new(Owner.Id, true), cash with { RequestId = Id(8) }, dispositionAt).NewlyRecognized);
+        Assert.Equal(excluded, simulator.ObserveTransfer(observation));
+    }
+
+    [Fact]
+    public void TransferOnReplacedVersionCanBeRejectedForAnInvalidAmount()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        simulator.RequestQr(Key, Payer, Issued);
+        var closedAt = Issued.AddMinutes(2);
+        simulator.ReconcileQr(Key, Destination, SimulatedQrReconciliation.ClosedAndReconciled, closedAt, closedAt);
+        var revision = Invoice with { Key = Key with { Version = 2 }, FinalVnd = 130_000, EffectiveAt = closedAt.AddMinutes(1) };
+        Assert.Equal(SimulatedCheckoutStatus.Applied, simulator.FinishEdit(Key, Owner, OpenEdit(simulator), revision));
+
+        var observation = Transfer(amount: 119_999);
+        simulator.ObserveTransfer(observation);
+        var reconciledAt = observation.VerifiedAt.AddMinutes(1);
+        var denied = simulator.ReconcilePendingQrTransfer(Key, observation.Transfer.Id, reconciledAt);
+
+        Assert.Equal(new SimulatedPaymentResult(SimulatedPaymentStatus.Rejected, SimulatedPaymentReason.AmountMismatch,
+            Observation: observation), denied);
+        Assert.Equal(denied with { IsReplay = true }, simulator.ObserveTransfer(observation));
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, simulator.DismissUnmatchedTransfer(Key, observation.Transfer.Id,
+            reconciledAt.AddMinutes(1), SimulatedTransferExclusionReason.ReturnedToPayer));
+        Assert.Null(simulator.FindReceipt(Key.Id));
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, simulator.RequestQr(revision.Key, Payer, reconciledAt).Status);
     }
 
     [Fact]

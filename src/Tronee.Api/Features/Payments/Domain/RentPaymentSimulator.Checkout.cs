@@ -4,7 +4,7 @@ internal sealed partial class RentPaymentSimulator
 {
     private readonly Dictionary<Guid, List<IssuedQr>> issuedQrs = [];
     private readonly Dictionary<Guid, long> editing = [];
-    private readonly Dictionary<string, UnmatchedTransferReview> unmatchedTransfers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TransferReview> transferReviews = new(StringComparer.Ordinal);
     private int nextReference;
     private long nextEditSession;
 
@@ -111,18 +111,36 @@ internal sealed partial class RentPaymentSimulator
     }
 
     // Trusted reconciliation evidence excludes this transfer from the obligation without crediting it.
+    // If it matched a historical QR, the caller must confirm how the funds were resolved.
     public SimulatedCheckoutStatus DismissUnmatchedTransfer(SimulatedInvoiceVersion key, string transactionId,
-        DateTimeOffset reconciledAt)
+        DateTimeOffset reconciledAt, SimulatedTransferExclusionReason? exclusionReason = null)
     {
         lock (gate)
         {
-            if (!IsSimulatedReference(transactionId) || !unmatchedTransfers.TryGetValue(transactionId, out var review) ||
-                review.Invoice != key || reconciledAt <= review.VerifiedAt)
+            if (!IsSimulatedReference(transactionId) || !transferReviews.TryGetValue(transactionId, out var review) ||
+                review.Invoice != key || reconciledAt <= review.EvidenceAt)
             {
                 return SimulatedCheckoutStatus.NotAllowed;
             }
 
-            unmatchedTransfers[transactionId] = review with { IsDismissed = true };
+            if (review.QrTransfer is { } qrTransfer)
+            {
+                if (exclusionReason is not { } reason || !Enum.IsDefined(reason))
+                    return SimulatedCheckoutStatus.NotAllowed;
+
+                var exclusion = new SimulatedTransferExclusion(reason, reconciledAt);
+                if (qrTransfer.Result.Exclusion is { } previous)
+                    return previous == exclusion ? SimulatedCheckoutStatus.Applied : SimulatedCheckoutStatus.NotAllowed;
+
+                qrTransfer.Result = new(SimulatedPaymentStatus.Excluded, SimulatedPaymentReason.None,
+                    Observation: qrTransfer.Input, Exclusion: exclusion);
+            }
+            else if (exclusionReason is not null)
+            {
+                return SimulatedCheckoutStatus.NotAllowed;
+            }
+
+            transferReviews[transactionId] = review with { IsDismissed = true };
             return SimulatedCheckoutStatus.Applied;
         }
     }
@@ -201,16 +219,16 @@ internal sealed partial class RentPaymentSimulator
         candidate.AccountId == destination.AccountId && candidate.Reference == destination.Reference;
 
     private bool RequiresReconciliation(Guid invoiceId) =>
-        HasUnmatchedTransfer(invoiceId) || issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.Pending) == true;
+        HasTransferAwaitingDisposition(invoiceId) || issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.Pending) == true;
 
     private bool HasPendingQrTransfer(Guid invoiceId) =>
         issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.PendingTransfers.Count > 0) == true;
 
-    private bool HasUnmatchedTransfer(Guid invoiceId) =>
-        unmatchedTransfers.Values.Any(review => review.Invoice.Id == invoiceId && !review.IsDismissed);
+    private bool HasTransferAwaitingDisposition(Guid invoiceId) =>
+        transferReviews.Values.Any(review => review.Invoice.Id == invoiceId && !review.IsDismissed);
 
-    private sealed record UnmatchedTransferReview(SimulatedInvoiceVersion Invoice, DateTimeOffset VerifiedAt,
-        bool IsDismissed = false);
+    private sealed record TransferReview(SimulatedInvoiceVersion Invoice, DateTimeOffset EvidenceAt,
+        bool IsDismissed = false, RecordedTransfer? QrTransfer = null);
 
     private IssuedQr? CurrentQr(SimulatedInvoiceVersion key) =>
         issuedQrs.GetValueOrDefault(key.Id)?.FindLast(qr => qr.Invoice == key);

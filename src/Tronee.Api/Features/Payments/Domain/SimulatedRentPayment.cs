@@ -62,7 +62,8 @@ internal enum SimulatedPaymentStatus
 {
     Recognized,
     Rejected,
-    ReviewRequired
+    ReviewRequired,
+    Excluded
 }
 
 internal enum SimulatedPaymentReason
@@ -107,12 +108,20 @@ internal sealed record SimulatedRentReceipt(
     public string SimulationLabel => RentPaymentSimulator.SimulationLabel;
 }
 
+internal enum SimulatedTransferExclusionReason
+{
+    ReturnedToPayer = 1
+}
+
+internal sealed record SimulatedTransferExclusion(SimulatedTransferExclusionReason Reason, DateTimeOffset ReconciledAt);
+
 internal sealed record SimulatedPaymentResult(
     SimulatedPaymentStatus Status,
     SimulatedPaymentReason Reason,
     SimulatedRentReceipt? Receipt = null,
     SimulatedTransferObservation? Observation = null,
-    bool IsReplay = false)
+    bool IsReplay = false,
+    SimulatedTransferExclusion? Exclusion = null)
 {
     public string Mode => RentPaymentSimulator.Mode;
     public string SimulationLabel => RentPaymentSimulator.SimulationLabel;

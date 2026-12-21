@@ -99,7 +99,8 @@ internal sealed partial class RentPaymentSimulator
             }
 
             if (record.Result.Status is SimulatedPaymentStatus.Recognized or SimulatedPaymentStatus.Rejected ||
-                record.Result.Reason == SimulatedPaymentReason.AdditionalTransfer)
+                record.Result.Reason == SimulatedPaymentReason.AdditionalTransfer ||
+                transferReviews.TryGetValue(transactionId, out var review) && review.QrTransfer == record)
             {
                 return record.Result with { IsReplay = true };
             }
@@ -108,15 +109,23 @@ internal sealed partial class RentPaymentSimulator
             if (qr is null || !qr.PendingTransfers.Contains(transactionId))
                 return Reject(SimulatedPaymentReason.InvalidInput);
 
-            var invoice = invoices.GetValueOrDefault(key.Id);
-            var problem = CheckInvoice(invoice, key) ?? CheckQrTransfer(qr, record.Input);
-            var result = problem is { } reason
-                ? new SimulatedPaymentResult(SimulatedPaymentStatus.Rejected, reason, Observation: record.Input)
-                : RecognizeQrTransfer(record.Input);
-            record.Result = result;
-            qr.PendingTransfers.Remove(transactionId);
+            if (CheckQrTransfer(qr, record.Input) is { } transferProblem)
+            {
+                record.Result = new(SimulatedPaymentStatus.Rejected, transferProblem, Observation: record.Input);
+            }
+            else if (CheckInvoice(invoices.GetValueOrDefault(key.Id), key) is { } invoiceProblem)
+            {
+                // The historical QR identifies the funds even when its invoice can no longer accept payment.
+                transferReviews.Add(transactionId, new(key, reconciledAt, QrTransfer: record));
+                record.Result = Review(invoiceProblem, record.Input);
+            }
+            else
+            {
+                record.Result = RecognizeQrTransfer(record.Input);
+            }
 
-            return result;
+            qr.PendingTransfers.Remove(transactionId);
+            return record.Result;
         }
     }
 
@@ -161,7 +170,7 @@ internal sealed partial class RentPaymentSimulator
         if (CheckQrTransfer(qr, observation) is { } problem)
             return AwaitReconciliation(qr, problem, observation);
 
-        if (!receipts.ContainsKey(invoice.Key.Id) && (HasUnmatchedTransfer(invoice.Key.Id) || HasPendingQrTransfer(invoice.Key.Id)))
+        if (!receipts.ContainsKey(invoice.Key.Id) && (HasTransferAwaitingDisposition(invoice.Key.Id) || HasPendingQrTransfer(invoice.Key.Id)))
             return AwaitReconciliation(qr, SimulatedPaymentReason.PendingReconciliation, observation);
 
         return RecognizeQrTransfer(observation);
@@ -213,7 +222,7 @@ internal sealed partial class RentPaymentSimulator
             return;
         }
 
-        unmatchedTransfers.TryAdd(transfer.Id, new(invoice.Key, observation.VerifiedAt));
+        transferReviews.TryAdd(transfer.Id, new(invoice.Key, observation.VerifiedAt));
     }
 
     private SimulatedPaymentResult AssessCash(SimulatedCashActor actor, SimulatedCashConfirmation confirmation,
