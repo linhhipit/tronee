@@ -61,15 +61,19 @@ internal sealed partial class RentPaymentSimulator
 
             if (events.TryGetValue(observation.EventId, out var previousEvent))
             {
-                return previousEvent.Input.Invoice == observation.Invoice && previousEvent.Input.Transfer == transfer
-                    ? previousEvent.Result with { IsReplay = true }
-                    : Review(SimulatedPaymentReason.EventConflict, observation);
+                if (previousEvent.Input.Invoice != observation.Invoice || previousEvent.Input.Transfer != transfer)
+                    return Review(SimulatedPaymentReason.EventConflict, observation);
+
+                var replay = previousEvent.Result with { IsReplay = true };
+                TrackUnmatchedTransfer(invoice, problem, observation, replay);
+                return replay;
             }
 
             if (transactions.TryGetValue(transfer.Id, out var previousTransaction))
             {
                 var replay = CheckTransactionReplay(previousTransaction, observation);
                 events.Add(observation.EventId, new(observation, replay));
+                TrackUnmatchedTransfer(invoice, problem, observation, replay);
                 return replay;
             }
 
@@ -77,6 +81,7 @@ internal sealed partial class RentPaymentSimulator
             var entry = new RecordedTransfer(observation, result);
             transactions.Add(transfer.Id, entry);
             events.Add(observation.EventId, entry);
+            TrackUnmatchedTransfer(invoice, problem, observation, result);
             return result;
         }
     }
@@ -140,8 +145,27 @@ internal sealed partial class RentPaymentSimulator
             return Review(reason, observation);
         }
 
+        if (HasUnmatchedTransfer(invoice.Key.Id))
+            return Review(SimulatedPaymentReason.PendingReconciliation, observation);
+
         return Recognize(new(invoice.Key, SimulatedPaymentMethod.Transfer, transfer.Amount,
             transfer.OccurredAt, observation.VerifiedAt, transfer.Id, CashConfirmedBy: null), observation);
+    }
+
+    private void TrackUnmatchedTransfer(SimulatedRentInvoice? invoice, SimulatedPaymentReason? invoiceProblem,
+        SimulatedTransferObservation observation, SimulatedPaymentResult result)
+    {
+        var transfer = observation.Transfer;
+        if (!observation.HasVerifiedInvoiceAttribution || invoice is null || invoiceProblem is not null ||
+            receipts.ContainsKey(invoice.Key.Id) ||
+            result.Reason is not (SimulatedPaymentReason.TransferNotConfigured or SimulatedPaymentReason.TransferTargetMismatch) ||
+            transfer.Direction != SimulatedTransferDirection.Incoming || transfer.Amount <= 0 ||
+            transfer.OccurredAt > observation.VerifiedAt)
+        {
+            return;
+        }
+
+        unmatchedTransfers.TryAdd(transfer.Id, new(invoice.Key, observation.VerifiedAt));
     }
 
     private SimulatedPaymentResult AssessCash(SimulatedCashActor actor, SimulatedCashConfirmation confirmation,

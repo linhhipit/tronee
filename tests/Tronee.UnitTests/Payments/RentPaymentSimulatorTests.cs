@@ -202,7 +202,10 @@ public sealed class RentPaymentSimulatorTests
     {
         var zero = Invoice with
         {
-            Key = new(Id(6), 2), Status = SimulatedInvoiceStatus.NoPaymentRequired, FinalVnd = 0, Destination = null
+            Key = new(Id(6), 2),
+            Status = SimulatedInvoiceStatus.NoPaymentRequired,
+            FinalVnd = 0,
+            Destination = null
         };
         var simulator = WithIssuedQr(Invoice, zero);
         var zeroTarget = Observation with { Invoice = zero.Key };

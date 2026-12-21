@@ -39,12 +39,14 @@ internal sealed record SimulatedTransfer(
     SimulatedTransferDirection Direction,
     DateTimeOffset OccurredAt);
 
+// Invoice attribution is a trusted synthetic reconciliation fact supplied separately from source verification.
 internal sealed record SimulatedTransferObservation(
     string EventId,
     SimulatedInvoiceVersion Invoice,
     SimulatedTransfer Transfer,
     DateTimeOffset VerifiedAt,
-    bool IsSourceVerified);
+    bool IsSourceVerified,
+    bool HasVerifiedInvoiceAttribution = false);
 
 internal readonly record struct SimulatedCashActor(Guid Id, bool MayConfirmCash);
 

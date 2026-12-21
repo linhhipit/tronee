@@ -3,8 +3,10 @@ namespace Tronee.Api.Features.Payments.Domain;
 internal sealed partial class RentPaymentSimulator
 {
     private readonly Dictionary<Guid, List<IssuedQr>> issuedQrs = [];
-    private readonly HashSet<Guid> editing = [];
+    private readonly Dictionary<Guid, long> editing = [];
+    private readonly Dictionary<string, UnmatchedTransferReview> unmatchedTransfers = new(StringComparer.Ordinal);
     private int nextReference;
+    private long nextEditSession;
 
     public SimulatedQrResult RequestQr(SimulatedInvoiceVersion key, Guid payerId, DateTimeOffset at,
         bool issuanceConfirmed = true)
@@ -20,7 +22,7 @@ internal sealed partial class RentPaymentSimulator
 
             if (RequiresReconciliation(key.Id))
                 return new(SimulatedCheckoutStatus.PendingReconciliation);
-            if (editing.Contains(key.Id))
+            if (editing.ContainsKey(key.Id))
                 return new(SimulatedCheckoutStatus.InvoiceEditing);
 
             var current = CurrentQr(key);
@@ -53,29 +55,35 @@ internal sealed partial class RentPaymentSimulator
         }
     }
 
-    public SimulatedCheckoutStatus StartEdit(SimulatedInvoiceVersion key, SimulatedInvoiceEditor actor)
+    public SimulatedEditResult StartEdit(SimulatedInvoiceVersion key, SimulatedInvoiceEditor actor)
     {
         lock (gate)
         {
             if (!CanEdit(key, actor))
-                return SimulatedCheckoutStatus.NotAllowed;
+                return new(SimulatedCheckoutStatus.NotAllowed);
             if (RequiresReconciliation(key.Id))
-                return SimulatedCheckoutStatus.PendingReconciliation;
+                return new(SimulatedCheckoutStatus.PendingReconciliation);
             if (CurrentQr(key) is { ClosedAt: null })
-                return SimulatedCheckoutStatus.QrStillOpen;
+                return new(SimulatedCheckoutStatus.QrStillOpen);
 
-            editing.Add(key.Id);
-            return SimulatedCheckoutStatus.Applied;
+            if (!editing.TryGetValue(key.Id, out var sessionId))
+            {
+                sessionId = ++nextEditSession;
+                editing.Add(key.Id, sessionId);
+            }
+
+            return new(SimulatedCheckoutStatus.Applied, sessionId);
         }
     }
 
     // A null revision discards the edit. Until then the original invoice remains the effective version.
     public SimulatedCheckoutStatus FinishEdit(SimulatedInvoiceVersion key, SimulatedInvoiceEditor actor,
-        SimulatedRentInvoice? revision = null)
+        long editSessionId, SimulatedRentInvoice? revision = null)
     {
         lock (gate)
         {
-            if (!CanEdit(key, actor) || !editing.Contains(key.Id))
+            if (!CanEdit(key, actor) || !editing.TryGetValue(key.Id, out var currentSessionId) ||
+                currentSessionId != editSessionId)
                 return SimulatedCheckoutStatus.NotAllowed;
             if (RequiresReconciliation(key.Id))
                 return SimulatedCheckoutStatus.PendingReconciliation;
@@ -98,6 +106,23 @@ internal sealed partial class RentPaymentSimulator
             }
 
             editing.Remove(key.Id);
+            return SimulatedCheckoutStatus.Applied;
+        }
+    }
+
+    // Trusted reconciliation evidence excludes this transfer from the obligation without crediting it.
+    public SimulatedCheckoutStatus DismissUnmatchedTransfer(SimulatedInvoiceVersion key, string transactionId,
+        DateTimeOffset reconciledAt)
+    {
+        lock (gate)
+        {
+            if (!IsSimulatedReference(transactionId) || !unmatchedTransfers.TryGetValue(transactionId, out var review) ||
+                review.Invoice != key || reconciledAt <= review.VerifiedAt)
+            {
+                return SimulatedCheckoutStatus.NotAllowed;
+            }
+
+            unmatchedTransfers[transactionId] = review with { IsDismissed = true };
             return SimulatedCheckoutStatus.Applied;
         }
     }
@@ -176,7 +201,13 @@ internal sealed partial class RentPaymentSimulator
         candidate.AccountId == destination.AccountId && candidate.Reference == destination.Reference;
 
     private bool RequiresReconciliation(Guid invoiceId) =>
-        issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.Pending) == true;
+        HasUnmatchedTransfer(invoiceId) || issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.Pending) == true;
+
+    private bool HasUnmatchedTransfer(Guid invoiceId) =>
+        unmatchedTransfers.Values.Any(review => review.Invoice.Id == invoiceId && !review.IsDismissed);
+
+    private sealed record UnmatchedTransferReview(SimulatedInvoiceVersion Invoice, DateTimeOffset VerifiedAt,
+        bool IsDismissed = false);
 
     private IssuedQr? CurrentQr(SimulatedInvoiceVersion key) =>
         issuedQrs.GetValueOrDefault(key.Id)?.FindLast(qr => qr.Invoice == key);
@@ -215,6 +246,8 @@ internal sealed partial class RentPaymentSimulator
 }
 
 internal readonly record struct SimulatedInvoiceEditor(Guid Id, bool MayEdit);
+
+internal readonly record struct SimulatedEditResult(SimulatedCheckoutStatus Status, long? SessionId = null);
 
 internal enum SimulatedCheckoutStatus
 {
