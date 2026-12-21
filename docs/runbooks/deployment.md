@@ -20,8 +20,8 @@ credentials. Use the deployed configuration managed by the administrator.
 The [Phase 4 reference](../../infra/phase4/README.md) preserves checksummed
 blueprint files for review and recovery. The API joins its environment's data
 network and the application's internal bridge. Web joins only the application
-bridge. Nginx serves the Web build and proxies the two API health routes on the
-same origin. The application Compose files publish zero host ports.
+bridge. Nginx serves the Web build and proxies API health, Identity and inbox
+routes on the same origin. The application Compose files publish zero host ports.
 
 The administrator verifies preexisting data network names, `internal` isolation,
 IPv4 gateway mode `isolated`, IPv6 disabled, the correct service DNS aliases, and
@@ -65,6 +65,37 @@ and Docker operations under administrator control. The interface accepts no
 arbitrary commands, image repositories, Compose flags, paths, environment,
 mounts or network names. Authenticate the request and keep one rollout in
 flight. Preserve Docker socket, sudo, firewall and AppArmor restrictions.
+
+## Client address for Identity rate limits
+
+On the Identity and inbox routes, Nginx replaces the incoming address and
+scheme headers with its observed peer and local scheme. The API accepts a
+single forwarded hop from configured proxies only. With an empty allowlist
+the API ignores forwarded headers. Until an operator configures forwarding,
+all Identity writes through the same Web peer share its 40-request quota per
+minute.
+
+1. Obtain approval for a stable Web peer address in the target environment.
+   Use fixed IPAM or another approved way to keep the address stable across
+   container replacements. If the approved plan changes IPAM, a bridge
+   recreation can interrupt service. Schedule that work under the rollout
+   lock and preserve the external data network and volumes.
+2. Set `ForwardedHeaders__KnownProxies__0` in the environment-specific API
+   configuration to the stable Web peer address that the API observes. Leave
+   `ASPNETCORE_FORWARDEDHEADERS_ENABLED` unset. Apply and verify the approved
+   Web address and API configuration together.
+3. Verify that direct requests cannot change quota by supplying forwarding
+   headers. Send requests from two distinct clients through the trusted path
+   and verify that each has its own Identity write quota.
+
+If another ingress sits before Web, document the peers and TLS termination.
+Configure that ingress to overwrite client-supplied forwarding headers and
+configure Web to recover the client address only from named, trusted ingress
+peers. Verify how Web receives the effective scheme if TLS terminates at the
+ingress. Keep the API allowlist scoped to its immediate Web peer and the hop
+limit at one. The stock Web configuration forwards the ingress address and
+the Web connection's scheme in this topology. Run the quota checks over the
+approved ingress path before enabling per-client forwarding there.
 
 ## Optional Android App Links on Development
 
