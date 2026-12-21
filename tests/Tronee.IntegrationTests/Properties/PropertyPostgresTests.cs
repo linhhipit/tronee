@@ -113,7 +113,151 @@ public sealed class PropertyPostgresTests
         var strangerInbox = await fixture.ReadAsync("/api/notifications", stranger.Token);
         Assert.Empty(strangerInbox.GetProperty("items").EnumerateArray());
 
+        var noticeRoute = $"/api/notifications/{item.GetProperty("id").GetGuid()}";
+        await AssertDestinationAsync(fixture, noticeRoute, owner.Token, "tenant", "landlord-registration", id);
+        var opened = await fixture.ReadAsync(address, owner.Token);
+        Assert.Equal("Hidden", opened.GetProperty("property").GetProperty("status").GetString());
+        using var foreignNotice = await fixture.SendAsync($"{noticeRoute}/resolve", stranger.Token);
+        await AssertNoDestinationAsync(foreignNotice, HttpStatusCode.NotFound, "notification_target_unavailable");
     }
+
+    [FixtureFact(OptIn)]
+    public async Task RejectedFirstApplicationStillOpensInTenantWorkspace()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var applicant = await fixture.AccountAsync(AuthRoles.Tenant);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var id = await fixture.SubmitAsync(applicant.Token);
+        await fixture.EnableAdminAsync(admin.Id, id);
+        var property = (await fixture.ReadAsync($"/api/properties/{id}", applicant.Token)).GetProperty("property");
+        const string reason = "Cần bổ sung căn cứ cho thuê.";
+        using var rejection = await fixture.SendAsync($"/api/admin/property-applications/{id}/decision", admin.Token, new
+        {
+            ExpectedVersion = 1,
+            EvidenceId = property.GetProperty("evidenceId").GetGuid(),
+            Approve = false,
+            Reason = reason
+        });
+        Assert.Equal(HttpStatusCode.OK, rejection.StatusCode);
+        Assert.Equal(["tenant"], await fixture.WorkspacesAsync(applicant.Token));
+
+        var inbox = await fixture.ReadAsync("/api/notifications?workspace=tenant", applicant.Token);
+        var notice = Assert.Single(inbox.GetProperty("items").EnumerateArray());
+        Assert.Equal("landlord-rejected", notice.GetProperty("kind").GetString());
+        await AssertDestinationAsync(fixture, $"/api/notifications/{notice.GetProperty("id").GetGuid()}",
+            applicant.Token, "tenant", "landlord-registration", id);
+        var opened = await fixture.ReadAsync($"/api/properties/{id}", applicant.Token);
+        Assert.Equal(reason, opened.GetProperty("property").GetProperty("rejectedReason").GetString());
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task PropertyReviewDestinationRequiresOwnerWorkspaceAndLiveAdditionalApplication()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var stranger = await fixture.AccountAsync(AuthRoles.Landlord);
+        var tenant = await fixture.AccountAsync(AuthRoles.Tenant);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var id = await fixture.SubmitAsync(owner.Token);
+        var firstApplication = await fixture.SubmitAsync(tenant.Token);
+        var propertyRoute = $"/api/properties/{id}";
+        await fixture.EnableAdminAsync(admin.Id, id);
+        var property = (await fixture.ReadAsync(propertyRoute, owner.Token)).GetProperty("property");
+        using var approval = await fixture.SendAsync($"/api/admin/property-applications/{id}/decision", admin.Token,
+            Decision(property.GetProperty("evidenceId").GetGuid()));
+        Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        var notice = await db.Set<NotificationRow>().AsNoTracking().SingleAsync();
+        Assert.Equal(NotificationKind.PropertyReview, notice.Type);
+        var route = $"/api/notifications/{notice.Id}";
+
+        await AssertDestinationAsync(fixture, route, owner.Token, "landlord", "property", id);
+        Assert.Null(await ReadAtAsync(db, notice.Id));
+        using var outsider = await fixture.SendAsync($"{route}/resolve", stranger.Token);
+        await AssertNoDestinationAsync(outsider, HttpStatusCode.NotFound, "notification_target_unavailable");
+
+        var wrongOwner = AddFixtureNotice(db, stranger.Id, NotificationKind.PropertyReview, NotificationWorkspace.Landlord, id, notice.CreatedAt);
+        var wrongWorkspace = AddFixtureNotice(db, owner.Id, NotificationKind.PropertyReview, NotificationWorkspace.Tenant, id, notice.CreatedAt);
+        var missingTarget = AddFixtureNotice(db, owner.Id, NotificationKind.PropertyReview, NotificationWorkspace.Landlord, Guid.NewGuid(), notice.CreatedAt);
+        var wrongKind = AddFixtureNotice(db, tenant.Id, NotificationKind.PropertyReview, NotificationWorkspace.Landlord, firstApplication, notice.CreatedAt);
+        var wrongSubtype = AddFixtureNotice(db, owner.Id, NotificationKind.LandlordApproved, NotificationWorkspace.Tenant, id, notice.CreatedAt);
+        await db.SaveChangesAsync();
+        foreach (var (noticeId, bearer) in new[] { (wrongOwner, stranger.Token), (missingTarget, owner.Token),
+                     (wrongSubtype, owner.Token) })
+        {
+            using var unavailable = await fixture.SendAsync($"/api/notifications/{noticeId}/resolve", bearer);
+            await AssertNoDestinationAsync(unavailable, HttpStatusCode.NotFound, "notification_target_unavailable");
+        }
+        using var mismatch = await fixture.SendAsync($"/api/notifications/{wrongWorkspace}/resolve", owner.Token);
+        await AssertNoDestinationAsync(mismatch, HttpStatusCode.Forbidden, "notification_target_forbidden");
+        using var lacksWorkspace = await fixture.SendAsync($"/api/notifications/{wrongKind}/resolve", tenant.Token);
+        await AssertNoDestinationAsync(lacksWorkspace, HttpStatusCode.Forbidden, "notification_target_forbidden");
+
+        using var badConfirmation = await fixture.SendAsync($"{route}/confirm-opened", owner.Token,
+            new { Hint = new { Type = "landlord-registration", Id = id } });
+        await AssertNoDestinationAsync(badConfirmation, HttpStatusCode.NotFound, "notification_target_unavailable");
+        Assert.Null(await ReadAtAsync(db, notice.Id));
+
+        var opened = await fixture.ReadAsync(propertyRoute, owner.Token);
+        Assert.Equal(id, opened.GetProperty("property").GetProperty("id").GetGuid());
+        var hint = new { Hint = new { Type = "property", Id = id } };
+        using var confirmation = await fixture.SendAsync($"{route}/confirm-opened", owner.Token, hint);
+        Assert.Equal(HttpStatusCode.OK, confirmation.StatusCode);
+        var readAt = Assert.IsType<DateTimeOffset>(await ReadAtAsync(db, notice.Id));
+
+        var later = AddFixtureNotice(db, owner.Id, NotificationKind.PropertyReview, NotificationWorkspace.Landlord, id, notice.CreatedAt);
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await db.Set<PropertyRow>().Where(row => row.Id == id)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.DeletedAt, notice.CreatedAt)));
+        using var deleted = await fixture.SendAsync($"/api/notifications/{later}/resolve", owner.Token);
+        await AssertNoDestinationAsync(deleted, HttpStatusCode.NotFound, "notification_target_unavailable");
+        using var deletedConfirmation = await fixture.SendAsync($"/api/notifications/{later}/confirm-opened", owner.Token, hint);
+        await AssertNoDestinationAsync(deletedConfirmation, HttpStatusCode.NotFound, "notification_target_unavailable");
+        Assert.Null(await ReadAtAsync(db, later));
+        Assert.Equal(readAt, await ReadAtAsync(db, notice.Id));
+    }
+
+    private static async Task AssertDestinationAsync(PropertyFixture fixture, string route, string token,
+        string workspace, string type, Guid id)
+    {
+        var resolved = await fixture.ReadAsync($"{route}/resolve", token);
+        Assert.Equal("available", resolved.GetProperty("status").GetString());
+        Assert.Equal(workspace, resolved.GetProperty("workspace").GetString());
+        var hint = resolved.GetProperty("hint");
+        Assert.Equal(type, hint.GetProperty("type").GetString());
+        Assert.Equal(id, hint.GetProperty("id").GetGuid());
+    }
+
+    private static async Task AssertNoDestinationAsync(HttpResponseMessage response, HttpStatusCode status, string code)
+    {
+        Assert.Equal(status, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(code, error.GetProperty("code").GetString());
+        Assert.False(error.TryGetProperty("hint", out _));
+    }
+
+    private static Guid AddFixtureNotice(TroneeDbContext db, Guid recipient, NotificationKind kind,
+        NotificationWorkspace workspace, Guid target, DateTimeOffset createdAt)
+    {
+        var id = Guid.NewGuid();
+        db.Add(new NotificationRow
+        {
+            Id = id,
+            RecipientUserId = recipient,
+            Type = kind,
+            Workspace = workspace,
+            TargetId = target,
+            Title = "Thông báo tổng hợp",
+            Body = "Kết quả kiểm thử.",
+            CreatedAt = createdAt
+        });
+        return id;
+    }
+
+    private static Task<DateTimeOffset?> ReadAtAsync(TroneeDbContext db, Guid id) =>
+        db.Set<NotificationRow>().Where(row => row.Id == id).Select(row => row.ReadAt).SingleAsync();
 
     [FixtureFact(OptIn)]
     public async Task Q04_PublicationIsUnavailableAndDraftsStayHidden()
