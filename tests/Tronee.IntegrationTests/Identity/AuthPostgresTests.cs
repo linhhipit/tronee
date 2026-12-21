@@ -321,12 +321,13 @@ public sealed class AuthPostgresTests
         public void Advance(TimeSpan duration) => now += duration;
     }
 
-    private sealed class IdentityFixture(
+    internal sealed class IdentityFixture(
         NpgsqlConnection control, string schema, WebApplication app, HttpClient client) : IAsyncDisposable
     {
         public WebApplication App { get; } = app;
 
-        public static async Task<IdentityFixture> StartAsync(Action<WebApplication>? map = null, TimeProvider? clock = null)
+        public static async Task<IdentityFixture> StartAsync(Action<WebApplication>? map = null, TimeProvider? clock = null,
+            Action<WebApplicationBuilder>? configure = null)
         {
             var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres");
             if (string.IsNullOrWhiteSpace(connection))
@@ -353,6 +354,7 @@ public sealed class AuthPostgresTests
                 }, configure: builder =>
                 {
                     builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+                    configure?.Invoke(builder);
                     if (clock is not null)
                     {
                         builder.Services.AddSingleton(clock);
