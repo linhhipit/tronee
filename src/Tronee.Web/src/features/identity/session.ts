@@ -14,11 +14,16 @@ export type Account = {
   readonly workspaces: WorkspaceAccess;
 };
 type Snapshot =
-  | { kind: 'loading' | 'guest' | 'expired' }
+  | { kind: 'loading' | 'guest' | 'expired' | 'signing-out' }
   | { kind: 'error'; error: unknown }
+  | { kind: 'logout-error'; error: unknown }
   | { kind: 'active'; account: Account };
 
 const expired = () => new IdentityError(401, 'session_invalid');
+
+function isAccessExpired(current: Access) {
+  return !(Date.parse(current.expiresAt) > Date.now());
+}
 
 function sessionId(access: Access) {
   // Use the server-issued session identifier only to prevent replay across
@@ -49,6 +54,8 @@ export function createAccountSession(
   let cookieRevision = readChange();
   let bootstrap: Promise<void> | undefined;
   let renewal: Promise<Access> | undefined;
+  let signOut: Promise<void> | undefined;
+  let revocationPending = false;
   const listeners = new Set<() => void>();
 
   function publish(value: Snapshot) {
@@ -60,6 +67,7 @@ export function createAccountSession(
     generation++;
     access = null;
     renewal = undefined;
+    revocationPending = false;
     cookieRevision = readChange();
     publish({ kind });
   }
@@ -76,14 +84,47 @@ export function createAccountSession(
     }
   }
 
-  async function loadAccount(key: number, current: Access) {
+  async function loadAccount(
+    key: number,
+    current: Access,
+    allowRefresh: boolean,
+  ) {
+    let token = current;
+    let canRefresh = allowRefresh;
+    if (canRefresh && isAccessExpired(token)) {
+      token = await refresh(key, token);
+      canRefresh = false;
+    }
+    requireCurrent(key);
+    requireCurrentCookie();
+    let [profileResponse, workspacesResponse] = await Promise.all([
+      api.protectedRequest('/api/auth/me', token.accessToken),
+      api.protectedRequest('/api/auth/workspaces', token.accessToken),
+    ]);
+    requireCurrent(key);
+    requireCurrentCookie();
+    if (
+      (profileResponse.status === 401 || workspacesResponse.status === 401) &&
+      canRefresh
+    ) {
+      const next =
+        access && access !== token ? access : await refresh(key, token);
+      requireCurrent(key);
+      requireCurrentCookie();
+      [profileResponse, workspacesResponse] = await Promise.all([
+        api.protectedRequest('/api/auth/me', next.accessToken),
+        api.protectedRequest('/api/auth/workspaces', next.accessToken),
+      ]);
+      requireCurrent(key);
+      requireCurrentCookie();
+    }
+    if (profileResponse.status === 401)
+      throw await accountResponse<Profile>(profileResponse);
+    if (workspacesResponse.status === 401)
+      throw await accountResponse<WorkspaceAccess>(workspacesResponse);
     const [profile, workspaces] = await Promise.all([
-      api
-        .protectedRequest('/api/auth/me', current.accessToken)
-        .then(accountResponse<Profile>),
-      api
-        .protectedRequest('/api/auth/workspaces', current.accessToken)
-        .then(accountResponse<WorkspaceAccess>),
+      accountResponse<Profile>(profileResponse),
+      accountResponse<WorkspaceAccess>(workspacesResponse),
     ]);
     requireCurrent(key);
     requireCurrentCookie();
@@ -104,11 +145,14 @@ export function createAccountSession(
   }
 
   function restore() {
+    if (revocationPending) return Promise.resolve();
     if (bootstrap) return bootstrap;
     const key = generation;
+    const hadAccess = access !== null;
     publish({ kind: 'loading' });
     const pending = (async () => {
       try {
+        let allowRefresh = true;
         if (!access) {
           await lock(async () => {
             requireCurrent(key);
@@ -117,13 +161,14 @@ export function createAccountSession(
             access = issued;
             cookieRevision = readChange();
           });
+          allowRefresh = false;
         }
         requireCurrent(key);
-        if (access) await loadAccount(key, access);
+        if (access) await loadAccount(key, access, allowRefresh);
       } catch (error) {
         if (key !== generation) return;
         if (error instanceof IdentityError && error.status === 401)
-          clear('guest');
+          clear(hadAccess ? 'expired' : 'guest');
         else publish({ kind: 'error', error });
       }
     })();
@@ -170,10 +215,9 @@ export function createAccountSession(
     if (!access || snapshot.kind !== 'active') throw expired();
     requireCurrentCookie();
     const previous = access;
-    const first =
-      Date.parse(previous.expiresAt) <= Date.now()
-        ? await refresh(key, previous)
-        : previous;
+    const first = isAccessExpired(previous)
+      ? await refresh(key, previous)
+      : previous;
     init?.signal?.throwIfAborted();
     requireCurrent(key);
     const response = await api.protectedRequest(path, first.accessToken, init);
@@ -212,6 +256,7 @@ export function createAccountSession(
         const nextKey = ++generation;
         access = issued;
         renewal = undefined;
+        revocationPending = false;
         notifyChange();
         cookieRevision = readChange();
         publish({ kind: 'loading' });
@@ -219,7 +264,7 @@ export function createAccountSession(
       });
       try {
         requireCurrent(key);
-        if (access) await loadAccount(key, access);
+        if (access) await loadAccount(key, access, true);
       } catch (error) {
         if (key === generation) {
           if (error instanceof IdentityError && error.status === 401)
@@ -230,14 +275,46 @@ export function createAccountSession(
       }
     },
     async logout() {
-      const key = generation;
-      await lock(async () => {
-        requireCurrent(key);
-        requireCurrentCookie();
-        await api.logout();
-        notifyChange();
-        clear('guest');
-      });
+      if (signOut) return signOut;
+      requireCurrentCookie();
+      if (
+        !revocationPending &&
+        (snapshot.kind === 'guest' || snapshot.kind === 'expired')
+      ) {
+        return;
+      }
+      const key = ++generation;
+      access = null;
+      renewal = undefined;
+      revocationPending = true;
+      publish({ kind: 'signing-out' });
+      notifyChange();
+      cookieRevision = readChange();
+      const pending = (async () => {
+        try {
+          await lock(async () => {
+            requireCurrent(key);
+            requireCurrentCookie();
+            await api.logout();
+            requireCurrent(key);
+            notifyChange();
+            cookieRevision = readChange();
+            revocationPending = false;
+            publish({ kind: 'guest' });
+          });
+        } catch (error) {
+          if (key === generation) {
+            publish({ kind: 'logout-error', error });
+          }
+          throw error;
+        }
+      })();
+      signOut = pending;
+      const release = () => {
+        if (signOut === pending) signOut = undefined;
+      };
+      void pending.then(release, release);
+      return pending;
     },
     otherTabChanged() {
       const revision = readChange();
