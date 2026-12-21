@@ -104,6 +104,23 @@ internal static class PropertyVisibility
         return VisibilityChange.Applied;
     }
 
+    public static VisibilityChange SetRoomPublication(PropertyActor actor, Guid propertyId, Guid roomId,
+        RoomingProperty property, RentalRoom room, bool publish, bool requirementsMet, out RentalRoom updated)
+    {
+        updated = room;
+        if (!CanManageRoom(actor, propertyId, roomId, property, room))
+            return VisibilityChange.ResourceUnavailable;
+
+        if (publish ? room.Status != RoomStatus.Hidden : room.Status != RoomStatus.Available)
+            return VisibilityChange.StateConflict;
+
+        if (!requirementsMet)
+            return VisibilityChange.PreconditionsNotMet;
+
+        updated = room with { Status = publish ? RoomStatus.Available : RoomStatus.Hidden };
+        return VisibilityChange.Applied;
+    }
+
     private static bool IsPublicProperty(Guid propertyId, RoomingProperty property) =>
         MatchesProperty(propertyId, property) && property.Status == PropertyStatus.Published;
 

@@ -343,6 +343,572 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Property.BillingServiceTypeRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("IconKey")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MeterUnit")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("BillingServiceTypes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_BillingServiceTypes_Metadata", "btrim(\"Name\") <> '' AND btrim(\"IconKey\") <> '' AND (\"MeterUnit\" IS NULL OR btrim(\"MeterUnit\") <> '')");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.ContractTemplateRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("TemplateObjectKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TemplateObjectKey")
+                        .IsUnique();
+
+                    b.ToTable("ContractTemplates", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractTemplates_Metadata", "btrim(\"Name\") <> '' AND btrim(\"TemplateObjectKey\") <> ''");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyApplicationRow", b =>
+                {
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EvidenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Submission")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<long>("Version")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("RentalPropertyId");
+
+                    b.HasIndex("OwnerUserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_RentalPropertyApplications_FirstOwner")
+                        .HasFilter(" \"Submission\" = 'FirstProperty'");
+
+                    b.HasIndex("RentalPropertyId", "EvidenceId");
+
+                    b.HasIndex("RentalPropertyId", "OwnerUserId")
+                        .IsUnique();
+
+                    b.ToTable("RentalPropertyApplications", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalPropertyApplications_Values", " \"Version\" BETWEEN 1 AND 9007199254740991 AND \"Submission\" IN ('FirstProperty', 'AdditionalProperty')");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyDecisionRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Approved")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("AuthorityConfirmed")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("EvidenceCheck")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid>("EvidenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ExceptionReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<bool>("NotificationStaged")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ReviewerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EvidenceId")
+                        .IsUnique();
+
+                    b.HasIndex("ReviewerId");
+
+                    b.HasIndex("RentalPropertyId", "EvidenceId");
+
+                    b.ToTable("RentalPropertyReviewDecisions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalPropertyReviewDecisions_ExceptionReason", "CASE WHEN \"Approved\" AND \"EvidenceCheck\" IN ('RequiresManualReview', 'ManuallyCleared')\n    THEN \"ExceptionReason\" IS NOT NULL AND btrim(\"ExceptionReason\") <> ''\n    ELSE \"ExceptionReason\" IS NULL\nEND");
+
+                            t.HasCheckConstraint("CK_RentalPropertyReviewDecisions_Reason", "btrim(\"Reason\") <> ''");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyDocumentRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DocumentType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("EvidenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ObjectKey")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTimeOffset>("UploadedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EvidenceId", "ObjectKey")
+                        .IsUnique();
+
+                    b.ToTable("RentalPropertyLegalDocuments", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalPropertyLegalDocuments_Metadata", "btrim(\"DocumentType\") <> '' AND btrim(\"ObjectKey\") <> ''");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyEvidenceRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ApplicantCapacity")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("RentalPropertyEvidence", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalPropertyEvidence_Capacity", " \"ApplicantCapacity\" IN ('Owner', 'AuthorizedRepresentative', 'Sublessor')");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyPolicyRow", b =>
+                {
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ContractTemplateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal?>("DepositAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<string>("DepositMode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<short?>("DepositMonths")
+                        .HasColumnType("smallint");
+
+                    b.Property<short?>("MaxRentalMonths")
+                        .HasColumnType("smallint");
+
+                    b.Property<short>("MinRentalMonths")
+                        .HasColumnType("smallint");
+
+                    b.Property<short>("PaymentDay")
+                        .HasColumnType("smallint");
+
+                    b.HasKey("RentalPropertyId");
+
+                    b.HasIndex("ContractTemplateId");
+
+                    b.ToTable("RentalPropertyPolicies", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalPropertyPolicies_Terms", "\"MinRentalMonths\" > 0 AND (\"MaxRentalMonths\" IS NULL OR \"MaxRentalMonths\" >= \"MinRentalMonths\")\nAND \"PaymentDay\" BETWEEN 1 AND 28\nAND ((\"DepositMode\" = 'ByRentMonths' AND \"DepositMonths\" IS NOT NULL AND \"DepositMonths\" > 0 AND \"DepositAmount\" IS NULL)\n  OR (\"DepositMode\" = 'FixedAmount' AND \"DepositMonths\" IS NULL AND \"DepositAmount\" IS NOT NULL AND \"DepositAmount\" > 0))");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AddressLine")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<decimal>("Latitude")
+                        .HasPrecision(10, 7)
+                        .HasColumnType("numeric(10,7)");
+
+                    b.Property<decimal>("Longitude")
+                        .HasPrecision(10, 7)
+                        .HasColumnType("numeric(10,7)");
+
+                    b.Property<decimal?>("MonthlyRent")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PropertyTypeCode")
+                        .IsRequired()
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("RejectedReason")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewedByAdminId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RulesText")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Pending");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("WardCode")
+                        .IsRequired()
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerUserId");
+
+                    b.HasIndex("PropertyTypeCode");
+
+                    b.HasIndex("ReviewedByAdminId");
+
+                    b.HasIndex("WardCode");
+
+                    b.HasIndex("Status", "CreatedAt", "Id");
+
+                    b.ToTable("RentalProperties", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalProperties_Coordinates", " \"Latitude\" BETWEEN -90 AND 90 AND \"Longitude\" BETWEEN -180 AND 180");
+
+                            t.HasCheckConstraint("CK_RentalProperties_Decision", "(\"Status\" = 'Pending' AND \"ReviewedByAdminId\" IS NULL AND \"ReviewedAt\" IS NULL AND \"RejectedReason\" IS NULL)\nOR (\"Status\" = 'Rejected' AND \"ReviewedByAdminId\" IS NOT NULL AND \"ReviewedAt\" IS NOT NULL\n    AND \"RejectedReason\" IS NOT NULL AND btrim(\"RejectedReason\") <> '')\nOR (\"Status\" IN ('Hidden', 'Published') AND \"ReviewedByAdminId\" IS NOT NULL\n    AND \"ReviewedAt\" IS NOT NULL AND \"RejectedReason\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_RentalProperties_Description", "btrim(\"Name\") <> '' AND btrim(\"Description\") <> '' AND btrim(\"AddressLine\") <> ''");
+
+                            t.HasCheckConstraint("CK_RentalProperties_MonthlyRent", " \"MonthlyRent\" IS NULL OR \"MonthlyRent\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyServicePriceRow", b =>
+                {
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ServiceTypeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("EffectiveFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("EffectiveTo")
+                        .HasColumnType("date");
+
+                    b.Property<string>("PricingUnit")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<decimal>("UnitPrice")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.HasKey("RentalPropertyId", "ServiceTypeId", "EffectiveFrom");
+
+                    b.HasIndex("ServiceTypeId");
+
+                    b.ToTable("RentalPropertyServicePrices", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalPropertyServicePrices_Values", "\"UnitPrice\" > 0 AND (\"EffectiveTo\" IS NULL OR \"EffectiveTo\" > \"EffectiveFrom\")\nAND \"PricingUnit\" IN ('MeterReading', 'PerMonth', 'PerPersonPerMonth')");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyTypeRow", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("RentalMode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("RentalPropertyTypes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalPropertyTypes_Values", "btrim(\"Code\") <> '' AND btrim(\"Name\") <> '' AND \"RentalMode\" IN ('ByRoom', 'WholeProperty')");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "ROOMING_HOUSE",
+                            IsActive = true,
+                            Name = "Khu trọ",
+                            RentalMode = "ByRoom"
+                        },
+                        new
+                        {
+                            Code = "ENTIRE_HOUSE",
+                            IsActive = true,
+                            Name = "Nhà nguyên căn",
+                            RentalMode = "WholeProperty"
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.ProvinceRow", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("AdministrativeProvinces", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AdministrativeProvinces_Names", "btrim(\"Code\") <> '' AND btrim(\"Name\") <> ''");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.RoomPriceTierRow", b =>
+                {
+                    b.Property<Guid>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("OccupantCount")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("MonthlyRent")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.HasKey("RoomId", "OccupantCount");
+
+                    b.ToTable("RoomPriceTiers", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RoomPriceTiers_Values", " \"OccupantCount\" > 0 AND \"MonthlyRent\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.RoomRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("AreaM2")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Floor")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MaxOccupants")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("MonthlyRent")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<string>("PricingMode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RoomNumber")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Hidden");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RentalPropertyId");
+
+                    b.ToTable("Rooms", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Rooms_Values", "btrim(\"RoomNumber\") <> '' AND \"AreaM2\" > 0 AND \"MaxOccupants\" > 0\nAND \"Status\" IN ('Hidden', 'Available', 'Reserved', 'Occupied', 'Maintenance')\nAND ((\"PricingMode\" = 'ByOccupancy' AND \"MonthlyRent\" IS NULL)\n  OR (\"PricingMode\" = 'Fixed' AND ((\"MonthlyRent\" IS NULL AND \"Status\" = 'Hidden') OR \"MonthlyRent\" > 0)\n      AND (\"Status\" = 'Hidden' OR \"MonthlyRent\" IS NOT NULL)))");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.ServicePricePublicationRow", b =>
+                {
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ServiceTypeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("EffectiveFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("PublishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("RentalPropertyId", "ServiceTypeId", "EffectiveFrom");
+
+                    b.ToTable("RentalPropertyServicePricePublications", (string)null);
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.WardRow", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("ProvinceCode")
+                        .IsRequired()
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Code");
+
+                    b.HasIndex("ProvinceCode");
+
+                    b.ToTable("AdministrativeWards", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AdministrativeWards_Names", "btrim(\"Code\") <> '' AND btrim(\"Name\") <> ''");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Auth.Persistence.AdminMfaEnrollment", b =>
                 {
                     b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
@@ -403,6 +969,174 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .HasForeignKey("RecipientUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyApplicationRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyEvidenceRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId", "EvidenceId")
+                        .HasPrincipalKey("RentalPropertyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithOne("Application")
+                        .HasForeignKey("Tronee.Api.Features.Property.PropertyApplicationRow", "RentalPropertyId", "OwnerUserId")
+                        .HasPrincipalKey("Tronee.Api.Features.Property.PropertyRow", "Id", "OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyDecisionRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyEvidenceRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId", "EvidenceId")
+                        .HasPrincipalKey("RentalPropertyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyDocumentRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyEvidenceRow", null)
+                        .WithMany("Documents")
+                        .HasForeignKey("EvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyEvidenceRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyPolicyRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.ContractTemplateRow", null)
+                        .WithMany()
+                        .HasForeignKey("ContractTemplateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithOne()
+                        .HasForeignKey("Tronee.Api.Features.Property.PropertyPolicyRow", "RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyTypeRow", "Type")
+                        .WithMany()
+                        .HasForeignKey("PropertyTypeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewedByAdminId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Property.WardRow", null)
+                        .WithMany()
+                        .HasForeignKey("WardCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Type");
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyServicePriceRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.BillingServiceTypeRow", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceTypeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.RoomPriceTierRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.RoomRow", null)
+                        .WithMany("PriceTiers")
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.RoomRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.ServicePricePublicationRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyServicePriceRow", null)
+                        .WithOne("Publication")
+                        .HasForeignKey("Tronee.Api.Features.Property.ServicePricePublicationRow", "RentalPropertyId", "ServiceTypeId", "EffectiveFrom")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.WardRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.ProvinceRow", "Province")
+                        .WithMany()
+                        .HasForeignKey("ProvinceCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Province");
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyEvidenceRow", b =>
+                {
+                    b.Navigation("Documents");
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyRow", b =>
+                {
+                    b.Navigation("Application")
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyServicePriceRow", b =>
+                {
+                    b.Navigation("Publication");
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.RoomRow", b =>
+                {
+                    b.Navigation("PriceTiers");
                 });
 #pragma warning restore 612, 618
         }
