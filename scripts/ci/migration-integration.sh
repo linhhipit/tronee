@@ -92,10 +92,10 @@ schema_dump() (
         -U tronee_migrator -d "$database" > "$1"
 )
 
-postgres="Host=$host;Port=5432;Database=$database;SSL Mode=Disable;GSS Encryption Mode=Disable"
+postgres="Host=$host;Port=5432;SSL Mode=Disable;GSS Encryption Mode=Disable"
 app=src/Tronee.Api/bin/Release/net10.0/Tronee.Api.dll
 migrate() (
-    export ConnectionStrings__Postgres="$postgres;Username=tronee_migrator;Password=$migrator_password"
+    export ConnectionStrings__Postgres="$postgres;Database=${1:-$database};Username=tronee_migrator;Password=$migrator_password"
     dotnet "$app" --migrate-database
 )
 
@@ -115,7 +115,7 @@ step 'Dump schema after the second run' schema_dump "$output/up-again.sql"
 step 'Compare Up and second Up byte for byte' cmp "$output/up-first.sql" "$output/up-again.sql"
 
 generate_down() (
-    export ConnectionStrings__Postgres="$postgres;Username=tronee_migrator;Password=$migrator_password"
+    export ConnectionStrings__Postgres="$postgres;Database=$database;Username=tronee_migrator;Password=$migrator_password"
     export ConnectionStrings__Redis='!/tmp/tronee-ci-unused-redis.sock' Smtp__Host='mailpit-testing'
     dotnet ef migrations script "$migration" 0 --project src/Tronee.Api --configuration Release \
         --no-build --output "$output/down.sql"
@@ -131,12 +131,15 @@ step 'Compare original Up and Up after Down byte for byte' cmp "$output/up-first
 sha256sum "$output/up-first.sql" "$output/up-again.sql" "$output/up-after-down.sql"
 
 migration_catalog_sql | step 'Assert migration catalog and list live objects' migrator_sql > "$output/catalog.log"
-migrator_sql <<'SQL'
+grant_runtime_tables() {
+    migrator_sql -d "$1" <<'SQL'
 GRANT USAGE ON SCHEMA public TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     "AdminMfaEnrollments", "AdminPermissionGrants", "AuthSessions", "AuthUsers",
     "ExternalLogins", "OutboxMessages", "RefreshCredentials" TO tronee_runtime;
 SQL
+}
+grant_runtime_tables "$database"
 migration_runtime_sql | step 'Check runtime DML and DDL rejection' runtime_sql > "$output/runtime-role.log" 2>&1
 migration_constraints_sql | step 'Check Admin grant and outbox constraints' migrator_sql > "$output/constraints.log" 2>&1
 
@@ -145,5 +148,53 @@ race() (
     python3 -B scripts/ci/migration-grant-race.py "${client[@]}" -U tronee_migrator
 )
 step 'Race two transactions inserting the same active grant' race > "$output/grant-race.log" 2>&1
+
+identity_database=tronee_ci_identity
+"${bootstrap[@]}" -d postgres <<SQL
+CREATE DATABASE $identity_database OWNER tronee_migrator;
+REVOKE ALL ON DATABASE $identity_database FROM PUBLIC;
+GRANT CONNECT, CREATE ON DATABASE $identity_database TO tronee_runtime;
+SQL
+# The opt-in fixture owns its temporary schemas. The migrated public schema stays owned by the migrator.
+"${bootstrap[@]}" -d "$identity_database" -c 'ALTER SCHEMA public OWNER TO tronee_migrator; REVOKE ALL ON SCHEMA public FROM PUBLIC;'
+step 'Migrate the isolated Identity test database' migrate "$identity_database"
+grant_runtime_tables "$identity_database"
+
+run_identity_tests() (
+    local test_results rc=0
+    test_results=$(mktemp -d "$output/identity-trx.XXXXXXXX") || return
+    trap 'rm -r -- "$test_results"' EXIT
+    export TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE=1
+    export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
+    dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
+        -m:1 -p:UseSharedCompilation=false \
+        --filter 'FullyQualifiedName~Tronee.IntegrationTests.Identity.AuthPostgres' \
+        --results-directory "$test_results" --logger 'trx;LogFileName=identity-postgres.trx' \
+        --logger 'console;verbosity=normal' || rc=$?
+    python3 - "$test_results/identity-postgres.trx" <<'PY' || return
+import sys
+import xml.etree.ElementTree as ET
+
+try:
+    summary = ET.parse(sys.argv[1]).find("./{*}ResultSummary/{*}Counters")
+    total, executed, passed, skipped = (
+        int(summary.attrib[name]) for name in ("total", "executed", "passed", "notExecuted")
+    )
+except (OSError, ET.ParseError, AttributeError, KeyError, ValueError):
+    sys.exit("Missing or invalid TRX counters for Identity PostgreSQL tests.")
+print(f"Identity PostgreSQL totals: total={total} executed={executed} passed={passed} skipped={skipped}")
+if not (total == executed == passed and passed > 0 and skipped == 0):
+    sys.exit("Identity PostgreSQL tests must run, all pass and have zero skips.")
+PY
+    return "$rc"
+)
+
+# Preserve the console and verified TRX counts, without retaining raw TRX or credentials.
+step 'Run Identity PostgreSQL integration tests' run_identity_tests 2>&1 |
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line//"$migrator_password"/[REDACTED]}
+        printf '%s\n' "${line//"$runtime_password"/[REDACTED]}"
+    done | tee "$output/identity-postgres.log"
+
 printf '\nNOT RUN: TRONEE_RUN_POSTGRES_REDIS_FIXTURES requires a Redis service, absent in this job.\n'
 printf 'PASS: PostgreSQL 17 migration integration.\n'

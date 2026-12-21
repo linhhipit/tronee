@@ -1,0 +1,466 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Identity;
+using Tronee.Api.Infrastructure;
+
+namespace Tronee.IntegrationTests.Identity;
+
+public sealed class AuthPostgresTests
+{
+    private const string OptIn = "TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE";
+
+    [FixtureFact(OptIn)]
+    public async Task AccountVerificationAndSessionLifecyclePersistAndWorkspaceUsesCurrentRole()
+    {
+        await using var fixture = await IdentityFixture.StartAsync();
+        var email = "fixture@example.invalid";
+        var passphrase = "synthetic account password";
+        var registration = new { Email = email, Password = passphrase, DisplayName = "Fixture User" };
+
+        var registrations = await Task.WhenAll(fixture.PostAsync("register", registration),
+            fixture.PostAsync("register", registration with { Email = "FIXTURE@example.invalid" }));
+        using var first = registrations[0];
+        using var duplicate = registrations[1];
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        Assert.Equal(first.StatusCode, duplicate.StatusCode);
+
+        Guid userId;
+        string verification;
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var user = await db.Set<AuthUser>().SingleAsync();
+            userId = user.Id;
+            Assert.Equal(AuthRoles.Tenant, user.Role);
+            Assert.Null(user.VerifiedAt);
+            Assert.False(string.Equals(passphrase, user.PasswordHash, StringComparison.Ordinal));
+            verification = await ReadLatestVerificationAsync(scope.ServiceProvider);
+        }
+
+        using var unknown = await fixture.PostAsync("login", new { Email = "missing@example.invalid", Password = passphrase });
+        using var incorrect = await fixture.PostAsync("login", new { Email = email, Password = passphrase + "x" });
+        await AuthEndpointsTests.AssertProblemAsync(unknown, HttpStatusCode.Unauthorized, "credentials_invalid");
+        await AuthEndpointsTests.AssertProblemAsync(incorrect, HttpStatusCode.Unauthorized, "credentials_invalid");
+        using var pending = await fixture.PostAsync("login", new { Email = email, Password = passphrase });
+        await AuthEndpointsTests.AssertProblemAsync(pending, HttpStatusCode.Forbidden, "email_verification_required");
+
+        using var verified = await fixture.PostAsync("verify-email", new { Token = verification });
+        Assert.Equal(HttpStatusCode.NoContent, verified.StatusCode);
+        using var reused = await fixture.PostAsync("verify-email", new { Token = verification });
+        await AuthEndpointsTests.AssertProblemAsync(reused, HttpStatusCode.BadRequest, "verification_link_invalid");
+
+        var signedIn = await fixture.LoginAsync(email, passphrase);
+        using var profile = await fixture.GetAsync("/api/auth/me", signedIn.Access);
+        Assert.Equal(HttpStatusCode.OK, profile.StatusCode);
+        using var body = await profile.Content.ReadFromJsonAsync<JsonDocument>();
+        Assert.Equal(userId, body!.RootElement.GetProperty("id").GetGuid());
+        Assert.Equal(AuthRoles.Tenant, body.RootElement.GetProperty("role").GetString());
+        Assert.False(body.RootElement.TryGetProperty("passwordHash", out _));
+        Assert.False(body.RootElement.TryGetProperty("verificationHash", out _));
+        Assert.Equal(new[] { "tenant" }, await fixture.WorkspacesAsync(signedIn.Access));
+
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var promotion = scope.ServiceProvider.GetRequiredService<LandlordCapability>();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            Assert.True(await promotion.GrantAfterFirstApprovalAsync(userId, CancellationToken.None));
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(new[] { "tenant", "landlord" }, await fixture.WorkspacesAsync(signedIn.Access));
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            await db.Set<AuthUser>().Where(user => user.Id == userId)
+                .ExecuteUpdateAsync(update => update.SetProperty(user => user.Role, AuthRoles.Tenant));
+        }
+
+        Assert.Equal(new[] { "tenant" }, await fixture.WorkspacesAsync(signedIn.Access));
+
+        // Independent requests consume the same credential. Only one can rotate, and reuse revokes the session.
+        var attempts = await Task.WhenAll(fixture.PostAsync("refresh", cookie: signedIn.Cookie),
+            fixture.PostAsync("refresh", cookie: signedIn.Cookie));
+        using var winner = attempts.SingleOrDefault(response => response.StatusCode == HttpStatusCode.OK);
+        using var rejected = attempts.SingleOrDefault(response => response.StatusCode == HttpStatusCode.Unauthorized);
+        Assert.NotNull(winner);
+        Assert.NotNull(rejected);
+        var rotated = await IdentityFixture.ReadSessionAsync(winner);
+        Assert.False(string.Equals(rotated.Cookie, signedIn.Cookie, StringComparison.Ordinal));
+        await AuthEndpointsTests.AssertProblemAsync(rejected, HttpStatusCode.Unauthorized, "session_invalid");
+        using var revoked = await fixture.GetAsync("/api/auth/me", rotated.Access);
+        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+
+        var fresh = await fixture.LoginAsync(email, passphrase);
+        using var logout = await fixture.PostAsync("logout", cookie: fresh.Cookie);
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        using var loggedOut = await fixture.GetAsync("/api/auth/me", fresh.Access);
+        Assert.Equal(HttpStatusCode.Unauthorized, loggedOut.StatusCode);
+        using var again = await fixture.PostAsync("logout", cookie: fresh.Cookie);
+        Assert.Equal(HttpStatusCode.NoContent, again.StatusCode);
+
+        await using var finalScope = fixture.App.Services.CreateAsyncScope();
+        var finalDb = finalScope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        Assert.Equal(2, await finalDb.Set<AuthSession>().CountAsync(session => session.RevokedAt != null));
+        Assert.Equal(1, await finalDb.Set<RefreshCredential>().CountAsync(credential => credential.UsedAt != null));
+        Assert.Equal(1, await finalDb.Set<OutboxMessage>().CountAsync());
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task AdminRequiresActiveEnrollmentSessionMfaAndTheRightScope()
+    {
+        var supportCaseId = Guid.NewGuid();
+        var otherSupportCaseId = Guid.NewGuid();
+        await using var fixture = await IdentityFixture.StartAsync(app =>
+        {
+            app.MapGet("/test-identity/support/{id:guid}", async (Guid id, HttpContext http, IAuthorizationService auth) =>
+            {
+                // The isolated fixture only has these two synthetic records.
+                if (id != supportCaseId && id != otherSupportCaseId)
+                {
+                    return Results.NotFound();
+                }
+
+                var scope = new AdminAuthorizationScope(AdminAuthorizationScope.SupportCase, id);
+                var allowed = await auth.AuthorizeAsync(http.User, scope, IdentityPolicies.ForAdmin(AdminPermissions.Support));
+                return allowed.Succeeded ? Results.NoContent() : Results.Forbid();
+            }).RequireAuthorization();
+            app.MapGet("/test-identity/payout", () => Results.NoContent())
+                .RequireAuthorization(IdentityPolicies.ForAdmin(AdminPermissions.PayoutApproval));
+        });
+
+        var accountId = Guid.NewGuid();
+        var passphrase = "synthetic admin password";
+        var now = DateTimeOffset.UtcNow;
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<TroneeDbContext>();
+        db.Set<AuthUser>().Add(new AuthUser
+        {
+            Id = accountId,
+            Email = "fixture-admin@example.invalid",
+            NormalizedEmail = "FIXTURE-ADMIN@EXAMPLE.INVALID",
+            DisplayName = "Fixture Admin",
+            PasswordHash = services.GetRequiredService<IdentityPasswords>().Hash(passphrase),
+            Role = AuthRoles.Admin,
+            CreatedAt = now,
+            VerifiedAt = now
+        });
+        await db.SaveChangesAsync();
+        var session = await fixture.LoginAsync("fixture-admin@example.invalid", passphrase);
+
+        var accessible = $"/test-identity/support/{supportCaseId}";
+        var inaccessible = $"/test-identity/support/{otherSupportCaseId}";
+        Assert.Empty(await fixture.WorkspacesAsync(session.Access));
+        await AssertAccessAsync(accessible, HttpStatusCode.Forbidden);
+
+        var grant = new AdminPermissionGrant
+        {
+            Id = Guid.NewGuid(),
+            AdminUserId = accountId,
+            Permission = AdminPermissions.Support,
+            ScopeType = AdminAuthorizationScope.SupportCase,
+            ScopeId = supportCaseId,
+            GrantedAt = now
+        };
+        db.Set<AdminPermissionGrant>().AddRange(grant, new AdminPermissionGrant
+        {
+            Id = Guid.NewGuid(),
+            AdminUserId = accountId,
+            Permission = AdminPermissions.PayoutApproval,
+            ScopeType = AdminAuthorizationScope.Global,
+            GrantedAt = now.AddDays(1)
+        });
+        var enrollment = new AdminMfaEnrollment
+        {
+            AdminUserId = accountId,
+            Method = "Fixture",
+            Status = AdminMfaEnrollment.Active,
+            CredentialRef = "fixture-reference"
+        };
+        db.Set<AdminMfaEnrollment>().Add(enrollment);
+        await db.SaveChangesAsync();
+        await AssertAccessAsync(accessible, HttpStatusCode.Forbidden);
+
+        await db.Set<AuthSession>().Where(row => row.UserId == accountId)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.AdminMfaVerifiedAt, DateTimeOffset.UtcNow));
+        Assert.Equal(new[] { "admin" }, await fixture.WorkspacesAsync(session.Access));
+        using (var response = await fixture.GetAsync("/api/auth/workspaces", session.Access))
+        {
+            using var workspace = await response.Content.ReadFromJsonAsync<JsonDocument>();
+            Assert.Equal(AdminPermissions.Support, Assert.Single(workspace!.RootElement.GetProperty("adminPermissions")
+                .EnumerateArray()).GetString());
+        }
+
+        await AssertAccessAsync(accessible, HttpStatusCode.NoContent);
+        await AssertAccessAsync(inaccessible, HttpStatusCode.Forbidden);
+        await AssertAccessAsync("/test-identity/payout", HttpStatusCode.Forbidden);
+
+        enrollment.Status = "Disabled";
+        await db.SaveChangesAsync();
+        await AssertAccessAsync(accessible, HttpStatusCode.Forbidden);
+        Assert.Empty(await fixture.WorkspacesAsync(session.Access));
+
+        // Re-enable only in the fixture to isolate the revocation assertion from the enrollment assertion.
+        enrollment.Status = AdminMfaEnrollment.Active;
+        grant.RevokedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        await AssertAccessAsync(accessible, HttpStatusCode.Forbidden);
+        Assert.Empty(await fixture.WorkspacesAsync(session.Access));
+        Assert.Equal(2, await db.Set<AdminPermissionGrant>().CountAsync());
+
+        var freshGrant = new AdminPermissionGrant
+        {
+            Id = Guid.NewGuid(),
+            AdminUserId = accountId,
+            Permission = AdminPermissions.Support,
+            ScopeType = AdminAuthorizationScope.Global,
+            GrantedAt = now
+        };
+        db.Set<AdminPermissionGrant>().Add(freshGrant);
+        await db.SaveChangesAsync();
+        await AssertAccessAsync(inaccessible, HttpStatusCode.NoContent);
+
+        await using var duplicateScope = fixture.App.Services.CreateAsyncScope();
+        var duplicateDb = duplicateScope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        duplicateDb.Set<AdminPermissionGrant>().Add(new AdminPermissionGrant
+        {
+            Id = Guid.NewGuid(),
+            AdminUserId = accountId,
+            Permission = AdminPermissions.Support,
+            ScopeType = AdminAuthorizationScope.Global,
+            GrantedAt = now
+        });
+        var conflict = await Assert.ThrowsAsync<DbUpdateException>(() => duplicateDb.SaveChangesAsync());
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, Assert.IsType<PostgresException>(conflict.InnerException).SqlState);
+
+        async Task AssertAccessAsync(string route, HttpStatusCode status)
+        {
+            using var response = await fixture.GetAsync(route, session.Access);
+            Assert.Equal(status, response.StatusCode);
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task ResendLimitsKeepCompletedRowsAndSupersedePreviousLinks()
+    {
+        var clock = new FixtureClock();
+        await using var fixture = await IdentityFixture.StartAsync(clock: clock);
+        var email = "pending@example.invalid";
+        var passphrase = "synthetic pending passphrase";
+        using var registered = await fixture.PostAsync("register",
+            new { Email = email, Password = passphrase, DisplayName = "Pending Fixture" });
+        Assert.Equal(HttpStatusCode.Accepted, registered.StatusCode);
+
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        var original = await ReadLatestVerificationAsync(scope.ServiceProvider);
+        await ResendAsync();
+        Assert.Equal(1, await db.Set<OutboxMessage>().CountAsync());
+        for (var index = 0; index < 5; index++)
+        {
+            clock.Advance(TimeSpan.FromMinutes(1));
+            await ResendAsync();
+        }
+
+        var resendQuery = db.Set<OutboxMessage>().Where(message => message.Type == VerificationEmailQueue.ResendType);
+        await resendQuery.ExecuteUpdateAsync(update => update.SetProperty(message => message.Payload, (string?)null)
+            .SetProperty(message => message.CompletedAt, clock.GetUtcNow()).SetProperty(message => message.Outcome, "Sent"));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await ResendAsync();
+        Assert.Equal(5, await resendQuery.CountAsync());
+        using var old = await fixture.PostAsync("verify-email", new { Token = original });
+        Assert.Equal(HttpStatusCode.BadRequest, old.StatusCode);
+
+        clock.Advance(TimeSpan.FromHours(24));
+        await ResendAsync();
+        Assert.Equal(6, await resendQuery.CountAsync());
+        var latest = await ReadLatestVerificationAsync(scope.ServiceProvider);
+        using var verified = await fixture.PostAsync("verify-email", new { Token = latest });
+        Assert.Equal(HttpStatusCode.NoContent, verified.StatusCode);
+
+        async Task ResendAsync()
+        {
+            using var response = await fixture.PostAsync("resend-verification", new { Email = email });
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        }
+    }
+
+    private static async Task<string> ReadLatestVerificationAsync(IServiceProvider services)
+    {
+        var db = services.GetRequiredService<TroneeDbContext>();
+        var payload = await db.Set<OutboxMessage>().AsNoTracking().Where(message => message.Payload != null)
+            .OrderByDescending(message => message.CreatedAt).Select(message => message.Payload).FirstAsync();
+        var job = JsonSerializer.Deserialize<VerificationEmailPayload>(payload!)!;
+        var protector = services.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(VerificationEmailQueue.ProtectionPurpose);
+        var raw = protector.Unprotect(job.ProtectedToken);
+        Assert.Equal(job.VerificationHash, AuthTokens.Hash(raw), StringComparer.Ordinal);
+        Assert.False(payload!.Contains(raw, StringComparison.Ordinal));
+        return raw;
+    }
+
+    private sealed class FixtureClock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan duration) => now += duration;
+    }
+
+    private sealed class IdentityFixture(
+        NpgsqlConnection control, string schema, WebApplication app, HttpClient client) : IAsyncDisposable
+    {
+        public WebApplication App { get; } = app;
+
+        public static async Task<IdentityFixture> StartAsync(Action<WebApplication>? map = null, TimeProvider? clock = null)
+        {
+            var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres");
+            if (string.IsNullOrWhiteSpace(connection))
+            {
+                throw new InvalidOperationException("Set TroneeFixtures__IdentityPostgres to an isolated PostgreSQL Testing database.");
+            }
+
+            var control = new NpgsqlConnection(connection);
+            var schema = $"t01_{Guid.NewGuid():N}";
+            WebApplication? app = null;
+            var schemaCreated = false;
+            try
+            {
+                await control.OpenAsync();
+                Assert.Equal(17, control.PostgreSqlVersion.Major);
+                await using var create = new NpgsqlCommand($"""CREATE SCHEMA "{schema}" """, control);
+                await create.ExecuteNonQueryAsync();
+                schemaCreated = true;
+                var isolated = new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema };
+                app = ApiTests.CreateApp(overrides: new()
+                {
+                    ["ConnectionStrings:Postgres"] = isolated.ConnectionString,
+                    ["Identity:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+                }, configure: builder =>
+                {
+                    builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+                    if (clock is not null)
+                    {
+                        builder.Services.AddSingleton(clock);
+                    }
+                });
+
+                map?.Invoke(app);
+                await using (var scope = app.Services.CreateAsyncScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+                    Assert.False(db.Database.HasPendingModelChanges());
+                    await db.Database.MigrateAsync();
+                    await db.GetService<IMigrator>().MigrateAsync("0");
+                    await db.Database.MigrateAsync();
+                }
+
+                await app.StartAsync();
+                return new IdentityFixture(control, schema, app, app.GetTestClient());
+            }
+            catch
+            {
+                if (app is not null)
+                {
+                    await app.DisposeAsync();
+                }
+
+                await DropAsync(control, schema, schemaCreated);
+                throw;
+            }
+        }
+
+        public async Task<HttpResponseMessage> PostAsync(string route, object? requestBody = null, string? cookie = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/auth/{route}");
+            request.Headers.Add(IdentityEndpoints.SessionHeader, "1");
+            if (requestBody is not null)
+            {
+                request.Content = JsonContent.Create(requestBody);
+            }
+
+            if (cookie is not null)
+            {
+                request.Headers.Add("Cookie", cookie);
+            }
+
+            return await client.SendAsync(request);
+        }
+
+        public async Task<HttpResponseMessage> GetAsync(string route, string access)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, route);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            return await client.SendAsync(request);
+        }
+
+        public async Task<string[]> WorkspacesAsync(string access)
+        {
+            using var response = await GetAsync("/api/auth/workspaces", access);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            using var projection = await response.Content.ReadFromJsonAsync<JsonDocument>();
+            return projection!.RootElement.GetProperty("allowedWorkspaces").EnumerateArray()
+                .Select(item => item.GetString()!).ToArray();
+        }
+
+        public async Task<(string Access, string Cookie)> LoginAsync(string email, string passphrase)
+        {
+            using var response = await PostAsync("login", new { Email = email, Password = passphrase });
+            return await ReadSessionAsync(response);
+        }
+
+        public static async Task<(string Access, string Cookie)> ReadSessionAsync(HttpResponseMessage response)
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
+            Assert.StartsWith(IdentityEndpoints.RefreshCookie + "=", cookie, StringComparison.Ordinal);
+            Assert.True(cookie.Contains("; secure", StringComparison.OrdinalIgnoreCase));
+            Assert.True(cookie.Contains("; httponly", StringComparison.OrdinalIgnoreCase));
+            Assert.True(cookie.Contains("; samesite=strict", StringComparison.OrdinalIgnoreCase));
+            Assert.True(cookie.Contains("; path=/", StringComparison.OrdinalIgnoreCase));
+            using var body = await response.Content.ReadFromJsonAsync<JsonDocument>();
+            Assert.False(body!.RootElement.TryGetProperty("refreshToken", out _));
+            return (body.RootElement.GetProperty("accessToken").GetString()!, cookie.Split(';')[0]);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            client.Dispose();
+            try
+            {
+                await App.DisposeAsync();
+            }
+            finally
+            {
+                await DropAsync(control, schema, created: true);
+            }
+        }
+
+        private static async Task DropAsync(NpgsqlConnection control, string schema, bool created)
+        {
+            await using (control)
+            {
+                if (created)
+                {
+                    await using var drop = new NpgsqlCommand($"""DROP SCHEMA "{schema}" CASCADE""", control);
+                    await drop.ExecuteNonQueryAsync();
+                }
+            }
+        }
+    }
+}
