@@ -1,7 +1,16 @@
 namespace Tronee.Api.Features.Property.Domain;
 
 internal enum PropertyReviewSubmission { Unknown, FirstProperty, AdditionalProperty }
-internal enum PropertyEvidenceCheck { Unknown, Checked, RequiresRescan, RequiresManualReview, Conflicting, ManuallyCleared }
+internal enum PropertyEvidenceCheck
+{
+    Unknown,
+    Checked,
+    RequiresRescan,
+    RequiresManualReview,
+    Conflicting,
+    ManuallyCleared,
+    ManuallyConfirmedAdverse
+}
 
 [Flags]
 internal enum PropertyReviewPermission
@@ -64,6 +73,7 @@ internal sealed record PropertyReviewResolution(
     Guid EvidenceSnapshotId);
 
 // Screening, KYC and the documented rental authority are independent server-verified facts.
+// Manual conclusions come from an authorized exception review of this evidence snapshot.
 internal sealed record PropertyReviewEvidence(
     Guid PropertyId,
     Guid SnapshotId,
@@ -119,7 +129,9 @@ internal static class PropertyReviewPolicy
         var permission = current.Submission == PropertyReviewSubmission.FirstProperty
             ? PropertyReviewPermission.VerifyLandlordApplication
             : PropertyReviewPermission.ApproveProperty;
-        if (!actor.Permissions.HasFlag(permission))
+        var confirmedAdverse = evidence?.Check == PropertyEvidenceCheck.ManuallyConfirmedAdverse;
+        if (!actor.Permissions.HasFlag(permission) ||
+            (confirmedAdverse && !actor.Permissions.HasFlag(PropertyReviewPermission.ResolveEvidenceException)))
         {
             return PropertyReviewOutcome.ResourceUnavailable;
         }
@@ -153,8 +165,10 @@ internal static class PropertyReviewPolicy
             return PropertyReviewOutcome.ResourceUnavailable;
         }
 
-        if (evidence.Check is not (PropertyEvidenceCheck.Checked or PropertyEvidenceCheck.ManuallyCleared) ||
-            (decision.Approve && !(evidence.IsComplete && evidence.HasCurrentKyc && evidence.RentalAuthorityConfirmed)))
+        if (evidence.Check is not (PropertyEvidenceCheck.Checked or PropertyEvidenceCheck.ManuallyCleared
+                or PropertyEvidenceCheck.ManuallyConfirmedAdverse) ||
+            (decision.Approve && (confirmedAdverse ||
+                !(evidence.IsComplete && evidence.HasCurrentKyc && evidence.RentalAuthorityConfirmed))))
         {
             return PropertyReviewOutcome.EvidenceNotReady;
         }

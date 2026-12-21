@@ -257,6 +257,66 @@ public sealed class PropertyReviewPolicyTests
         Assert.Equal(AdminId, approved.Resolution!.AdminUserId);
     }
 
+    [Fact]
+    public void Q03_RejectsConfirmedAdverseEvidenceWithReasonAndSnapshot()
+    {
+        var reviewer = Admin with { Permissions = Admin.Permissions | PropertyReviewPermission.ResolveEvidenceException };
+        var evidence = Evidence with
+        {
+            Check = PropertyEvidenceCheck.ManuallyConfirmedAdverse,
+            RentalAuthorityConfirmed = false
+        };
+        var rejection = Approval with { Approve = false, Reason = "fixture-confirmed-adverse-evidence" };
+
+        Assert.Equal(PropertyReviewOutcome.Applied,
+            PropertyReviewPolicy.Review(reviewer, Pending, rejection, evidence, ReviewedAt, out var rejected));
+        Assert.Equal(Pending with
+        {
+            Status = PropertyStatus.Rejected,
+            Version = 6,
+            Resolution = new(AdminId, ReviewedAt, rejection.Reason!, EvidenceId)
+        }, rejected);
+        AssertReviewDenied(PropertyReviewOutcome.InvalidDecision, reviewer, Pending, rejection with { Reason = " " }, evidence);
+        AssertReviewDenied(PropertyReviewOutcome.EvidenceConflict, reviewer, Pending,
+            rejection with { EvidenceSnapshotId = OtherId }, evidence);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Q03_ConfirmedAdverseEvidenceRequiresExceptionAndCasePermissions(bool approve)
+    {
+        var evidence = Evidence with { Check = PropertyEvidenceCheck.ManuallyConfirmedAdverse };
+        var decision = Approval with { Approve = approve };
+        var exceptionOnly = Admin with { Permissions = PropertyReviewPermission.ResolveEvidenceException };
+
+        AssertReviewDenied(PropertyReviewOutcome.ResourceUnavailable, Admin, Pending, decision, evidence);
+        AssertReviewDenied(PropertyReviewOutcome.ResourceUnavailable, Admin, Pending,
+            decision with { ExpectedVersion = 4 }, evidence);
+        AssertReviewDenied(PropertyReviewOutcome.ResourceUnavailable, exceptionOnly, Pending, decision, evidence);
+    }
+
+    [Fact]
+    public void Q03_ConfirmedAdverseEvidenceBlocksApprovalEvenWhenOtherChecksPass()
+    {
+        var reviewer = Admin with { Permissions = Admin.Permissions | PropertyReviewPermission.ResolveEvidenceException };
+        var evidence = Evidence with { Check = PropertyEvidenceCheck.ManuallyConfirmedAdverse };
+
+        AssertReviewDenied(PropertyReviewOutcome.EvidenceNotReady, reviewer, Pending, Approval, evidence);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Q03_TechnicalFailureWaitsForRescanEvenWithExceptionPermission(bool approve)
+    {
+        var reviewer = Admin with { Permissions = Admin.Permissions | PropertyReviewPermission.ResolveEvidenceException };
+        var decision = Approval with { Approve = approve };
+
+        AssertReviewDenied(PropertyReviewOutcome.EvidenceNotReady, reviewer, Pending, decision,
+            Evidence with { Check = PropertyEvidenceCheck.RequiresRescan });
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
