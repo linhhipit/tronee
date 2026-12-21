@@ -11,9 +11,22 @@ const { build, preview } = web("vite");
 const { chromium, expect } = e2e("@playwright/test");
 const { AxeBuilder } = e2e("@axe-core/playwright");
 const contractId = "11111111-1111-4111-8111-111111111111";
+const readContractId = "11111111-1111-4111-8111-111111111112";
 const contractPath = "/hop-dong/" + contractId;
+const contractNoticeId = "22222222-2222-4222-8222-222222222222";
+const readNoticeId = "33333333-3333-4333-8333-333333333333";
+const approvalNoticeId = "44444444-4444-4444-8444-444444444444";
+const storedReadAt = "2026-12-21T00:00:00Z";
 const title = "Hợp đồng thuê phòng 302";
 const notice = "Đã cập nhật hợp đồng thuê phòng 302";
+const noticeBody =
+  "Hợp đồng thuê phòng 302 đã có bản cập nhật mới trong hộp thư của bạn.";
+const readNoticeTitle = "Hợp đồng thuê phòng 305 đã sẵn sàng";
+const readNoticeBody =
+  "Bạn có thể xem lại thông báo hợp đồng phòng 305 bất cứ lúc nào.";
+const approvalTitle = "Hồ sơ chủ trọ đã được duyệt";
+const approvalBody =
+  "Tài khoản của bạn đã có quyền Chủ trọ và vẫn giữ không gian đang dùng.";
 const host = "127.0.0.1";
 
 // Replace only the entry in a second build outside the release directory.
@@ -23,7 +36,14 @@ import {createRoot} from 'react-dom/client';
 import {App} from './App';
 import './styles.css';
 const client={
- sessionKey:'test-session', accountId:'test-account', workspace:'tenant',
+ sessionKey:'test-session',
+ accountId:'test-account',
+ workspace:'tenant',
+ session:{
+   kind:'customer',
+   capabilities:['TENANT','LANDLORD'],
+   destinations:{tenant:['notifications'],landlord:['notifications']}
+ },
  async inbox(signal) {
    const res=await fetch('/fixture/inbox',{signal});
    if(!res.ok) throw Error('Inbox unavailable');
@@ -36,6 +56,10 @@ const client={
    if(res.status===401)return {kind:'signed-out'};
    if(!res.ok)return {kind:'failed'};
    return res.json();
+ },
+ async markRead(id,signal) {
+   const res=await fetch('/fixture/notices/'+id+'/read',{method:'POST',signal});
+   if(!res.ok) throw Error('Mark read failed');
  }
 };
 createRoot(document.getElementById('root')).render(<App client={client}/>);
@@ -74,7 +98,12 @@ async function journey(browser, profile, origin, synthetic) {
   let attempts = 0;
   let status = 200;
   let revokeOnOpen = false;
+  let failNextInbox = false;
   let reads = 0;
+  let contractReadAt = null;
+  let readNoticeReadAt = storedReadAt;
+  let approvalReadAt = null;
+  const markReads = [];
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on("pageerror", () => errors.push("pageerror"));
@@ -86,26 +115,82 @@ async function journey(browser, profile, origin, synthetic) {
     }
     if (synthetic && url.pathname === "/fixture/inbox") {
       reads++;
+      if (failNextInbox) {
+        failNextInbox = false;
+        return route.fulfill({ status: 500, json: {} });
+      }
       return route.fulfill({
         json: [
           {
-            id: "22222222-2222-4222-8222-222222222222",
+            id: contractNoticeId,
+            workspace: "tenant",
+            context: "contract",
             title: notice,
+            body: noticeBody,
+            readAt: contractReadAt,
             target: { type: "contract", id: contractId },
+          },
+          {
+            id: readNoticeId,
+            workspace: "tenant",
+            context: "contract",
+            title: readNoticeTitle,
+            body: readNoticeBody,
+            readAt: readNoticeReadAt,
+            target: { type: "contract", id: readContractId },
+          },
+          {
+            id: approvalNoticeId,
+            workspace: "tenant",
+            context: "landlord-approved",
+            title: approvalTitle,
+            body: approvalBody,
+            readAt: approvalReadAt,
+            target: null,
           },
         ],
       });
     }
-    if (synthetic && url.pathname === "/fixture/contracts/" + contractId) {
+    if (
+      synthetic &&
+      (url.pathname === "/fixture/contracts/" + contractId ||
+        url.pathname === "/fixture/contracts/" + readContractId)
+    ) {
       attempts++;
       const code = revokeOnOpen && attempts === 2 ? 403 : status;
+      const currentId = url.pathname.endsWith(readContractId)
+        ? readContractId
+        : contractId;
       return route.fulfill({
         status: code,
         json:
           code === 200
-            ? { kind: "authorized", contractId, workspace: "tenant", title }
+            ? {
+                kind: "authorized",
+                contractId: currentId,
+                workspace: "tenant",
+                title,
+              }
             : {},
       });
+    }
+    if (
+      synthetic &&
+      route.request().method() === "POST" &&
+      url.pathname.startsWith("/fixture/notices/") &&
+      url.pathname.endsWith("/read")
+    ) {
+      const id = url.pathname.slice(
+        "/fixture/notices/".length,
+        -"/read".length,
+      );
+      markReads.push(id);
+      if (id === contractNoticeId && contractReadAt === null) {
+        contractReadAt = "2026-12-21T01:00:00Z";
+      } else if (id === approvalNoticeId && approvalReadAt === null) {
+        approvalReadAt = "2026-12-21T01:00:00Z";
+      }
+      return route.fulfill({ status: 204 });
     }
     if (url.pathname.startsWith("/fixture/"))
       errors.push("unexpected fixture request");
@@ -113,11 +198,21 @@ async function journey(browser, profile, origin, synthetic) {
   });
   const heading = (name) => page.getByRole("heading", { name, exact: true });
   const link = (name) => page.getByRole("link", { name, exact: true });
-  const open = page.getByRole("button", { name: notice, exact: true });
+  const nav = page.getByRole("navigation", { name: "Điều hướng chính" });
+  const open = page.getByRole("button", {
+    name: "Mở thông báo " + notice,
+    exact: true,
+  });
+  const openRead = page.getByRole("button", {
+    name: "Mở thông báo " + readNoticeTitle,
+    exact: true,
+  });
   try {
     if (!synthetic) {
       await page.goto("/");
       await expect(heading("Tronee")).toBeVisible();
+      await expect(page).toHaveTitle("Tronee");
+      await expect(link("Tronee, về trang chủ")).toBeVisible();
       const live = page.waitForResponse(origin + "/health/live");
       await page.getByRole("button", { name: "Kiểm tra kết nối" }).focus();
       await page.keyboard.press("Enter");
@@ -126,14 +221,15 @@ async function journey(browser, profile, origin, synthetic) {
       await check(page, profile.name + "-home");
       await link("Thông báo").click();
       await expect(page).toHaveURL(origin + "/thong-bao");
+      await expect(page).toHaveTitle("Thông báo, Tronee");
       await expect(page.getByRole("main")).toBeFocused();
-      await expect(
-        page.getByText("Bạn cần đăng nhập để xem nội dung này."),
-      ).toBeVisible();
+      await expect(page.getByRole("status")).toHaveText(
+        "Đăng nhập lại để tiếp tục",
+      );
       await page.goto(contractPath);
-      await expect(
-        page.getByText("Bạn cần đăng nhập để xem nội dung này."),
-      ).toBeVisible();
+      await expect(page.getByRole("status")).toHaveText(
+        "Đăng nhập lại để tiếp tục",
+      );
       await expect(heading(title)).toHaveCount(0);
       await page.goto("/khong-ton-tai");
       await expect(heading("Không tìm thấy trang")).toBeVisible();
@@ -141,6 +237,45 @@ async function journey(browser, profile, origin, synthetic) {
       await expect(heading("Tronee")).toBeVisible();
       console.log("PASS release bundle, live API, guest, 404", profile.name);
     } else {
+      await page.goto("/thong-bao");
+      await expect(page).toHaveTitle("Thông báo, Tronee");
+      await expect(link("Tronee, về trang chủ")).toBeVisible();
+      await expect(
+        nav.getByRole("button", { name: "Người thuê", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByText("2 thông báo chưa đọc")).toBeVisible();
+      await expect(page.getByText(approvalTitle, { exact: true })).toBeVisible();
+      await expect(page.getByText(approvalBody, { exact: true })).toBeVisible();
+      await expect(
+        page.getByText("Người thuê, Hồ sơ chủ trọ đã được duyệt, Chưa đọc", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(page.getByRole("button", { name: /Mở kết quả/ })).toHaveCount(
+        0,
+      );
+      const switchButton = page.getByRole("button", {
+        name: "Chuyển sang Chủ trọ",
+        exact: true,
+      });
+      await expect(switchButton).toBeVisible();
+      await switchButton.click();
+      await expect(
+        nav.getByRole("button", { name: "Chủ trọ", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByText("2 thông báo chưa đọc")).toBeVisible();
+      await expect(
+        page.getByText("Người thuê, Hồ sơ chủ trọ đã được duyệt, Chưa đọc", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      assert.deepEqual(markReads, []);
+      assert.equal(approvalReadAt, null);
+      await nav.getByRole("button", { name: "Người thuê", exact: true }).click();
+      await expect(
+        nav.getByRole("button", { name: "Người thuê", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
+
       for (const code of [403, 404]) {
         status = code;
         await page.goto("/thong-bao");
@@ -149,9 +284,50 @@ async function journey(browser, profile, origin, synthetic) {
           "Không thể mở nội dung này",
         );
         await expect(open).toBeVisible();
+        await expect(page.getByText(notice, { exact: true })).toBeVisible();
+        await expect(page.getByText(noticeBody, { exact: true })).toBeVisible();
         await expect(page).toHaveURL(origin + "/thong-bao");
+        assert.deepEqual(markReads, []);
+        assert.equal(contractReadAt, null);
       }
       await check(page, profile.name + "-blocked");
+
+      status = 403;
+      failNextInbox = true;
+      await open.click();
+      await expect(page).toHaveURL(origin + "/thong-bao");
+      await expect(page.getByRole("alert")).toHaveText(
+        "Chưa tải được nội dung. Vui lòng thử lại.",
+      );
+      await expect(page.getByText(notice, { exact: true })).toBeVisible();
+      await expect(page.getByText(noticeBody, { exact: true })).toBeVisible();
+      await expect(page.getByText("2 thông báo chưa đọc")).toBeVisible();
+      assert.deepEqual(markReads, []);
+      assert.equal(contractReadAt, null);
+      await page.getByRole("button", { name: "Thử lại", exact: true }).click();
+      await expect(page.getByRole("alert")).toHaveCount(0);
+      await expect(page.getByText("2 thông báo chưa đọc")).toBeVisible();
+      assert.equal(contractReadAt, null);
+
+      failNextInbox = true;
+      await openRead.click();
+      await expect(page).toHaveURL(origin + "/thong-bao");
+      await expect(page.getByRole("alert")).toHaveText(
+        "Chưa tải được nội dung. Vui lòng thử lại.",
+      );
+      await expect(
+        page.getByText(readNoticeTitle, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText(readNoticeBody, { exact: true }),
+      ).toBeVisible();
+      await expect(page.getByText("2 thông báo chưa đọc")).toBeVisible();
+      assert.deepEqual(markReads, []);
+      assert.equal(readNoticeReadAt, storedReadAt);
+      await page.getByRole("button", { name: "Thử lại", exact: true }).click();
+      await expect(page.getByRole("alert")).toHaveCount(0);
+      assert.equal(readNoticeReadAt, storedReadAt);
+
       attempts = 0;
       status = 200;
       revokeOnOpen = true;
@@ -162,13 +338,20 @@ async function journey(browser, profile, origin, synthetic) {
       );
       await expect(heading(title)).toHaveCount(0);
       assert.equal(attempts, 2);
+      assert.deepEqual(markReads, []);
+      assert.equal(contractReadAt, null);
+
       revokeOnOpen = false;
       await page.goBack();
       await open.focus();
       await page.keyboard.press("Enter");
       await expect(heading(title)).toBeVisible();
+      await expect(page).toHaveTitle("Hợp đồng, Tronee");
+      await expect.poll(() => markReads).toEqual([contractNoticeId]);
       assert.equal(attempts, 4);
+      assert.equal(approvalReadAt, null);
       await check(page, profile.name + "-contract");
+
       status = 403;
       await page.reload();
       await expect(page.getByRole("status")).toHaveText(
@@ -176,15 +359,17 @@ async function journey(browser, profile, origin, synthetic) {
       );
       await expect(heading(title)).toHaveCount(0);
       await link("Về thông báo").click();
+      await expect(page.getByText("1 thông báo chưa đọc")).toBeVisible();
+
       status = 401;
       await open.click();
       await expect(page.getByRole("status")).toHaveText(
         "Đăng nhập lại để tiếp tục",
       );
       await expect(open).toHaveCount(0);
-      assert.ok(reads >= 6);
+      assert.ok(reads >= 8);
       console.log(
-        "PASS synthetic S17/S40/S12, revoke, Back, reload, sign-out",
+        "PASS synthetic S17/S40/S12, approval switch, reload retry, revoke, Back, reload, sign-out",
         profile.name,
       );
     }
