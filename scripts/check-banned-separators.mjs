@@ -57,8 +57,12 @@ function isApiSample(path) {
 function separatorCode(match) {
   const { named, decimal, htmlHex, fixedHex, shortHex, bracedHex, cssHex } = match.groups;
   if (named) return namedReferences.get(named);
-  if (decimal) return Number.parseInt(decimal, 10);
-  const hex = htmlHex ?? fixedHex ?? shortHex ?? bracedHex ?? cssHex;
+  if (decimal || htmlHex) {
+    const code = decimal ? Number.parseInt(decimal, 10) : Number.parseInt(htmlHex, 16);
+    // Of the WHATWG Windows-1252 replacements, only 0x95 maps to a forbidden code point.
+    return code === 0x95 ? 0x2022 : code;
+  }
+  const hex = fixedHex ?? shortHex ?? bracedHex ?? cssHex;
   return hex ? Number.parseInt(hex, 16) : match[0].codePointAt(0);
 }
 

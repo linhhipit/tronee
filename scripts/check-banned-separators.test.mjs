@@ -212,3 +212,38 @@ test('applies HTML character reference rules separately to text and attributes',
     path + ':6:12 U+00B7',
   ]);
 });
+
+test('blocks Windows-1252 bullet references in HTML text and attributes', (t) => {
+  const path = 'src/Tronee.Web/index.html';
+  const references = ['&#149;', '&#149', '&#0149;', '&#0149', '&#x95;', '&#x95', '&#X0095;', '&#X0095'];
+  const result = scan(t, {
+    [path]: references.map((ref) => '<p title="' + ref + ' spacing">A ' + ref + ' B</p>').join('\n'),
+  });
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.stderr.trim().split('\n'), references.flatMap((ref, index) => [
+    path + ':' + (index + 1) + ':11 U+2022',
+    path + ':' + (index + 1) + ':' + (ref.length + 23) + ' U+2022',
+  ]));
+});
+
+test('blocks direct HTML references before whitespace and keeps the full digit sequence', (t) => {
+  const path = 'src/Tronee.Web/index.html';
+  const result = scan(t, {
+    [path]: [
+      '<p>&#8226 Phòng</p>',
+      '<p>&middot Phòng</p>',
+      '<p>&sdot; Phòng</p>',
+      '<p>&centerdot; Phòng</p>',
+      '<p title="&#1490 &#x95a">&#1490 &#x95a &#148; &#x94;</p>',
+    ].join('\n'),
+    'src/Tronee.Web/src/escapes.ts': '"\\x95 \\u0095 \\u{0095}";',
+    'src/Tronee.Web/src/escapes.css': 'span::after { content: "\\95 "; }',
+  });
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.stderr.trim().split('\n'), [
+    path + ':1:4 U+2022',
+    path + ':2:4 U+00B7',
+    path + ':3:4 U+22C5',
+    path + ':4:4 U+00B7',
+  ]);
+});
