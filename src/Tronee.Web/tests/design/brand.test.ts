@@ -1,15 +1,76 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import {
+  BRAND_ASSETS,
+  BRAND_COLORS,
+  BRAND_THEME_COLOR,
+  findForbiddenBrandSeparators,
+} from '../../src/design/brand.ts';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(testDir, '..', '..');
 const tokensCssPath = path.join(webRoot, 'src', 'design', 'tokens.css');
-const brandTsPath = path.join(webRoot, 'src', 'design', 'brand.ts');
 const publicDir = path.join(webRoot, 'public');
 const manifestPath = path.join(publicDir, 'site.webmanifest');
+
+const EXPECTED_BINARY_ASSET_SHA256: Record<string, string> = {
+  'favicon.ico':
+    '07e2a7d2df8ec48fb0fbee766c63f1bc9f1591e6afee45823581ce7ec238ef50',
+  'icons/favicon-16.png':
+    '60d996210c59294ce66ab0a5fe93e3ecbce4b4b64185c0d0759ef4ebe934f5ab',
+  'icons/favicon-32.png':
+    '262e19435914c62072a34abaa679797cc32f469ff399453069250042417f4541',
+  'icons/favicon-48.png':
+    '0bd12fc4ad0278381f588e56dd517edd05ddf7423d7bdfd639adf8f836c8af83',
+  'icons/apple-touch-icon.png':
+    '61ceb6e8d800f1de661b0d77d12c0f6ba5b0eb2b03cee1ea5a0602e80ae3e12d',
+  'icons/icon-192.png':
+    'dad0fb08e8afaf909a5b07c6e5fc5a30683b94742553929c1a065d2bbf3c78ce',
+  'icons/icon-512.png':
+    'a8c2843b2d11e883fbcaccbe87f1377663708809df749be4e634a3c2d305fb14',
+  'icons/icon-maskable-512.png':
+    'da04b3d4075527ded204c428a901e1d27fb7a33dece6ee45f6846bafa3a8334e',
+};
+
+// D57-157 (Ghi chu TL 2026-12-21, PR #29, decision-register.md):
+// Repo .gitattributes enforces "* text=auto eol=lf". Each PO brand SVG ends
+// with a single CRLF; TL accepted storing LF-normalized SVGs while verifying
+// SHA-256 against the PO package after CRLF->LF normalization (PNG/ICO stay byte-exact).
+const EXPECTED_SVG_LF_SHA256: Record<string, string> = {
+  'brand/Tronee-logo-ngang.svg':
+    '44609871a2650370d599a2dd525492f8bfe4a20c721a542a6fb5deb95157f015',
+  'brand/Tronee-logo-ngang-nen-toi.svg':
+    'b665ee9712735561909d921421bd6acab07228bee98d5176f60acc5c67f9c542',
+  'brand/Tronee-favicon.svg':
+    '1de1a7b978181fdff28cec456e71c59a52be6699ef34a75d275278944bd7f6cf',
+  'brand/Tronee-bieu-tuong.svg':
+    'c3407394ed2ac91eb090643647b3138ebbb69956f609526a3de28a48a85e1c24',
+};
+
+const EXPECTED_MANIFEST_ICONS = [
+  {
+    src: '/icons/icon-192.png',
+    sizes: '192x192',
+    type: 'image/png',
+    purpose: 'any',
+  },
+  {
+    src: '/icons/icon-512.png',
+    sizes: '512x512',
+    type: 'image/png',
+    purpose: 'any',
+  },
+  {
+    src: '/icons/icon-maskable-512.png',
+    sizes: '512x512',
+    type: 'image/png',
+    purpose: 'maskable',
+  },
+] as const;
 
 const EXPECTED_LIGHT_TOKENS: Record<string, string> = {
   '--tronee-gold': '#D9B46A',
@@ -76,6 +137,42 @@ const EXPECTED_DARK_TOKENS: Record<string, string> = {
   '--color-border': '#4A3F2B',
   '--color-focus': 'var(--tronee-gold)',
 };
+
+function sha256(data: Buffer | string): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function readPngDimensions(bytes: Buffer): { width: number; height: number } {
+  assert.ok(bytes.length >= 24, 'PNG buffer too short for IHDR');
+  assert.equal(bytes.subarray(12, 16).toString('ascii'), 'IHDR');
+  return {
+    width: bytes.readUInt32BE(16),
+    height: bytes.readUInt32BE(20),
+  };
+}
+
+function makeEscapes(cp: number): {
+  literal: string;
+  jsU: string;
+  jsBrace: string;
+  pcreX: string;
+  htmlDec: string;
+  htmlHex: string;
+  cssHex: string;
+} {
+  const hex4 = cp.toString(16).toUpperCase().padStart(4, '0');
+  const hexMin = cp.toString(16).toUpperCase();
+  const dec = cp.toString(10);
+  return {
+    literal: String.fromCodePoint(cp),
+    jsU: `\\u${hex4}`,
+    jsBrace: `\\u{${hexMin}}`,
+    pcreX: `\\x{${hex4}}`,
+    htmlDec: `&#${dec};`,
+    htmlHex: `&#x${hexMin};`,
+    cssHex: `\\${hex4}`,
+  };
+}
 
 function stripComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -171,25 +268,6 @@ function collectFilesRecursive(dir: string): string[] {
   return files;
 }
 
-function buildForbiddenPattern(): RegExp {
-  const forbiddenChars = String.fromCodePoint(
-    0x00b7,
-    0x2027,
-    0x2219,
-    0x22c5,
-    0x30fb,
-    0x2022,
-  );
-  const entitiesAndEscapes = [
-    '&' + 'middot;',
-    '&#' + '183;',
-    '&#x' + 'B7;',
-    '\\\\u' + '00B7',
-    '\\\\00' + 'B7',
-  ].join('|');
-  return new RegExp(`[${forbiddenChars}]|${entitiesAndEscapes}`, 'i');
-}
-
 test('design/tokens.css defines all official Tronee brand v1.1 light and dark tokens', () => {
   assert.ok(fs.existsSync(tokensCssPath), 'Missing src/design/tokens.css');
   const css = fs.readFileSync(tokensCssPath, 'utf8');
@@ -222,41 +300,184 @@ test('design/tokens.css defines all official Tronee brand v1.1 light and dark to
   }
 });
 
-test('design/brand.ts exports canonical brand metadata and §7.4 separator detector', async () => {
-  assert.ok(fs.existsSync(brandTsPath), 'Missing src/design/brand.ts');
-  const mod = (await import(pathToFileURL(brandTsPath).href)) as {
-    BRAND_COLORS: Record<string, string>;
-    BRAND_THEME_COLOR: { light: string; dark: string; manifest: string };
-    BRAND_ASSETS: Record<string, string>;
-    findForbiddenBrandSeparators: (text: string) => string[];
-  };
-
-  assert.equal(mod.BRAND_COLORS.gold, '#D9B46A');
-  assert.equal(mod.BRAND_COLORS.goldDark, '#9C7A3C');
-  assert.equal(mod.BRAND_COLORS.goldText, '#7D5F26');
-  assert.equal(mod.BRAND_COLORS.ink, '#2B2416');
-  assert.equal(mod.BRAND_COLORS.cream, '#FAF6EC');
-  assert.equal(mod.BRAND_THEME_COLOR.light, '#FAF6EC');
-  assert.equal(mod.BRAND_THEME_COLOR.dark, '#2B2416');
-  assert.equal(mod.BRAND_THEME_COLOR.manifest, '#2B2416');
+test('design/brand.ts exports canonical metadata and rejects every always-forbidden §7.4 codepoint and escape form', () => {
+  assert.equal(BRAND_COLORS.gold, '#D9B46A');
+  assert.equal(BRAND_COLORS.goldDark, '#9C7A3C');
+  assert.equal(BRAND_COLORS.goldText, '#7D5F26');
+  assert.equal(BRAND_COLORS.ink, '#2B2416');
+  assert.equal(BRAND_COLORS.cream, '#FAF6EC');
+  assert.equal(BRAND_THEME_COLOR.light, '#FAF6EC');
+  assert.equal(BRAND_THEME_COLOR.dark, '#2B2416');
+  assert.equal(BRAND_THEME_COLOR.manifest, '#2B2416');
   assert.equal(
-    mod.BRAND_ASSETS.logoHorizontalLight,
+    BRAND_ASSETS.logoHorizontalLight,
     '/brand/Tronee-logo-ngang.svg',
   );
   assert.equal(
-    mod.BRAND_ASSETS.logoHorizontalDark,
+    BRAND_ASSETS.logoHorizontalDark,
     '/brand/Tronee-logo-ngang-nen-toi.svg',
   );
 
-  const middot = String.fromCodePoint(0x00b7);
-  assert.equal(
-    mod.findForbiddenBrandSeparators(`Tronee ${middot} Quan ly`).length,
-    1,
-  );
-  assert.equal(
-    mod.findForbiddenBrandSeparators('Tronee: Quan ly phong tro').length,
-    0,
-  );
+  const alwaysForbiddenCodePoints = [0x00b7, 0x2027, 0x2219, 0x22c5, 0x30fb];
+  for (const cp of alwaysForbiddenCodePoints) {
+    const esc = makeEscapes(cp);
+    const samples: Array<[string, string]> = [
+      ['literal at start', `${esc.literal} Đầu dòng`],
+      ['literal inline', `Tronee ${esc.literal} Quản lý`],
+      ['JS/JSON \\uXXXX', `{"title": "Tronee ${esc.jsU} Quản lý"}`],
+      ['ES6 \\u{X}', `const s = "${esc.jsBrace} Đầu dòng";`],
+      ['PCRE \\x{X}', `pattern ${esc.pcreX} test`],
+      ['HTML decimal entity', `<span>A ${esc.htmlDec} B</span>`],
+      ['HTML hex entity', `<span>A ${esc.htmlHex} B</span>`],
+      ['CSS hex escape', `.sep::after { content: " ${esc.cssHex} "; }`],
+    ];
+    for (const [label, sample] of samples) {
+      assert.ok(
+        findForbiddenBrandSeparators(sample).length >= 1,
+        `Expected §7.4 detection for U+${cp.toString(16).toUpperCase()} (${label}): ${sample}`,
+      );
+    }
+
+    // Decoded JSON i18n string must also be caught.
+    const rawJsonI18n = `{"roomSummary": "Phòng 302 ${esc.jsU} 3.450.000 ₫"}`;
+    const parsedI18n = JSON.parse(rawJsonI18n) as { roomSummary: string };
+    assert.ok(
+      findForbiddenBrandSeparators(rawJsonI18n).length >= 1,
+      `Raw JSON i18n escape must be caught for U+${cp.toString(16).toUpperCase()}`,
+    );
+    assert.ok(
+      findForbiddenBrandSeparators(parsedI18n.roomSummary).length >= 1,
+      `Decoded JSON i18n value must be caught for U+${cp.toString(16).toUpperCase()}`,
+    );
+  }
+
+  // Named HTML entities for U+00B7 and U+22C5, plus 2-digit \xB7 escape
+  for (const entity of [
+    '&' + 'middot;',
+    '&' + 'CenterDot;',
+    '&' + 'sdot;',
+    `\\x${(0x00b7).toString(16).toUpperCase()}`,
+  ]) {
+    assert.ok(
+      findForbiddenBrandSeparators(`${entity} Đầu dòng`).length >= 1,
+      `Named HTML entity or hex escape must be caught: ${entity}`,
+    );
+  }
+
+  // Valid Vietnamese copy with normal separators must pass cleanly.
+  const allowedCleanSamples = [
+    'Tronee: Quản lý phòng trọ',
+    'Phòng 302, 3.450.000 ₫',
+    'Hợp đồng / Hóa đơn / Tài sản',
+    '{"roomSummary": "Phòng 302, 3.450.000 ₫"}',
+  ];
+  for (const sample of allowedCleanSamples) {
+    assert.deepEqual(
+      findForbiddenBrandSeparators(sample),
+      [],
+      `Clean text must not trigger §7.4: ${sample}`,
+    );
+  }
+});
+
+test('§7.4 allows U+2022 as a leading list bullet while rejecting inline U+2022 and its escape forms', () => {
+  const esc = makeEscapes(0x2022);
+  const namedBull = '&' + 'bull;';
+
+  // Leading list bullets at line start, <li> start, or string start are allowed.
+  const allowedBulletSamples = [
+    `${esc.literal} Mục đầu dòng`,
+    `   ${esc.literal} Mục có thụt lề bằng khoảng trắng`,
+    `\t${esc.literal} Mục có thụt lề bằng tab`,
+    `Danh sách tiện ích:\n${esc.literal} Máy lạnh\n  ${esc.literal} Máy giặt`,
+    `${esc.jsU} Mục đầu dòng dùng escape`,
+    `{"item": "${esc.jsU} Mục đầu dòng JSON"}`,
+    `{"item": "  ${esc.jsU} Mục đầu dòng JSON có khoảng trắng"}`,
+    `<li>${esc.literal} Mục đầu dòng HTML</li>`,
+    `<li>${namedBull} Mục đầu dòng HTML</li>`,
+    `<li><span>${esc.literal}</span> Mục đầu dòng trong thẻ con</li>`,
+    `<ul><li>${esc.literal} Mục một</li><li>${esc.literal} Mục hai</li></ul>`,
+  ];
+  for (const sample of allowedBulletSamples) {
+    assert.deepEqual(
+      findForbiddenBrandSeparators(sample),
+      [],
+      `Leading U+2022 list bullet must be allowed: ${JSON.stringify(sample)}`,
+    );
+  }
+
+  // Inline U+2022 (literal, nested JSX/HTML tags, and all escape forms)
+  // between two visible text segments on the same visual line is forbidden.
+  const forbiddenInlineSamples: Array<[string, string, number]> = [
+    ['literal inline', `Phòng 302 ${esc.literal} 3.450.000 ₫`, 1],
+    ['literal tight inline', `Tronee${esc.literal}Quản lý`, 1],
+    [
+      'two inline literals',
+      `Hợp đồng ${esc.literal} Hóa đơn ${esc.literal} Tài sản`,
+      2,
+    ],
+    [
+      'mixed valid leading + forbidden inline',
+      `Danh sách:\n  ${esc.literal} Dòng hợp lệ\nPhòng 302 ${esc.literal} 3.450.000 ₫`,
+      1,
+    ],
+    [
+      'nested span inside <p>',
+      `<p>Phòng <span>${esc.literal}</span> Giá</p>`,
+      1,
+    ],
+    [
+      'between sibling <span> elements',
+      `<span>Phòng</span> ${esc.literal} <span>Giá</span>`,
+      1,
+    ],
+    [
+      'nested JSX expression inside <p>',
+      `<p>Phòng {'${esc.literal}'} Giá</p>`,
+      1,
+    ],
+    [
+      'nested span with named bull entity inside <p>',
+      `<p>Phòng <span>${namedBull}</span> Giá</p>`,
+      1,
+    ],
+    [
+      'leading bullet plus inline bullet in same <li>',
+      `<li>${esc.literal} Phòng 302 ${esc.literal} 3.450.000 ₫</li>`,
+      1,
+    ],
+    [
+      'raw JSON i18n unicode escape inline',
+      `{"title": "Phòng 302 ${esc.jsU} 3.450.000 ₫"}`,
+      1,
+    ],
+    [
+      'ES6 unicode-brace escape inline',
+      `const title = "Phòng 302 ${esc.jsBrace} 3.450.000 ₫";`,
+      1,
+    ],
+    ['PCRE hex-brace escape inline', `Phòng 302 ${esc.pcreX} 3.450.000 ₫`, 1],
+    ['HTML decimal entity inline', `Phòng 302 ${esc.htmlDec} 3.450.000 ₫`, 1],
+    ['HTML hex entity inline', `Phòng 302 ${esc.htmlHex} 3.450.000 ₫`, 1],
+    ['HTML named bull entity inline', `Phòng 302 ${namedBull} 3.450.000 ₫`, 1],
+    [
+      'CSS hex escape inline',
+      `.tag::before { content: "A ${esc.cssHex} B"; }`,
+      1,
+    ],
+  ];
+  for (const [label, sample, expectedCount] of forbiddenInlineSamples) {
+    assert.equal(
+      findForbiddenBrandSeparators(sample).length,
+      expectedCount,
+      `Expected ${expectedCount} inline U+2022 violation(s) for ${label}: ${sample}`,
+    );
+  }
+
+  const parsedInlineJson = JSON.parse(
+    `{"title": "Phòng 302 ${esc.jsU} 3.450.000 ₫"}`,
+  ) as { title: string };
+  assert.equal(findForbiddenBrandSeparators(parsedInlineJson.title).length, 1);
 });
 
 test('brand token pairs satisfy WCAG 2.2 AA contrast thresholds in light and dark modes', () => {
@@ -336,7 +557,7 @@ test('brand token pairs satisfy WCAG 2.2 AA contrast thresholds in light and dar
   );
 });
 
-test('public/site.webmanifest is valid and every referenced icon exists as a PNG', () => {
+test('public/site.webmanifest locks icon sizes, maskable purpose, and matching PNG dimensions', () => {
   assert.ok(fs.existsSync(manifestPath), 'Missing public/site.webmanifest');
   const raw = fs.readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(raw) as {
@@ -360,7 +581,14 @@ test('public/site.webmanifest is valid and every referenced icon exists as a PNG
   assert.equal(manifest.theme_color, '#2B2416');
   assert.equal(manifest.background_color, '#FAF6EC');
   assert.equal(manifest.display, 'standalone');
-  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
+  assert.deepEqual(manifest.icons, EXPECTED_MANIFEST_ICONS);
+
+  const maskable = manifest.icons.find(
+    (icon) => icon.src === '/icons/icon-maskable-512.png',
+  );
+  assert.ok(maskable, 'Missing icon-maskable-512.png entry in manifest');
+  assert.equal(maskable.sizes, '512x512');
+  assert.equal(maskable.purpose, 'maskable');
 
   const pngMagic = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -375,69 +603,83 @@ test('public/site.webmanifest is valid and every referenced icon exists as a PNG
       fs.existsSync(assetPath),
       `Missing manifest icon file: ${icon.src}`,
     );
-    const header = fs.readFileSync(assetPath).subarray(0, 8);
-    assert.ok(header.equals(pngMagic), `Icon is not a valid PNG: ${icon.src}`);
+    const bytes = fs.readFileSync(assetPath);
+    assert.ok(
+      bytes.subarray(0, 8).equals(pngMagic),
+      `Icon is not a valid PNG: ${icon.src}`,
+    );
+    const { width, height } = readPngDimensions(bytes);
+    assert.equal(
+      `${width}x${height}`,
+      icon.sizes,
+      `Actual PNG dimensions for ${icon.src} must match manifest sizes`,
+    );
   }
 });
 
-test('required public static brand icons and SVG logos exist and preserve two-tone brand geometry', () => {
-  const icoPath = path.join(publicDir, 'favicon.ico');
-  assert.ok(fs.existsSync(icoPath), 'Missing public/favicon.ico');
-  const icoHeader = fs.readFileSync(icoPath).subarray(0, 4);
-  assert.ok(
-    icoHeader.equals(Buffer.from([0x00, 0x00, 0x01, 0x00])),
-    'public/favicon.ico must have valid ICO header',
-  );
-
-  const requiredPngs = [
-    'icons/favicon-16.png',
-    'icons/favicon-32.png',
-    'icons/favicon-48.png',
-    'icons/apple-touch-icon.png',
-    'icons/icon-192.png',
-    'icons/icon-512.png',
-    'icons/icon-maskable-512.png',
-  ];
+test('all public binary icons match exact PO brand package SHA-256 and SVGs match LF-normalized PO SHA-256', () => {
+  const icoMagic = Buffer.from([0x00, 0x00, 0x01, 0x00]);
   const pngMagic = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
   ]);
-  for (const rel of requiredPngs) {
+
+  for (const [rel, expectedDigest] of Object.entries(
+    EXPECTED_BINARY_ASSET_SHA256,
+  )) {
     const filePath = path.join(publicDir, rel);
     assert.ok(fs.existsSync(filePath), `Missing public/${rel}`);
-    assert.ok(
-      fs.readFileSync(filePath).subarray(0, 8).equals(pngMagic),
-      `Invalid PNG signature for public/${rel}`,
+    const bytes = fs.readFileSync(filePath);
+    if (rel.endsWith('.ico')) {
+      assert.ok(
+        bytes.subarray(0, 4).equals(icoMagic),
+        `Invalid ICO header for public/${rel}`,
+      );
+    } else {
+      assert.ok(
+        bytes.subarray(0, 8).equals(pngMagic),
+        `Invalid PNG signature for public/${rel}`,
+      );
+    }
+    assert.equal(
+      sha256(bytes),
+      expectedDigest,
+      `SHA-256 mismatch for binary asset public/${rel}`,
     );
   }
 
-  const requiredSvgs = [
-    'brand/Tronee-logo-ngang.svg',
-    'brand/Tronee-logo-ngang-nen-toi.svg',
-    'brand/Tronee-favicon.svg',
-    'brand/Tronee-bieu-tuong.svg',
-  ];
-  for (const rel of requiredSvgs) {
+  for (const [rel, expectedLfDigest] of Object.entries(
+    EXPECTED_SVG_LF_SHA256,
+  )) {
     const filePath = path.join(publicDir, rel);
     assert.ok(fs.existsSync(filePath), `Missing public/${rel}`);
-    const svg = fs.readFileSync(filePath, 'utf8');
-    assert.ok(svg.includes('<svg'), `Invalid SVG root in public/${rel}`);
+    const rawSvg = fs.readFileSync(filePath, 'utf8');
+    const lfNormalizedSvg = rawSvg.replace(/\r\n/g, '\n');
+    assert.equal(
+      sha256(Buffer.from(lfNormalizedSvg, 'utf8')),
+      expectedLfDigest,
+      `LF-normalized SHA-256 mismatch for SVG public/${rel}`,
+    );
     assert.ok(
-      svg.includes('<title>Tronee</title>'),
+      lfNormalizedSvg.includes('<svg'),
+      `Invalid SVG root in public/${rel}`,
+    );
+    assert.ok(
+      lfNormalizedSvg.includes('<title>Tronee</title>'),
       `Missing accessible title in public/${rel}`,
     );
     assert.ok(
-      svg.includes('#D9B46A') && svg.includes('#9C7A3C'),
+      lfNormalizedSvg.includes('#D9B46A') &&
+        lfNormalizedSvg.includes('#9C7A3C'),
       `Missing two-tone gold fills in public/${rel}`,
     );
     assert.ok(
-      !/<script\b/i.test(svg),
+      !/<script\b/i.test(lfNormalizedSvg),
       `Unexpected script tag in public/${rel}`,
     );
   }
 });
 
 test('src, index.html, and public manifests contain no forbidden brand §7.4 separator characters', () => {
-  const forbidden = buildForbiddenPattern();
   const targets = [
     ...collectFilesRecursive(path.join(webRoot, 'src')),
     path.join(webRoot, 'index.html'),
@@ -449,8 +691,8 @@ test('src, index.html, and public manifests contain no forbidden brand §7.4 sep
       : []),
   ];
 
-  // D57-157 baseline note: develop a4aa47fc has two pre-existing middot literals
-  // in src/App.tsx owned by Integrator (tracked separately by lane webws).
+  // D57-157 baseline note: develop 21d32d3d still has two pre-existing middot
+  // literals in src/App.tsx owned by Integrator (tracked separately by lane webws).
   // Any other line in App.tsx or any other file must fail immediately.
   const knownDevelopBaselineAppLines = new Set([
     `: (heading?.textContent ?? 'Trang') + ' ${String.fromCodePoint(0x00b7)} Tronee';`,
@@ -463,7 +705,7 @@ test('src, index.html, and public manifests contain no forbidden brand §7.4 sep
     const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] ?? '';
-      if (!forbidden.test(line)) continue;
+      if (findForbiddenBrandSeparators(line).length === 0) continue;
       if (
         rel === 'src/App.tsx' &&
         knownDevelopBaselineAppLines.has(line.trim())
