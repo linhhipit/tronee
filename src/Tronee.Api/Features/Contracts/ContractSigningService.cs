@@ -151,12 +151,16 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             var current = contract.Session!;
             if (session != current)
             {
-                if (!session.TryRetainArchivedEvidence(evidence, final))
+                if (!session.TryRetainArchivedEvidence(evidence, final, out var retained))
                 {
                     return false;
                 }
 
-                current.RequireReview(now);
+                if (retained)
+                {
+                    current.RequireReview(now);
+                }
+
                 return true;
             }
 

@@ -147,14 +147,15 @@ internal sealed class SigningSession
     }
 
     internal bool TryRetainArchivedEvidence(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
-        FinalSigningEvidence? final)
+        FinalSigningEvidence? final, out bool retained)
     {
         if (final is null ? receipts.Count == 0 : !MatchesDocument(final))
         {
+            retained = false;
             return false;
         }
 
-        RetainReviewEvidence(receipts, final);
+        retained = RetainReviewEvidence(receipts, final);
         return true;
     }
 
@@ -170,21 +171,35 @@ internal sealed class SigningSession
         evidence.Document is { } document && document.IsValid() &&
         document.Id != Original.Id && document.ObjectKey != Original.ObjectKey;
 
-    private void RetainReviewEvidence(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
+    private bool RetainReviewEvidence(IReadOnlyList<(SignerParty Party, SimulatedSignature Receipt)> receipts,
         FinalSigningEvidence? final)
     {
-        reviewSignatures.UnionWith(receipts.Select(x => x.Receipt));
-        if (final is not null)
+        var retained = final is not null && final != finalCandidate && reviewDocuments.Add(final);
+        foreach (var (party, receipt) in receipts)
         {
-            reviewDocuments.Add(final);
+            if (!HasAcceptedSignature(party, receipt) && reviewSignatures.Add(receipt))
+            {
+                retained = true;
+            }
         }
+
+        return retained;
     }
+
+    private bool HasAcceptedSignature(SignerParty party, SimulatedSignature receipt) =>
+        signatures.TryGetValue(party, out var accepted) &&
+        accepted.SignerUserId == receipt.SignerUserId && accepted.SignedAt == receipt.SignedAt;
 
     private bool IsInSigningWindow(DateTimeOffset at) =>
         signingWindows.Any(window => window.OpensAt <= at && at <= window.Deadline);
 
     private void AddEvidence(SignerParty party, SimulatedSignature receipt, DateTimeOffset now)
     {
+        if (HasAcceptedSignature(party, receipt))
+        {
+            return;
+        }
+
         if (receipt.SignedAt > now || !IsInSigningWindow(receipt.SignedAt))
         {
             reviewSignatures.Add(receipt);
@@ -193,7 +208,7 @@ internal sealed class SigningSession
         }
 
         var signature = new ContractSignature(party, receipt.SignerUserId, receipt.SignedAt);
-        if (!signatures.TryAdd(party, signature) && signatures[party] != signature)
+        if (!signatures.TryAdd(party, signature))
         {
             SetAttention(SigningStage.OperationalReview, now);
         }

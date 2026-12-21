@@ -283,6 +283,80 @@ public sealed class RentalSigningIntegrationTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Archived_signature_replay_preserves_replacement_unless_receipt_conflicts(
+        bool reissueOriginal, bool conflicts)
+    {
+        var rentals = new RentalFixture();
+        var pending = await rentals.SubmitAsync(applicant: Guid.NewGuid());
+        var id = await rentals.AcceptNewAsync();
+        Assert.Equal(RentalOutcome.Held,
+            (await rentals.Service.ApplyReconciledTransactionAsync(id, rentals.Pay(id))).Outcome);
+        var store = new ContractStoreFixture(rentals);
+        var signing = Service(rentals, store, new ContractFiles());
+        var opened = Assert.IsType<ContractSigningView>(await signing.GenerateAsync(id));
+        var previousId = opened.SessionId!.Value;
+        var original = opened.Original!.Id;
+        var accepted = new SimulatedSignature(rentals.Applicant, rentals.Clock.Now);
+        var initial = Assert.IsType<ContractSigningView>(
+            await signing.ReconcileAsync(id, previousId, original, [accepted], null, null));
+        Assert.Equal(accepted.SignedAt, Assert.Single(initial.Signatures).SignedAt);
+        await signing.ReportInterruptionAsync(id, previousId, new(Guid.NewGuid(), rentals.Clock.Now));
+        rentals.Clock.Now = rentals.Clock.Now.AddHours(1);
+        var replacement = Assert.IsType<ContractSigningView>(reissueOriginal
+            ? await signing.ReissueOriginalAsync(id, previousId)
+            : await signing.RecoverAsync(id, previousId, replaceSession: true));
+        var session = replacement.SessionId!.Value;
+        Assert.NotEqual(previousId, session);
+        Assert.Equal(rentals.Clock.Now.AddHours(48), replacement.Deadline);
+        Assert.Equal(SigningStage.AwaitingSignatures, replacement.Stage);
+        Assert.Equal(SigningResolution.Pending, rentals.Resolutions[id]);
+        Assert.Null(await signing.GetReviewEvidenceAsync(id, previousId));
+        var notices = store.Events.OfType<SigningAttention>().Count();
+        var conflicting = accepted with { SignedAt = accepted.SignedAt.AddSeconds(1) };
+        SimulatedSignature[] replay = conflicts ? [accepted, conflicting, conflicting] : [accepted, accepted];
+
+        var first = Assert.IsType<ContractSigningView>(
+            await signing.ReconcileAsync(id, previousId, original, replay, null, null));
+        var second = Assert.IsType<ContractSigningView>(
+            await signing.ReconcileAsync(id, previousId, original, replay, null, opened.Deadline));
+        Assert.Equal(session, second.SessionId);
+        Assert.Equal(replacement.Deadline, second.Deadline);
+        Assert.Empty(second.Signatures);
+        Assert.Equal(first.Stage, second.Stage);
+        if (conflicts)
+        {
+            Assert.Equal(SigningStage.OperationalReview, second.Stage);
+            AssertPendingOperationalReview(rentals, store, id, pending);
+            var retained = Assert.IsType<SigningReviewEvidence>(await signing.GetReviewEvidenceAsync(id, previousId));
+            Assert.Equal(2, retained.Signatures.Count);
+            Assert.Contains(accepted, retained.Signatures);
+            Assert.Contains(conflicting, retained.Signatures);
+            return;
+        }
+
+        Assert.Equal(SigningStage.AwaitingSignatures, second.Stage);
+        Assert.Equal(SigningResolution.Pending, rentals.Resolutions[id]);
+        Assert.Equal(RentalDepositStatus.Held, rentals.Deposits[id].Status);
+        Assert.Equal(notices, store.Events.OfType<SigningAttention>().Count());
+        Assert.Null(await signing.GetReviewEvidenceAsync(id, previousId));
+        var currentOriginal = replacement.Original!.Id;
+        var final = new FinalSigningEvidence(new(Guid.NewGuid(), "fixture/replacement-final"), session, currentOriginal);
+        var completed = Assert.IsType<ContractSigningView>(await signing.ReconcileAsync(id, session, currentOriginal,
+            [new(rentals.Applicant, rentals.Clock.Now), new(rentals.Owner, rentals.Clock.Now)], final, null));
+        Assert.Equal(SigningStage.Completed, completed.Stage);
+        Assert.Equal(SigningResolution.Finalized, rentals.Resolutions[id]);
+        Assert.Equal(final.Document, completed.FinalDocument);
+        Assert.All(completed.Signatures, signature => Assert.Equal(rentals.Clock.Now, signature.SignedAt));
+        Assert.Equal(session, Assert.Single(store.Events.OfType<ContractSigned>()).SessionId);
+        Assert.Empty(store.Events.OfType<SigningExpired>());
+        Assert.Equal(notices, store.Events.OfType<SigningAttention>().Count());
+    }
+
+    [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, true, true)]
     [InlineData(true, false, true)]
@@ -325,6 +399,8 @@ public sealed class RentalSigningIntegrationTests
         var final = deliverFinal ? archivedFile : null;
         var observed = await signing.ReconcileAsync(id, previousId, original, receipts, final, null);
         await signing.ReconcileAsync(id, previousId, original, receipts, final, opened.Deadline);
+        await signing.ReconcileAsync(id, previousId, original, receipts, final, null);
+        AssertPendingOperationalReview(rentals, store, id, pending);
         if (tryCompleting)
         {
             await signing.SignAsync(id, session, rentals.Applicant);

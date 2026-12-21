@@ -4,6 +4,29 @@ namespace Tronee.UnitTests.Contracts;
 
 public sealed class ContractSigningReviewTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Current_signature_replay_keeps_the_accepted_receipt(bool clockMovedBack)
+    {
+        var fixture = new ContractFixture();
+        var session = Assert.IsType<ContractSigningView>(await fixture.Generate());
+        fixture.Clock.Now = fixture.Clock.Now.AddMinutes(1);
+        var receipt = new SimulatedSignature(fixture.Tenant, fixture.Clock.Now);
+        var accepted = Assert.IsType<ContractSigningView>(await fixture.Reconcile(session, [receipt]));
+        if (clockMovedBack)
+        {
+            fixture.Clock.Now = fixture.Clock.Now.AddSeconds(-1);
+        }
+
+        var replayed = Assert.IsType<ContractSigningView>(await fixture.Reconcile(session, [receipt, receipt]));
+        Assert.Equal(SigningStage.AwaitingSignatures, replayed.Stage);
+        Assert.Equal(accepted.Deadline, replayed.Deadline);
+        Assert.Equal(Assert.Single(accepted.Signatures), Assert.Single(replayed.Signatures));
+        Assert.Empty(fixture.Events.OfType<SigningAttention>());
+        Assert.Null(await GetReview(fixture, session));
+    }
+
     [Fact]
     public async Task Recovered_session_accepts_old_deadline_and_new_opening_receipts()
     {
