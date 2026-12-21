@@ -9,7 +9,8 @@ internal enum PropertyEvidenceCheck
     RequiresManualReview,
     Conflicting,
     ManuallyCleared,
-    ManuallyConfirmedAdverse
+    ManuallyConfirmedAdverse,
+    RequiresReplacement
 }
 
 [Flags]
@@ -205,7 +206,16 @@ internal static class PropertyReviewPolicy
         PropertyReviewSnapshot current,
         PropertyResubmission submission,
         PropertyResubmissionChecks checks,
-        out PropertyReviewSnapshot updated)
+        out PropertyReviewSnapshot updated) => ApplySubmission(actor, current, submission, checks, null, out updated);
+
+    public static PropertyReviewOutcome ReplacePendingEvidence(PropertyActor actor,
+        PropertyReviewSnapshot current, PropertyResubmission submission, PropertyResubmissionChecks checks,
+        PropertyEvidenceCheck currentCheck, out PropertyReviewSnapshot updated) =>
+        ApplySubmission(actor, current, submission, checks, currentCheck, out updated);
+
+    private static PropertyReviewOutcome ApplySubmission(PropertyActor actor,
+        PropertyReviewSnapshot current, PropertyResubmission submission, PropertyResubmissionChecks checks,
+        PropertyEvidenceCheck? currentCheck, out PropertyReviewSnapshot updated)
     {
         updated = current;
         if (!CanAccessApplication(actor, current, submission.PropertyId))
@@ -214,7 +224,11 @@ internal static class PropertyReviewPolicy
         if (!MatchesVersion(current.Version, submission.ExpectedVersion))
             return PropertyReviewOutcome.StaleVersion;
 
-        if (current.Status != PropertyStatus.Rejected || current.Resolution is null || current.Version == MaximumVersion)
+        var allowed = currentCheck is null
+            ? current.Status == PropertyStatus.Rejected && current.Resolution is not null
+            : current.Status == PropertyStatus.Pending && current.Resolution is null &&
+                currentCheck == PropertyEvidenceCheck.RequiresReplacement;
+        if (!allowed || current.Version == MaximumVersion)
             return PropertyReviewOutcome.StateConflict;
 
         if (submission.EvidenceSnapshotId == Guid.Empty || submission.EvidenceSnapshotId == current.CurrentEvidenceSnapshotId ||
