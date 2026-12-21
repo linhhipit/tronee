@@ -26,15 +26,19 @@ const mobileRoot = path.resolve(
   "../..",
 );
 
-const alwaysForbiddenCodePoints = [
+// Repo rule (stricter than brand guide §7.4, shared across Web #29 and Mobile #31):
+// ban U+2022 alongside U+00B7, U+2027, U+2219, U+22C5, and U+30FB in every position
+// and escape form across src/Tronee.Mobile/src, app.json, and sample data.
+// Render visual list bullets with list components or styled View markers instead of
+// embedding bullet characters in text.
+const forbiddenBrand74CodePoints = [
   0x00b7, // middle dot
+  0x2022, // bullet (banned in all forms by repo rule)
   0x2027, // hyphenation point
   0x2219, // bullet operator
   0x22c5, // dot operator
   0x30fb, // katakana middle dot
 ] as const;
-
-const bulletCodePoint = 0x2022;
 
 function buildCodePointMatchParts(codePoint: number): string[] {
   const hexUpper = codePoint.toString(16).toUpperCase();
@@ -56,139 +60,16 @@ function buildCodePointMatchParts(codePoint: number): string[] {
   return parts;
 }
 
-const alwaysForbiddenPattern = new RegExp(
+const forbiddenBrand74Pattern = new RegExp(
   [
-    ...alwaysForbiddenCodePoints.flatMap(buildCodePointMatchParts),
+    ...forbiddenBrand74CodePoints.flatMap(buildCodePointMatchParts),
     "&middot;",
     "&centerdot;",
+    "&bull;",
+    "&bullet;",
   ].join("|"),
   "i",
 );
-
-const bulletTokenPattern = new RegExp(
-  [...buildCodePointMatchParts(bulletCodePoint), "&bull;", "&bullet;"].join(
-    "|",
-  ),
-  "gi",
-);
-
-function findBulletSeparatorInPlainText(text: string): string | null {
-  for (const line of text.split(/\r?\n/)) {
-    bulletTokenPattern.lastIndex = 0;
-    let match = bulletTokenPattern.exec(line);
-    while (match !== null) {
-      const before = line.slice(0, match.index);
-      const after = line.slice(match.index + match[0].length);
-      if (before.trim().length > 0 && after.trim().length > 0) {
-        return match[0];
-      }
-      match = bulletTokenPattern.exec(line);
-    }
-  }
-  return null;
-}
-
-function stripJsxTags(segment: string): string {
-  let result = "";
-  let inTag = false;
-  let braceDepth = 0;
-
-  for (let i = 0; i < segment.length; i += 1) {
-    const ch = segment[i];
-    if (!inTag) {
-      if (ch === "<") {
-        inTag = true;
-        braceDepth = 0;
-      } else {
-        result += ch;
-      }
-    } else if (ch === "{") {
-      braceDepth += 1;
-    } else if (ch === "}" && braceDepth > 0) {
-      braceDepth -= 1;
-    } else if (ch === ">" && braceDepth === 0) {
-      inTag = false;
-    }
-  }
-
-  return result;
-}
-
-function isBulletAtSegmentStart(before: string): boolean {
-  if (/(?:\\n|\\r)\s*$/.test(before)) {
-    return true;
-  }
-
-  const firstTag = before.indexOf("<");
-  if (firstTag >= 0) {
-    const prefixBeforeTag = before.slice(0, firstTag).trim();
-    if (
-      prefixBeforeTag.length > 0 &&
-      !/(?:^|[\s=:,([{+?]|return|=>)$/.test(prefixBeforeTag)
-    ) {
-      return false;
-    }
-    const jsxSegment = stripJsxTags(before.slice(firstTag)).trimEnd();
-    if (jsxSegment.length === 0) {
-      return true;
-    }
-    if (/^\{\s*["'`]$/.test(jsxSegment)) {
-      return true;
-    }
-    return false;
-  }
-
-  const trimmed = before.trimEnd();
-  if (trimmed.length === 0) {
-    return true;
-  }
-  if (/(?:^|[\s=:,([{+?])["'`]$/.test(trimmed)) {
-    return true;
-  }
-  return false;
-}
-
-function isBulletAtSegmentEnd(after: string): boolean {
-  if (/^\s*(?:\\n|\\r)/.test(after)) {
-    return true;
-  }
-
-  if (after.includes("<") || after.includes(">")) {
-    const jsxSegment = stripJsxTags(after).trimStart();
-    if (jsxSegment.length === 0) {
-      return true;
-    }
-    if (/^["'`]\s*\}$/.test(jsxSegment)) {
-      return true;
-    }
-    return false;
-  }
-
-  const trimmed = after.trimStart();
-  if (trimmed.length === 0) {
-    return true;
-  }
-  if (/^["'`](?:$|[\s;,)\]}:+?])/.test(trimmed)) {
-    return true;
-  }
-  return false;
-}
-
-function findBulletSeparatorInSource(text: string): string | null {
-  for (const line of text.split(/\r?\n/)) {
-    bulletTokenPattern.lastIndex = 0;
-    let match = bulletTokenPattern.exec(line);
-    while (match !== null) {
-      const before = line.slice(0, match.index);
-      const after = line.slice(match.index + match[0].length);
-      if (!isBulletAtSegmentStart(before) && !isBulletAtSegmentEnd(after)) {
-        return match[0];
-      }
-      match = bulletTokenPattern.exec(line);
-    }
-  }
-  return null;
-}
 
 function collectJsonStrings(value: unknown, output: string[] = []): string[] {
   if (typeof value === "string") {
@@ -210,31 +91,22 @@ function findBrand74Violation(
   content: string,
   kind: "source" | "json" | "plain",
 ): string | null {
-  const alwaysMatch = content.match(alwaysForbiddenPattern);
-  if (alwaysMatch !== null) {
-    return alwaysMatch[0];
+  const rawMatch = content.match(forbiddenBrand74Pattern);
+  if (rawMatch !== null) {
+    return rawMatch[0];
   }
 
   if (kind === "json") {
     const parsed: unknown = JSON.parse(content);
     for (const text of collectJsonStrings(parsed)) {
-      const decodedAlways = text.match(alwaysForbiddenPattern);
-      if (decodedAlways !== null) {
-        return decodedAlways[0];
-      }
-      const decodedBullet = findBulletSeparatorInPlainText(text);
-      if (decodedBullet !== null) {
-        return decodedBullet;
+      const decodedMatch = text.match(forbiddenBrand74Pattern);
+      if (decodedMatch !== null) {
+        return decodedMatch[0];
       }
     }
-    return findBulletSeparatorInSource(content);
   }
 
-  if (kind === "plain") {
-    return findBulletSeparatorInPlainText(content);
-  }
-
-  return findBulletSeparatorInSource(content);
+  return null;
 }
 
 function parseHexChannel(hex: string, offset: number): number {
@@ -388,6 +260,13 @@ test("resolveTroneeTheme selects light and dark themes from system color scheme"
   assert.equal(darkTheme.colors.focus, "#D9B46A");
 });
 
+test("focus ring colors match PO web/tokens.css in both light (line 28) and dark (line 56) themes", () => {
+  assert.equal(lightTheme.colors.focus, "#9C7A3C");
+  assert.equal(lightTheme.colors.focus, brandColors.goldDark);
+  assert.equal(darkTheme.colors.focus, "#D9B46A");
+  assert.equal(darkTheme.colors.focus, brandColors.gold);
+});
+
 test("all text and UI color pairs satisfy WCAG 2.2 AA in light and dark themes", () => {
   const themes: TroneeTheme[] = [lightTheme, darkTheme];
 
@@ -488,10 +367,10 @@ test("mobile brand assets are byte-identical to the PO brand package", () => {
   }
 });
 
-test("§7.4 detector flags all always-forbidden characters and escapes in any position", () => {
+test("§7.4 repo rule flags all six forbidden characters and escapes (including \\xB7) in any position", () => {
   const backslash = String.fromCodePoint(92);
 
-  for (const cp of alwaysForbiddenCodePoints) {
+  for (const cp of forbiddenBrand74CodePoints) {
     const raw = String.fromCodePoint(cp);
     const hex4 = cp.toString(16).toUpperCase().padStart(4, "0");
     const hexLower = cp.toString(16).toLowerCase();
@@ -507,9 +386,12 @@ test("§7.4 detector flags all always-forbidden characters and escapes in any po
       `&#x${hexLower};`,
       `&#X${hex4};`,
     ];
+    if (cp < 0x100) {
+      const hex2 = cp.toString(16).toUpperCase().padStart(2, "0");
+      forms.push(`${backslash}x${hex2}`, `${backslash}x${hex2.toLowerCase()}`);
+    }
 
     for (const token of forms) {
-      // Forbidden both at line start and inline.
       assert.notEqual(
         findBrand74Violation(`  ${token} Mục đầu dòng`, "plain"),
         null,
@@ -525,7 +407,6 @@ test("§7.4 detector flags all always-forbidden characters and escapes in any po
       );
     }
 
-    // JSON escaped string form: {"name":"Tronee \uXXXX App"}
     const jsonWithEscape = `{"name": "Tronee ${backslash}u${hex4} App"}`;
     assert.notEqual(
       findBrand74Violation(jsonWithEscape, "json"),
@@ -534,92 +415,81 @@ test("§7.4 detector flags all always-forbidden characters and escapes in any po
     );
   }
 
-  assert.notEqual(
-    findBrand74Violation(`<span>Tronee &middot; Mobile</span>`, "source"),
-    null,
-  );
-  assert.notEqual(
-    findBrand74Violation(`  &middot; Mục đầu dòng`, "plain"),
-    null,
-  );
-});
-
-test("§7.4 detector flags U+2022 and its escapes only as separator, while allowing leading list bullets", () => {
-  const backslash = String.fromCodePoint(92);
-  const bullet = String.fromCodePoint(bulletCodePoint);
-  const bulletForms = [
-    bullet,
-    `${backslash}u2022`,
-    `${backslash}u{2022}`,
-    `${backslash}u{002022}`,
-    "&#8226;",
-    "&#x2022;",
-    "&#X2022;",
-    "&bull;",
-  ];
-
-  for (const token of bulletForms) {
-    // Disallowed when used as separator between two text segments on one line.
+  for (const entity of ["&middot;", "&centerdot;", "&bull;", "&bullet;"]) {
     assert.notEqual(
-      findBrand74Violation(`Phòng 302 ${token} 3.450.000 ₫`, "plain"),
+      findBrand74Violation(`<span>Tronee ${entity} Mobile</span>`, "source"),
       null,
-      `Expected inline separator ${token} to be flagged in plain text`,
+      `Expected named entity ${entity} inline to be flagged`,
     );
     assert.notEqual(
-      findBrand74Violation(
-        `const text = "Phòng 302 ${token} 3.450.000 ₫";`,
-        "source",
-      ),
+      findBrand74Violation(`  ${entity} Mục đầu dòng`, "plain"),
       null,
-      `Expected inline separator ${token} to be flagged in TS source`,
-    );
-
-    // Allowed as a leading list bullet after optional whitespace.
-    assert.equal(
-      findBrand74Violation(`  ${token} Mục danh sách hợp lệ`, "plain"),
-      null,
-      `Expected leading list bullet ${token} to be allowed in plain text`,
-    );
-    assert.equal(
-      findBrand74Violation(
-        `const item = "  ${token} Mục danh sách";`,
-        "source",
-      ),
-      null,
-      `Expected leading list bullet ${token} to be allowed in TS string`,
-    );
-    assert.equal(
-      findBrand74Violation(`<Text>  ${token} Mục danh sách</Text>`, "source"),
-      null,
-      `Expected leading list bullet ${token} to be allowed in JSX`,
+      `Expected named entity ${entity} leading to be flagged`,
     );
   }
+});
 
-  // JSON escaped bullet separator vs valid JSON leading list bullet.
+test("fix3 regression: repo rule bans U+2022 in 3-line JSX, attribute with '>', and conditional branch while allowing View/style lists", () => {
+  const backslash = String.fromCodePoint(92);
+  const bullet = String.fromCodePoint(0x2022);
+  const threeLineNestedText = [
+    "<Text>",
+    "  <Text>Phòng </Text>",
+    `  <Text>${bullet}</Text>`,
+    "  <Text> Giá</Text>",
+    "</Text>",
+  ].join("\n");
+
+  assert.notEqual(
+    findBrand74Violation(threeLineNestedText, "source"),
+    null,
+    "Expected U+2022 in three-line nested Text to be flagged",
+  );
   assert.notEqual(
     findBrand74Violation(
-      `{"title": "Phòng 302 ${backslash}u2022 3.450.000 ₫"}`,
+      `<Text testID="list > item">  ${bullet} Mục</Text>`,
+      "source",
+    ),
+    null,
+    "Expected U+2022 with '>' in attribute to be flagged",
+  );
+  assert.notEqual(
+    findBrand74Violation(`{cond && <Text>${bullet} Giá</Text>}`, "source"),
+    null,
+    "Expected U+2022 inside conditional branch to be flagged",
+  );
+  assert.notEqual(
+    findBrand74Violation(
+      `{"item": "  ${backslash}u2022 Mục danh sách"}`,
       "json",
+    ),
+    null,
+    "Expected escaped U+2022 in JSON string to be flagged",
+  );
+
+  // Valid list built with View/style bullet marker and clean Vietnamese copy.
+  assert.equal(
+    findBrand74Violation(
+      `<View testID="list > item" style={styles.row}><View style={styles.bulletDot} /><Text>Mục danh sách hợp lệ</Text></View>`,
+      "source",
+    ),
+    null,
+    "Expected list rendered with View/style marker to be allowed",
+  );
+  assert.equal(
+    findBrand74Violation(
+      `const label = "Phòng 302, 3.450.000 ₫"; const nav = "Hợp đồng / Hóa đơn / Tài sản";`,
+      "source",
     ),
     null,
   );
   assert.equal(
-    findBrand74Violation(
-      `{"item": "  ${backslash}u2022 Mục danh sách hợp lệ"}`,
-      "json",
-    ),
-    null,
-  );
-  assert.equal(
-    findBrand74Violation(
-      `{"list": "Danh sách:${backslash}n  ${backslash}u2022 Mục 1${backslash}n  ${backslash}u2022 Mục 2"}`,
-      "json",
-    ),
+    findBrand74Violation(`{"item": "Mục danh sách hợp lệ"}`, "json"),
     null,
   );
 });
 
-test("src/Tronee.Mobile/src and app.json contain no forbidden §7.4 separator characters", () => {
+test("src/Tronee.Mobile/src and app.json contain no forbidden §7.4 characters or escapes", () => {
   const srcFiles = collectFiles(path.join(mobileRoot, "src"));
   assert.ok(srcFiles.length > 0);
 
@@ -664,89 +534,4 @@ test("FoundationScreen adopts the Tronee theme without legacy placeholder colors
       `FoundationScreen still contains legacy color ${legacyColor}`,
     );
   }
-});
-
-test("fix2 regression: §7.4 detector flags JS/TS \\xHH escapes for code points below 0x100", () => {
-  const backslash = String.fromCodePoint(92);
-  assert.notEqual(
-    findBrand74Violation(
-      `const label = "Phòng 302 ${backslash}xB7 3.450.000 ₫";`,
-      "source",
-    ),
-    null,
-    "Expected JS/TS \\xB7 escape to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(
-      `const label = "Phòng 302 ${backslash}xb7 3.450.000 ₫";`,
-      "source",
-    ),
-    null,
-    "Expected lowercase JS/TS \\xb7 escape to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(`  ${backslash}xB7 Mục đầu dòng`, "plain"),
-    null,
-    "Expected leading \\xB7 escape to be flagged",
-  );
-});
-
-test("fix2 regression: §7.4 detector flags U+2022 inside nested JSX on the same rendered line and keeps leading bullets valid", () => {
-  const bullet = String.fromCodePoint(bulletCodePoint);
-  assert.notEqual(
-    findBrand74Violation(
-      `<Text>Phòng <Text>${bullet}</Text> Giá</Text>`,
-      "source",
-    ),
-    null,
-    "Expected nested JSX inline U+2022 separator to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(
-      `<Text>Phòng 302</Text><Text>${bullet}</Text><Text>3.450.000 ₫</Text>`,
-      "source",
-    ),
-    null,
-    "Expected sibling JSX inline U+2022 separator to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(`<Text>Phòng {"${bullet}"} Giá</Text>`, "source"),
-    null,
-    "Expected JSX expression inline U+2022 separator to be flagged",
-  );
-  assert.notEqual(
-    findBrand74Violation(`  Phòng <Text>${bullet}</Text> Giá`, "source"),
-    null,
-    "Expected multiline JSX inline U+2022 separator to be flagged",
-  );
-
-  // Valid leading list bullets in nested JSX and JSX expressions remain allowed.
-  assert.equal(
-    findBrand74Violation(
-      `<Text><Text>${bullet}</Text> Mục danh sách hợp lệ</Text>`,
-      "source",
-    ),
-    null,
-  );
-  assert.equal(
-    findBrand74Violation(
-      `<Text>{"  ${bullet} Mục danh sách"}</Text>`,
-      "source",
-    ),
-    null,
-  );
-  assert.equal(
-    findBrand74Violation(
-      `const item = <Text>  ${bullet} Mục danh sách</Text>;`,
-      "source",
-    ),
-    null,
-  );
-});
-
-test("focus ring colors match PO web/tokens.css in both light (line 28) and dark (line 56) themes", () => {
-  assert.equal(lightTheme.colors.focus, "#9C7A3C");
-  assert.equal(lightTheme.colors.focus, brandColors.goldDark);
-  assert.equal(darkTheme.colors.focus, "#D9B46A");
-  assert.equal(darkTheme.colors.focus, brandColors.gold);
 });
