@@ -1,9 +1,10 @@
-type Workspace = "tenant" | "landlord";
+import { parseContractId } from "./contractDestination.ts";
+import type { CustomerMode } from "./navigation.ts";
 
 type NoticeContext = {
   readonly accountId: string;
   readonly sessionEpoch: number;
-  readonly workspace: Workspace;
+  readonly workspace: CustomerMode;
 };
 
 type NoticeSummary = {
@@ -11,16 +12,33 @@ type NoticeSummary = {
   readonly body: string;
 };
 
+const contextLabels = {
+  account: "Tài khoản",
+  "landlord-approved": "Đăng ký chủ trọ đã được duyệt",
+  property: "Khu trọ",
+  rental: "Yêu cầu thuê",
+  contract: "Hợp đồng",
+  finance: "Thu chi",
+  other: "Thông báo",
+} as const;
+
+export type NoticeBusinessContext = keyof typeof contextLabels;
+
 type InboxNotice = {
   readonly id: string;
+  readonly workspace?: CustomerMode;
+  readonly context?: NoticeBusinessContext;
+  readonly readAt?: string | null;
+  readonly read?: boolean;
   readonly target?: unknown;
-  // Optional plain text approved for the recipient's historical inbox.
+  // Plain text approved by the server for this recipient's inbox.
   readonly summary?: NoticeSummary;
 };
 
 export type NoticeLookup = {
   readonly scope: NoticeContext;
   readonly contractId: string;
+  readonly workspace?: CustomerMode;
 };
 
 export type NoticeInbox = {
@@ -32,26 +50,45 @@ export type ContractRead = {
   readonly scope: NoticeContext;
   readonly contractId: string;
 } & (
-  | { readonly status: 200; readonly relationship: Workspace }
-  | { readonly status: 401 | 403 | 404 | "offline" | "unavailable" }
+  | { readonly status: 200; readonly relationship: CustomerMode }
+  | {
+      readonly status:
+        401 | 403 | 404 | "offline" | "unavailable" | "expired" | "deleted";
+    }
 );
 
+type Failure = "blocked" | "offline" | "unavailable" | "expired" | "deleted";
 type SelectedNotice = {
   readonly noticeId: string;
   readonly notice: NoticeSummary;
   readonly contractId: string | null;
+  readonly workspace?: CustomerMode;
+  readonly contextLabel: string | undefined;
 };
-
 type Selection = SelectedNotice &
   (
     | { readonly status: "checking"; readonly check: NoticeLookup }
-    | { readonly status: "open"; readonly contractId: string }
-    | { readonly status: "blocked" | "offline" | "unavailable" }
+    | {
+        readonly status: "open";
+        readonly contractId: string;
+        readonly check: NoticeLookup;
+        readonly destinationWorkspace: CustomerMode;
+        readonly read: boolean;
+      }
+    | { readonly status: Failure }
   );
+
+export type NoticeReadRequest = {
+  readonly scope: NoticeContext;
+  readonly noticeId: string;
+};
 
 export type NoticeNavigation = {
   readonly scope: NoticeContext | null;
   readonly selection: Selection | null;
+  readonly allowedWorkspaces: readonly CustomerMode[];
+  readonly pendingReads: readonly NoticeReadRequest[];
+  readonly readIds: readonly string[];
 };
 
 const labels = {
@@ -62,35 +99,117 @@ const labels = {
   blocked: "Không thể mở mục này",
   offline: "Mất kết nối. Hãy kết nối lại và thử lại.",
   unavailable: "Chưa thể xác minh quyền truy cập",
+  expired: "Mục này đã hết hạn",
+  deleted: "Mục này đã bị xóa",
 } as const;
 
-// Replace this state when the account, session epoch or workspace changes.
+const filterLabels = {
+  all: "Tất cả",
+  tenant: "Người thuê",
+  landlord: "Chủ trọ",
+};
+const filterIds = ["all", "tenant", "landlord"] as const;
+export type NoticeFilter = (typeof filterIds)[number];
+
 export function createNoticeNavigation(
   context: NoticeContext | null,
+  allowedWorkspaces: readonly CustomerMode[] = context
+    ? [context.workspace]
+    : [],
 ): NoticeNavigation {
   return {
     scope: context && Object.freeze({ ...context }),
     selection: null,
+    allowedWorkspaces: [...allowedWorkspaces],
+    pendingReads: [],
+    readIds: [],
   };
 }
 
-// The inbox adapter maps the open-ended TargetHint.type to this local name.
+function currentItems(state: NoticeNavigation, inbox: NoticeInbox | null) {
+  // The current recipient's inbox determines notice visibility. The workspace
+  // allowlist governs opening a destination.
+  return state.scope && inbox?.scope === state.scope ? inbox.items : [];
+}
+
+function noticeIsRead(state: NoticeNavigation, item: InboxNotice): boolean {
+  const read =
+    item.readAt === undefined
+      ? item.read === true
+      : typeof item.readAt === "string" && item.readAt.trim().length > 0;
+  return read || state.readIds.includes(item.id);
+}
+
+function businessLabel(item: InboxNotice) {
+  return item.context && Object.hasOwn(contextLabels, item.context)
+    ? contextLabels[item.context]
+    : contextLabels.other;
+}
+
+export function getNoticeCenterView(
+  state: NoticeNavigation,
+  inbox: NoticeInbox | null,
+  filter: NoticeFilter = "all",
+) {
+  const { scope } = state;
+  const items = scope
+    ? currentItems(state, inbox).map((item) => {
+        const workspace = item.workspace ?? scope.workspace;
+        return {
+          id: item.id,
+          workspace,
+          workspaceLabel: filterLabels[workspace],
+          contextLabel: businessLabel(item),
+          summary: summarizeNotice(item),
+          unread: !noticeIsRead(state, item),
+          workspaceSwitch:
+            item.context === "landlord-approved" &&
+            workspace === "tenant" &&
+            state.allowedWorkspaces.includes("landlord")
+              ? {
+                  label: "Chuyển sang Chủ trọ",
+                  action: { type: "switch-mode", mode: "landlord" } as const,
+                }
+              : null,
+        };
+      })
+    : [];
+  return {
+    filter,
+    filters: filterIds.map((id) => ({
+      id,
+      label: filterLabels[id],
+      unread: items.filter(
+        (item) => item.unread && (id === "all" || item.workspace === id),
+      ).length,
+    })),
+    items:
+      filter === "all"
+        ? items
+        : items.filter((item) => item.workspace === filter),
+  };
+}
+
 function readContractId(target: unknown): string | null {
   if (
     !target ||
     typeof target !== "object" ||
     !("type" in target) ||
     target.type !== "contract" ||
-    !("id" in target) ||
-    typeof target.id !== "string" ||
-    target.id.length !== 36 ||
-    !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(
-      target.id,
-    )
+    !("id" in target)
   ) {
     return null;
   }
-  return target.id.toLowerCase();
+  return parseContractId(target.id);
+}
+
+function summarizeNotice(item: InboxNotice): NoticeSummary {
+  const title =
+    typeof item.summary?.title === "string" && item.summary.title.trim()
+      ? item.summary.title
+      : businessLabel(item);
+  const body = typeof item.summary?.body === "string" ? item.summary.body : "";
+  return { title, body };
 }
 
 function checkSelectedNotice(
@@ -98,18 +217,24 @@ function checkSelectedNotice(
   selected: SelectedNotice,
 ): NoticeNavigation {
   const { scope } = state;
-  const { noticeId, notice, contractId } = selected;
+  const { noticeId, notice, contractId, workspace, contextLabel } = selected;
+  const details = { noticeId, notice, workspace, contextLabel };
   const selection: Selection =
-    scope && contractId
+    scope &&
+    contractId &&
+    state.allowedWorkspaces.includes(workspace ?? scope.workspace)
       ? {
+          ...details,
           status: "checking",
-          noticeId,
-          notice,
           contractId,
-          check: Object.freeze({ scope, contractId }),
+          check: Object.freeze({
+            scope,
+            contractId,
+            ...(workspace && { workspace }),
+          }),
         }
-      : { status: "blocked", noticeId, notice, contractId: null };
-  return { scope, selection };
+      : { ...details, status: "blocked", contractId: null };
+  return { ...state, selection };
 }
 
 export function beginNoticeNavigation(
@@ -117,31 +242,26 @@ export function beginNoticeNavigation(
   inbox: NoticeInbox,
   noticeId: string,
 ): NoticeNavigation {
-  if (!state.scope || inbox.scope !== state.scope) return state;
-
-  const item = inbox.items.find(({ id }) => id === noticeId);
+  const item = currentItems(state, inbox).find(({ id }) => id === noticeId);
   if (!item) return state;
-
   return checkSelectedNotice(state, {
     noticeId,
     notice: summarizeNotice(item),
     contractId: readContractId(item.target),
+    workspace: item.workspace,
+    contextLabel: item.context ? businessLabel(item) : undefined,
   });
-}
-
-function summarizeNotice(item: InboxNotice): NoticeSummary {
-  return {
-    title: item.summary?.title ?? labels.inbox,
-    body: item.summary?.body ?? "",
-  };
 }
 
 export function getPendingNoticeCheck(state: NoticeNavigation) {
   return state.selection?.status === "checking" ? state.selection.check : null;
 }
 
-// The adapter completes the exact outstanding check with a fresh contract read
-// under its captured scope. Opening the S12 screen grants no artifact access.
+export function getOpenNoticeCheck(state: NoticeNavigation) {
+  return state.selection?.status === "open" ? state.selection.check : null;
+}
+
+// The adapter supplies fresh, resource-level evidence for the exact check.
 export function completeNoticeNavigation(
   state: NoticeNavigation,
   inbox: NoticeInbox | null,
@@ -154,49 +274,103 @@ export function completeNoticeNavigation(
   }
 
   const { contractId } = check;
-  if (
-    result?.scope === scope &&
-    result.contractId === contractId &&
-    result.status === 401
-  ) {
-    return createNoticeNavigation(null);
-  }
-  const { noticeId } = selection;
-  const item =
-    inbox?.scope === scope
-      ? inbox.items.find(({ id }) => id === noticeId)
-      : undefined;
-  if (!item) return enterNoticeInbox(state);
+  const evidence =
+    result?.scope === scope && result.contractId === contractId ? result : null;
+  if (evidence?.status === 401) return createNoticeNavigation(null);
 
-  const notice = summarizeNotice(item);
-  if (readContractId(item.target) !== contractId) {
+  const { noticeId } = selection;
+  const item = currentItems(state, inbox).find(({ id }) => id === noticeId);
+  if (!item) return enterNoticeInbox(state);
+  const details = {
+    noticeId,
+    notice: summarizeNotice(item),
+    workspace: item.workspace,
+    contextLabel: item.context ? businessLabel(item) : undefined,
+  };
+  if (
+    readContractId(item.target) !== contractId ||
+    item.workspace !== check.workspace
+  ) {
     return {
-      scope,
-      selection: { status: "unavailable", noticeId, notice, contractId: null },
+      ...state,
+      selection: { ...details, status: "unavailable", contractId: null },
     };
   }
-  let status: "blocked" | "offline" | "unavailable" = "unavailable";
-  if (result?.scope === scope && result.contractId === contractId) {
-    switch (result.status) {
-      case 200:
-        if (result.relationship === scope.workspace) {
-          return {
-            scope,
-            selection: { status: "open", noticeId, notice, contractId },
-          };
-        }
-        break;
-      case 403:
-      case 404:
-        status = "blocked";
-        break;
-      case "offline":
-        status = "offline";
-        break;
-    }
+
+  const workspace = check.workspace ?? scope.workspace;
+  if (!state.allowedWorkspaces.includes(workspace)) {
+    return {
+      ...state,
+      selection: { ...details, status: "blocked", contractId: null },
+    };
+  }
+  if (evidence?.status === 200 && evidence.relationship === workspace) {
+    return {
+      ...state,
+      selection: {
+        ...details,
+        status: "open",
+        contractId,
+        destinationWorkspace: workspace,
+        check,
+        read: noticeIsRead(state, item),
+      },
+    };
+  }
+  let status: Failure = "unavailable";
+  switch (evidence?.status) {
+    case 403:
+    case 404:
+      status = "blocked";
+      break;
+    case "offline":
+    case "expired":
+    case "deleted":
+      status = evidence.status;
+      break;
   }
 
-  return { scope, selection: { status, noticeId, notice, contractId } };
+  return {
+    ...state,
+    selection: { ...details, status, contractId },
+  };
+}
+
+export function confirmNoticeDestinationOpened(
+  state: NoticeNavigation,
+  check: NoticeLookup,
+): NoticeNavigation {
+  const { scope, selection, pendingReads, readIds } = state;
+  if (
+    !scope ||
+    selection?.status !== "open" ||
+    selection.check !== check ||
+    selection.read ||
+    readIds.includes(selection.noticeId) ||
+    pendingReads.some(({ noticeId }) => noticeId === selection.noticeId)
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    pendingReads: [
+      ...pendingReads,
+      Object.freeze({ scope, noticeId: selection.noticeId }),
+    ],
+  };
+}
+
+export function acknowledgeNoticeRead(
+  state: NoticeNavigation,
+  request: NoticeReadRequest,
+  saved: boolean,
+): NoticeNavigation {
+  if (!state.pendingReads.includes(request)) return state;
+  return {
+    ...state,
+    pendingReads: state.pendingReads.filter((pending) => pending !== request),
+    readIds: saved ? [...state.readIds, request.noticeId] : state.readIds,
+  };
 }
 
 export function recheckNoticeDestination(
@@ -207,9 +381,8 @@ export function recheckNoticeDestination(
     : state;
 }
 
-// Both platforms pop to the inbox; a push can enter the inbox without a target.
 export function enterNoticeInbox(state: NoticeNavigation): NoticeNavigation {
-  return state.selection ? { scope: state.scope, selection: null } : state;
+  return state.selection ? { ...state, selection: null } : state;
 }
 
 export function getNoticeNavigationView(state: NoticeNavigation) {
@@ -236,16 +409,22 @@ export function getNoticeNavigationView(state: NoticeNavigation) {
       label: labels.open,
       destination: {
         contractId: selection.contractId,
-        workspace: scope.workspace,
+        workspace: selection.destinationWorkspace,
       },
       canGoBack: true,
     } as const;
   }
+  const workspace = selection.workspace ?? scope.workspace;
   return {
     status: selection.status,
     screen: "S17",
     label: labels[selection.status],
-    notice: selection.notice,
+    notice: { ...selection.notice },
+    ...((selection.workspace || selection.contextLabel) && {
+      workspace,
+      workspaceLabel: filterLabels[workspace],
+      contextLabel: selection.contextLabel ?? contextLabels.other,
+    }),
     canGoBack: true,
     canRetry:
       selection.contractId !== null &&

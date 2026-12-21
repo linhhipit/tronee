@@ -1,5 +1,7 @@
 import {
+  acknowledgeNoticeRead,
   beginNoticeNavigation,
+  confirmNoticeDestinationOpened,
   completeNoticeNavigation,
   createNoticeNavigation,
   enterNoticeInbox,
@@ -8,6 +10,7 @@ import {
   type NoticeInbox,
   type NoticeLookup,
   type NoticeNavigation,
+  type NoticeReadRequest,
 } from "./noticeNavigation.ts";
 
 export type CustomerMode = "tenant" | "landlord";
@@ -129,6 +132,11 @@ export type MobileShellAction =
       readonly check: NoticeLookup;
       readonly result: ContractRead | null;
     }
+  | { readonly type: "notice-destination-opened"; readonly check: NoticeLookup }
+  | {
+      readonly type: "notice-read-saved" | "notice-read-failed";
+      readonly request: NoticeReadRequest;
+    }
   | { readonly type: "recheck-notice" }
   | { readonly type: "enter-notice-inbox" }
   | { readonly type: "back" };
@@ -196,6 +204,14 @@ function atWorkspaceRoot(
   return { mode: workspace?.mode ?? null, history: root ? [root.id] : [] };
 }
 
+function resolvedCustomerModes(
+  workspaces: readonly Workspace[],
+): CustomerMode[] {
+  return workspaces.flatMap(({ mode, awaitingPermissions }) =>
+    mode !== "guest" && !awaitingPermissions ? [mode] : [],
+  );
+}
+
 function enterCustomerWorkspace(
   state: MobileShellState,
   workspace: Workspace | undefined,
@@ -212,10 +228,22 @@ function enterCustomerWorkspace(
           workspace: workspace.mode,
         }
       : null;
+  const notices = createNoticeNavigation(
+    context,
+    resolvedCustomerModes(state.workspaces),
+  );
+  const sameAccount =
+    context && state.notices.scope?.accountId === context.accountId;
   return {
     ...state,
     ...atWorkspaceRoot(workspace),
-    notices: createNoticeNavigation(context),
+    notices: sameAccount
+      ? {
+          ...notices,
+          pendingReads: state.notices.pendingReads,
+          readIds: state.notices.readIds,
+        }
+      : notices,
   };
 }
 
@@ -294,7 +322,7 @@ export function getMobileShellView(state: MobileShellState) {
   return {
     tabs: workspace?.tabs.map((tab) => ({ ...tab })) ?? [],
     active,
-    canGoBack: state.history.length > 1,
+    canGoBack: state.history.length > 1 || state.notices.selection !== null,
     notice: shellNotice(state.access, workspace),
     persistentEntries,
     assistant:
@@ -409,7 +437,15 @@ export function updateMobileShell(
         customerWorkspace("landlord", permissions),
         ...state.workspaces.filter(({ mode }) => mode !== "landlord"),
       ];
-      return { ...state, workspaces, landlordApproved: true };
+      return {
+        ...state,
+        workspaces,
+        landlordApproved: true,
+        notices: {
+          ...state.notices,
+          allowedWorkspaces: resolvedCustomerModes(workspaces),
+        },
+      };
     }
     case "switch-mode": {
       const workspace = state.workspaces.find(
@@ -460,8 +496,44 @@ export function updateMobileShell(
         action.result,
       );
       if (state.notices.scope && !notices.scope) return enterGuest(state);
+      const destination =
+        notices.selection?.status === "open"
+          ? notices.selection.destinationWorkspace
+          : null;
+      if (
+        notices !== state.notices &&
+        destination &&
+        destination !== state.mode
+      ) {
+        const workspace = state.workspaces.find(
+          ({ mode, awaitingPermissions }) =>
+            mode === destination && !awaitingPermissions,
+        );
+        if (!workspace) return state;
+        return {
+          ...state,
+          ...atWorkspaceRoot(workspace),
+          notices,
+          navigationEpoch: state.navigationEpoch + 1,
+        };
+      }
       return withNoticeNavigation(state, notices);
     }
+    case "notice-destination-opened":
+      return withNoticeNavigation(
+        state,
+        confirmNoticeDestinationOpened(state.notices, action.check),
+      );
+    case "notice-read-saved":
+    case "notice-read-failed":
+      return withNoticeNavigation(
+        state,
+        acknowledgeNoticeRead(
+          state.notices,
+          action.request,
+          action.type === "notice-read-saved",
+        ),
+      );
     case "recheck-notice":
       return withNoticeNavigation(
         state,
@@ -470,6 +542,9 @@ export function updateMobileShell(
     case "enter-notice-inbox":
       return withNoticeNavigation(state, enterNoticeInbox(state.notices));
     case "back":
+      if (state.notices.selection) {
+        return withNoticeNavigation(state, enterNoticeInbox(state.notices));
+      }
       return state.history.length > 1
         ? { ...state, history: state.history.slice(0, -1) }
         : state;
