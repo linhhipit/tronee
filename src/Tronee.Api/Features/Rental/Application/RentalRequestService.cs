@@ -8,7 +8,7 @@ internal sealed record SubmitRentalRequest(RentalTarget Target, RentalPeriod Per
 internal enum RentalOutcome
 {
     Submitted, Accepted, Rejected, Cancelled, Expired, AwaitingPayment, VerifyingPayment, Held, SigningFinalized,
-    NotFound, Forbidden, InvalidTerms, Unavailable, MissingContractData, InvalidState, WithdrawalBlocked, TransactionNotReconciled
+    ResourceUnavailable, InvalidTerms, Unavailable, MissingContractData, InvalidState, WithdrawalBlocked, TransactionNotReconciled
 }
 
 internal sealed record RentalResult(RentalOutcome Outcome, Guid? RentalRequestId = null);
@@ -18,16 +18,22 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
     public Task<RentalResult> SubmitAsync(RentalActor actor, SubmitRentalRequest input, CancellationToken token = default)
     {
         if (actor.UserId == Guid.Empty || !actor.HasValidKyc)
-            return Task.FromResult(new RentalResult(RentalOutcome.Forbidden));
+            return Task.FromResult(new RentalResult(RentalOutcome.ResourceUnavailable));
 
         return repository.ForTargetAsync(input.Target, async tx =>
         {
+            await tx.AcquireTargetAsync(input.Target, token);
             var now = clock.GetUtcNow();
+            if (!await tx.HasWorkspaceAccessAsync(actor.UserId, RentalWorkspace.Tenant, token))
+                return new RentalResult(RentalOutcome.ResourceUnavailable);
+
             var listing = await tx.GetListingAsync(actor.UserId, input.Period, input.Occupants, token);
-            if (listing is null || !listing.CanReceiveRentalRequests)
+            if (listing is null)
+                return new RentalResult(RentalOutcome.ResourceUnavailable);
+            if (!listing.CanReceiveRentalRequests)
                 return new RentalResult(RentalOutcome.Unavailable);
             if (listing.OwnerUserId == actor.UserId)
-                return new RentalResult(RentalOutcome.Forbidden);
+                return new RentalResult(RentalOutcome.ResourceUnavailable);
 
             var terms = Snapshot(input, listing.Offer, listing.MaxOccupants, VietnamCalendar.Today(now));
             if (terms is null)
@@ -35,8 +41,11 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             if (await IsUnavailableAsync(tx, terms.Period, token))
                 return new RentalResult(RentalOutcome.Unavailable);
 
-            var request = new RentalRequest(Guid.NewGuid(), input.Target, actor.UserId, terms, now);
+            var request = new RentalRequest(Guid.NewGuid(), input.Target, actor.UserId, listing.OwnerUserId,
+                terms, listing.MaxOccupants, now);
+            await tx.LockRequestAsync(request.Id, token);
             await tx.SaveRequestAsync(request, token);
+            await StageNoticeAsync(tx, request, RentalNotificationEvent.Requested, now, token);
             return new RentalResult(RentalOutcome.Submitted, request.Id);
         }, token);
     }
@@ -44,32 +53,35 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
     public Task<RentalResult> AcceptAsync(Guid id, Guid landlordId, CancellationToken token = default) =>
         OnRequestAsync(id, async (tx, request, now) =>
         {
-            var listing = await tx.GetListingAsync(request.ApplicantUserId, request.Terms.Period, request.Terms.Occupants, token);
-            if (listing is null || listing.OwnerUserId != landlordId)
-                return RentalOutcome.Forbidden;
+            var listing = await GetListingAsync(tx, request, token);
+            if (!await CanActAsLandlordAsync(tx, request, listing, landlordId, token))
+                return RentalOutcome.ResourceUnavailable;
             if (request.Status == RentalRequestStatus.Accepted)
                 return RentalOutcome.Accepted;
             if (request.Status == RentalRequestStatus.Expired || await ExpireIfPastStartAsync(tx, request, now, token))
                 return RentalOutcome.Expired;
             if (request.Status != RentalRequestStatus.Pending)
                 return RentalOutcome.InvalidState;
-            if (!listing.CanReceiveRentalRequests || request.Terms.Occupants > listing.MaxOccupants ||
+            if (listing is null || !listing.CanReceiveRentalRequests || request.Terms.Occupants > listing.MaxOccupants ||
                 await IsUnavailableAsync(tx, request.Terms.Period, token))
                 return RentalOutcome.Unavailable;
             if (!listing.HasRequiredContractData)
                 return RentalOutcome.MissingContractData;
 
             await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Accepted, now), token);
-            await tx.SaveDepositAsync(RentalDeposit.Open(id, now), token);
+            var deposit = RentalDeposit.Open(id, now);
+            await tx.SaveDepositAsync(deposit, token);
+            await StageNoticeAsync(tx, request, RentalNotificationEvent.Accepted, now, token);
+            await StageNoticeAsync(tx, request, RentalNotificationEvent.DepositDue, now, token, deposit.PaymentDeadlineAt);
             return RentalOutcome.Accepted;
         }, token);
 
     public Task<RentalResult> RejectAsync(Guid id, Guid landlordId, string reason, CancellationToken token = default) =>
         OnRequestAsync(id, async (tx, request, now) =>
         {
-            var listing = await tx.GetListingAsync(request.ApplicantUserId, request.Terms.Period, request.Terms.Occupants, token);
-            if (listing is null || listing.OwnerUserId != landlordId)
-                return RentalOutcome.Forbidden;
+            var listing = await GetListingAsync(tx, request, token);
+            if (!await CanActAsLandlordAsync(tx, request, listing, landlordId, token))
+                return RentalOutcome.ResourceUnavailable;
             if (request.Status == RentalRequestStatus.Rejected)
                 return RentalOutcome.Rejected;
             if (request.Status == RentalRequestStatus.Expired || await ExpireIfPastStartAsync(tx, request, now, token))
@@ -77,15 +89,15 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             if (request.Status != RentalRequestStatus.Pending || string.IsNullOrWhiteSpace(reason))
                 return RentalOutcome.InvalidState;
 
-            await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Rejected, now, reason.Trim()), token);
+            await RejectRequestAsync(tx, request, now, reason.Trim(), token);
             return RentalOutcome.Rejected;
         }, token);
 
     public Task<RentalResult> WithdrawAsync(Guid id, Guid applicantId, CancellationToken token = default) =>
         OnRequestAsync(id, async (tx, request, now) =>
         {
-            if (request.ApplicantUserId != applicantId)
-                return RentalOutcome.Forbidden;
+            if (!await CanActAsTenantAsync(tx, request, applicantId, token))
+                return RentalOutcome.ResourceUnavailable;
             if (request.Status == RentalRequestStatus.Cancelled)
                 return RentalOutcome.Cancelled;
             if (request.Status == RentalRequestStatus.Expired || await ExpireIfPastStartAsync(tx, request, now, token))
@@ -118,6 +130,36 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Cancelled, now), token);
             return RentalOutcome.Cancelled;
         }, token);
+
+    public Task<RentalResult> OpenDepositPaymentAsync(Guid id, Guid actorId, CancellationToken token = default) =>
+        OnRequestAsync(id, async (tx, request, now) =>
+        {
+            if (!await CanAccessAsync(tx, request, actorId, RentalWorkspace.Tenant, token) &&
+                !await CanAccessAsync(tx, request, actorId, RentalWorkspace.Landlord, token))
+                return RentalOutcome.ResourceUnavailable;
+            if (request.Status == RentalRequestStatus.Expired)
+                return RentalOutcome.Expired;
+            if (request.Status != RentalRequestStatus.Accepted)
+                return RentalOutcome.InvalidState;
+
+            var deposit = await tx.GetDepositAsync(id, token);
+            if (deposit is null)
+                return RentalOutcome.InvalidState;
+            if (deposit.Status != RentalDepositStatus.PendingPayment)
+                return deposit.Status == RentalDepositStatus.Held ? RentalOutcome.Held : RentalOutcome.InvalidState;
+            if (await tx.HasHandoverConflictAsync(request.Terms.Period, token))
+                return RentalOutcome.Unavailable;
+
+            var outcome = await ReconcileAsync(tx, request, deposit, null, now, token);
+            if (outcome == RentalOutcome.AwaitingPayment)
+                await tx.StageDepositPaymentOpeningOnceAsync(deposit, request.Terms.DepositAmount, token);
+            return outcome;
+        }, token);
+
+    // T10 must recheck an old notification against the current record and requested workspace.
+    public Task<bool> CanOpenNotificationTargetAsync(Guid id, Guid actorId, RentalWorkspace workspace,
+        CancellationToken token = default) =>
+        WithLockedRequestAsync(id, (tx, request) => CanAccessAsync(tx, request, actorId, workspace, token), false, token);
 
     public Task<RentalResult> ReconcileDepositAsync(Guid id, CancellationToken token = default) =>
         ReconcileAsync(id, null, token);
@@ -189,10 +231,16 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             accepted = receipt.Id;
             deposit = deposit.Transition(RentalDepositStatus.Held, now);
             await tx.SaveDepositAsync(deposit, token);
-            await tx.EnqueueContractOnceAsync(new(id, request.Target, request.ApplicantUserId, request.Terms), token);
+            var intent = GenerateRentalContract.FromHeld(request, deposit)
+                ?? throw new InvalidOperationException("The held deposit must belong to the accepted request.");
+            await tx.EnqueueContractOnceAsync(intent, token);
+            await StageNoticeAsync(tx, request, RentalNotificationEvent.DepositHeld, now, token);
 
-            Task RecordExceptionAsync(DepositExceptionReason reason) =>
-                tx.RecordDepositExceptionOnceAsync(new(id, receipt.Id, reason), token);
+            async Task RecordExceptionAsync(DepositExceptionReason reason)
+            {
+                await tx.RecordDepositExceptionOnceAsync(new(id, receipt.Id, reason), token);
+                await StageNoticeAsync(tx, request, RentalNotificationEvent.DepositException, now, token, transactionId: receipt.Id);
+            }
         }
 
         if (request.Status == RentalRequestStatus.Expired)
@@ -210,7 +258,11 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             return RentalOutcome.Expired;
         }
 
-        return reconciliation.HasUnresolvedTransfer ? RentalOutcome.VerifyingPayment : RentalOutcome.AwaitingPayment;
+        if (!reconciliation.HasUnresolvedTransfer)
+            return RentalOutcome.AwaitingPayment;
+
+        await StageNoticeAsync(tx, request, RentalNotificationEvent.DepositVerifying, now, token);
+        return RentalOutcome.VerifyingPayment;
     }
 
     public Task<RentalResult> ExpirePendingAsync(Guid id, CancellationToken token = default) =>
@@ -220,53 +272,79 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 : RentalOutcome.InvalidState, token);
 
     public Task<RentalResult> ApplySigningResolutionAsync(Guid id, CancellationToken token = default) =>
-        OnRequestAsync(id, async (tx, request, now) =>
+        OnRequestAsync(id, (tx, request, now) => ApplySigningResolutionAsync(tx, request, now, token), token);
+
+    // T06 calls inside its signing transaction after taking the target and request locks and
+    // staging the new authoritative resolution. The transaction stays open through both writes.
+    public async Task<RentalOutcome> ApplyLockedSigningResolutionAsync(IRentalTransaction tx, RentalTarget target,
+        Guid id, CancellationToken token = default)
+    {
+        var request = await tx.GetRequestAsync(id, token);
+        return request is null || request.Target != target
+            ? RentalOutcome.ResourceUnavailable
+            : await ApplySigningResolutionAsync(tx, request, clock.GetUtcNow(), token);
+    }
+
+    private static async Task<RentalOutcome> ApplySigningResolutionAsync(
+        IRentalTransaction tx, RentalRequest request, DateTimeOffset now, CancellationToken token)
+    {
+        if (request.Status == RentalRequestStatus.Expired)
+            return RentalOutcome.Expired;
+        var deposit = await tx.GetDepositAsync(request.Id, token);
+        if (request.Status != RentalRequestStatus.Accepted ||
+            deposit?.Status is not (RentalDepositStatus.Held or RentalDepositStatus.Settled))
+            return RentalOutcome.InvalidState;
+
+        var resolution = await tx.GetSigningResolutionAsync(request.Id, token);
+        if (resolution == SigningResolution.ExpiredConfirmed)
         {
-            if (request.Status == RentalRequestStatus.Expired)
-                return RentalOutcome.Expired;
-            var deposit = await tx.GetDepositAsync(id, token);
-            if (request.Status != RentalRequestStatus.Accepted ||
-                deposit?.Status is not (RentalDepositStatus.Held or RentalDepositStatus.Settled))
-                return RentalOutcome.InvalidState;
+            await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Expired, now), token);
+            return RentalOutcome.Expired;
+        }
+        if (resolution != SigningResolution.Finalized)
+            return RentalOutcome.Held;
 
-            var resolution = await tx.GetSigningResolutionAsync(id, token);
-            if (resolution == SigningResolution.ExpiredConfirmed)
-            {
-                await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Expired, now), token);
-                return RentalOutcome.Expired;
-            }
-            if (resolution != SigningResolution.Finalized)
-                return RentalOutcome.Held;
+        var pending = await tx.GetPendingRequestsAsync(token);
+        foreach (var candidate in pending.Where(r => r.Target == request.Target &&
+                     r.Terms.Period.Overlaps(request.Terms.Period)).OrderBy(r => r.Id))
+        {
+            await tx.LockRequestAsync(candidate.Id, token);
+            var competitor = await tx.GetRequestAsync(candidate.Id, token);
+            if (competitor is not { Status: RentalRequestStatus.Pending } || competitor.Target != request.Target ||
+                !competitor.Terms.Period.Overlaps(request.Terms.Period))
+                continue;
+            if (!await ExpireIfPastStartAsync(tx, competitor, now, token))
+                await RejectRequestAsync(tx, competitor, now, "Khoảng thuê không còn khả dụng.", token);
+        }
+        return RentalOutcome.SigningFinalized;
+    }
 
-            var pending = await tx.GetPendingRequestsAsync(token);
-            foreach (var competitor in pending.Where(r => r.Target == request.Target &&
-                         r.Status == RentalRequestStatus.Pending && r.Terms.Period.Overlaps(request.Terms.Period)))
-            {
-                if (!await ExpireIfPastStartAsync(tx, competitor, now, token))
-                    await tx.SaveRequestAsync(competitor.Transition(RentalRequestStatus.Rejected, now, "Khoảng thuê không còn khả dụng."), token);
-            }
-            return RentalOutcome.SigningFinalized;
-        }, token);
+    private Task<RentalResult> OnRequestAsync(
+        Guid id, Func<IRentalTransaction, RentalRequest, DateTimeOffset, Task<RentalOutcome>> operation, CancellationToken token) =>
+        WithLockedRequestAsync(id, async (tx, request) =>
+        {
+            var outcome = await operation(tx, request, clock.GetUtcNow());
+            return new RentalResult(outcome, outcome == RentalOutcome.ResourceUnavailable ? null : id);
+        }, new(RentalOutcome.ResourceUnavailable), token);
 
-    private async Task<RentalResult> OnRequestAsync(
-        Guid id, Func<IRentalTransaction, RentalRequest, DateTimeOffset, Task<RentalOutcome>> operation, CancellationToken token)
+    private async Task<TResult> WithLockedRequestAsync<TResult>(Guid id,
+        Func<IRentalTransaction, RentalRequest, Task<TResult>> operation, TResult unavailable, CancellationToken token)
     {
         var target = await repository.FindTargetAsync(id, token);
         if (target is null)
-            return new(RentalOutcome.NotFound);
+            return unavailable;
 
         return await repository.ForTargetAsync(target, async tx =>
         {
+            await tx.AcquireTargetAsync(target, token);
+            await tx.LockRequestAsync(id, token);
             var request = await tx.GetRequestAsync(id, token);
-            if (request is null || request.Target != target)
-                return new RentalResult(RentalOutcome.NotFound);
-
-            var result = await operation(tx, request, clock.GetUtcNow());
-            return new RentalResult(result, id);
+            return request is null || request.Target != target ? unavailable : await operation(tx, request);
         }, token);
     }
 
     private static async Task<bool> IsUnavailableAsync(IRentalTransaction tx, RentalPeriod period, CancellationToken token) =>
+        await tx.HasHandoverConflictAsync(period, token) ||
         (await tx.GetUnavailablePeriodsAsync(token)).Any(period.Overlaps);
 
     private static async Task<bool> ExpireIfPastStartAsync(
@@ -284,6 +362,52 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
     {
         await tx.SaveDepositAsync(deposit.Transition(RentalDepositStatus.Expired, now), token);
         await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Expired, now), token);
+        await StageNoticeAsync(tx, request, RentalNotificationEvent.DepositExpired, now, token);
+    }
+
+    private static async Task RejectRequestAsync(
+        IRentalTransaction tx, RentalRequest request, DateTimeOffset now, string reason, CancellationToken token)
+    {
+        await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Rejected, now, reason), token);
+        await StageNoticeAsync(tx, request, RentalNotificationEvent.Rejected, now, token);
+    }
+
+    private static Task<RentalListing?> GetListingAsync(
+        IRentalTransaction tx, RentalRequest request, CancellationToken token) =>
+        tx.GetListingAsync(request.ApplicantUserId, request.Terms.Period, request.Terms.Occupants, token);
+
+    private static async Task<bool> CanActAsLandlordAsync(
+        IRentalTransaction tx, RentalRequest request, RentalListing? listing, Guid actorId, CancellationToken token) =>
+        actorId != Guid.Empty && actorId == request.LandlordUserId && actorId == listing?.OwnerUserId &&
+        await tx.HasWorkspaceAccessAsync(actorId, RentalWorkspace.Landlord, token);
+
+    private static async Task<bool> CanActAsTenantAsync(
+        IRentalTransaction tx, RentalRequest request, Guid actorId, CancellationToken token) =>
+        actorId != Guid.Empty && actorId == request.ApplicantUserId &&
+        await tx.HasWorkspaceAccessAsync(actorId, RentalWorkspace.Tenant, token);
+
+    private static async Task<bool> CanAccessAsync(
+        IRentalTransaction tx, RentalRequest request, Guid actorId, RentalWorkspace workspace, CancellationToken token) =>
+        workspace switch
+        {
+            RentalWorkspace.Tenant => await CanActAsTenantAsync(tx, request, actorId, token),
+            RentalWorkspace.Landlord when actorId == request.LandlordUserId =>
+                await CanActAsLandlordAsync(tx, request, await GetListingAsync(tx, request, token), actorId, token),
+            _ => false
+        };
+
+    private static Task StageNoticeAsync(IRentalTransaction tx, RentalRequest request, RentalNotificationEvent source,
+        DateTimeOffset now, CancellationToken token, DateTimeOffset? deadline = null, Guid? transactionId = null)
+    {
+        var (kind, recipient, workspace) = source switch
+        {
+            RentalNotificationEvent.Requested => (RentalNotificationKind.RentalRequested, request.LandlordUserId, RentalWorkspace.Landlord),
+            RentalNotificationEvent.Accepted or RentalNotificationEvent.Rejected =>
+                (RentalNotificationKind.RentalResult, request.ApplicantUserId, RentalWorkspace.Tenant),
+            RentalNotificationEvent.DepositDue => (RentalNotificationKind.DepositDue, request.ApplicantUserId, RentalWorkspace.Tenant),
+            _ => (RentalNotificationKind.DepositReconciled, request.ApplicantUserId, RentalWorkspace.Tenant)
+        };
+        return tx.StageNotificationOnceAsync(new(new(request.Id, source, transactionId), kind, recipient, workspace, now, deadline), token);
     }
 
     private static bool IsEligible(ReconciledDepositTransaction receipt, RentalRequest request, RentalDeposit deposit,

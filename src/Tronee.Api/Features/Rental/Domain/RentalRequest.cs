@@ -1,19 +1,23 @@
 namespace Tronee.Api.Features.Rental.Domain;
 
+internal enum RentalTargetKind { Room, RentalProperty }
+
 internal sealed record RentalTarget
 {
-    private RentalTarget(Guid id, bool isRoom)
+    private RentalTarget(RentalTargetKind kind, Guid id)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
-        RoomId = isRoom ? id : null;
-        RentalPropertyId = isRoom ? null : id;
+        Kind = kind;
+        Id = id;
     }
 
-    public Guid? RoomId { get; }
-    public Guid? RentalPropertyId { get; }
+    public RentalTargetKind Kind { get; }
+    public Guid Id { get; }
+    public Guid? RoomId => Kind == RentalTargetKind.Room ? Id : null;
+    public Guid? RentalPropertyId => Kind == RentalTargetKind.RentalProperty ? Id : null;
 
-    public static RentalTarget Room(Guid id) => new(id, isRoom: true);
-    public static RentalTarget WholeProperty(Guid id) => new(id, isRoom: false);
+    public static RentalTarget Room(Guid id) => new(RentalTargetKind.Room, id);
+    public static RentalTarget WholeProperty(Guid id) => new(RentalTargetKind.RentalProperty, id);
 }
 
 internal readonly record struct RentalPeriod(DateOnly Start, DateOnly EndExclusive)
@@ -31,13 +35,16 @@ internal enum RentalDepositStatus { PendingPayment, Held, Expired, Cancelled, Se
 internal sealed record RentalRequest
 {
     public RentalRequest(
-        Guid id, RentalTarget target, Guid applicantUserId, RentalTerms terms, DateTimeOffset createdAt,
+        Guid id, RentalTarget target, Guid applicantUserId, Guid landlordUserId, RentalTerms terms,
+        int? maxOccupantsSnapshot, DateTimeOffset createdAt,
         RentalRequestStatus status = RentalRequestStatus.Pending, string? rejectedReason = null, DateTimeOffset? updatedAt = null)
     {
         Id = id;
         Target = target;
         ApplicantUserId = applicantUserId;
+        LandlordUserId = landlordUserId;
         Terms = terms;
+        MaxOccupantsSnapshot = maxOccupantsSnapshot;
         CreatedAt = createdAt;
         Status = status;
         RejectedReason = rejectedReason;
@@ -47,7 +54,9 @@ internal sealed record RentalRequest
     public Guid Id { get; }
     public RentalTarget Target { get; }
     public Guid ApplicantUserId { get; }
+    public Guid LandlordUserId { get; }
     public RentalTerms Terms { get; }
+    public int? MaxOccupantsSnapshot { get; }
     public DateTimeOffset CreatedAt { get; }
     public RentalRequestStatus Status { get; private init; }
     public string? RejectedReason { get; private init; }

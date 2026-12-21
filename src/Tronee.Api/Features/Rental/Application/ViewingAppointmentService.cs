@@ -8,7 +8,7 @@ internal sealed record ProposeViewing(
 internal enum ViewingOutcome
 {
     Proposed, Confirmed, Declined, Cancelled, Expired, NoShowReported, NoShowDisputed,
-    NotFound, Forbidden, InvalidTime, Unavailable, InvalidState
+    ResourceUnavailable, InvalidTime, Unavailable, InvalidState
 }
 
 internal sealed record ViewingResult(ViewingOutcome Outcome, Guid? AppointmentId = null);
@@ -20,13 +20,16 @@ internal sealed class ViewingAppointmentService(IViewingRepository repository, T
         {
             var now = clock.GetUtcNow();
             var listing = await tx.GetListingAsync(token);
-            if (listing is null || !listing.AcceptsProposals)
-                return new ViewingResult(ViewingOutcome.Unavailable);
+            if (listing is null)
+                return new ViewingResult(ViewingOutcome.ResourceUnavailable);
             var owner = listing.OwnerUserId;
             if (actorId == Guid.Empty || input.RequesterUserId == Guid.Empty || input.RequesterUserId == owner ||
                 (actorId != owner && actorId != input.RequesterUserId) ||
+                (actorId == owner && !await tx.HasHostAccessAsync(actorId, token)) ||
                 !await tx.IsEligibleRequesterAsync(input.RequesterUserId, token))
-                return new ViewingResult(ViewingOutcome.Forbidden);
+                return new ViewingResult(ViewingOutcome.ResourceUnavailable);
+            if (!listing.AcceptsProposals)
+                return new ViewingResult(ViewingOutcome.Unavailable);
             if (input.ScheduledAt <= now)
                 return new ViewingResult(ViewingOutcome.InvalidTime);
 
@@ -35,7 +38,9 @@ internal sealed class ViewingAppointmentService(IViewingRepository repository, T
             if (proposal.ReplacesAppointmentId is Guid priorId)
             {
                 var prior = await tx.GetAppointmentAsync(priorId, token);
-                if (!CanReplace(proposal, prior, now))
+                if (prior is null || prior.Target != proposal.Target || prior.RequesterUserId != proposal.RequesterUserId)
+                    return new ViewingResult(ViewingOutcome.ResourceUnavailable);
+                if (!CanReplace(prior, now))
                     return new ViewingResult(ViewingOutcome.InvalidState);
             }
 
@@ -49,7 +54,7 @@ internal sealed class ViewingAppointmentService(IViewingRepository repository, T
         OnAppointmentAsync(id, actorId, async (tx, appointment, owner, now) =>
         {
             if (actorId == appointment.ProposedByUserId)
-                return ViewingOutcome.Forbidden;
+                return ViewingOutcome.ResourceUnavailable;
             if (appointment.Status == ViewingStatus.Confirmed)
                 return ViewingOutcome.Confirmed;
             if (await ExpireIfDueAsync(tx, appointment, now, token))
@@ -60,10 +65,12 @@ internal sealed class ViewingAppointmentService(IViewingRepository repository, T
             if (appointment.ReplacesAppointmentId is Guid priorId)
             {
                 var prior = await tx.GetAppointmentAsync(priorId, token);
-                if (!CanReplace(appointment, prior, now))
+                if (prior is null || prior.Target != appointment.Target || prior.RequesterUserId != appointment.RequesterUserId)
+                    return ViewingOutcome.ResourceUnavailable;
+                if (!CanReplace(prior, now))
                     return ViewingOutcome.InvalidState;
 
-                await tx.SaveAppointmentAsync(prior!.Transition(ViewingStatus.Superseded, now), token);
+                await tx.SaveAppointmentAsync(prior.Transition(ViewingStatus.Superseded, now), token);
             }
 
             await tx.SaveAppointmentAsync(appointment.Transition(ViewingStatus.Confirmed, now), token);
@@ -77,7 +84,7 @@ internal sealed class ViewingAppointmentService(IViewingRepository repository, T
         OnAppointmentAsync(id, actorId, async (tx, appointment, _, now) =>
         {
             if (actorId == appointment.ProposedByUserId)
-                return ViewingOutcome.Forbidden;
+                return ViewingOutcome.ResourceUnavailable;
             if (appointment.Status == ViewingStatus.Declined)
                 return ViewingOutcome.Declined;
             if (await ExpireIfDueAsync(tx, appointment, now, token))
@@ -143,26 +150,34 @@ internal sealed class ViewingAppointmentService(IViewingRepository repository, T
     {
         var target = await repository.FindTargetAsync(id, token);
         if (target is null)
-            return new(ViewingOutcome.NotFound);
+            return new(ViewingOutcome.ResourceUnavailable);
 
         return await repository.ForCalendarAsync(target, async tx =>
         {
             var appointment = await tx.GetAppointmentAsync(id, token);
             if (appointment is null || appointment.Target != target)
-                return new ViewingResult(ViewingOutcome.NotFound);
+                return new ViewingResult(ViewingOutcome.ResourceUnavailable);
             var listing = await tx.GetListingAsync(token);
             if (listing is null)
-                return new ViewingResult(ViewingOutcome.NotFound);
-            if (actorId is Guid actor && (actor == Guid.Empty || (actor != listing.OwnerUserId && actor != appointment.RequesterUserId)))
-                return new ViewingResult(ViewingOutcome.Forbidden);
+                return new ViewingResult(ViewingOutcome.ResourceUnavailable);
+            var owner = listing.OwnerUserId;
+            if (actorId is Guid actor && !await CanAccessAsync(tx, appointment, owner, actor, token))
+                return new ViewingResult(ViewingOutcome.ResourceUnavailable);
 
-            return new ViewingResult(await operation(tx, appointment, listing.OwnerUserId, clock.GetUtcNow()), id);
+            var outcome = await operation(tx, appointment, owner, clock.GetUtcNow());
+            return new ViewingResult(outcome, outcome == ViewingOutcome.ResourceUnavailable ? null : id);
         }, token);
     }
 
-    private static bool CanReplace(ViewingAppointment proposal, ViewingAppointment? prior, DateTimeOffset now) =>
-        prior is { Status: ViewingStatus.Confirmed } && prior.ScheduledAt > now &&
-        prior.Target == proposal.Target && prior.RequesterUserId == proposal.RequesterUserId;
+    private static Task<bool> CanAccessAsync(IViewingTransaction tx, ViewingAppointment appointment,
+        Guid owner, Guid actor, CancellationToken token) =>
+        actor == Guid.Empty ? Task.FromResult(false)
+        : actor == owner ? tx.HasHostAccessAsync(actor, token)
+        : actor == appointment.RequesterUserId ? tx.IsEligibleRequesterAsync(actor, token)
+        : Task.FromResult(false);
+
+    private static bool CanReplace(ViewingAppointment prior, DateTimeOffset now) =>
+        prior.Status == ViewingStatus.Confirmed && prior.ScheduledAt > now;
 
     private static async Task<bool> ExpireIfDueAsync(
         IViewingTransaction tx, ViewingAppointment appointment, DateTimeOffset now, CancellationToken token)

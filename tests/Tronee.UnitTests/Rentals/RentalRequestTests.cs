@@ -70,9 +70,9 @@ public sealed class RentalRequestTests
     public async Task Q04_Q08_ActorAndListingAreRecheckedBeforeMutation()
     {
         var id = await fixture.SubmitAsync();
-        Assert.Equal(RentalOutcome.Forbidden,
+        Assert.Equal(RentalOutcome.ResourceUnavailable,
             (await fixture.Service.AcceptAsync(id, Guid.NewGuid())).Outcome);
-        Assert.Equal(RentalOutcome.Forbidden,
+        Assert.Equal(RentalOutcome.ResourceUnavailable,
             (await fixture.Service.WithdrawAsync(id, Guid.NewGuid())).Outcome);
         fixture.Listing = fixture.Listing with { MaxOccupants = 1 };
         Assert.Equal(RentalOutcome.Unavailable,
@@ -85,7 +85,7 @@ public sealed class RentalRequestTests
             (await fixture.Service.AcceptAsync(id, fixture.Owner)).Outcome);
         Assert.Empty(fixture.Deposits);
         Assert.Equal(RentalRequestStatus.Pending, fixture.Requests[id].Status);
-        Assert.Equal(RentalOutcome.Forbidden,
+        Assert.Equal(RentalOutcome.ResourceUnavailable,
             (await fixture.Service.SubmitAsync(new(fixture.Applicant, false), new(fixture.Target, fixture.Period, 2))).Outcome);
         Assert.Equal(RentalOutcome.Rejected, (await fixture.Service.RejectAsync(id, fixture.Owner, "  Không phù hợp ")).Outcome);
         Assert.Equal("Không phù hợp", fixture.Requests[id].RejectedReason);
@@ -186,10 +186,17 @@ public sealed class RentalRequestTests
         await fixture.Service.AcceptAsync(winner, fixture.Owner);
         fixture.Pay(winner);
         await fixture.Service.ReconcileDepositAsync(winner);
-        fixture.Resolutions[winner] = SigningResolution.Finalized;
-        Assert.Equal(RentalOutcome.SigningFinalized, (await fixture.Service.ApplySigningResolutionAsync(winner)).Outcome);
+        var resolution = await fixture.ForTargetAsync(fixture.Target, async tx =>
+        {
+            await tx.AcquireTargetAsync(fixture.Target, default);
+            await tx.LockRequestAsync(winner, default);
+            fixture.Resolutions[winner] = SigningResolution.Finalized;
+            return await fixture.Service.ApplyLockedSigningResolutionAsync(tx, fixture.Target, winner);
+        }, default);
+        Assert.Equal(RentalOutcome.SigningFinalized, resolution);
         Assert.Equal(RentalOutcome.SigningFinalized, (await fixture.Service.ApplySigningResolutionAsync(winner)).Outcome);
         Assert.Equal(RentalRequestStatus.Rejected, fixture.Requests[competing].Status);
+        Assert.Single(fixture.Notices.Values, n => n.SourceKey == new RentalNotificationKey(competing, RentalNotificationEvent.Rejected));
         Assert.Equal(RentalRequestStatus.Pending, fixture.Requests[adjacent].Status);
         Assert.Equal(RentalRequestStatus.Pending, fixture.Requests[otherRoom].Status);
     }

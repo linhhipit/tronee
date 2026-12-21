@@ -11,12 +11,12 @@ public sealed class ViewingAppointmentTests
     public async Task D57_117_BothSidesCanPropose_OnlyCounterpartyCanConfirm()
     {
         var requesterProposal = await fixture.ProposeAsync();
-        Assert.Equal(ViewingOutcome.Forbidden, (await fixture.Service.ConfirmAsync(requesterProposal, fixture.Requester)).Outcome);
-        Assert.Equal(ViewingOutcome.Forbidden, (await fixture.Service.ConfirmAsync(requesterProposal, Guid.NewGuid())).Outcome);
+        Assert.Equal(ViewingOutcome.ResourceUnavailable, (await fixture.Service.ConfirmAsync(requesterProposal, fixture.Requester)).Outcome);
+        Assert.Equal(ViewingOutcome.ResourceUnavailable, (await fixture.Service.ConfirmAsync(requesterProposal, Guid.NewGuid())).Outcome);
         Assert.Equal(ViewingStatus.Pending, fixture.Appointments[requesterProposal].Status);
         Assert.Equal(ViewingOutcome.Confirmed, (await fixture.Service.ConfirmAsync(requesterProposal, fixture.Owner)).Outcome);
         var ownerProposal = await fixture.ProposeAsync(fromOwner: true);
-        Assert.Equal(ViewingOutcome.Forbidden, (await fixture.Service.ConfirmAsync(ownerProposal, fixture.Owner)).Outcome);
+        Assert.Equal(ViewingOutcome.ResourceUnavailable, (await fixture.Service.ConfirmAsync(ownerProposal, fixture.Owner)).Outcome);
         Assert.Equal(ViewingOutcome.Confirmed, (await fixture.Service.ConfirmAsync(ownerProposal, fixture.Requester)).Outcome);
     }
 
@@ -25,8 +25,8 @@ public sealed class ViewingAppointmentTests
     {
         fixture.Verified = false;
         var input = new ProposeViewing(fixture.Target, fixture.Requester, fixture.Scheduled);
-        Assert.Equal(ViewingOutcome.Forbidden, (await fixture.Service.ProposeAsync(fixture.Requester, input)).Outcome);
-        Assert.Equal(ViewingOutcome.Forbidden, (await fixture.Service.ProposeAsync(fixture.Owner, input)).Outcome);
+        Assert.Equal(ViewingOutcome.ResourceUnavailable, (await fixture.Service.ProposeAsync(fixture.Requester, input)).Outcome);
+        Assert.Equal(ViewingOutcome.ResourceUnavailable, (await fixture.Service.ProposeAsync(fixture.Owner, input)).Outcome);
         fixture.Verified = true;
         fixture.AcceptsProposals = false;
         Assert.Equal(ViewingOutcome.Unavailable, (await fixture.Service.ProposeAsync(fixture.Requester, input)).Outcome);
@@ -107,6 +107,21 @@ public sealed class ViewingAppointmentTests
         Assert.Equal(ViewingStatus.Confirmed, fixture.Appointments[id].Status);
     }
 
+    [Fact]
+    public async Task PrivateViewingActionsHideMissingOrRevokedAppointments()
+    {
+        var id = await fixture.ProposeAsync();
+        var outsider = Guid.NewGuid();
+        var hidden = new ViewingResult(ViewingOutcome.ResourceUnavailable);
+        Assert.Equal(hidden, await fixture.Service.ConfirmAsync(id, outsider));
+        Assert.Equal(hidden, await fixture.Service.ConfirmAsync(Guid.NewGuid(), outsider));
+        fixture.HostAllowed = false;
+        Assert.Equal(hidden, await fixture.Service.ConfirmAsync(id, fixture.Owner));
+        fixture.Verified = false;
+        Assert.Equal(hidden, await fixture.Service.CancelAsync(id, fixture.Requester));
+        Assert.Equal(ViewingStatus.Pending, fixture.Appointments[id].Status);
+    }
+
     private sealed class ViewingFixture : IViewingRepository, IViewingTransaction
     {
         public ViewingFixture() => Service = new(this, Clock);
@@ -118,6 +133,7 @@ public sealed class ViewingAppointmentTests
         public RentalClock Clock { get; } = new();
         public DateTimeOffset Scheduled { get; } = new(2026, 12, 23, 9, 0, 0, TimeSpan.FromHours(7));
         public bool Verified { get; set; } = true;
+        public bool HostAllowed { get; set; } = true;
         public bool AcceptsProposals { get; set; } = true;
         public ViewingAppointmentService Service { get; }
         public Dictionary<Guid, ViewingAppointment> Appointments { get; } = [];
@@ -145,6 +161,9 @@ public sealed class ViewingAppointmentTests
 
         public Task<bool> IsEligibleRequesterAsync(Guid requesterId, CancellationToken token) =>
             Task.FromResult(requesterId == Requester && Verified);
+
+        public Task<bool> HasHostAccessAsync(Guid actorId, CancellationToken token) =>
+            Task.FromResult(actorId == Owner && HostAllowed);
 
         public Task<ViewingAppointment?> GetAppointmentAsync(Guid id, CancellationToken token) =>
             Task.FromResult(Appointments.GetValueOrDefault(id));

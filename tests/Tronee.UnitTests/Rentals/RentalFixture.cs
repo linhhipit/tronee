@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
 
@@ -11,7 +12,8 @@ internal sealed class RentalClock : TimeProvider
 
 internal sealed class RentalFixture : IRentalRepository
 {
-    private readonly SemaphoreSlim gate = new(1);
+    private readonly ConcurrentDictionary<RentalTarget, SemaphoreSlim> targetLocks = new();
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> requestLocks = new();
 
     public RentalFixture()
     {
@@ -28,12 +30,20 @@ internal sealed class RentalFixture : IRentalRepository
     public RentalRequestService Service { get; }
     public RentalListing Listing { get; set; }
     public List<RentalPeriod> UnavailablePeriods { get; } = [];
-    public Dictionary<Guid, RentalRequest> Requests { get; } = [];
+    public ConcurrentDictionary<Guid, RentalRequest> Requests { get; } = new();
     public Dictionary<Guid, RentalDeposit> Deposits { get; } = [];
     public Dictionary<Guid, Guid> AcceptedTransactions { get; } = [];
     public Dictionary<Guid, GenerateRentalContract> Jobs { get; } = [];
     public Dictionary<Guid, DepositException> Exceptions { get; } = [];
     public Dictionary<Guid, SigningResolution> Resolutions { get; } = [];
+    public List<(string Scope, Guid Id)> LockOperations { get; } = [];
+    public Guid PriorHandoverRequestId { get; } = Guid.NewGuid();
+    public Func<Task>? PauseNextTargetLock { get; set; }
+    public HashSet<Guid> RevokedActors { get; } = [];
+    public Dictionary<(RentalNotificationKey, Guid), RentalNotification> Notices { get; } = [];
+    public RentalNotificationEvent? FailNotification { get; set; }
+    public HashSet<Guid> PaymentOpenings { get; } = [];
+    public List<RentalPeriod> HandoverConflicts { get; } = [];
     public bool FailContractEnqueue { get; set; }
     public HashSet<Guid> Unresolved { get; } = [];
     public HashSet<Guid> UnresolvedAtDeadline { get; } = [];
@@ -64,47 +74,112 @@ internal sealed class RentalFixture : IRentalRepository
         return transaction.Id;
     }
 
-    public async Task<RentalTarget?> FindTargetAsync(Guid rentalRequestId, CancellationToken cancellationToken)
+    public Task<RentalTarget?> FindTargetAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
+        Task.FromResult(Requests.GetValueOrDefault(rentalRequestId)?.Target);
+
+    public Task<bool> BlockForHandoverAsync(Guid id) => ForTargetAsync(Requests[id].Target, async tx =>
     {
-        await gate.WaitAsync(cancellationToken);
-        try { return Requests.GetValueOrDefault(rentalRequestId)?.Target; }
-        finally { gate.Release(); }
-    }
+        await tx.AcquireTargetAsync(Requests[id].Target, default);
+        await tx.LockRequestAsync(PriorHandoverRequestId, default);
+        HandoverConflicts.Add(new(Period.Start, DateOnly.MaxValue));
+        return true;
+    }, default);
 
     public async Task<TResult> ForTargetAsync<TResult>(
         RentalTarget target, Func<IRentalTransaction, Task<TResult>> operation, CancellationToken cancellationToken)
     {
-        await gate.WaitAsync(cancellationToken);
-        try
+        using var tx = new Transaction(this, target);
+        try { return await operation(tx); }
+        catch
         {
-            var requests = Requests.ToArray();
-            var deposits = Deposits.ToArray();
-            var accepted = AcceptedTransactions.ToArray();
-            var jobs = Jobs.ToArray();
-            var exceptions = Exceptions.ToArray();
-            try { return await operation(new Transaction(this, target)); }
-            catch
-            {
-                Restore(Requests, requests);
-                Restore(Deposits, deposits);
-                Restore(AcceptedTransactions, accepted);
-                Restore(Jobs, jobs);
-                Restore(Exceptions, exceptions);
-                throw;
-            }
+            tx.RollBack();
+            throw;
         }
-        finally { gate.Release(); }
     }
 
-    private static void Restore<T>(Dictionary<Guid, T> current, KeyValuePair<Guid, T>[] before)
+    private static void Restore<TKey, T>(IDictionary<TKey, T> current, KeyValuePair<TKey, T>[] before) where TKey : notnull
     {
         current.Clear();
         foreach (var (id, value) in before)
             current.Add(id, value);
     }
 
-    private sealed class Transaction(RentalFixture store, RentalTarget target) : IRentalTransaction
+    private sealed class Transaction(RentalFixture store, RentalTarget target) : IRentalTransaction, IDisposable
     {
+        private SemaphoreSlim? heldLock;
+        private readonly Dictionary<Guid, SemaphoreSlim> heldRequests = [];
+        private Action? rollback;
+
+        public async Task AcquireTargetAsync(RentalTarget requested, CancellationToken token)
+        {
+            Assert.Equal(target, requested);
+            Assert.Null(heldLock);
+            var gate = store.targetLocks.GetOrAdd(target, _ => new SemaphoreSlim(1));
+            await gate.WaitAsync(token);
+            heldLock = gate;
+            store.LockOperations.Add(("target", requested.Id));
+            var requests = store.Requests.ToArray();
+            var deposits = store.Deposits.ToArray();
+            var accepted = store.AcceptedTransactions.ToArray();
+            var jobs = store.Jobs.ToArray();
+            var exceptions = store.Exceptions.ToArray();
+            var notices = store.Notices.ToArray();
+            var openings = store.PaymentOpenings.ToArray();
+            rollback = () =>
+            {
+                Restore(store.Requests, requests);
+                Restore(store.Deposits, deposits);
+                Restore(store.AcceptedTransactions, accepted);
+                Restore(store.Jobs, jobs);
+                Restore(store.Exceptions, exceptions);
+                Restore(store.Notices, notices);
+                store.PaymentOpenings.Clear();
+                store.PaymentOpenings.UnionWith(openings);
+            };
+            var pause = store.PauseNextTargetLock;
+            store.PauseNextTargetLock = null;
+            if (pause is not null)
+                await pause();
+        }
+
+        public async Task LockRequestAsync(Guid id, CancellationToken token)
+        {
+            Assert.NotNull(heldLock);
+            var gate = store.requestLocks.GetOrAdd(id, _ => new SemaphoreSlim(1));
+            await gate.WaitAsync(token);
+            heldRequests.Add(id, gate);
+            store.LockOperations.Add(("request", id));
+        }
+
+        public void RollBack() => rollback?.Invoke();
+        public void Dispose()
+        {
+            foreach (var gate in heldRequests.Values.Reverse())
+                gate.Release();
+            heldLock?.Release();
+        }
+
+        public Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken token) =>
+            Task.FromResult(!store.RevokedActors.Contains(actorId));
+
+        public Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken token) =>
+            Task.FromResult(store.HandoverConflicts.Any(period.Overlaps));
+
+        public Task StageDepositPaymentOpeningOnceAsync(RentalDeposit deposit, decimal amount, CancellationToken token)
+        {
+            Assert.Equal(store.Requests[deposit.RentalRequestId].Terms.DepositAmount, amount);
+            store.PaymentOpenings.Add(deposit.RentalRequestId);
+            return Task.CompletedTask;
+        }
+
+        public Task StageNotificationOnceAsync(RentalNotification notice, CancellationToken token)
+        {
+            if (notice.SourceKey.Event == store.FailNotification)
+                throw new InvalidOperationException("Hàng đợi thông báo mô phỏng chưa sẵn sàng.");
+            store.Notices.TryAdd((notice.SourceKey, notice.RecipientAccountId), notice);
+            return Task.CompletedTask;
+        }
+
         public Task<RentalListing?> GetListingAsync(
             Guid applicantId, RentalPeriod period, int occupants, CancellationToken cancellationToken) =>
             Task.FromResult<RentalListing?>(store.Listing);

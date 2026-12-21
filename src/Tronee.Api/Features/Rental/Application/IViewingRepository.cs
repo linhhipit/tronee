@@ -18,6 +18,7 @@ internal interface IViewingTransaction
 {
     Task<ViewingListing?> GetListingAsync(CancellationToken cancellationToken);
     Task<bool> IsEligibleRequesterAsync(Guid requesterId, CancellationToken cancellationToken);
+    Task<bool> HasHostAccessAsync(Guid actorId, CancellationToken cancellationToken);
     Task<ViewingAppointment?> GetAppointmentAsync(Guid id, CancellationToken cancellationToken);
     Task SaveAppointmentAsync(ViewingAppointment appointment, CancellationToken cancellationToken);
     Task<bool> HasOtherConfirmedViewingAsync(

@@ -20,31 +20,59 @@ internal sealed record RentalListing(
 internal enum SigningResolution { Pending, Finalizing, NeedsReview, Finalized, ExpiredConfirmed }
 
 internal sealed record GenerateRentalContract(
-    Guid RentalRequestId, RentalTarget Target, Guid ApplicantUserId, RentalTerms Terms);
+    Guid RentalRequestId, RentalTarget Target, Guid ApplicantUserId, RentalTerms Terms,
+    Guid LandlordUserId, int? MaxOccupantsSnapshot)
+{
+    public Guid DepositId => RentalRequestId;
+
+    // Use this projection for a committed Held obligation when adapting to T06's source.
+    public static GenerateRentalContract? FromHeld(RentalRequest request, RentalDeposit deposit) =>
+        request.Status == RentalRequestStatus.Accepted && deposit.Status == RentalDepositStatus.Held &&
+        request.Id == deposit.RentalRequestId
+            ? new(request.Id, request.Target, request.ApplicantUserId, request.Terms,
+                request.LandlordUserId, request.MaxOccupantsSnapshot)
+            : null;
+}
 
 internal enum DepositExceptionReason { AfterRelease, IncorrectAmount, OutsidePaymentWindow, DuplicatePayment }
 internal sealed record DepositException(Guid RentalRequestId, Guid TransactionId, DepositExceptionReason Reason);
 
 internal interface IRentalRepository
 {
+    // Immutable routing hint only. Reload protected data after acquiring both locks.
     Task<RentalTarget?> FindTargetAsync(Guid rentalRequestId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Serializes writes per canonical target, also when no rental row exists yet. All rental writers and
-    /// the T06 availability/handover writers share this guard. Recheck availability inside the transaction.
-    /// Commit state, accepted receipt and intents together, or roll back all of them on failure.
+    /// Opens the transaction scoped to the canonical target. The operation must acquire the shared
+    /// target lock before request locks and business reads. Commit state, receipts and intents together.
     /// </summary>
     Task<TResult> ForTargetAsync<TResult>(
         RentalTarget target, Func<IRentalTransaction, Task<TResult>> operation, CancellationToken cancellationToken);
 }
 
-internal interface IRentalTransaction : IDepositReconciliation
+internal interface IRentalTransaction : IDepositReconciliation, IRentalTargetLock
 {
+    // Lock by request identity after the target lock, including a new ID before its first write.
+    Task LockRequestAsync(Guid rentalRequestId, CancellationToken cancellationToken);
+    // Use current account/workspace authorization from the current transaction.
+    Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken cancellationToken);
+
+    // T06 authoritative unfinished-handover intervals, read with the shared lock. The request's own hold is excluded.
+    Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken);
+
+    // Persist a simulated T08 opening under the same guard, unique on RentalRequestId. No provider I/O.
+    Task StageDepositPaymentOpeningOnceAsync(
+        RentalDeposit deposit, decimal amount, CancellationToken cancellationToken);
+
+    // Resolve SourceKey to a stable event GUID and stage with unique (event GUID, recipient account).
+    // Share this transaction with T10 or stage a durable app intent for T10 to consume after commit.
+    Task StageNotificationOnceAsync(RentalNotification notice, CancellationToken cancellationToken);
+
     // Resolve the canonical target and current owner even when the listing cannot receive requests.
     Task<RentalListing?> GetListingAsync(
         Guid applicantId, RentalPeriod period, int occupants, CancellationToken cancellationToken);
 
-    // Current holds, committed contracts and any interval blocked by unfinished physical handover.
+    // Current holds and committed contracts.
     Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken);
     Task<RentalRequest?> GetRequestAsync(Guid id, CancellationToken cancellationToken);
     Task<IReadOnlyList<RentalRequest>> GetPendingRequestsAsync(CancellationToken cancellationToken);
