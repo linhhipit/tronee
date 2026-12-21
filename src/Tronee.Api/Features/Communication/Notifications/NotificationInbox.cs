@@ -118,16 +118,16 @@ internal sealed class NotificationInbox(
             return new NotificationDestination(NotificationTargetStatus.Unavailable);
         }
 
+        var allowed = IdentityAccess.Project(actor).AllowedWorkspaces;
+        if (!AllowsWorkspace(allowed, notice.Workspace))
+        {
+            return new NotificationDestination(NotificationTargetStatus.Forbidden);
+        }
+
         var target = await access.CheckAsync(notice.RecipientAccountId, notice.Kind, notice.TargetHint, notice.Workspace,
             cancellationToken);
         var workspace = target.Workspace ?? notice.Workspace;
-        var allowed = IdentityAccess.Project(actor).AllowedWorkspaces;
-        if (workspace is not null && !allowed.Contains(workspace switch
-        {
-            NotificationWorkspace.Tenant => "tenant",
-            NotificationWorkspace.Landlord => "landlord",
-            _ => string.Empty
-        }, StringComparer.Ordinal))
+        if (workspace != notice.Workspace && !AllowsWorkspace(allowed, workspace))
         {
             return new NotificationDestination(NotificationTargetStatus.Forbidden);
         }
@@ -141,6 +141,14 @@ internal sealed class NotificationInbox(
             _ => new NotificationDestination(NotificationTargetStatus.Unavailable)
         };
     }
+
+    private static bool AllowsWorkspace(IReadOnlyList<string> allowed, NotificationWorkspace? workspace) =>
+        workspace is null || allowed.Contains(workspace switch
+        {
+            NotificationWorkspace.Tenant => "tenant",
+            NotificationWorkspace.Landlord => "landlord",
+            _ => string.Empty
+        }, StringComparer.Ordinal);
 
     private static Guid AccountId(ClaimsPrincipal actor) =>
         actor.Identity?.IsAuthenticated == true &&
