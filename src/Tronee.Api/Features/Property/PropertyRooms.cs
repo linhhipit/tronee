@@ -84,7 +84,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
             await transaction.CommitAsync(token);
         }
         catch (DbUpdateException error) when (error.InnerException is PostgresException
-            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_Rooms_ActiveNumber" })
+        { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_Rooms_ActiveNumber" })
         {
             return RoomNumberConflict();
         }
@@ -170,8 +170,15 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
 
     private static object Project(RoomRow row, IEnumerable<RoomPriceTierRow>? tiers = null) => new
     {
-        row.Id, row.RentalPropertyId, row.RoomNumber, row.Floor, row.AreaM2, row.MaxOccupants,
-        Status = row.Status.ToString(), PricingMode = row.PricingMode.ToString(), row.MonthlyRent,
+        row.Id,
+        row.RentalPropertyId,
+        row.RoomNumber,
+        row.Floor,
+        row.AreaM2,
+        row.MaxOccupants,
+        Status = row.Status.ToString(),
+        PricingMode = row.PricingMode.ToString(),
+        row.MonthlyRent,
         PriceTiers = (tiers ?? row.PriceTiers).OrderBy(tier => tier.OccupantCount)
             .Select(tier => new { tier.OccupantCount, tier.MonthlyRent })
     };

@@ -82,14 +82,24 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
 
     private static object Project(RentalPolicyInput terms) => new
     {
-        terms.MinRentalMonths, terms.MaxRentalMonths, terms.PaymentDay, ContractTemplateId = terms.TemplateId,
-        terms.RulesText, DepositMode = terms.DepositMode.ToString(), terms.DepositMonths, DepositAmount = terms.DepositAmountVnd
+        terms.MinRentalMonths,
+        terms.MaxRentalMonths,
+        terms.PaymentDay,
+        ContractTemplateId = terms.TemplateId,
+        terms.RulesText,
+        DepositMode = terms.DepositMode.ToString(),
+        terms.DepositMonths,
+        DepositAmount = terms.DepositAmountVnd
     };
 
     private static object? ProjectPrice(ServicePriceVersion? price) => price is null ? null : new
     {
-        price.ServiceTypeId, PricingUnit = price.Method.ToString(), UnitPrice = price.UnitPriceVnd,
-        price.EffectiveFrom, EffectiveTo = price.EffectiveToExclusive, price.PublishedAt
+        price.ServiceTypeId,
+        PricingUnit = price.Method.ToString(),
+        UnitPrice = price.UnitPriceVnd,
+        price.EffectiveFrom,
+        EffectiveTo = price.EffectiveToExclusive,
+        price.PublishedAt
     };
 
     private static IResult PriceResult(PropertyServicePriceChange result) => result.Status switch
@@ -166,11 +176,17 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
             {
                 db.Add(new PropertyServicePriceRow
                 {
-                    RentalPropertyId = id, ServiceTypeId = serviceTypeId, PricingUnit = added.Method,
-                    UnitPrice = added.UnitPriceVnd, EffectiveFrom = added.EffectiveFrom, EffectiveTo = added.EffectiveToExclusive,
+                    RentalPropertyId = id,
+                    ServiceTypeId = serviceTypeId,
+                    PricingUnit = added.Method,
+                    UnitPrice = added.UnitPriceVnd,
+                    EffectiveFrom = added.EffectiveFrom,
+                    EffectiveTo = added.EffectiveToExclusive,
                     Publication = new()
                     {
-                        RentalPropertyId = id, ServiceTypeId = serviceTypeId, EffectiveFrom = added.EffectiveFrom,
+                        RentalPropertyId = id,
+                        ServiceTypeId = serviceTypeId,
+                        EffectiveFrom = added.EffectiveFrom,
                         PublishedAt = added.PublishedAt!.Value
                     }
                 });

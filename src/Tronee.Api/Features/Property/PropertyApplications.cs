@@ -65,7 +65,9 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         var property = existing ?? new PropertyRow { Id = Guid.NewGuid(), OwnerUserId = actor.UserId, CreatedAt = now };
         var evidence = new PropertyEvidenceRow
         {
-            Id = Guid.NewGuid(), RentalPropertyId = property.Id, ApplicantCapacity = input.ApplicantCapacity!
+            Id = Guid.NewGuid(),
+            RentalPropertyId = property.Id,
+            ApplicantCapacity = input.ApplicantCapacity!
         };
         foreach (var document in documents)
         {
@@ -78,8 +80,11 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
 
             evidence.Documents.Add(new PropertyDocumentRow
             {
-                Id = Guid.NewGuid(), EvidenceId = evidence.Id, DocumentType = document.DocumentType!,
-                ObjectKey = file.Key, UploadedAt = file.UploadedAt.ToUniversalTime()
+                Id = Guid.NewGuid(),
+                EvidenceId = evidence.Id,
+                DocumentType = document.DocumentType!,
+                ObjectKey = file.Key,
+                UploadedAt = file.UploadedAt.ToUniversalTime()
             });
         }
 
@@ -102,7 +107,8 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         {
             property.Application = new()
             {
-                RentalPropertyId = property.Id, OwnerUserId = actor.UserId,
+                RentalPropertyId = property.Id,
+                OwnerUserId = actor.UserId,
                 Submission = actor.Role == PropertyActorRole.Landlord ? PropertyReviewSubmission.AdditionalProperty
                     : PropertyReviewSubmission.FirstProperty
             };
@@ -131,7 +137,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             await transaction.CommitAsync(token);
         }
         catch (DbUpdateException error) when (error.InnerException is PostgresException
-            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_RentalPropertyApplications_FirstOwner" })
+        { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_RentalPropertyApplications_FirstOwner" })
         {
             return PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");
         }
@@ -263,9 +269,15 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
 
         var audit = new PropertyDecisionRow
         {
-            Id = Guid.NewGuid(), RentalPropertyId = id, EvidenceId = evidence.Id, ReviewerId = adminId,
-            ReviewedAt = now, Reason = resolution.Reason, Approved = input.Approve.Value,
-            EvidenceCheck = check, AuthorityConfirmed = input.RentalAuthorityConfirmed
+            Id = Guid.NewGuid(),
+            RentalPropertyId = id,
+            EvidenceId = evidence.Id,
+            ReviewerId = adminId,
+            ReviewedAt = now,
+            Reason = resolution.Reason,
+            Approved = input.Approve.Value,
+            EvidenceCheck = check,
+            AuthorityConfirmed = input.RentalAuthorityConfirmed
         };
         await notifications.PublishAsync(ToNotification(property, audit), token);
         audit.NotificationStaged = true;
@@ -330,8 +342,20 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
 
     internal static object Project(PropertyRow row) => new
     {
-        row.Id, row.Name, row.Description, row.PropertyTypeCode, row.AddressLine, row.WardCode, row.Latitude,
-        row.Longitude, Status = row.Status.ToString(), row.MonthlyRent, row.RejectedReason, row.ReviewedAt,
-        row.Application.Version, row.Application.EvidenceId, Submission = row.Application.Submission.ToString()
+        row.Id,
+        row.Name,
+        row.Description,
+        row.PropertyTypeCode,
+        row.AddressLine,
+        row.WardCode,
+        row.Latitude,
+        row.Longitude,
+        Status = row.Status.ToString(),
+        row.MonthlyRent,
+        row.RejectedReason,
+        row.ReviewedAt,
+        row.Application.Version,
+        row.Application.EvidenceId,
+        Submission = row.Application.Submission.ToString()
     };
 }
