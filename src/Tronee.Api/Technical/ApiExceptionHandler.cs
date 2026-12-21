@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
+using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Technical;
 
@@ -18,6 +19,11 @@ internal sealed class ApiExceptionHandler(IProblemDetailsService problemDetails,
     {
         logger.LogError("Unhandled request exception of type {ExceptionType}", exception.GetType().FullName);
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        if (PropertyEndpoints.OwnsPath(context.Request.Path))
+        {
+            await PropertyEndpoints.FrameworkProblem(StatusCodes.Status500InternalServerError).ExecuteAsync(context);
+            return true;
+        }
         var problem = new ProblemDetails
         {
             Status = StatusCodes.Status500InternalServerError,

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Infrastructure;
 
@@ -14,5 +15,6 @@ public sealed class TroneeDbContext(DbContextOptions<TroneeDbContext> options) :
     {
         AuthPersistence.Configure(modelBuilder);
         NotificationRow.Configure(modelBuilder);
+        PropertyPersistence.Configure(modelBuilder);
     }
 }

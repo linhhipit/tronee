@@ -124,7 +124,7 @@ public sealed class PropertyReviewPolicyTests
         PropertyEvidenceCheck[] notReady =
         [
             PropertyEvidenceCheck.Unknown, PropertyEvidenceCheck.RequiresRescan,
-            PropertyEvidenceCheck.RequiresManualReview, PropertyEvidenceCheck.Conflicting, (PropertyEvidenceCheck)99
+            PropertyEvidenceCheck.RequiresReplacement, PropertyEvidenceCheck.Conflicting, (PropertyEvidenceCheck)99
         ];
         foreach (var check in notReady)
         {
@@ -242,6 +242,26 @@ public sealed class PropertyReviewPolicyTests
     }
 
     [Fact]
+    public void Q03_QueueWarningAllowsAnOrdinaryRejection()
+    {
+        var warning = Evidence with { Check = PropertyEvidenceCheck.RequiresManualReview };
+        var rejection = Approval with { Approve = false };
+
+        Assert.Equal(PropertyReviewOutcome.Applied,
+            PropertyReviewPolicy.Review(Admin, Pending, rejection, warning, ReviewedAt, out var rejected));
+        Assert.Equal(PropertyStatus.Rejected, rejected.Status);
+    }
+
+    [Fact]
+    public void Q03_ExceptionApprovalRequiresItsOwnReason()
+    {
+        var cleared = Evidence with { Check = PropertyEvidenceCheck.ManuallyCleared };
+        var reviewer = Admin with { Permissions = Admin.Permissions | PropertyReviewPermission.ResolveEvidenceException };
+
+        AssertReviewDenied(PropertyReviewOutcome.InvalidDecision, reviewer, Pending, Approval, cleared);
+    }
+
+    [Fact]
     public void Q03_RequiresExplicitPermissionForClearedManualReview()
     {
         var cleared = Evidence with { Check = PropertyEvidenceCheck.ManuallyCleared };
@@ -251,10 +271,12 @@ public sealed class PropertyReviewPolicyTests
         {
             Permissions = Admin.Permissions | PropertyReviewPermission.ResolveEvidenceException
         };
+        var decision = Approval with { ExceptionReason = "  fixture-cleared-evidence  " };
         Assert.Equal(PropertyReviewOutcome.Applied,
-            PropertyReviewPolicy.Review(exceptionReviewer, Pending, Approval, cleared, ReviewedAt, out var approved));
+            PropertyReviewPolicy.Review(exceptionReviewer, Pending, decision, cleared, ReviewedAt, out var approved));
         Assert.Equal(PropertyStatus.Hidden, approved.Status);
         Assert.Equal(AdminId, approved.Resolution!.AdminUserId);
+        Assert.Equal("fixture-cleared-evidence", approved.Resolution.ExceptionReason);
     }
 
     [Fact]
