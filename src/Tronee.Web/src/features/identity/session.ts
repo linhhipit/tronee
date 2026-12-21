@@ -30,6 +30,12 @@ type Revocation = {
   confirmed: boolean;
   request?: Promise<void>;
 };
+export type RevocationLock = {
+  available: boolean;
+  held(epoch: string): Promise<boolean>;
+  acquire(epoch: string): Promise<boolean>;
+  release(epoch: string): void;
+};
 
 const expired = () => new IdentityError(401, 'session_invalid');
 const storageUnavailable = () =>
@@ -82,6 +88,7 @@ export function createAccountSession(
   lock: SessionLock,
   notifyChange: () => void = () => {},
   storage = sessionStorage(),
+  revocationLock?: RevocationLock,
 ) {
   let access: Access | null = null;
   let epoch: string | null = null;
@@ -94,12 +101,38 @@ export function createAccountSession(
   let retryAttempt = 0;
   let connected = false;
   let disposed = false;
+  let lifecycle = 0;
   const listeners = new Set<() => void>();
   const windowEvents = ['pagehide', 'beforeunload', 'focus', 'online'];
 
   function publish(value: Snapshot) {
     snapshot = value;
     if (!disposed) for (const listener of listeners) listener();
+  }
+
+  async function guardUsable<T>(
+    key: number,
+    commit: (currentEpoch: string) => T,
+    expected = epoch,
+  ): Promise<T> {
+    const current = requireUsable(key, expected);
+    if (revocationLock?.available && (await revocationLock.held(current))) {
+      const stored = storage.read();
+      adopt(stored?.pending ?? logoutIntent(current), Boolean(stored?.pending));
+      throw pendingError();
+    }
+    // The lock query can yield while storage, epoch, or lifecycle changes.
+    // Re-check storage synchronously and run the guarded step in the same turn
+    // with no intervening await boundary.
+    const verified = requireUsable(key, current);
+    return commit(verified);
+  }
+
+  async function publishActive(key: number, nextAccount: () => Account | null) {
+    await guardUsable(key, () => {
+      const account = nextAccount();
+      if (account) publish({ kind: 'active', account });
+    });
   }
 
   function invalidate() {
@@ -116,6 +149,7 @@ export function createAccountSession(
   }
 
   function clear(kind: 'guest' | 'expired') {
+    if (revocation) revocationLock?.release(revocation.intent.epoch);
     invalidate();
     stopTimer();
     revocation = null;
@@ -182,6 +216,7 @@ export function createAccountSession(
   }
 
   function attachLifecycle() {
+    lifecycle++;
     disposed = false;
     if (connected) return;
     connected = true;
@@ -192,6 +227,7 @@ export function createAccountSession(
   }
 
   function dispose() {
+    lifecycle++;
     disposed = true;
     invalidate();
     stopTimer();
@@ -206,11 +242,11 @@ export function createAccountSession(
     );
   }
 
-  function adopt(intent: LogoutIntent) {
+  function adopt(intent: LogoutIntent, persisted = true) {
     invalidate();
     epoch = intent.epoch;
-    revocation = { intent, persisted: true, confirmed: false };
-    publish({ kind: 'logout-error', error: pendingError(), persisted: true });
+    revocation = { intent, persisted, confirmed: false };
+    publish({ kind: 'logout-error', error: pendingError(), persisted });
   }
 
   function requireCurrent(key: number) {
@@ -225,8 +261,16 @@ export function createAccountSession(
     }
     const first = storage.read();
     const stored = first && storage.probe() ? storage.read() : null;
-    if (!stored || stored.blocked) {
+    if (!stored) {
       clear('guest');
+      throw storageUnavailable();
+    }
+    if (stored.blocked) {
+      if (!storage.probe()) {
+        clear('guest');
+        throw storageUnavailable();
+      }
+      if (!access && snapshot.kind === 'loading') clear('guest');
       throw storageUnavailable();
     }
     if (expected && expected !== stored.epoch) {
@@ -251,7 +295,12 @@ export function createAccountSession(
   ) {
     if (disposed || key !== generation) return;
     if (error instanceof IdentityError && error.status === 401) clear(kind);
-    else publish({ kind: 'error', error });
+    else if (
+      error instanceof IdentityError &&
+      error.code === 'session_storage_unavailable'
+    ) {
+      if (!access && snapshot.kind === 'loading') clear(kind);
+    } else publish({ kind: 'error', error });
   }
 
   async function loadAccount(
@@ -261,29 +310,32 @@ export function createAccountSession(
   ) {
     let token = current;
     let canRefresh = allowRefresh;
-    requireUsable(key);
     if (canRefresh && isAccessExpired(token)) {
       token = await refresh(key, token);
       canRefresh = false;
     }
-    requireUsable(key);
-    let [profileResponse, workspacesResponse] = await Promise.all([
-      api.protectedRequest('/api/auth/me', token.accessToken),
-      api.protectedRequest('/api/auth/workspaces', token.accessToken),
-    ]);
-    requireUsable(key);
-    if (
-      (profileResponse.status === 401 || workspacesResponse.status === 401) &&
-      canRefresh
-    ) {
+    let [profileResponse, workspacesResponse] = await guardUsable(key, () =>
+      Promise.all([
+        api.protectedRequest('/api/auth/me', token.accessToken),
+        api.protectedRequest('/api/auth/workspaces', token.accessToken),
+      ]),
+    );
+    const needsRetry = await guardUsable(
+      key,
+      () =>
+        (profileResponse.status === 401 || workspacesResponse.status === 401) &&
+        canRefresh,
+    );
+    if (needsRetry) {
       const next =
         access && access !== token ? access : await refresh(key, token);
-      requireUsable(key);
-      [profileResponse, workspacesResponse] = await Promise.all([
-        api.protectedRequest('/api/auth/me', next.accessToken),
-        api.protectedRequest('/api/auth/workspaces', next.accessToken),
-      ]);
-      requireUsable(key);
+      [profileResponse, workspacesResponse] = await guardUsable(key, () =>
+        Promise.all([
+          api.protectedRequest('/api/auth/me', next.accessToken),
+          api.protectedRequest('/api/auth/workspaces', next.accessToken),
+        ]),
+      );
+      await guardUsable(key, () => {});
     }
     if (profileResponse.status === 401)
       throw await accountResponse<Profile>(profileResponse);
@@ -293,28 +345,33 @@ export function createAccountSession(
       accountResponse<Profile>(profileResponse),
       accountResponse<WorkspaceAccess>(workspacesResponse),
     ]);
-    requireUsable(key);
-    if (
-      !profile ||
-      typeof profile.id !== 'string' ||
-      !profile.id ||
-      typeof profile.email !== 'string' ||
-      typeof profile.displayName !== 'string' ||
-      !workspaces ||
-      !Array.isArray(workspaces.allowedWorkspaces) ||
-      !Array.isArray(workspaces.adminPermissions) ||
-      typeof workspaces.requiresAdminMfa !== 'boolean'
-    ) {
-      throw new IdentityError(502, 'response_invalid');
-    }
-    publish({ kind: 'active', account: { key, profile, workspaces } });
+    await publishActive(key, () => {
+      if (
+        !profile ||
+        typeof profile.id !== 'string' ||
+        !profile.id ||
+        typeof profile.email !== 'string' ||
+        typeof profile.displayName !== 'string' ||
+        !workspaces ||
+        !Array.isArray(workspaces.allowedWorkspaces) ||
+        !Array.isArray(workspaces.adminPermissions) ||
+        typeof workspaces.requiresAdminMfa !== 'boolean'
+      ) {
+        throw new IdentityError(502, 'response_invalid');
+      }
+      return { key, profile, workspaces };
+    });
   }
 
-  function restore() {
+  async function restore() {
     const key = generation;
+    if (revocationLock && !revocationLock.available) {
+      clear('guest');
+      return;
+    }
     let expected: string;
     try {
-      expected = requireUsable(key);
+      expected = await guardUsable(key, (current) => current);
     } catch {
       return Promise.resolve();
     }
@@ -325,17 +382,25 @@ export function createAccountSession(
       try {
         if (!access) {
           await lock(async () => {
-            requireUsable(key, expected);
-            const issued = await api.refresh();
+            const issued = await guardUsable(
+              key,
+              () => api.refresh(),
+              expected,
+            );
             const issuedEpoch = await epochOf(issued);
-            requireUsable(key, expected);
-            if (issuedEpoch !== expected) throw expired();
-            epoch = expected;
-            access = issued;
+            await guardUsable(
+              key,
+              () => {
+                if (issuedEpoch !== expected) throw expired();
+                epoch = expected;
+                access = issued;
+              },
+              expected,
+            );
           });
         }
-        requireUsable(key, expected);
-        if (access) await loadAccount(key, access, hadAccess);
+        const currentAccess = await guardUsable(key, () => access, expected);
+        if (currentAccess) await loadAccount(key, currentAccess, hadAccess);
       } catch (error) {
         accountFailure(key, error, hadAccess ? 'expired' : 'guest');
       }
@@ -347,17 +412,21 @@ export function createAccountSession(
     return pending;
   }
 
-  function refresh(key: number, previous: Access) {
-    const expected = requireUsable(key);
+  async function refresh(key: number, previous: Access) {
+    const expected = await guardUsable(key, (current) => current);
     if (renewal) return renewal;
     const pending = lock(async () => {
-      requireUsable(key, expected);
-      const next = await api.refresh();
-      requireUsable(key, expected);
-      const sid = sessionId(previous);
-      if (!sid || sid !== sessionId(next)) throw expired();
-      access = next;
-      return next;
+      const next = await guardUsable(key, () => api.refresh(), expected);
+      return guardUsable(
+        key,
+        () => {
+          const sid = sessionId(previous);
+          if (!sid || sid !== sessionId(next)) throw expired();
+          access = next;
+          return next;
+        },
+        expected,
+      );
     }).catch((error: unknown) => {
       if (
         key === generation &&
@@ -376,35 +445,43 @@ export function createAccountSession(
   }
 
   async function request(key: number, path: string, init?: RequestInit) {
-    requireUsable(key);
-    init?.signal?.throwIfAborted();
-    if (!access || snapshot.kind !== 'active') throw expired();
-    const previous = access;
+    const previous = await guardUsable(key, () => {
+      init?.signal?.throwIfAborted();
+      if (!access || snapshot.kind !== 'active') throw expired();
+      return access;
+    });
     const first = isAccessExpired(previous)
       ? await refresh(key, previous)
       : previous;
-    init?.signal?.throwIfAborted();
-    requireUsable(key);
-    const response = await api.protectedRequest(path, first.accessToken, init);
-    requireUsable(key);
-    if (response.status !== 401) return response;
-    init?.signal?.throwIfAborted();
+    const response = await guardUsable(key, () => {
+      init?.signal?.throwIfAborted();
+      return api.protectedRequest(path, first.accessToken, init);
+    });
+    const handled = await guardUsable(key, () => {
+      if (response.status !== 401) return response;
+      init?.signal?.throwIfAborted();
+      return null;
+    });
+    if (handled) return handled;
     const next =
       access !== first && access ? access : await refresh(key, first);
-    requireUsable(key);
-    init?.signal?.throwIfAborted();
-    const retry = await api.protectedRequest(path, next.accessToken, init);
-    requireUsable(key);
-    if (retry.status === 401) {
-      clear('expired');
-      throw expired();
-    }
-    return retry;
+    const retry = await guardUsable(key, () => {
+      init?.signal?.throwIfAborted();
+      return api.protectedRequest(path, next.accessToken, init);
+    });
+    return guardUsable(key, () => {
+      if (retry.status === 401) {
+        clear('expired');
+        throw expired();
+      }
+      return retry;
+    });
   }
 
   async function login(input: Parameters<IdentityApi['login']>[0]) {
+    const owner = lifecycle;
     const key = await lock(async () => {
-      if (disposed) throw expired();
+      if (disposed || owner !== lifecycle) throw expired();
       const attempt = storage.beginLogin();
       if (!attempt) {
         if (!revocation) clear('guest');
@@ -414,6 +491,7 @@ export function createAccountSession(
       try {
         issued = await api.login(input);
       } catch (error) {
+        if (disposed || owner !== lifecycle) throw error;
         // The login endpoint's 4xx responses do not install a cookie.
         if (
           error instanceof IdentityError &&
@@ -429,6 +507,7 @@ export function createAccountSession(
         nextEpoch = await epochOf(issued);
         if (
           disposed ||
+          owner !== lifecycle ||
           !storage.probe() ||
           !storage.commit(attempt, nextEpoch)
         ) {
@@ -452,8 +531,8 @@ export function createAccountSession(
       return generation;
     });
     try {
-      requireUsable(key);
-      if (access) await loadAccount(key, access, true);
+      const currentAccess = await guardUsable(key, () => access);
+      if (currentAccess) await loadAccount(key, currentAccess, true);
     } catch (error) {
       accountFailure(key, error, 'expired');
       throw error;
@@ -462,6 +541,7 @@ export function createAccountSession(
 
   async function logout() {
     if (disposed) return;
+    const owner = lifecycle;
     const stored = storage.read();
     if (revocation) {
       const current = revocation;
@@ -480,6 +560,21 @@ export function createAccountSession(
       const captured = stored && !stored.blocked ? stored.epoch : epoch;
       if (!captured || snapshot.kind === 'guest' || snapshot.kind === 'expired')
         return;
+      if (
+        revocationLock?.available &&
+        !(await revocationLock.acquire(captured))
+      ) {
+        const latest = storage.read();
+        adopt(
+          latest?.pending ?? logoutIntent(captured),
+          Boolean(latest?.pending),
+        );
+        return;
+      }
+      if (disposed || owner !== lifecycle) {
+        revocationLock?.release(captured);
+        return;
+      }
       invalidate();
       epoch = captured;
       revocation = {
@@ -494,7 +589,8 @@ export function createAccountSession(
     if (revocation !== current) throw expired();
     if (!current.persisted) notifyChange();
     const pending = lock(async () => {
-      if (disposed || revocation !== current) throw expired();
+      if (disposed || owner !== lifecycle || revocation !== current)
+        throw expired();
       // This read and the HTTP request run under the same lock as login.
       const latest = storage.read();
       if (!latest || latest.blocked) throw storageUnavailable();
@@ -507,7 +603,9 @@ export function createAccountSession(
         return;
       }
       await revokeCookie(api);
+      if (disposed || owner !== lifecycle) throw expired();
       current.confirmed = true;
+      revocationLock?.release(current.intent.epoch);
       if (revocation === current) {
         publish({ kind: 'guest' });
         reconcileRevocation(current);
@@ -562,22 +660,20 @@ export function createAccountSession(
       const data = await accountResponse<WorkspaceAccess>(
         await request(key, '/api/auth/workspaces'),
       );
-      requireUsable(key);
-      if (
-        snapshot.kind !== 'active' ||
-        !Array.isArray(data?.allowedWorkspaces) ||
-        !Array.isArray(data.adminPermissions) ||
-        typeof data.requiresAdminMfa !== 'boolean'
-      )
-        return;
-      if (
-        JSON.stringify(data) !== JSON.stringify(snapshot.account.workspaces)
-      ) {
-        publish({
-          kind: 'active',
-          account: { ...snapshot.account, workspaces: data },
-        });
-      }
+      await publishActive(key, () => {
+        if (
+          snapshot.kind !== 'active' ||
+          !Array.isArray(data?.allowedWorkspaces) ||
+          !Array.isArray(data.adminPermissions) ||
+          typeof data.requiresAdminMfa !== 'boolean'
+        )
+          return null;
+        if (
+          JSON.stringify(data) === JSON.stringify(snapshot.account.workspaces)
+        )
+          return null;
+        return { ...snapshot.account, workspaces: data };
+      });
     },
   };
 }

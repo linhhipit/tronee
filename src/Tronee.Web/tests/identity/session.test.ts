@@ -10,6 +10,7 @@ import {
   pendingLogoutKey as markerKey,
   pendingLogoutPrefix,
   sessionEpochKey,
+  sessionStorage as createSessionStorage,
 } from '../../src/features/identity/sessionStorage.ts';
 import { browserSessionLock } from '../../src/features/identity/sessionLock.ts';
 
@@ -1908,5 +1909,286 @@ test('constructor attaches no listeners and StrictMode mount-unmount-mount keeps
     expectCounts(0, 'after final unmount');
   } finally {
     events.restore();
+  }
+});
+
+test('a disposed coordinator cannot publish a login response after remount', async () => {
+  const storage = new Map<string, string>();
+  const restoreStorage = withLocalStorage({
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+  });
+  try {
+    let finish!: (response: Response) => void;
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return await new Promise<Response>((resolve) => (finish = resolve));
+      if (path === '/api/auth/me')
+        return Response.json({
+          id: profile.id,
+          email: profile.email,
+          displayName: profile.displayName,
+        });
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: 401 });
+    });
+    const session = createAccountSession(api, (operation) => operation());
+    session.attachLifecycle();
+    const pending = session.login(input);
+    await Promise.resolve();
+    session.dispose();
+    session.attachLifecycle();
+    finish(Response.json(access('late-login', 'old')));
+    await assert.rejects(pending);
+    assert.equal(storage.has(sessionEpochKey), false);
+    assert.notEqual(session.snapshot().kind, 'active');
+    session.dispose();
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('a failed login in a sibling tab preserves the active tab account', async () => {
+  const map = new Map<string, string>();
+  const restoreStorage = withLocalStorage({
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  });
+  try {
+    const active = fixture(() => new Response(null, { status: 200 }));
+    await active.login(input);
+    const before = active.snapshot();
+    assert.equal(before.kind, 'active');
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json({ code: 'invalid' }, { status: 400 });
+      return new Response(null, { status: 401 });
+    });
+    const sibling = createAccountSession(api, (operation) => operation());
+    active.otherTabChanged();
+    await assert.rejects(sibling.login(input), { status: 400 });
+    active.otherTabChanged();
+    assert.equal(active.snapshot().kind, 'active');
+    sibling.dispose();
+    active.dispose();
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('a live unpersisted revocation lock blocks a new tab restore until server confirmation', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  let writable = true;
+  const setItem = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (!writable && key.startsWith(pendingLogoutPrefix))
+      throw new Error('blocked');
+    setItem(key, value);
+  };
+  const held = new Set<string>();
+  const revocationLock = {
+    available: true,
+    async held(epoch: string) {
+      return held.has(epoch);
+    },
+    async acquire(epoch: string) {
+      held.add(epoch);
+      return true;
+    },
+    release(epoch: string) {
+      held.delete(epoch);
+    },
+  };
+  let refreshes = 0;
+  let logoutStatus = 503;
+  const make = () => {
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('locked-session', 'initial'));
+      if (path === '/api/auth/refresh') {
+        refreshes++;
+        return Response.json(access('locked-session', 'rotated'));
+      }
+      if (path === '/api/auth/me') return Response.json(profile);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: logoutStatus });
+    });
+    return createAccountSession(
+      api,
+      (operation) => operation(),
+      () => {},
+      createSessionStorage(),
+      revocationLock,
+    );
+  };
+  const a = make();
+  const b = make();
+  try {
+    await a.login(input);
+    writable = false;
+    await assert.rejects(a.logout());
+    const active = a.snapshot();
+    assert.equal(active.kind, 'logout-error');
+    const epoch = storage.getItem(sessionEpochKey);
+    assert.ok(epoch);
+    assert.equal(held.has(epoch), true);
+    await b.restore();
+    assert.notEqual(b.snapshot().kind, 'active');
+    assert.equal(refreshes, 0);
+    writable = true;
+    logoutStatus = 204;
+    await a.logout();
+    assert.equal(held.has(epoch), false);
+  } finally {
+    a.dispose();
+    b.dispose();
+    restoreStorage();
+  }
+});
+
+test('storage write failure across any async guard boundary blocks publish in restore, login, and refreshWorkspaces', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  let writable = true;
+  let probeCount = 0;
+  let failAfterProbe = 0;
+  const setItem = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (!writable) throw new Error('storage write blocked');
+    setItem(key, value);
+    if (key.startsWith('tronee.session-probe.v1.')) {
+      probeCount++;
+      if (probeCount === failAfterProbe) {
+        queueMicrotask(() => {
+          writable = false;
+        });
+      }
+    }
+  };
+  const revocationLock = {
+    available: true,
+    async held() {
+      return false;
+    },
+    async acquire() {
+      return true;
+    },
+    release() {},
+  };
+  let workspaceVersion = 1;
+  const makeApi = () =>
+    createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('toctou-session', 'initial'));
+      if (path === '/api/auth/refresh')
+        return Response.json(access('toctou-session', 'rotated'));
+      if (path === '/api/auth/me') return Response.json(profile);
+      if (path === '/api/auth/workspaces')
+        return Response.json({
+          ...workspaces,
+          requiresAdminMfa: workspaceVersion > 1,
+        });
+      return new Response(null, { status: 401 });
+    });
+
+  const checkNeverPublishesUnwritable = async (
+    label: string,
+    run: (session: ReturnType<typeof createAccountSession>) => Promise<void>,
+    setup?: (session: ReturnType<typeof createAccountSession>) => Promise<void>,
+  ) => {
+    // First measure total probe count on a clean run.
+    writable = true;
+    probeCount = 0;
+    failAfterProbe = 0;
+    const probeSession = createAccountSession(
+      makeApi(),
+      (operation) => operation(),
+      () => {},
+      createSessionStorage(),
+      revocationLock,
+    );
+    try {
+      await setup?.(probeSession);
+      probeCount = 0;
+      await run(probeSession);
+    } finally {
+      probeSession.dispose();
+    }
+    const totalProbes = probeCount;
+    assert.ok(totalProbes > 0, `${label}: expected storage probes`);
+
+    // Inject write-fail in the microtask immediately after every single probe.
+    for (let target = 1; target <= totalProbes; target++) {
+      writable = true;
+      probeCount = 0;
+      failAfterProbe = 0;
+      let violated = false;
+      const session = createAccountSession(
+        makeApi(),
+        (operation) => operation(),
+        () => {},
+        createSessionStorage(),
+        revocationLock,
+      );
+      try {
+        await setup?.(session);
+        session.subscribe(() => {
+          if (session.snapshot().kind === 'active' && !writable) {
+            violated = true;
+          }
+        });
+        probeCount = 0;
+        failAfterProbe = target;
+        await run(session).catch(() => {});
+        assert.equal(
+          violated,
+          false,
+          `${label}: published active after storage became unwritable (probe ${target}/${totalProbes})`,
+        );
+      } finally {
+        session.dispose();
+      }
+    }
+  };
+
+  const seedSession = createAccountSession(
+    makeApi(),
+    (operation) => operation(),
+    () => {},
+    createSessionStorage(),
+    revocationLock,
+  );
+  try {
+    await seedSession.login(input);
+    assert.equal(seedSession.snapshot().kind, 'active');
+
+    await checkNeverPublishesUnwritable('restore', async (session) => {
+      await session.restore();
+    });
+
+    await checkNeverPublishesUnwritable('login', async (session) => {
+      await session.login(input);
+    });
+
+    await checkNeverPublishesUnwritable(
+      'refreshWorkspaces',
+      async (session) => {
+        const current = session.snapshot();
+        assert.equal(current.kind, 'active');
+        workspaceVersion++;
+        await session.refreshWorkspaces(current.account.key);
+      },
+      async (session) => {
+        workspaceVersion = 1;
+        await session.restore();
+        assert.equal(session.snapshot().kind, 'active');
+      },
+    );
+  } finally {
+    seedSession.dispose();
+    restoreStorage();
   }
 });

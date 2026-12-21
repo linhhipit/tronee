@@ -8,7 +8,7 @@ import {
 } from 'react';
 import { createIdentityApi } from './identityApi';
 import { createAccountSession, type AccountSession } from './session';
-import { browserSessionLock } from './sessionLock';
+import { browserRevocationLock, browserSessionLock } from './sessionLock';
 import {
   pendingLogoutPrefix,
   sessionEpochKey,
@@ -38,6 +38,8 @@ export function AccountSessionProvider({
       createIdentityApi(),
       browserSessionLock(),
       notifyChange,
+      undefined,
+      browserRevocationLock(),
     );
     return {
       session,

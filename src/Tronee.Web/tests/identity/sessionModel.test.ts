@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import {
   IdentityError,
   type IdentityApi,
@@ -13,9 +13,10 @@ import {
   sessionStorage,
 } from '../../src/features/identity/sessionStorage.ts';
 
-const seed = 0x9954977c;
+const modelSeeds = [0x9954977c, 0x5eedc0de, 0x71a22f09] as const;
 const schedules = 2_500;
 const steps = 48;
+const schedule1519Actions = [5, 9, 15, 11, 1, 9, 4, 5, 11, 9, 13, 8, 6];
 const credentials = {
   email: 'fixture@example.invalid',
   password: '<unused>',
@@ -25,7 +26,7 @@ const epochOf = (sid: string) =>
     .update('tronee:web:session-epoch:v1:' + sid)
     .digest('hex');
 
-function random() {
+function random(seed: number) {
   let state = seed;
   return (limit: number) => {
     state ^= state << 13;
@@ -39,8 +40,16 @@ async function settle() {
   for (let turn = 0; turn < 24; turn++) await Promise.resolve();
 }
 
-test('two-tab session model checks I1 to I4 across seeded interleavings', async (t) => {
-  const pick = random();
+async function runModel(
+  t: TestContext,
+  options: {
+    seed: number;
+    scheduleCount: number;
+    fixedActions?: readonly number[];
+    requireCoverage: boolean;
+  },
+) {
+  const pick = random(options.seed);
   const events = new Map<string, Set<EventListener>>();
   const install = (name: string, value: unknown) => {
     const saved = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -90,6 +99,21 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
     now = end;
   }
 
+  const revocationEpochs = new Set<string>();
+  const revocationLock = {
+    available: true,
+    async held(epoch: string) {
+      return revocationEpochs.has(epoch);
+    },
+    async acquire(epoch: string) {
+      revocationEpochs.add(epoch);
+      return true;
+    },
+    release(epoch: string) {
+      revocationEpochs.delete(epoch);
+    },
+  };
+
   const coverage = {
     logins: 0,
     logoutCalls: 0,
@@ -104,9 +128,12 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
     readOutages: 0,
     writeOutages: 0,
     disposalChecks: 0,
+    revocationLockChecks: 0,
+    login4xxChecks: 0,
   };
 
-  for (let schedule = 0; schedule < schedules; schedule++) {
+  for (let schedule = 0; schedule < options.scheduleCount; schedule++) {
+    revocationEpochs.clear();
     now = 0;
     const history: string[] = [];
     const errors: string[] = [];
@@ -240,6 +267,7 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
           if (peer) messages.push(() => peer.session.otherTabChanged());
         },
         sessionStorage(() => shared),
+        revocationLock,
       );
       const tab = {
         session,
@@ -267,10 +295,15 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
           storedEpoch() !== shown
         )
           errors.push(
-            'I2 published without matching durable epoch and usable storage',
+            `I2 published without matching durable epoch and usable storage tab=${label} epoch=${shown} stored=${storedEpoch()} read=${canRead} write=${canWrite} blocked=${durable.has(sessionLoginKey)} hist=${history.join('/')}`,
           );
         if (currentMarker())
           errors.push('I1 published over a current pending marker');
+        if (revocationEpochs.has(shown))
+          errors.push(
+            "I1' published while a live tab held the revocation lock",
+          );
+        coverage.revocationLockChecks++;
         if (
           tab.fresh &&
           outstanding.has(shown) &&
@@ -307,11 +340,12 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
     reply(200);
     await settle();
 
-    for (let step = 0; step < steps; step++) {
+    const stepCount = options.fixedActions?.length ?? steps;
+    for (let step = 0; step < stepCount; step++) {
       const epochBefore = storedEpoch();
       const markerBefore = currentMarker();
       const viewBefore = a.session.snapshot().kind;
-      const selected = pick(18);
+      const selected = options.fixedActions?.[step] ?? pick(18);
       history.push(selected.toString());
       switch (selected) {
         case 0:
@@ -358,9 +392,28 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
         case 11:
           reply(held?.action.name === 'login' ? 200 : 204);
           break;
-        case 12:
-          reply(held?.action.name === 'login' ? 401 : pick(2) ? 503 : 401);
+        case 12: {
+          const failedLogin = held?.action.name === 'login';
+          const beforeA = a.session.snapshot();
+          const beforeB = b.session.snapshot();
+          reply(failedLogin ? 401 : pick(2) ? 503 : 401);
+          if (failedLogin) {
+            await settle();
+            coverage.login4xxChecks++;
+            for (const [before, after] of [
+              [beforeA, a.session.snapshot()],
+              [beforeB, b.session.snapshot()],
+            ] as const) {
+              if (
+                before.kind === 'active' &&
+                (after.kind !== 'active' ||
+                  after.account.key !== before.account.key)
+              )
+                errors.push('I5 sibling login 4xx changed an active account');
+            }
+          }
           break;
+        }
         case 13:
           b.session.dispose();
           listeners(1);
@@ -404,7 +457,7 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
       assert.deepEqual(
         errors,
         [],
-        `seed=${seed} schedule=${schedule} step=${step} actions=${history.join(',')}`,
+        `seed=0x${options.seed.toString(16)} schedule=${schedule} step=${step} actions=${history.join(',')}`,
       );
     }
     a.session.dispose();
@@ -420,9 +473,32 @@ test('two-tab session model checks I1 to I4 across seeded interleavings', async 
     assert.equal(timers.size, 0, 'I4 disposed tabs retain no retries');
     assert.deepEqual(errors, []);
   }
-  for (const [scenario, count] of Object.entries(coverage))
-    assert.ok(count > 0, `Missing model coverage: ${scenario}`);
+  if (options.requireCoverage) {
+    for (const [scenario, count] of Object.entries(coverage))
+      assert.ok(count > 0, `Missing model coverage: ${scenario}`);
+  }
   t.diagnostic(
-    `seed=0x${seed.toString(16)} schedules=${schedules} steps=${schedules * steps} ${JSON.stringify(coverage)}`,
+    `seed=0x${options.seed.toString(16)} schedules=${options.scheduleCount} steps=${options.scheduleCount * (options.fixedActions?.length ?? steps)} ${JSON.stringify(coverage)}`,
   );
+}
+
+test('schedule 1519 regression: storage write failure before profile publish fails closed', async (t) => {
+  await runModel(t, {
+    seed: 0x9954977c,
+    scheduleCount: 1,
+    fixedActions: schedule1519Actions,
+    requireCoverage: false,
+  });
+});
+
+test('two-tab session model checks I1 to I6 across three seeded interleavings', async (t) => {
+  for (const seed of modelSeeds) {
+    await t.test(`seed 0x${seed.toString(16)}`, (st) =>
+      runModel(st, {
+        seed,
+        scheduleCount: schedules,
+        requireCoverage: true,
+      }),
+    );
+  }
 });

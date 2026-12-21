@@ -83,3 +83,56 @@ export function browserSessionLock(
     throw unavailable();
   };
 }
+
+/** A revocation lock is held for the lifetime of an unconfirmed logout. */
+export function browserRevocationLock(
+  locks: LockManager | null | undefined = globalThis.navigator?.locks,
+) {
+  const releases = new Map<string, () => void>();
+  return {
+    available: Boolean(locks),
+    async held(epoch: string): Promise<boolean> {
+      if (!locks) return true;
+      const name = 'tronee.revocation.' + epoch;
+      try {
+        const state = await locks.query();
+        return (state.held ?? []).some((lock) => lock.name === name);
+      } catch {
+        return true;
+      }
+    },
+    async acquire(epoch: string): Promise<boolean> {
+      if (!locks) return false;
+      const name = 'tronee.revocation.' + epoch;
+      if (releases.has(epoch)) return true;
+      let release: (() => void) | undefined;
+      let ready!: (acquired: boolean) => void;
+      const acquired = new Promise<boolean>((resolve) => (ready = resolve));
+      const hold = new Promise<void>((resolve) => (release = resolve));
+      void locks
+        .request(
+          name,
+          { mode: 'exclusive', ifAvailable: true },
+          async (lock) => {
+            if (!lock) {
+              ready(false);
+              return;
+            }
+            if (!release) {
+              ready(false);
+              return;
+            }
+            releases.set(epoch, release);
+            ready(true);
+            await hold;
+            releases.delete(epoch);
+          },
+        )
+        .catch(() => ready(false));
+      return acquired;
+    },
+    release(epoch: string) {
+      releases.get(epoch)?.();
+    },
+  };
+}
