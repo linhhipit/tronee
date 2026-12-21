@@ -157,7 +157,8 @@ public sealed class PropertyServicePricesTests
             (await Publish(prices, input with { PricingUnit = ServicePricing.PerMonth, UnitPriceVnd = 1_200.25m })).Status);
         Assert.Equal(PropertyServicePriceStatus.Applied, (await Publish(prices, input with
         {
-            ServiceTypeId = Water.Id, PricingUnit = ServicePricing.PerPersonPerMonth
+            ServiceTypeId = Water.Id,
+            PricingUnit = ServicePricing.PerPersonPerMonth
         })).Status);
         repository.Catalog[Electricity.Id] = Electricity with { IsActive = false };
         Assert.Equal(PropertyServicePriceStatus.InvalidServiceType,
