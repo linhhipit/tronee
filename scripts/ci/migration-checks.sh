@@ -8,8 +8,12 @@ migration_catalog_sql() {
 DO $$
 DECLARE
     expected_tables text[] := ARRAY[
-        'AdminMfaEnrollments', 'AdminPermissionGrants', 'AuthSessions', 'AuthUsers',
-        'ExternalLogins', 'Notifications', 'OutboxMessages', 'RefreshCredentials', '__EFMigrationsHistory'
+        'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
+        'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ContractTemplates', 'ExternalLogins',
+        'Notifications', 'OutboxMessages', 'RefreshCredentials', 'RentalProperties', 'RentalPropertyApplications',
+        'RentalPropertyEvidence', 'RentalPropertyLegalDocuments', 'RentalPropertyPolicies',
+        'RentalPropertyReviewDecisions', 'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices',
+        'RentalPropertyTypes', 'RoomPriceTiers', 'Rooms', '__EFMigrationsHistory'
     ];
     missing text;
 BEGIN
@@ -19,7 +23,11 @@ BEGIN
     END IF;
 
     IF (SELECT array_agg("MigrationId"::text ORDER BY "MigrationId") FROM "__EFMigrationsHistory")
-        IS DISTINCT FROM ARRAY['20261221034246_CreateAuthFoundation', '20261221155322_CreateNotifications'] THEN
+        IS DISTINCT FROM ARRAY[
+            '20261221034246_CreateAuthFoundation',
+            '20261221155322_CreateNotifications',
+            '20261221155522_CreatePropertyFoundation'
+        ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
 
@@ -41,7 +49,11 @@ BEGIN
         ('Notifications', 'FK_Notifications_AuthUsers_RecipientUserId', 'f'),
         ('OutboxMessages', 'CK_OutboxMessages_Outcome', 'c'),
         ('OutboxMessages', 'FK_OutboxMessages_AuthUsers_RecipientUserId', 'f'),
-        ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f')
+        ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f'),
+        ('RentalProperties', 'CK_RentalProperties_Decision', 'c'),
+        ('RentalPropertyPolicies', 'CK_RentalPropertyPolicies_Terms', 'c'),
+        ('RentalPropertyServicePrices', 'CK_RentalPropertyServicePrices_Values', 'c'),
+        ('Rooms', 'CK_Rooms_Values', 'c')
     ) AS want(table_name, name, kind)
     WHERE NOT EXISTS (
         SELECT FROM pg_constraint c
@@ -56,6 +68,14 @@ BEGIN
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_AdminPermissionGrants_ActiveScope'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%NULLS NOT DISTINCT%WHERE ("RevokedAt" IS NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_Rooms_ActiveNumber'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE ("DeletedAt" IS NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_RentalPropertyApplications_FirstOwner'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE%'
     ) OR NOT EXISTS (
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_OutboxMessages_Type_RecipientUserId_DeduplicationKey'

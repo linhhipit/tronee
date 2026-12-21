@@ -13,8 +13,9 @@ unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGOPTIONS PGPASSWORD
 export PGSERVICEFILE=/dev/null PGPASSFILE="$output/no-pgpass"
 export PGSSLMODE=disable PGGSSENCMODE=disable PGCONNECT_TIMEOUT=8
 auth_migration=20261221034246_CreateAuthFoundation
-migration=20261221155322_CreateNotifications
-expected_history=$(printf '%s\n%s' "$auth_migration" "$migration")
+migration=20261221155522_CreatePropertyFoundation
+notification_migration=20261221155322_CreateNotifications
+expected_history=$(printf '%s\n%s\n%s' "$auth_migration" "$notification_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -139,6 +140,13 @@ GRANT USAGE ON SCHEMA public TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     "AdminMfaEnrollments", "AdminPermissionGrants", "AuthSessions", "AuthUsers",
     "ExternalLogins", "Notifications", "OutboxMessages", "RefreshCredentials" TO tronee_runtime;
+GRANT SELECT ON TABLE
+    "AdministrativeProvinces", "AdministrativeWards", "BillingServiceTypes",
+    "ContractTemplates", "RentalPropertyTypes" TO tronee_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    "RentalProperties", "RentalPropertyApplications", "RentalPropertyEvidence",
+    "RentalPropertyLegalDocuments", "RentalPropertyPolicies", "RentalPropertyReviewDecisions",
+    "RentalPropertyServicePricePublications", "RentalPropertyServicePrices", "RoomPriceTiers", "Rooms" TO tronee_runtime;
 SQL
 }
 grant_runtime_tables "$database"

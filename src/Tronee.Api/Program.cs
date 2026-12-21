@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Identity;
+using Tronee.Api.Features.Property;
 using Tronee.Api.Infrastructure;
 using Tronee.Api.Infrastructure.Composition;
 using Tronee.Api.Infrastructure.MigrationRunner;
@@ -73,6 +74,7 @@ public static class Program
         builder.Services.AddOpenApi();
         builder.AddIdentityApi();
         builder.Services.AddNotificationRuntime(builder.Environment, builder.Configuration);
+        builder.AddPropertyApi();
 
         var app = builder.Build();
 
@@ -111,10 +113,15 @@ public static class Program
         {
             SuppressDiagnosticsCallback = _ => true
         });
-        app.UseStatusCodePages(status => Results.Problem(
-            statusCode: status.HttpContext.Response.StatusCode,
-            extensions: new Dictionary<string, object?> { ["traceId"] = RequestTrace.Id(status.HttpContext) })
-            .ExecuteAsync(status.HttpContext));
+        app.UseStatusCodePages(status =>
+        {
+            var http = status.HttpContext;
+            var result = PropertyEndpoints.OwnsPath(http.Request.Path)
+                ? PropertyEndpoints.FrameworkProblem(http.Response.StatusCode)
+                : Results.Problem(statusCode: http.Response.StatusCode,
+                    extensions: new Dictionary<string, object?> { ["traceId"] = RequestTrace.Id(http) });
+            return result.ExecuteAsync(http);
+        });
         if (!app.Environment.IsDevelopment() && !app.Environment.IsEnvironment("Testing"))
         {
             app.UseHsts();
@@ -127,6 +134,7 @@ public static class Program
         app.MapTechnicalHealth();
         app.MapIdentityEndpoints();
         app.MapNotificationEndpoints();
+        app.MapPropertyEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
         {
             app.MapOpenApi();
