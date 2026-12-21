@@ -9,7 +9,7 @@ DO $$
 DECLARE
     expected_tables text[] := ARRAY[
         'AdminMfaEnrollments', 'AdminPermissionGrants', 'AuthSessions', 'AuthUsers',
-        'ExternalLogins', 'OutboxMessages', 'RefreshCredentials', '__EFMigrationsHistory'
+        'ExternalLogins', 'Notifications', 'OutboxMessages', 'RefreshCredentials', '__EFMigrationsHistory'
     ];
     missing text;
 BEGIN
@@ -18,9 +18,8 @@ BEGIN
         RAISE EXCEPTION 'Unexpected list of migrated tables';
     END IF;
 
-    IF (SELECT count(*) FROM "__EFMigrationsHistory") <> 1 OR NOT EXISTS (
-        SELECT FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20261221034246_CreateAuthFoundation'
-    ) THEN
+    IF (SELECT array_agg("MigrationId"::text ORDER BY "MigrationId") FROM "__EFMigrationsHistory")
+        IS DISTINCT FROM ARRAY['20261221034246_CreateAuthFoundation', '20261221155322_CreateNotifications'] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
 
@@ -37,6 +36,9 @@ BEGIN
         ('AuthUsers', 'CK_AuthUsers_Role', 'c'),
         ('AuthUsers', 'CK_AuthUsers_Verification', 'c'),
         ('ExternalLogins', 'FK_ExternalLogins_AuthUsers_UserId', 'f'),
+        ('Notifications', 'CK_Notifications_ReadAt', 'c'),
+        ('Notifications', 'CK_Notifications_Workspace', 'c'),
+        ('Notifications', 'FK_Notifications_AuthUsers_RecipientUserId', 'f'),
         ('OutboxMessages', 'CK_OutboxMessages_Outcome', 'c'),
         ('OutboxMessages', 'FK_OutboxMessages_AuthUsers_RecipientUserId', 'f'),
         ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f')
@@ -59,11 +61,19 @@ BEGIN
           AND indexname = 'IX_OutboxMessages_Type_RecipientUserId_DeduplicationKey'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%NULLS NOT DISTINCT%'
     ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_Notifications_RecipientUserId_CreatedAt_Id'
+          AND indexdef LIKE '%("RecipientUserId", "CreatedAt" DESC, "Id" DESC)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_Notifications_RecipientUserId_Workspace'
+          AND indexdef LIKE '%("RecipientUserId", "Workspace") WHERE ("ReadAt" IS NULL)'
+    ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'AuthSessions' AND column_name = 'AdminMfaVerifiedAt'
           AND data_type = 'timestamp with time zone' AND is_nullable = 'YES'
     ) THEN
-        RAISE EXCEPTION 'Missing expected unique indexes or nullable session MFA field';
+        RAISE EXCEPTION 'Missing expected indexes or nullable session MFA field';
     END IF;
 END;
 $$;
@@ -221,6 +231,20 @@ SELECT pg_temp.expect_rejected('outbox check Outcome/CompletedAt', $$EXECUTE out
 SELECT pg_temp.expect_rejected('outbox foreign key to AuthUsers', $$EXECUTE outbox_row(
   '40000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000099',
   'SyntheticJob', 'fixture-2', NULL)$$, '23503', 'FK_OutboxMessages_AuthUsers_RecipientUserId');
+
+PREPARE notice_row(uuid, text, timestamptz) AS
+INSERT INTO "Notifications" ("Id", "RecipientUserId", "Type", "Workspace", "Title", "Body", "CreatedAt", "ReadAt")
+VALUES ($1, '10000000-0000-0000-0000-000000000001', 'ContractReady', $2,
+        'Fixture notice', 'Fixture body', '2026-12-21 00:00:00+00', $3);
+
+EXECUTE notice_row('60000000-0000-0000-0000-000000000001', 'Tenant', NULL);
+SELECT pg_temp.expect_rejected('notification NOT NULL Workspace', $$EXECUTE notice_row(
+  '60000000-0000-0000-0000-000000000002', NULL, NULL)$$, '23502', 'Workspace');
+SELECT pg_temp.expect_rejected('notification workspace check', $$EXECUTE notice_row(
+  '60000000-0000-0000-0000-000000000002', 'Admin', NULL)$$, '23514', 'CK_Notifications_Workspace');
+SELECT pg_temp.expect_rejected('notification read time check', $$EXECUTE notice_row(
+  '60000000-0000-0000-0000-000000000002', 'Landlord', '2026-12-20 00:00:00+00')$$,
+  '23514', 'CK_Notifications_ReadAt');
 
 DO $$
 BEGIN

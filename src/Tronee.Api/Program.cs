@@ -2,8 +2,10 @@ using System.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
+using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Infrastructure;
+using Tronee.Api.Infrastructure.Composition;
 using Tronee.Api.Infrastructure.MigrationRunner;
 using Tronee.Api.Technical;
 
@@ -62,6 +64,7 @@ public static class Program
             .AddCheck<RedisHealthCheck>("redis", tags: [HealthEndpoints.ReadyTag], timeout: HealthEndpoints.ProbeTimeout);
         builder.Services.AddOpenApi();
         builder.AddIdentityApi();
+        builder.Services.AddNotificationRuntime(builder.Environment, builder.Configuration);
 
         var app = builder.Build();
 
@@ -75,6 +78,8 @@ public static class Program
             {
                 context.Response.Headers["X-Trace-Id"] = traceId;
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path))
+                    context.Response.Headers.CacheControl = "no-store";
                 return Task.CompletedTask;
             });
             var started = Stopwatch.GetTimestamp();
@@ -108,6 +113,7 @@ public static class Program
         app.UseAuthorization();
         app.MapTechnicalHealth();
         app.MapIdentityEndpoints();
+        app.MapNotificationEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
         {
             app.MapOpenApi();
