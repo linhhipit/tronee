@@ -189,6 +189,16 @@ test("D57-148 notification intents expire at the same 30-minute boundary", async
   );
 });
 
+test("D57-148 removes persisted intent when the app reaches its timer without signing in", async () => {
+  const { store, advance, storage } = setup();
+  await store.capture(path).saved;
+  assert.ok(await storage.read());
+  advance(ttl);
+  await store.expireIfDue();
+  assert.equal(await storage.read(), null);
+  assert.equal(store.remainingMs(), 0);
+});
+
 test("D57-148 holds the intent across login and restart, hides it from the wrong account and checks the right one", async () => {
   const { store, makeStore, storage } = setup();
   await store.capture(path, "a").saved;

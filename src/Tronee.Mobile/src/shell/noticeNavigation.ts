@@ -15,10 +15,17 @@ type NoticeSummary = {
 const contextLabels = {
   account: "Tài khoản",
   "landlord-approved": "Đăng ký chủ trọ đã được duyệt",
+  "landlord-registration": "Đăng ký chủ trọ",
   property: "Khu trọ",
   rental: "Yêu cầu thuê",
   contract: "Hợp đồng",
   finance: "Thu chi",
+  billing: "Hóa đơn",
+  payment: "Thanh toán",
+  handover: "Bàn giao",
+  occupancy: "Cư trú",
+  viewing: "Lịch xem",
+  support: "Hỗ trợ",
   other: "Thông báo",
 } as const;
 

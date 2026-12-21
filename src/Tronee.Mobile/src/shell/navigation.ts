@@ -62,6 +62,7 @@ type Workspace = {
 
 export type MobileShellProjection = {
   readonly capabilities: readonly string[];
+  readonly allowedModes?: readonly CustomerMode[];
   // The caller projects read permissions into the corresponding workspace.
   // An omitted workspace is unresolved. These permissions only shape navigation.
   readonly permissions?: Readonly<
@@ -194,7 +195,12 @@ function customerWorkspaces(projection: MobileShellProjection): Workspace[] {
       customerWorkspace("tenant", projection.permissions?.tenant),
     );
   }
-  return workspaces;
+  return projection.allowedModes
+    ? workspaces.filter(
+        ({ mode }) =>
+          mode !== "guest" && projection.allowedModes?.includes(mode),
+      )
+    : workspaces;
 }
 
 function atWorkspaceRoot(
