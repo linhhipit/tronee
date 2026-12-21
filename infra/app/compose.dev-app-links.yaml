@@ -1,0 +1,22 @@
+name: tronee-dev-apps
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ${TRONEE_DEV_APP_LINKS_DIR:?supply the approved Development App Links directory}
+        target: /run/tronee/app-links/data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./app-links-hosts.conf
+        target: /run/tronee/app-links/nginx/http/hosts.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./app-links-association.conf
+        target: /run/tronee/app-links/nginx/server/association.conf
+        read_only: true
+        bind:
+          create_host_path: false

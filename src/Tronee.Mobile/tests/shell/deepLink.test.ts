@@ -76,6 +76,119 @@ test("D57-148 allows only known contract routes and fixed application origins", 
     assert.equal(store.capture(url).accepted, false, url);
 });
 
+test("D57-148 maps the two Web HTTPS routes only on the exact configured origin", () => {
+  const { store } = setup();
+  const contract = `/hop-dong/${contractId}`;
+  for (const value of [contract, "/thong-bao"]) {
+    assert.equal(store.capture(webOrigin + value).accepted, true);
+    for (const input of [
+      value,
+      `tronee-dev:/${value}`,
+      `https://other.invalid${value}`,
+      `${webOrigin}.other.invalid${value}`,
+      `${webOrigin}:443${value}`,
+      `${webOrigin}/extra/..${value}`,
+      `${webOrigin}${value}?next=/sign`,
+      `${webOrigin}${value}#sign`,
+      `${webOrigin}${value}/`,
+    ]) {
+      assert.equal(store.capture(input).accepted, false, input);
+    }
+  }
+  assert.equal(
+    store.capture(`${webOrigin}/hop-dong/not-an-id`).accepted,
+    false,
+  );
+});
+
+test("D57-148 resumes the public contract link only after a fresh record check", async () => {
+  const { store, makeStore } = setup();
+  const captured = store.capture(`${webOrigin}/hop-dong/${contractId}`, "a");
+  assert.equal(captured.accepted, true);
+  const duplicate = store.capture(path, "a");
+  assert.equal(duplicate.saved, null);
+  await captured.saved;
+  assert.equal(store.resume(createMobileShell()).status, "sign-in");
+  const restored = makeStore();
+  await restored.restore();
+  assert.equal(restored.resume(shell("b")).status, "wrong-account");
+  const signedIn = shell("a");
+  const checking = restored.resume(signedIn);
+  assert.equal(checking.status, "checking");
+  const read = {
+    status: 200,
+    contractId,
+    accountId: "a",
+    relationship: "landlord",
+  } as const;
+  assert.equal(
+    restored.complete(shell("a"), checking.check, read).view.status,
+    "ignored",
+  );
+  assert.equal(
+    restored.complete(signedIn, checking.check, read).view.status,
+    "open",
+  );
+});
+
+test("D57-147 restores notifications only for the active recipient and a fresh inbox scope", async () => {
+  const { store, makeStore, storage } = setup();
+  await store.capture(`${webOrigin}/thong-bao`, "a").saved;
+  assert.equal(store.resume(createMobileShell()).status, "sign-in");
+  const restored = makeStore();
+  await restored.restore();
+  const a = shell("a");
+  const b = shell("b");
+  assert.ok(a.notices.scope);
+  assert.ok(b.notices.scope);
+  assert.equal(restored.resume(b).status, "wrong-account");
+  const checking = restored.resume(a);
+  assert.equal(checking.status, "checking");
+  const read = {
+    status: 200,
+    accountId: "a",
+    screen: "notifications",
+    scope: a.notices.scope,
+  } as const;
+  assert.equal(
+    restored.complete(b, checking.check, read).view.status,
+    "ignored",
+  );
+  assert.equal(
+    restored.complete(a, checking.check, { ...read, scope: b.notices.scope })
+      .view.status,
+    "unavailable",
+  );
+  const retry = restored.resume(a);
+  assert.equal(retry.status, "checking");
+  const opened = restored.complete(a, retry.check, read);
+  assert.deepEqual(opened.view, {
+    status: "open",
+    destination: { screen: "notifications" },
+  });
+  await opened.saved;
+  assert.equal(await storage.read(), null);
+});
+
+test("D57-148 notification intents expire at the same 30-minute boundary", async () => {
+  const { store, advance } = setup();
+  await store.capture(`${webOrigin}/thong-bao`).saved;
+  const a = shell("a");
+  assert.ok(a.notices.scope);
+  const pending = store.resume(a);
+  assert.equal(pending.status, "checking");
+  advance(ttl);
+  assert.equal(
+    store.complete(a, pending.check, {
+      status: 200,
+      screen: "notifications",
+      accountId: "a",
+      scope: a.notices.scope,
+    }).view.status,
+    "expired",
+  );
+});
+
 test("D57-148 holds the intent across login and restart, hides it from the wrong account and checks the right one", async () => {
   const { store, makeStore, storage } = setup();
   await store.capture(path, "a").saved;
