@@ -90,6 +90,8 @@ export function AuthorizedMobile({
   const [filter, setFilter] = useState<NoticeFilter>("all");
   const [cursor, setCursor] = useState<string>();
   const [inbox, setInbox] = useState<{ key: string; page: InboxPage }>();
+  const [inboxError, setInboxError] = useState("");
+  const [loadingInbox, setLoadingInbox] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState("");
   const [workspaceMessage, setWorkspaceMessage] = useState("");
   const [opening, setOpening] = useState(false);
@@ -247,26 +249,29 @@ export function AuthorizedMobile({
   ]);
 
   useEffect(() => {
-    if (
-      !scope ||
-      screen.type !== "notifications" ||
-      !appActive ||
-      feedback ||
-      matchingInbox
-    )
+    if (!scope || screen.type !== "notifications" || !appActive || feedback)
       return;
     const controller = new AbortController();
-    void inboxReader
-      .page(sessionId, scope, filter, controller.signal, cursor)
-      .then(
-        (page) => {
-          if (!controller.signal.aborted) setInbox({ key: inboxKey, page });
-        },
-        (error: unknown) => {
-          if (!controller.signal.aborted)
-            setNoticeMessage(failureLabels[destinationFailure(error)]);
-        },
-      );
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      setInboxError("");
+      setLoadingInbox(true);
+      void inboxReader
+        .page(sessionId, scope, filter, controller.signal, cursor)
+        .then(
+          (page) => {
+            if (!controller.signal.aborted) setInbox({ key: inboxKey, page });
+          },
+          (error: unknown) => {
+            if (controller.signal.aborted) return;
+            setInbox(undefined);
+            setInboxError(failureLabels[destinationFailure(error)]);
+          },
+        )
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingInbox(false);
+        });
+    });
     return () => controller.abort();
   }, [
     appActive,
@@ -279,7 +284,6 @@ export function AuthorizedMobile({
     sessionId,
     retry,
     feedback,
-    matchingInbox,
   ]);
 
   useEffect(() => {
@@ -312,7 +316,6 @@ export function AuthorizedMobile({
       if (next === "active") return;
       noticeOpen.current?.abort();
       noticeOpen.current = null;
-      setInbox(undefined);
       setOpening(false);
       // Read the record again before showing it after a foreground transition.
       setScreen((current) =>
@@ -509,16 +512,22 @@ export function AuthorizedMobile({
         {noticeMessage.length > 0 && (
           <AccountText status>{noticeMessage}</AccountText>
         )}
+        {inboxError.length > 0 && (
+          <AccountText status>{inboxError}</AccountText>
+        )}
         {opening && (
           <AccountText status>Đang kiểm tra quyền truy cập.</AccountText>
         )}
+        {matchingInbox && loadingInbox && (
+          <AccountText status>Đang cập nhật thông báo.</AccountText>
+        )}
         {!matchingInbox &&
-          (noticeMessage ? (
+          (inboxError ? (
             <AccountAction
               primary
               label="Thử tải lại"
               onPress={() => {
-                setNoticeMessage("");
+                setInboxError("");
                 setRetry((value) => value + 1);
               }}
             />
