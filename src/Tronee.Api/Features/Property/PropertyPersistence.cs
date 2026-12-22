@@ -12,6 +12,7 @@ internal static class PropertyPersistence
         ConfigureApplications(model);
         ConfigureRooms(model);
         ConfigureRentalSettings(model);
+        ConfigureListingMedia(model);
     }
 
     private static void ConfigureCatalogs(ModelBuilder model)
@@ -141,15 +142,16 @@ internal static class PropertyPersistence
         var rooms = model.Entity<RoomRow>();
         rooms.ToTable("Rooms", table => table.HasCheckConstraint("CK_Rooms_Values", """
             btrim("RoomNumber") <> '' AND "AreaM2" > 0 AND "MaxOccupants" > 0
-            AND "Status" IN ('Hidden', 'Available', 'Reserved', 'Occupied', 'Maintenance')
+            AND "Status" IN ('Available', 'Reserved', 'Occupied', 'Maintenance')
             AND (("PricingMode" = 'ByOccupancy' AND "MonthlyRent" IS NULL)
-              OR ("PricingMode" = 'Fixed' AND (("MonthlyRent" IS NULL AND "Status" = 'Hidden') OR "MonthlyRent" > 0)
-                  AND ("Status" = 'Hidden' OR "MonthlyRent" IS NOT NULL)))
+              OR ("PricingMode" = 'Fixed' AND (("MonthlyRent" IS NULL AND NOT "IsPublished") OR "MonthlyRent" > 0)
+                  AND (NOT "IsPublished" OR "MonthlyRent" IS NOT NULL)))
             """));
         rooms.Property(row => row.RoomNumber).HasMaxLength(50);
         rooms.Property(row => row.AreaM2).HasPrecision(8, 2);
         rooms.Property(row => row.MonthlyRent).HasPrecision(14, 2);
-        rooms.Property(row => row.Status).HasConversion<string>().HasMaxLength(20).HasDefaultValue(RoomStatus.Hidden);
+        rooms.Property(row => row.Status).HasConversion<string>().HasMaxLength(20).HasDefaultValue(RoomStatus.Available);
+        rooms.Property(row => row.IsPublished).HasDefaultValue(false);
         rooms.Property(row => row.PricingMode).HasConversion<string>().HasMaxLength(20);
         rooms.HasOne<PropertyRow>().WithMany().HasForeignKey(row => row.RentalPropertyId).OnDelete(DeleteBehavior.Restrict);
 
@@ -191,5 +193,35 @@ internal static class PropertyPersistence
         publications.HasKey(row => new { row.RentalPropertyId, row.ServiceTypeId, row.EffectiveFrom });
         prices.HasOne(row => row.Publication).WithOne().HasForeignKey<ServicePricePublicationRow>(row =>
             new { row.RentalPropertyId, row.ServiceTypeId, row.EffectiveFrom }).OnDelete(DeleteBehavior.Restrict);
+    }
+
+    private static void ConfigureListingMedia(ModelBuilder model)
+    {
+        var media = model.Entity<ListingMediaRow>();
+        media.ToTable("ListingMedia", table =>
+        {
+            table.HasCheckConstraint("CK_ListingMedia_Owner",
+                "(\"RentalPropertyId\" IS NOT NULL) <> (\"RoomId\" IS NOT NULL)");
+            table.HasCheckConstraint("CK_ListingMedia_MediaType",
+                "\"MediaType\" IN ('Image', 'Panorama360', 'Video')");
+            table.HasCheckConstraint("CK_ListingMedia_ObjectKey",
+                "btrim(\"ObjectKey\") <> ''");
+            table.HasCheckConstraint("CK_ListingMedia_CoverImage",
+                "NOT \"IsCover\" OR \"MediaType\" = 'Image'");
+        });
+        media.HasKey(row => row.Id);
+        media.Property(row => row.MediaType).HasConversion<string>().HasMaxLength(20);
+        media.Property(row => row.IsCover).HasDefaultValue(false);
+        media.HasIndex(row => row.ObjectKey, "IX_ListingMedia_ObjectKey").IsUnique();
+        media.HasIndex(row => row.RentalPropertyId, "IX_ListingMedia_PropertyCover").IsUnique()
+            .HasFilter("\"RentalPropertyId\" IS NOT NULL AND \"IsCover\" = true");
+        media.HasIndex(row => row.RoomId, "IX_ListingMedia_RoomCover").IsUnique()
+            .HasFilter("\"RoomId\" IS NOT NULL AND \"IsCover\" = true");
+        media.HasIndex(row => row.RentalPropertyId, "IX_ListingMedia_RentalPropertyId");
+        media.HasIndex(row => row.RoomId, "IX_ListingMedia_RoomId");
+        media.HasOne<PropertyRow>().WithMany().HasForeignKey(row => row.RentalPropertyId)
+            .OnDelete(DeleteBehavior.Restrict);
+        media.HasOne<RoomRow>().WithMany().HasForeignKey(row => row.RoomId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }

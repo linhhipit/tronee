@@ -21,7 +21,8 @@ internal static class RoomDraftCreation
     internal sealed record Draft(
         Guid PropertyId, string Number, int Floor, decimal AreaM2, int MaxOccupants, PricingMode PricingMode)
     {
-        public RoomStatus Status => RoomStatus.Hidden;
+        public RoomStatus Status => RoomStatus.Available;
+        public bool IsPublished => false;
         public decimal? MonthlyRent => null;
     }
 

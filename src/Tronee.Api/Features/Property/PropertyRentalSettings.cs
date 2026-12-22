@@ -7,6 +7,7 @@ namespace Tronee.Api.Features.Property;
 
 internal sealed record SaveRentalPolicyRequest(int MinRentalMonths, int? MaxRentalMonths, int PaymentDay,
     Guid ContractTemplateId, string? RulesText, string? DepositMode, int? DepositMonths, decimal? DepositAmount);
+internal sealed record SaveWholePropertyRentRequest(decimal? MonthlyRent);
 internal sealed record PublishServicePriceRequest(string? PricingUnit, decimal UnitPrice, DateOnly EffectiveFrom,
     DateOnly? EffectiveTo, bool ClosePreviousPrice = false);
 internal sealed record EndServicePriceRequest(DateOnly EffectiveTo);
@@ -78,6 +79,37 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
         var prices = day is { } effectiveOn ? await service.GetEffectivePricesAsync(id, effectiveOn, token)
             : await repository.ReadHistoryAsync(id, token);
         return prices is null ? PropertyEndpoints.NotFound() : Results.Ok(prices.Select(ProjectPrice));
+    }
+
+    public async Task<IResult> SaveMonthlyRentAsync(PropertyActor actor, Guid propertyId,
+        SaveWholePropertyRentRequest input, CancellationToken token)
+    {
+        if (!PropertySubmission.IsRent(input.MonthlyRent))
+            return PropertyEndpoints.Invalid("property_invalid_rent", "Vui lòng kiểm tra giá thuê nguyên căn.");
+
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate: true, token);
+        if (property is null)
+            return PropertyEndpoints.NotFound();
+
+        if (property.Status is not (PropertyStatus.Hidden or PropertyStatus.Published))
+            return PropertyEndpoints.Conflict("property_not_approved", "Tài sản chưa được duyệt.");
+
+        if (property.Type.RentalMode != "WholeProperty")
+            return PropertyEndpoints.Conflict("property_not_whole_property",
+                "Chỉ tài sản cho thuê nguyên căn mới cấu hình giá thuê tháng trên tài sản.");
+
+        property.MonthlyRent = input.MonthlyRent;
+        property.UpdatedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Results.Ok(new
+        {
+            property.Id,
+            property.MonthlyRent,
+            Status = property.Status.ToString(),
+            property.UpdatedAt
+        });
     }
 
     private static object Project(RentalPolicyInput terms) => new

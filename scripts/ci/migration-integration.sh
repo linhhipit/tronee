@@ -13,9 +13,11 @@ unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGOPTIONS PGPASSWORD
 export PGSERVICEFILE=/dev/null PGPASSFILE="$output/no-pgpass"
 export PGSSLMODE=disable PGGSSENCMODE=disable PGCONNECT_TIMEOUT=8
 auth_migration=20261221034246_CreateAuthFoundation
-migration=20261221155522_CreatePropertyFoundation
 notification_migration=20261221155322_CreateNotifications
-expected_history=$(printf '%s\n%s\n%s' "$auth_migration" "$notification_migration" "$migration")
+property_migration=20261221155522_CreatePropertyFoundation
+listing_media_migration=20261221204013_CreateListingMedia
+migration=20261222000400_SeparateRoomPublicationFlag
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -144,7 +146,7 @@ GRANT SELECT ON TABLE
     "AdministrativeProvinces", "AdministrativeWards", "BillingServiceTypes",
     "ContractTemplates", "RentalPropertyTypes" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-    "RentalProperties", "RentalPropertyApplications", "RentalPropertyEvidence",
+    "ListingMedia", "RentalProperties", "RentalPropertyApplications", "RentalPropertyEvidence",
     "RentalPropertyLegalDocuments", "RentalPropertyPolicies", "RentalPropertyReviewDecisions",
     "RentalPropertyServicePricePublications", "RentalPropertyServicePrices", "RoomPriceTiers", "Rooms" TO tronee_runtime;
 SQL
@@ -192,7 +194,7 @@ import xml.etree.ElementTree as ET
 groups = (
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 6),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
-    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 9),
+    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 18),
 )
 try:
     root = ET.parse(sys.argv[1]).getroot()

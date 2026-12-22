@@ -29,7 +29,8 @@ public sealed class RoomDraftCreationTests
         var draft = Assert.IsType<Creation.Draft>(result.Draft);
         Assert.Equal(PropertyId, draft.PropertyId);
         Assert.Equal("Phòng Đ1", draft.Number);
-        Assert.Equal(RoomStatus.Hidden, draft.Status);
+        Assert.Equal(RoomStatus.Available, draft.Status);
+        Assert.False(draft.IsPublished);
         Assert.Equal(-2, draft.Floor);
         Assert.Equal(3, draft.MaxOccupants);
         Assert.Equal(decimal.GetBits(Input.AreaM2), decimal.GetBits(draft.AreaM2));
@@ -47,7 +48,8 @@ public sealed class RoomDraftCreationTests
         var draft = Assert.IsType<Creation.Draft>(result.Draft);
         Assert.Equal(input.PricingMode, draft.PricingMode);
         Assert.Null(draft.MonthlyRent);
-        Assert.Equal(RoomStatus.Hidden, draft.Status);
+        Assert.Equal(RoomStatus.Available, draft.Status);
+        Assert.False(draft.IsPublished);
     }
 
     [Theory]
@@ -107,7 +109,8 @@ public sealed class RoomDraftCreationTests
     {
         var hidden = Assert.IsType<Creation.Draft>(
             Creation.Evaluate(Owner, PropertyId, Property, Input, []).Draft);
-        Assert.Equal(RoomStatus.Hidden, hidden.Status);
+        Assert.Equal(RoomStatus.Available, hidden.Status);
+        Assert.False(hidden.IsPublished);
         Creation.ExistingRoomNumber[] numbers =
         [
             new(OtherPropertyId, hidden.Number, DeletedAt: null),
