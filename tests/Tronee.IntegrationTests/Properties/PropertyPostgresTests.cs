@@ -1270,7 +1270,7 @@ public sealed class PropertyPostgresTests
     }
 
     [FixtureFact(OptIn)]
-    public async Task T03_RoomPricingUpdatesAtAnyOperationalStatusWithoutChangingCommitments()
+    public async Task T03_RoomPricingUpdatesCatalogPriceAndPreservesStatusAndPublicationFlag()
     {
         await using var fixture = await PropertyFixture.StartAsync();
         var owner = await fixture.AccountAsync(AuthRoles.Landlord);
@@ -1345,7 +1345,7 @@ public sealed class PropertyPostgresTests
             new { MonthlyRent = 0m });
         await AssertProblemAsync(invalidFixed, HttpStatusCode.BadRequest, "room_invalid_price");
 
-        // Published Fixed room accepts valid new rent while keeping Status=Occupied and IsPublished=true.
+        // Published Fixed room accepts valid new rent while keeping Status=Occupied, IsPublished=true, and room metadata.
         using var updatedFixed = await fixture.SendAsync($"{address}/rooms/{fixedRoomId}/pricing", owner.Token,
             new { MonthlyRent = 4_100_000m });
         Assert.Equal(HttpStatusCode.OK, updatedFixed.StatusCode);
@@ -1353,6 +1353,8 @@ public sealed class PropertyPostgresTests
         Assert.Equal("Occupied", fixedBody.GetProperty("status").GetString());
         Assert.True(fixedBody.GetProperty("isPublished").GetBoolean());
         Assert.Equal(4_100_000m, fixedBody.GetProperty("monthlyRent").GetDecimal());
+        Assert.Equal("P-FIX", fixedBody.GetProperty("roomNumber").GetString());
+        Assert.Equal("Fixed", fixedBody.GetProperty("pricingMode").GetString());
 
         // Published ByOccupancy room rejects incomplete tiers (409 room_price_required) and accepts complete tiers.
         using var dropTierWhilePublic = await fixture.SendAsync($"{address}/rooms/{occRoomId}/pricing", owner.Token, new
@@ -1373,6 +1375,8 @@ public sealed class PropertyPostgresTests
         var occBody = await updatedOcc.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Reserved", occBody.GetProperty("status").GetString());
         Assert.True(occBody.GetProperty("isPublished").GetBoolean());
+        Assert.Equal("P-OCC", occBody.GetProperty("roomNumber").GetString());
+        Assert.Equal("ByOccupancy", occBody.GetProperty("pricingMode").GetString());
 
         var publicFixed = await fixture.ReadPublicAsync($"/api/public/properties/{id}/rooms/{fixedRoomId}");
         Assert.Equal(4_100_000m, publicFixed.GetProperty("monthlyRent").GetDecimal());
@@ -1492,7 +1496,8 @@ public sealed class PropertyPostgresTests
                 name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
 
             var error = await Assert.ThrowsAsync<PostgresException>(() => db.GetService<IMigrator>().MigrateAsync(listingMedia));
-            Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: 2 hidden room row(s)", error.MessageText, StringComparison.Ordinal);
+            Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: published_parent_hidden=2, fixed_null_rent=0, invalid_status=0, other_legacy_check=0",
+                error.MessageText, StringComparison.Ordinal);
 
             // Migration history, constraint, and all room rows must remain intact after rejected Down.
             var applied = await db.Database.GetAppliedMigrationsAsync();
@@ -1506,12 +1511,83 @@ public sealed class PropertyPostgresTests
             Assert.Equal((RoomStatus.Available, false), (intact[hiddenAvailableByOcc].Status, intact[hiddenAvailableByOcc].IsPublished));
         }
 
-        // TL recovery path: hide parent property via API (Status='Hidden') while keeping hidden Reserved rooms
-        // (including an incomplete ByOccupancy room that cannot be published via Q04), then run Down -> Up.
+        // TL recovery path step 1: hide parent property via API (Status='Hidden').
         using var hideParent = await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = false });
         Assert.Equal(HttpStatusCode.OK, hideParent.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/public/properties/{id}")).StatusCode);
 
+        // Guard check 2: hidden Fixed room at Reserved under Hidden parent with MonthlyRent=null saved via /pricing
+        // cannot satisfy legacy CK_Rooms_Values -> Down must fail safely with fixed_null_rent=1 and keep all data intact.
+        using var clearReservedRent = await fixture.SendAsync($"{address}/rooms/{reservedRoom}/pricing", owner.Token,
+            new { MonthlyRent = (decimal?)null });
+        Assert.Equal(HttpStatusCode.OK, clearReservedRent.StatusCode);
+        var clearedBody = await clearReservedRent.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Reserved", clearedBody.GetProperty("status").GetString());
+        Assert.False(clearedBody.GetProperty("isPublished").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, clearedBody.GetProperty("monthlyRent").ValueKind);
+
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var listingMedia = Assert.Single(db.Database.GetMigrations(),
+                name => name.EndsWith("_CreateListingMedia", StringComparison.Ordinal));
+            var separateFlag = Assert.Single(db.Database.GetMigrations(),
+                name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
+
+            var error = await Assert.ThrowsAsync<PostgresException>(() => db.GetService<IMigrator>().MigrateAsync(listingMedia));
+            Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: published_parent_hidden=0, fixed_null_rent=1, invalid_status=0, other_legacy_check=0",
+                error.MessageText, StringComparison.Ordinal);
+            Assert.Contains(separateFlag, await db.Database.GetAppliedMigrationsAsync());
+            var reservedState = await db.Set<RoomRow>().AsNoTracking().SingleAsync(row => row.Id == reservedRoom);
+            Assert.Equal((RoomStatus.Reserved, false, (decimal?)null), (reservedState.Status, reservedState.IsPublished, reservedState.MonthlyRent));
+        }
+
+        // Recovery via API: restore valid MonthlyRent through /pricing while keeping IsPublished=false and parent Hidden.
+        using var restoreReservedRent = await fixture.SendAsync($"{address}/rooms/{reservedRoom}/pricing", owner.Token,
+            new { MonthlyRent = 4_000_000m });
+        Assert.Equal(HttpStatusCode.OK, restoreReservedRent.StatusCode);
+        var restoredRentBody = await restoreReservedRent.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Reserved", restoredRentBody.GetProperty("status").GetString());
+        Assert.False(restoredRentBody.GetProperty("isPublished").GetBoolean());
+        Assert.Equal(4_000_000m, restoredRentBody.GetProperty("monthlyRent").GetDecimal());
+
+        // Guard check 3: soft-deleted Fixed room at Reserved with MonthlyRent=null must ALSO be caught by Down
+        // because legacy CK_Rooms_Values applies to every row including soft-deleted rows.
+        var softDeletedNullRentFixed = await CreateRoomAsync(new
+        {
+            RoomNumber = "D-DEL-FIX",
+            Floor = 3,
+            AreaM2 = 18m,
+            MaxOccupants = 2,
+            PricingMode = "Fixed"
+        });
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == softDeletedNullRentFixed)
+                .ExecuteUpdateAsync(update => update
+                    .SetProperty(row => row.Status, RoomStatus.Reserved)
+                    .SetProperty(row => row.DeletedAt, DateTimeOffset.UtcNow)));
+
+            var listingMedia = Assert.Single(db.Database.GetMigrations(),
+                name => name.EndsWith("_CreateListingMedia", StringComparison.Ordinal));
+            var separateFlag = Assert.Single(db.Database.GetMigrations(),
+                name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
+
+            var error = await Assert.ThrowsAsync<PostgresException>(() => db.GetService<IMigrator>().MigrateAsync(listingMedia));
+            Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: published_parent_hidden=0, fixed_null_rent=1, invalid_status=0, other_legacy_check=0",
+                error.MessageText, StringComparison.Ordinal);
+            Assert.Contains(separateFlag, await db.Database.GetAppliedMigrationsAsync());
+            var deletedIntact = await db.Set<RoomRow>().AsNoTracking().SingleAsync(row => row.Id == softDeletedNullRentFixed);
+            Assert.Equal((RoomStatus.Reserved, false, (decimal?)null), (deletedIntact.Status, deletedIntact.IsPublished, deletedIntact.MonthlyRent));
+            Assert.NotNull(deletedIntact.DeletedAt);
+
+            // Backfill valid MonthlyRent on the soft-deleted row so legacy CK_Rooms_Values can succeed.
+            Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == softDeletedNullRentFixed)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.MonthlyRent, 3_900_000m)));
+        }
+
+        // Now Down succeeds safely for both live and soft-deleted rows, preserving Reserved status while keeping parent Hidden.
         await using (var scope = fixture.App.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
@@ -1520,7 +1596,7 @@ public sealed class PropertyPostgresTests
             await db.GetService<IMigrator>().MigrateAsync(listingMedia);
 
             // Verify legacy Status values while at CreateListingMedia: parent is Hidden so nothing is public,
-            // and both Reserved rooms keep Status='Reserved' without losing operational status.
+            // and all Reserved rooms (live Fixed, soft-deleted Fixed, incomplete ByOccupancy) keep Status='Reserved'.
             var legacyStatuses = new Dictionary<Guid, string>();
             string? legacyPropStatus = null;
             await db.Database.OpenConnectionAsync();
@@ -1548,12 +1624,13 @@ public sealed class PropertyPostgresTests
             Assert.Equal("Hidden", legacyPropStatus);
             Assert.Equal("Available", legacyStatuses[publishedAvailable]);
             Assert.Equal("Reserved", legacyStatuses[reservedRoom]);
+            Assert.Equal("Reserved", legacyStatuses[softDeletedNullRentFixed]);
             Assert.Equal("Reserved", legacyStatuses[hiddenByOccReserved]);
             Assert.Equal("Hidden", legacyStatuses[hiddenAvailableFixed]);
             Assert.Equal("Hidden", legacyStatuses[hiddenAvailableByOcc]);
 
             // Up back to SeparateRoomPublicationFlag: parent stays Hidden, all rooms become IsPublished=false
-            // fail-closed, and every operational Status is preserved.
+            // fail-closed, and every operational Status (including soft-deleted row) is preserved.
             await db.Database.MigrateAsync();
 
             var propAfterHiddenRoundTrip = await db.Set<PropertyRow>().AsNoTracking().SingleAsync(row => row.Id == id);
@@ -1563,7 +1640,11 @@ public sealed class PropertyPostgresTests
                 .Where(row => row.RentalPropertyId == id)
                 .ToDictionaryAsync(row => row.Id);
             Assert.Equal((RoomStatus.Available, false), (afterHiddenRoundTrip[publishedAvailable].Status, afterHiddenRoundTrip[publishedAvailable].IsPublished));
-            Assert.Equal((RoomStatus.Reserved, false), (afterHiddenRoundTrip[reservedRoom].Status, afterHiddenRoundTrip[reservedRoom].IsPublished));
+            Assert.Equal((RoomStatus.Reserved, false, 4_000_000m),
+                (afterHiddenRoundTrip[reservedRoom].Status, afterHiddenRoundTrip[reservedRoom].IsPublished, afterHiddenRoundTrip[reservedRoom].MonthlyRent));
+            Assert.Equal((RoomStatus.Reserved, false, 3_900_000m),
+                (afterHiddenRoundTrip[softDeletedNullRentFixed].Status, afterHiddenRoundTrip[softDeletedNullRentFixed].IsPublished, afterHiddenRoundTrip[softDeletedNullRentFixed].MonthlyRent));
+            Assert.NotNull(afterHiddenRoundTrip[softDeletedNullRentFixed].DeletedAt);
             Assert.Equal((RoomStatus.Reserved, false), (afterHiddenRoundTrip[hiddenByOccReserved].Status, afterHiddenRoundTrip[hiddenByOccReserved].IsPublished));
             Assert.Equal((RoomStatus.Available, false), (afterHiddenRoundTrip[hiddenAvailableFixed].Status, afterHiddenRoundTrip[hiddenAvailableFixed].IsPublished));
             Assert.Equal((RoomStatus.Available, false), (afterHiddenRoundTrip[hiddenAvailableByOcc].Status, afterHiddenRoundTrip[hiddenAvailableByOcc].IsPublished));
