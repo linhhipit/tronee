@@ -877,6 +877,11 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.Property<int>("Floor")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("IsPublished")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<int>("MaxOccupants")
                         .HasColumnType("integer");
 
@@ -902,7 +907,7 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .ValueGeneratedOnAdd()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
-                        .HasDefaultValue("Hidden");
+                        .HasDefaultValue("Available");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -913,7 +918,7 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
 
                     b.ToTable("Rooms", null, t =>
                         {
-                            t.HasCheckConstraint("CK_Rooms_Values", "btrim(\"RoomNumber\") <> '' AND \"AreaM2\" > 0 AND \"MaxOccupants\" > 0\nAND \"Status\" IN ('Hidden', 'Available', 'Reserved', 'Occupied', 'Maintenance')\nAND ((\"PricingMode\" = 'ByOccupancy' AND \"MonthlyRent\" IS NULL)\n  OR (\"PricingMode\" = 'Fixed' AND ((\"MonthlyRent\" IS NULL AND \"Status\" = 'Hidden') OR \"MonthlyRent\" > 0)\n      AND (\"Status\" = 'Hidden' OR \"MonthlyRent\" IS NOT NULL)))");
+                            t.HasCheckConstraint("CK_Rooms_Values", "btrim(\"RoomNumber\") <> '' AND \"AreaM2\" > 0 AND \"MaxOccupants\" > 0\nAND \"Status\" IN ('Available', 'Reserved', 'Occupied', 'Maintenance')\nAND ((\"PricingMode\" = 'ByOccupancy' AND \"MonthlyRent\" IS NULL)\n  OR (\"PricingMode\" = 'Fixed' AND ((\"MonthlyRent\" IS NULL AND NOT \"IsPublished\") OR \"MonthlyRent\" > 0)\n      AND (NOT \"IsPublished\" OR \"MonthlyRent\" IS NOT NULL)))");
                         });
                 });
 

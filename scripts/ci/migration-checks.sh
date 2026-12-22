@@ -27,7 +27,8 @@ BEGIN
             '20261221034246_CreateAuthFoundation',
             '20261221155322_CreateNotifications',
             '20261221155522_CreatePropertyFoundation',
-            '20261221204013_CreateListingMedia'
+            '20261221204013_CreateListingMedia',
+            '20261222000400_SeparateRoomPublicationFlag'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -108,6 +109,10 @@ BEGIN
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_ListingMedia_RoomCover'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE%'
+    ) OR NOT EXISTS (
+        SELECT FROM information_schema.columns WHERE table_schema = 'public'
+          AND table_name = 'Rooms' AND column_name = 'IsPublished'
+          AND data_type = 'boolean' AND is_nullable = 'NO'
     ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'AuthSessions' AND column_name = 'AdminMfaVerifiedAt'

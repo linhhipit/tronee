@@ -15,8 +15,9 @@ export PGSSLMODE=disable PGGSSENCMODE=disable PGCONNECT_TIMEOUT=8
 auth_migration=20261221034246_CreateAuthFoundation
 notification_migration=20261221155322_CreateNotifications
 property_migration=20261221155522_CreatePropertyFoundation
-migration=20261221204013_CreateListingMedia
-expected_history=$(printf '%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$migration")
+listing_media_migration=20261221204013_CreateListingMedia
+migration=20261222000400_SeparateRoomPublicationFlag
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
