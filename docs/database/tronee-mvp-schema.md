@@ -269,7 +269,7 @@ Ban đầu có `ROOMING_HOUSE / Khu trọ / ByRoom` và `ENTIRE_HOUSE / Nhà ngu
 
 `Name`, `Description`, `AddressLine` không rỗng sau trim. `RulesText` là văn bản tùy chọn, trim và lưu null nếu bỏ trống; khác `Description` vì chứa quy tắc người thuê cần tuân thủ. Giai đoạn đầu không tạo `RentalPropertyRules` hay PDF nội quy riêng. Khi nội quy được đưa vào hợp đồng, hợp đồng giữ snapshot của văn bản tại thời điểm giao kết; sửa `RulesText` hiện hành không thay đổi hợp đồng đã lập. `Latitude` trong `[-90,90]`, `Longitude` trong `[-180,180]`; hai tọa độ biểu thị một vị trí thực và bị khóa với Landlord sau duyệt. `MonthlyRent` null hoặc dương; tài sản `WholeProperty` phải có giá dương trước khi `Published`. `Pending` là chờ duyệt; `Rejected` là bị từ chối; `Hidden`, `Published` đều là **đã được duyệt**. `Rejected` cần lý do, reviewer và thời điểm; hai trạng thái đã duyệt cần reviewer/thời điểm và `RejectedReason = NULL`; `Pending` không có bộ field quyết định. Duyệt tài sản đầu tiên (`Pending → Hidden`) và đổi role Tenant → Landlord là một transaction, chỉ một lệnh duyệt `Pending` được thắng. Địa chỉ và loại bị khóa với Landlord từ khi tài sản vào một trong hai trạng thái đã duyệt; hệ thống vẫn cập nhật mã ward theo nhóm địa giới mà không duyệt lại.
 
-Với mọi loại `RentalProperty`, người tạo phải cung cấp giấy tờ chứng minh quyền sở hữu hoặc quyền cho thuê tài sản; lưu chứng cứ private ở nhóm `RentalPropertyLegalDocuments`, không thêm cột file lên `RentalProperties` hoặc `ListingMedia` công khai. Quy tắc này áp dụng cho Khu trọ, Nhà nguyên căn và Căn hộ nếu được bổ sung vào catalog sau này. Do vòng đời hiện tại tạo thẳng bản ghi `Pending`, chứng cứ cần được gắn cùng thao tác tạo và Admin kiểm tra trước khi duyệt. Danh mục chứng cứ theo ba tư cách người đăng đã chốt trong [luồng giấy tờ tài sản và KYC](../business-flow.md#giấy-tờ-tài-sản-và-kyc).
+Với mọi loại `RentalProperty`, người tạo phải cung cấp giấy tờ chứng minh quyền sở hữu hoặc quyền cho thuê tài sản; lưu chứng cứ private ở nhóm `RentalPropertyLegalDocuments`, không thêm cột file lên `RentalProperties` hoặc `ListingMedia` công khai. Quy tắc này áp dụng cho Khu trọ, Nhà nguyên căn và Căn hộ nếu được bổ sung vào catalog sau này. Do vòng đời hiện tại tạo thẳng bản ghi `Pending`, chứng cứ cần được gắn cùng thao tác tạo và Admin kiểm tra trước khi duyệt. Danh mục chứng cứ theo ba tư cách người nộp hồ sơ đã chốt trong [luồng giấy tờ tài sản và KYC](../business-flow.md#giấy-tờ-tài-sản-và-kyc).
 
 ### 3. `Rooms`
 
@@ -289,7 +289,7 @@ Với mọi loại `RentalProperty`, người tạo phải cung cấp giấy t�
 | `UpdatedAt` | `timestamptz` NOT NULL | Thời điểm thay đổi hiện hành. |
 | `DeletedAt` | `timestamptz` NULL | Xóa mềm phòng từng được tham chiếu bởi giao dịch/hợp đồng. |
 
-`RoomNumber` không rỗng sau trim, unique không phân biệt hoa/thường trong cùng tài sản với `DeletedAt IS NULL`; `AreaM2 > 0`, `MaxOccupants > 0`. `MonthlyRent` null hoặc dương. `ByOccupancy` bắt buộc `MonthlyRent IS NULL`; `Fixed` không được có tier. Phòng `Fixed` phải có giá dương trước khi bật `IsPublished = true` (cho phép `MonthlyRent IS NULL` khi `IsPublished = false`). Chỉ tạo phòng dưới tài sản `ByRoom` đã duyệt; kiểm tra xuyên bảng trong use case ghi. `Status` biểu thị trạng thái vận hành hiện tại; hợp đồng/giữ chỗ là chứng cứ có thẩm quyền cho `Occupied`/`Reserved`. Khi nâng cấp từ dữ liệu cũ dùng `Status = 'Hidden'`, migration chuyển hàng `Status = 'Hidden'` sang `Status = 'Available'`, `IsPublished = false`, và đặt `IsPublished = true` cho các hàng đã ở `Available`, `Reserved`, `Occupied`, `Maintenance` để bảo toàn trạng thái vận hành và hiển thị hiện hành (D57-159).
+`RoomNumber` không rỗng sau trim, unique không phân biệt hoa/thường trong cùng tài sản với `DeletedAt IS NULL`; `AreaM2 > 0`, `MaxOccupants > 0`. `MonthlyRent` null hoặc dương. `ByOccupancy` bắt buộc `MonthlyRent IS NULL`; `Fixed` không được có tier. Phòng `Fixed` phải có giá dương trước khi bật `IsPublished = true` (cho phép `MonthlyRent IS NULL` khi `IsPublished = false`). Chỉ tạo phòng dưới tài sản `ByRoom` đã duyệt; kiểm tra xuyên bảng trong use case ghi. `Status` biểu thị trạng thái vận hành hiện tại; hợp đồng/giữ chỗ là chứng cứ có thẩm quyền cho `Occupied`/`Reserved`. Khi nâng cấp từ dữ liệu cũ dùng `Status = 'Hidden'`, migration (`Up`) áp dụng hướng fail-closed (Q04, D57-159): (1) tài sản `Published` thiếu ảnh cover hoặc chính sách thuê, hoặc thuộc loại `WholeProperty` mà chưa có giá thuê dương, được chuyển về `Hidden` để chủ trọ công khai lại qua cổng Q04; (2) phòng `Status = 'Hidden'` chuyển sang `Status = 'Available'`, `IsPublished = false`; (3) phòng ở `Available`, `Reserved`, `Occupied`, `Maintenance` giữ nguyên trạng thái vận hành và chỉ nhận `IsPublished = true` khi đã đạt Q04 (phòng và tài sản cha chưa xóa, tài sản cha `Published`, có chính sách thuê, có ảnh cover phòng và giá hợp lệ theo `PricingMode`); các phòng còn lại nhận `IsPublished = false`. Chủ trọ bổ sung giá cho phòng kế thừa qua thao tác cập nhật giá phòng, dùng được ở mọi `Status` và không đổi `Status` hay `IsPublished`. `Down` kiểm toàn bộ trước khi cập nhật bất kỳ hàng nào và từ chối có kiểm soát, giữ nguyên dữ liệu, nếu: (a) có phòng chưa xóa, `IsPublished = false`, `Status` khác `Available`, thuộc tài sản cha chưa xóa đang `Published`; hoặc (b) có hàng, kể cả hàng xóa mềm, mà trạng thái dự kiến sau chuyển đổi (phòng `IsPublished = false` ở `Available` thành `Hidden`, các phòng khác giữ `Status`) vi phạm `CK_Rooms_Values` cũ, ví dụ phòng `Fixed` ẩn ở `Reserved` chưa có giá. Phòng `Fixed` ẩn ở `Available` chưa có giá trở thành `Hidden` nên vẫn hợp lệ với ràng buộc cũ.
 
 ### 4. `RoomPriceTiers`
 
@@ -385,10 +385,10 @@ SmartRental lưu `(UserId, RoomingHouseId, CreatedAt)` với PK kép; chỉ lưu
 | Field đề xuất | Lý do |
 | --- | --- |
 | `Id uuid` PK | Bảng có hai owner FK nullable nên cần khóa ổn định cho ORM và thao tác xóa. |
-| `UserId uuid` FK | Người lưu tin; role Landlord vẫn có quyền lưu như người thuê. |
+| `UserId uuid` FK | Người lưu chỗ thuê; role Landlord vẫn có quyền lưu như người thuê. |
 | `RentalPropertyId uuid` NULL, FK | Lưu cả khu trọ hoặc nhà nguyên căn. |
 | `RoomId uuid` NULL, FK | Theo dõi đúng phòng, kể cả phòng `Maintenance` còn công khai (`IsPublished = true`). |
-| `CreatedAt timestamptz` | Sắp danh sách theo thời điểm người dùng lưu tin. |
+| `CreatedAt timestamptz` | Sắp danh sách theo thời điểm người dùng lưu chỗ thuê. |
 
 CHECK đúng một trong hai FK đối tượng khác null. Hai unique index có điều kiện trên `(UserId, RentalPropertyId)` và `(UserId, RoomId)` chặn lưu trùng. Không thêm `IsActive` hoặc `DeletedAt`: bỏ yêu thích là xóa liên kết hiện hành. Lưu/gỡ nên là hành động tường minh thay vì toggle. Khi tài sản chuyển `Hidden`, giữ liên kết nhưng không trả nội dung bị ẩn ở API công khai; khi trở lại `Published`, mục lưu có thể xuất hiện lại. Khi phòng bị ẩn (`IsPublished = false`), giữ liên kết lưu nhưng không trả nội dung phòng ở API công khai; khi phòng công khai lại, mục lưu có thể xuất hiện lại (D57-159). Phòng `Maintenance` tiếp tục xem được khi tài sản cha `Published` và phòng có `IsPublished = true`, nhưng không gửi yêu cầu thuê mới.
 
@@ -838,7 +838,7 @@ Nguồn catalog dịch vụ (tài liệu tham chiếu gốc: `billing-service-ty
 | `Type` | `varchar(20)` | Phân biệt `Direct`, `PropertyGroup` và `Support` (đề xuất D57-152), từ đó áp ràng buộc tạo/đọc theo loại. |
 | `DirectUserLowId` | `uuid` NULL FK `AuthUsers.Id` | Người thứ nhất của cặp Direct sau khi chuẩn hóa thứ tự UUID; cho phép unique cặp trong DB. |
 | `DirectUserHighId` | `uuid` NULL FK `AuthUsers.Id` | Người thứ hai; cùng LowId chặn hai cuộc Chat 1:1 giữa cùng hai người. |
-| `RentalPropertyId` | `uuid` NULL FK `RentalProperties.Id` | Chỉ nhóm khu trọ cần bối cảnh tài sản; Chat Direct không gắn cứng một tin đăng. |
+| `RentalPropertyId` | `uuid` NULL FK `RentalProperties.Id` | Chỉ nhóm khu trọ cần bối cảnh tài sản; Chat Direct không gắn cứng một chỗ thuê. |
 | `Title` | `varchar(150)` NULL | Tên nhóm mặc định theo tên khu và có thể đổi; Direct hiển thị tên người còn lại. |
 | `CreatedAt` | `timestamptz` | Mốc tạo để truy vết và phân trang hộp thư khi chưa có tin. |
 
@@ -866,12 +866,12 @@ Unique partial `(ConversationId, UserId)` khi `LeftAt IS NULL`; không cho các 
 | `ConversationId` | `uuid` FK `Conversations.Id` | Tin thuộc đúng cuộc Chat. |
 | `SenderParticipantId` | `uuid` NULL FK `ConversationParticipants.Id` | Gắn tin của người thật với đúng **lượt tham gia**; null cho tin hệ thống. |
 | `SenderKind` | `varchar(12)` | `User` hoặc `System`; sau này thêm `Agent` mà không giả mạo một tài khoản người dùng. |
-| `Body` | `text` NULL | Văn bản; null khi chỉ gửi file hoặc thẻ tin đăng. |
+| `Body` | `text` NULL | Văn bản; null khi chỉ gửi file hoặc thẻ chỗ thuê. |
 | `SharedRentalPropertyId` | `uuid` NULL FK `RentalProperties.Id` | Thẻ khu trọ/nhà được chia sẻ trong Chat. |
 | `SharedRoomId` | `uuid` NULL FK `Rooms.Id` | Thẻ phòng được chia sẻ trong Chat. |
 | `SentAt` | `timestamptz` | Thứ tự tin và giới hạn lịch sử theo lượt tham gia; lấy giờ server. |
 
-CHECK: tối đa một FK tin đăng; `SenderKind = User` phải có SenderParticipantId, `System` không có. SenderParticipantId phải thuộc ConversationId và còn quyền gửi tại `SentAt`; có thể bảo vệ cùng-conversation bằng composite FK, kiểm tra quyền theo thời gian trong transaction gửi. Tin có nội dung không rỗng, một thẻ tin đăng hoặc ít nhất một attachment; trường hợp attachment-only kiểm tra trong transaction vì dữ liệu ở bảng con. Index `(ConversationId, SentAt, Id)` để phân trang ổn định. Không thêm `EditedAt`, `DeletedAt`, `ReplyToMessageId` trước khi chốt các chức năng đó.
+CHECK: tối đa một FK chỗ thuê; `SenderKind = User` phải có SenderParticipantId, `System` không có. SenderParticipantId phải thuộc ConversationId và còn quyền gửi tại `SentAt`; có thể bảo vệ cùng-conversation bằng composite FK, kiểm tra quyền theo thời gian trong transaction gửi. Tin có nội dung không rỗng, một thẻ chỗ thuê hoặc ít nhất một attachment; trường hợp attachment-only kiểm tra trong transaction vì dữ liệu ở bảng con. Index `(ConversationId, SentAt, Id)` để phân trang ổn định. Không thêm `EditedAt`, `DeletedAt`, `ReplyToMessageId` trước khi chốt các chức năng đó.
 
 ### `ChatMessageAttachments` (6 field)
 

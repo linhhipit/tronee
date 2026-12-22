@@ -32,8 +32,8 @@ const workspaceLabels = {
 const menu = {
   public: [
     { id: 'search', label: 'Tìm chỗ thuê' },
-    { id: 'saved-listings', label: 'Tin đã lưu', requiresSignIn: true },
-    { id: 'post-listing', label: 'Đăng tin', requiresSignIn: true },
+    { id: 'saved-listings', label: 'Chỗ thuê đã lưu', requiresSignIn: true },
+    { id: 'post-listing', label: 'Cho thuê trên Tronee', requiresSignIn: true },
     { id: 'sign-in', label: 'Đăng nhập' },
   ],
   landlord: [
@@ -54,12 +54,12 @@ const menu = {
     { id: 'chat', label: 'Tin nhắn' },
     { id: 'notifications', label: 'Thông báo' },
     { id: 'account', label: 'Tài khoản' },
-    { id: 'post-listing', label: 'Đăng tin' },
+    { id: 'post-listing', label: 'Cho thuê trên Tronee' },
   ],
   admin: [
     { id: 'account-management', label: 'Quản lý tài khoản' },
     { id: 'landlord-verification', label: 'Xác minh chủ trọ' },
-    { id: 'property-review', label: 'Duyệt tài sản và tin đăng' },
+    { id: 'property-review', label: 'Duyệt tài sản' },
     { id: 'catalog', label: 'Danh mục' },
     { id: 'review-moderation', label: 'Kiểm duyệt đánh giá' },
     { id: 'support', label: 'Hỗ trợ' },

@@ -1,7 +1,7 @@
 namespace Tronee.Api.Features.Property.Domain;
 
 internal enum PropertyStatus { Pending, Rejected, Hidden, Published }
-internal enum RoomStatus { Hidden, Available, Reserved, Occupied, Maintenance }
+internal enum RoomStatus { Available = 1, Reserved = 2, Occupied = 3, Maintenance = 4 }
 internal enum PropertyActorRole { Guest, Tenant, Landlord, Admin }
 internal enum VisibilityChange { Applied, ResourceUnavailable, StateConflict, PreconditionsNotMet }
 
@@ -12,7 +12,7 @@ internal readonly record struct PropertyActor(Guid UserId, PropertyActorRole Rol
 
 internal sealed record RoomingProperty(Guid Id, Guid OwnerUserId, PropertyStatus Status, bool IsDeleted = false);
 internal sealed record RentalRoom(Guid Id, Guid PropertyId, string Number, RoomStatus Status,
-    bool IsDeleted = false, bool AcceptsFutureRequests = false);
+    bool IsDeleted = false, bool AcceptsFutureRequests = false, bool IsPublished = true);
 
 // The server checks minimum duration and all commitments for the selected dates.
 // This projection never reserves a room. Recheck the schedule when submitting or accepting.
@@ -40,6 +40,7 @@ internal static class PropertyVisibility
         RoomRequestWindow window = default)
     {
         if (!IsPublicProperty(propertyId, property) || !MatchesRoom(property, roomId, room) ||
+            !room.IsPublished ||
             room.Status is not (RoomStatus.Available or RoomStatus.Maintenance or RoomStatus.Reserved or RoomStatus.Occupied))
         {
             return default;
@@ -111,13 +112,13 @@ internal static class PropertyVisibility
         if (!CanManageRoom(actor, propertyId, roomId, property, room))
             return VisibilityChange.ResourceUnavailable;
 
-        if (publish ? room.Status != RoomStatus.Hidden : room.Status != RoomStatus.Available)
+        if (room.Status is not (RoomStatus.Available or RoomStatus.Reserved or RoomStatus.Occupied or RoomStatus.Maintenance))
             return VisibilityChange.StateConflict;
 
-        if (!requirementsMet)
+        if (publish && !requirementsMet)
             return VisibilityChange.PreconditionsNotMet;
 
-        updated = room with { Status = publish ? RoomStatus.Available : RoomStatus.Hidden };
+        updated = room with { IsPublished = publish };
         return VisibilityChange.Applied;
     }
 
