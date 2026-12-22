@@ -15,6 +15,7 @@ public sealed class PropertyPublicationRoutesTests
     [InlineData("POST", "/api/properties/{propertyId:guid}/rooms/{roomId:guid}/media")]
     [InlineData("POST", "/api/properties/{propertyId:guid}/rooms/{roomId:guid}/media/{mediaId:guid}/cover")]
     [InlineData("DELETE", "/api/properties/{propertyId:guid}/rooms/{roomId:guid}/media/{mediaId:guid}")]
+    [InlineData("POST", "/api/properties/{propertyId:guid}/monthly-rent")]
     [InlineData("POST", "/api/properties/{propertyId:guid}/publication")]
     [InlineData("POST", "/api/properties/{propertyId:guid}/rooms/{roomId:guid}/publication")]
     [InlineData("GET", "/api/public/properties/{id:guid}")]

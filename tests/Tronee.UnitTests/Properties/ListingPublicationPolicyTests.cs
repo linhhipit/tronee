@@ -70,28 +70,31 @@ public sealed class ListingPublicationPolicyTests
         (int, decimal)[] incompleteTiers = [(1, 3_000_000m)];
 
         Assert.Equal(RoomPublicationGate.StateConflict,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Available, true, true,
+            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, (RoomStatus)99, true, true,
                 RoomDraftCreation.PricingMode.Fixed, 2, 4_000_000m, []));
         Assert.Equal(RoomPublicationGate.ParentPropertyNotPublished,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Hidden, RoomStatus.Hidden, true, true,
+            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Hidden, RoomStatus.Available, true, true,
                 RoomDraftCreation.PricingMode.Fixed, 2, 4_000_000m, []));
         Assert.Equal(RoomPublicationGate.RentalPolicyRequired,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Hidden, false, true,
+            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Available, false, true,
                 RoomDraftCreation.PricingMode.Fixed, 2, 4_000_000m, []));
         Assert.Equal(RoomPublicationGate.CoverRequired,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Hidden, true, false,
+            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Available, true, false,
                 RoomDraftCreation.PricingMode.Fixed, 2, 4_000_000m, []));
         Assert.Equal(RoomPublicationGate.ValidPriceRequired,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Hidden, true, true,
+            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Available, true, true,
                 RoomDraftCreation.PricingMode.Fixed, 2, null, []));
         Assert.Equal(RoomPublicationGate.ValidPriceRequired,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Hidden, true, true,
+            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Available, true, true,
                 RoomDraftCreation.PricingMode.ByOccupancy, 2, null, incompleteTiers));
+        foreach (var status in new[] { RoomStatus.Available, RoomStatus.Reserved, RoomStatus.Occupied, RoomStatus.Maintenance })
+        {
+            Assert.Equal(RoomPublicationGate.Allowed,
+                ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, status, true, true,
+                    RoomDraftCreation.PricingMode.Fixed, 2, 4_000_000m, []));
+        }
         Assert.Equal(RoomPublicationGate.Allowed,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Hidden, true, true,
-                RoomDraftCreation.PricingMode.Fixed, 2, 4_000_000m, []));
-        Assert.Equal(RoomPublicationGate.Allowed,
-            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Hidden, true, true,
+            ListingPublicationPolicy.CanPublishRoom(PropertyStatus.Published, RoomStatus.Available, true, true,
                 RoomDraftCreation.PricingMode.ByOccupancy, 2, null, completeTiers));
     }
 

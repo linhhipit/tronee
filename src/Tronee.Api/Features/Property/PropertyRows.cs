@@ -108,13 +108,14 @@ internal sealed class RoomRow
     public int MaxOccupants { get; set; }
     public RoomDraftCreation.PricingMode PricingMode { get; set; }
     public decimal? MonthlyRent { get; set; }
-    public RoomStatus Status { get; set; }
+    public RoomStatus Status { get; set; } = RoomStatus.Available;
+    public bool IsPublished { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public List<RoomPriceTierRow> PriceTiers { get; init; } = [];
 
-    public RentalRoom Visibility() => new(Id, RentalPropertyId, RoomNumber, Status, DeletedAt != null);
+    public RentalRoom Visibility() => new(Id, RentalPropertyId, RoomNumber, Status, DeletedAt != null, IsPublished: IsPublished);
 }
 
 internal sealed class RoomPriceTierRow

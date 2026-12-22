@@ -142,15 +142,16 @@ internal static class PropertyPersistence
         var rooms = model.Entity<RoomRow>();
         rooms.ToTable("Rooms", table => table.HasCheckConstraint("CK_Rooms_Values", """
             btrim("RoomNumber") <> '' AND "AreaM2" > 0 AND "MaxOccupants" > 0
-            AND "Status" IN ('Hidden', 'Available', 'Reserved', 'Occupied', 'Maintenance')
+            AND "Status" IN ('Available', 'Reserved', 'Occupied', 'Maintenance')
             AND (("PricingMode" = 'ByOccupancy' AND "MonthlyRent" IS NULL)
-              OR ("PricingMode" = 'Fixed' AND (("MonthlyRent" IS NULL AND "Status" = 'Hidden') OR "MonthlyRent" > 0)
-                  AND ("Status" = 'Hidden' OR "MonthlyRent" IS NOT NULL)))
+              OR ("PricingMode" = 'Fixed' AND (("MonthlyRent" IS NULL AND NOT "IsPublished") OR "MonthlyRent" > 0)
+                  AND (NOT "IsPublished" OR "MonthlyRent" IS NOT NULL)))
             """));
         rooms.Property(row => row.RoomNumber).HasMaxLength(50);
         rooms.Property(row => row.AreaM2).HasPrecision(8, 2);
         rooms.Property(row => row.MonthlyRent).HasPrecision(14, 2);
-        rooms.Property(row => row.Status).HasConversion<string>().HasMaxLength(20).HasDefaultValue(RoomStatus.Hidden);
+        rooms.Property(row => row.Status).HasConversion<string>().HasMaxLength(20).HasDefaultValue(RoomStatus.Available);
+        rooms.Property(row => row.IsPublished).HasDefaultValue(false);
         rooms.Property(row => row.PricingMode).HasConversion<string>().HasMaxLength(20);
         rooms.HasOne<PropertyRow>().WithMany().HasForeignKey(row => row.RentalPropertyId).OnDelete(DeleteBehavior.Restrict);
 

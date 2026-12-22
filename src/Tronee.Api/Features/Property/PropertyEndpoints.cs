@@ -44,6 +44,9 @@ internal static class PropertyEndpoints
             CancellationToken token) => settings.GetPolicyAsync(Actor(user), propertyId, token));
         landlord.MapPost("/rental-policy", (Guid propertyId, SaveRentalPolicyRequest input, ClaimsPrincipal user,
             PropertyRentalSettings settings, CancellationToken token) => settings.SavePolicyAsync(Actor(user), propertyId, input, token));
+        landlord.MapPost("/monthly-rent", (Guid propertyId, SaveWholePropertyRentRequest input, ClaimsPrincipal user,
+            PropertyRentalSettings settings, CancellationToken token) =>
+            settings.SaveMonthlyRentAsync(Actor(user), propertyId, input, token));
         landlord.MapGet("/service-prices", (Guid propertyId, DateOnly? day, ClaimsPrincipal user, PropertyRentalSettings settings,
             CancellationToken token) => settings.GetPricesAsync(Actor(user), propertyId, day, token));
         landlord.MapPost("/service-prices/{serviceTypeId:guid}", (Guid propertyId, Guid serviceTypeId, PublishServicePriceRequest input,

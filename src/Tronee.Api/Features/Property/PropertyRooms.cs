@@ -21,8 +21,8 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         var room = roomId is { } id ? await LoadRoomAsync(propertyId, id, token) : null;
         if (roomId.HasValue && room is null)
             return PropertyEndpoints.NotFound();
-        if (room is not null && room.Status != RoomStatus.Hidden)
-            return PropertyEndpoints.Conflict("room_state_conflict", "Chỉ có thể sửa thông tin nháp của phòng đang ẩn.");
+        if (room is not null && (room.IsPublished || room.Status != RoomStatus.Available))
+            return PropertyEndpoints.Conflict("room_state_conflict", "Chỉ có thể sửa thông tin nháp của phòng trống đang ẩn.");
 
         var pricing = input.PricingMode switch
         {
@@ -56,7 +56,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         var now = clock.GetUtcNow();
         if (room is null)
         {
-            room = new() { Id = Guid.NewGuid(), RentalPropertyId = propertyId, CreatedAt = now };
+            room = new() { Id = Guid.NewGuid(), RentalPropertyId = propertyId, Status = draft.Status, IsPublished = draft.IsPublished, CreatedAt = now };
             db.Add(room);
         }
 
@@ -114,6 +114,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         row.AreaM2,
         row.MaxOccupants,
         Status = row.Status.ToString(),
+        row.IsPublished,
         PricingMode = row.PricingMode.ToString(),
         row.MonthlyRent,
         PriceTiers = row.PriceTiers.OrderBy(tier => tier.OccupantCount)

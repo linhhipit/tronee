@@ -77,15 +77,15 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
 
         if (!publish)
         {
-            if (room.Status == RoomStatus.Hidden)
+            if (!room.IsPublished)
                 return Results.Ok(ProjectRoomStatus(room));
 
             var hideOutcome = PropertyVisibility.SetRoomPublication(actor, propertyId, roomId, property.Visibility(),
-                room.Visibility(), publish: false, requirementsMet: true, out var hidden);
+                room.Visibility(), publish: false, requirementsMet: false, out var hidden);
             if (hideOutcome != VisibilityChange.Applied)
                 return PropertyEndpoints.Conflict("room_state_conflict", "Trạng thái hiện tại của phòng không cho phép ẩn.");
 
-            room.Status = hidden.Status;
+            room.IsPublished = hidden.IsPublished;
             room.UpdatedAt = clock.GetUtcNow();
             await db.SaveChangesAsync(token);
             await transaction.CommitAsync(token);
@@ -106,7 +106,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         if (outcome != VisibilityChange.Applied)
             return PropertyEndpoints.Conflict("room_state_conflict", "Trạng thái hiện tại của phòng không cho phép công khai.");
 
-        room.Status = published.Status;
+        room.IsPublished = published.IsPublished;
         room.UpdatedAt = clock.GetUtcNow();
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
@@ -132,7 +132,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         var gallery = await media.ProjectItemsAsync(galleryRows, token);
 
         var publicRooms = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
-            .Where(row => row.RentalPropertyId == id && row.DeletedAt == null && row.Status != RoomStatus.Hidden)
+            .Where(row => row.RentalPropertyId == id && row.DeletedAt == null && row.IsPublished)
             .OrderBy(row => row.RoomNumber).ThenBy(row => row.Id)
             .ToListAsync(token);
         var roomIds = publicRooms.Select(room => room.Id).ToArray();
@@ -238,6 +238,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         room.Id,
         room.RentalPropertyId,
         Status = room.Status.ToString(),
+        room.IsPublished,
         room.UpdatedAt
     };
 

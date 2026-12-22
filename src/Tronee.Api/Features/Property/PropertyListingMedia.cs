@@ -147,7 +147,7 @@ internal sealed class PropertyListingMedia(TroneeDbContext db, PropertyApplicati
             return PropertyEndpoints.NotFound();
 
         var existing = await LoadRoomGalleryAsync(roomId, asNoTracking: false, token);
-        if (await ApplyMediaDeletionAsync(existing, mediaId, room.Status != RoomStatus.Hidden,
+        if (await ApplyMediaDeletionAsync(existing, mediaId, room.IsPublished,
                 "Không thể xóa ảnh bìa cuối cùng khi phòng đang hiển thị công khai. Vui lòng ẩn phòng hoặc thêm ảnh khác trước.",
                 token) is { } error)
         {

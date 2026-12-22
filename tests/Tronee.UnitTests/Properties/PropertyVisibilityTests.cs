@@ -137,18 +137,52 @@ public sealed class PropertyVisibilityTests
     }
 
     [Theory]
-    [InlineData("Hidden", false)]
-    [InlineData("Reserved", true)]
-    [InlineData("Occupied", true)]
-    [InlineData("99", false)]
-    public void OtherRoomStatesDoNotGrantNewRequestsOrAllowEnteringMaintenance(string status, bool visible)
+    [InlineData("Available", false, false)]
+    [InlineData("Reserved", false, false)]
+    [InlineData("Occupied", false, false)]
+    [InlineData("Maintenance", false, false)]
+    [InlineData("Reserved", true, true)]
+    [InlineData("Occupied", true, true)]
+    [InlineData("99", true, false)]
+    public void OtherRoomStatesOrUnpublishedFlagDoNotGrantNewRequestsOrAllowEnteringMaintenance(
+        string status, bool isPublished, bool visible)
     {
-        var room = Room with { Status = Enum.Parse<RoomStatus>(status) };
+        var room = Room with { Status = Enum.Parse<RoomStatus>(status), IsPublished = isPublished };
 
         Assert.Equal(new ListingAccess(visible, visible, false), GetRoomAccess(Tenant, Property, room));
-        Assert.Equal(VisibilityChange.StateConflict, PropertyVisibility.SetRoomMaintenance(
-            Owner, Property.Id, room.Id, Property, room, enterMaintenance: true, requirementsMet: true, out var unchanged));
-        Assert.Same(room, unchanged);
+        if (room.Status != RoomStatus.Available)
+        {
+            Assert.Equal(VisibilityChange.StateConflict, PropertyVisibility.SetRoomMaintenance(
+                Owner, Property.Id, room.Id, Property, room, enterMaintenance: true, requirementsMet: true, out var unchanged));
+            Assert.Same(room, unchanged);
+        }
+    }
+
+    [Theory]
+    [InlineData("Available")]
+    [InlineData("Reserved")]
+    [InlineData("Occupied")]
+    [InlineData("Maintenance")]
+    public void SetRoomPublicationTogglesVisibilityAcrossAllOperationalStatusesWithoutChangingStatus(string statusName)
+    {
+        var status = Enum.Parse<RoomStatus>(statusName);
+        var room = Room with { Status = status, AcceptsFutureRequests = true, IsPublished = true };
+
+        Assert.Equal(VisibilityChange.Applied, PropertyVisibility.SetRoomPublication(
+            Owner, Property.Id, room.Id, Property, room, publish: false, requirementsMet: false, out var hidden));
+        Assert.Equal(status, hidden.Status);
+        Assert.False(hidden.IsPublished);
+        Assert.Equal(default, GetRoomAccess(Tenant, Property, hidden));
+
+        Assert.Equal(VisibilityChange.PreconditionsNotMet, PropertyVisibility.SetRoomPublication(
+            Owner, Property.Id, hidden.Id, Property, hidden, publish: true, requirementsMet: false, out var stillHidden));
+        Assert.Same(hidden, stillHidden);
+
+        Assert.Equal(VisibilityChange.Applied, PropertyVisibility.SetRoomPublication(
+            Owner, Property.Id, hidden.Id, Property, hidden, publish: true, requirementsMet: true, out var republished));
+        Assert.Equal(status, republished.Status);
+        Assert.True(republished.IsPublished);
+        Assert.True(GetRoomAccess(Tenant, Property, republished).CanView);
     }
 
     [Fact]

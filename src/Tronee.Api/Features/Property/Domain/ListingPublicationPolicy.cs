@@ -101,7 +101,7 @@ internal static class ListingPublicationPolicy
         decimal? monthlyRent,
         IReadOnlyList<(int OccupantCount, decimal MonthlyRent)> priceTiers)
     {
-        if (roomStatus != RoomStatus.Hidden)
+        if (roomStatus is not (RoomStatus.Available or RoomStatus.Reserved or RoomStatus.Occupied or RoomStatus.Maintenance))
             return RoomPublicationGate.StateConflict;
         if (propertyStatus != PropertyStatus.Published)
             return RoomPublicationGate.ParentPropertyNotPublished;
