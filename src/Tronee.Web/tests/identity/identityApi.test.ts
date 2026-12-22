@@ -29,7 +29,7 @@ test('registration sends the request marker and leaves cookies to the browser', 
   assert.equal(called, true);
 });
 
-test('logout requires HTTP 204 and rejects unexpected 2xx responses as invalid', async () => {
+test('logout sends optional sessionId, requires HTTP 204, rejects unexpected 2xx, and surfaces 409 session_superseded', async () => {
   for (const status of [200, 201, 202] as const) {
     const api = createIdentityApi(async () => new Response(null, { status }));
     await assert.rejects(api.logout(), (error: unknown) => {
@@ -40,14 +40,31 @@ test('logout requires HTTP 204 and rejects unexpected 2xx responses as invalid',
     });
   }
 
-  const okApi = createIdentityApi(
-    async () => new Response(null, { status: 204 }),
-  );
-  const response = await okApi.logout();
+  let capturedBody: string | undefined;
+  let capturedContentType: string | null = null;
+  const okApi = createIdentityApi(async (_path, init) => {
+    capturedBody = typeof init?.body === 'string' ? init.body : undefined;
+    capturedContentType = new Headers(init?.headers).get('Content-Type');
+    return new Response(null, { status: 204 });
+  });
+  const sid = '11111111-1111-1111-1111-111111111111';
+  const response = await okApi.logout(sid);
   assert.equal(response.status, 204);
+  assert.equal(capturedContentType, 'application/json');
+  assert.deepEqual(JSON.parse(capturedBody!), { sessionId: sid });
+
+  const supersededApi = createIdentityApi(async () =>
+    Response.json({ code: 'session_superseded' }, { status: 409 }),
+  );
+  await assert.rejects(supersededApi.logout(sid), (error: unknown) => {
+    assert.ok(error instanceof IdentityError);
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'session_superseded');
+    return true;
+  });
 
   const unauthorizedApi = createIdentityApi(async () =>
     Response.json({ code: 'session_invalid' }, { status: 401 }),
   );
-  await assert.rejects(unauthorizedApi.logout(), { status: 401 });
+  await assert.rejects(unauthorizedApi.logout(sid), { status: 401 });
 });

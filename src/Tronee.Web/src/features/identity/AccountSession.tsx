@@ -7,12 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createIdentityApi, type IdentityApi } from './identityApi';
-import {
-  browserSessionSidStore,
-  createAccountSession,
-  type AccountSession,
-  type SessionSidStore,
-} from './session';
+import { createAccountSession, type AccountSession } from './session';
 import { browserSessionLock, type SessionLock } from './sessionLock';
 
 const channelName = 'tronee.account-change.v1';
@@ -23,13 +18,11 @@ export function AccountSessionProvider({
   enabled = true,
   api,
   lock,
-  sidStore,
   children,
 }: {
   enabled?: boolean;
   api?: IdentityApi;
   lock?: SessionLock;
-  sidStore?: SessionSidStore;
   children: ReactNode;
 }) {
   const [runtime] = useState(() => {
@@ -54,7 +47,6 @@ export function AccountSessionProvider({
       api ?? createIdentityApi(),
       lock ?? browserSessionLock(),
       notifyChange,
-      { sidStore: sidStore ?? browserSessionSidStore() },
     );
     return {
       session,

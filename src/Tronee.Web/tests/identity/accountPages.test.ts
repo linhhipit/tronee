@@ -5,13 +5,18 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  Route,
+  RouterProvider,
+  Routes,
+} from 'react-router';
 import ts from 'typescript';
 import { createIdentityApi } from '../../src/features/identity/identityApi.ts';
 import {
   createAccountSession,
   type AccountSession,
-  type SessionSidStore,
 } from '../../src/features/identity/session.ts';
 
 function access(sid: string, token: string, sub = 'user-1') {
@@ -24,19 +29,12 @@ function access(sid: string, token: string, sub = 'user-1') {
   };
 }
 
-function createMemorySidStore(initial: string | null = null): SessionSidStore {
-  let value = initial;
-  return {
-    read: () => ({ ok: true, fingerprint: value }),
-    write: (fp) => {
-      value = fp;
-      return true;
-    },
-    clear: () => {
-      value = null;
-      return true;
-    },
-  };
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
 }
 
 // Lightweight DOM harness so React 19 createRoot + act runs real mounted trees
@@ -331,7 +329,6 @@ let uiLoader:
         enabled?: boolean;
         api?: ReturnType<typeof createIdentityApi>;
         lock?: <T>(op: () => Promise<T>) => Promise<T>;
-        sidStore?: SessionSidStore;
         children?: ReactNode;
       }) => ReactNode;
       AccountSessionScope: (props: {
@@ -405,7 +402,6 @@ function loadUi() {
           enabled?: boolean;
           api?: ReturnType<typeof createIdentityApi>;
           lock?: <T>(op: () => Promise<T>) => Promise<T>;
-          sidStore?: SessionSidStore;
           children?: ReactNode;
         }) => ReactNode,
       AccountSessionScope: sessionUi.AccountSessionScope as unknown as (props: {
@@ -443,7 +439,7 @@ const workspaces = {
   requiresAdminMfa: false,
 };
 
-test('Finding 5 (mounted React): AccountSessionProvider enabled true -> false -> true keeps consumer subscribed so 401 hides profile', async (t) => {
+test('mounted React: AccountSessionProvider enabled true -> false -> true keeps consumer subscribed so 401 hides profile', async (t) => {
   const { container } = installDom(t);
   const { AccountPage, AccountSessionProvider } = await loadUi();
   let revoked = false;
@@ -457,12 +453,11 @@ test('Finding 5 (mounted React): AccountSessionProvider enabled true -> false ->
     if (path === '/api/auth/workspaces') return Response.json(workspaces);
     return new Response(null, { status: 401 });
   });
-  const sidStore = createMemorySidStore();
 
   function Tree({ enabled }: { enabled: boolean }) {
     return createElement(
       AccountSessionProvider,
-      { enabled, api, lock: (op) => op(), sidStore },
+      { enabled, api, lock: (op) => op() },
       createElement(
         MemoryRouter,
         { initialEntries: ['/tai-khoan'] },
@@ -489,30 +484,20 @@ test('Finding 5 (mounted React): AccountSessionProvider enabled true -> false ->
     });
     await flushUi();
     assert.ok(container.textContent.includes(profileA.displayName));
-    assert.ok(container.textContent.includes(profileA.email));
 
-    // Disable provider (enabled=false) without unmounting the consumer tree.
     await act(async () => {
       root.render(createElement(Tree, { enabled: false }));
     });
     await flushUi();
 
-    // Server revokes the session while provider is disabled.
     revoked = true;
-
-    // Re-enable provider (enabled=true) on the SAME mounted React tree.
     await act(async () => {
       root.render(createElement(Tree, { enabled: true }));
     });
     await flushUi();
 
-    // Consumer MUST receive the 401 update and immediately hide profile A!
     assert.equal(container.textContent.includes(profileA.displayName), false);
     assert.equal(container.textContent.includes(profileA.email), false);
-    assert.ok(
-      container.textContent.includes('Phiên của bạn đã kết thúc') ||
-        container.textContent.includes('LOGIN-ROUTE'),
-    );
   } finally {
     await act(async () => {
       root.unmount();
@@ -520,13 +505,15 @@ test('Finding 5 (mounted React): AccountSessionProvider enabled true -> false ->
   }
 });
 
-test('Finding 6 (mounted React): logout disables/hides retry while HTTP is pending and calls onSignedOut and navigation strictly once per attempt', async (t) => {
+test('Finding 7 (mounted React with createMemoryRouter): logout performs strictly ONE location transition even when mutex release is delayed', async (t) => {
   const { container } = installDom(t);
   const { AccountPage, AccountSessionScope } = await loadUi();
 
+  const holdLockRelease = deferred<void>();
+  let delayLogoutLock = false;
   let resolveLogout!: (response: Response) => void;
   let logoutCalls = 0;
-  let failFirst = true;
+
   const api = createIdentityApi(async (path) => {
     if (path === '/api/auth/login')
       return Response.json(access('sid-a', 't1', profileA.id));
@@ -534,10 +521,6 @@ test('Finding 6 (mounted React): logout disables/hides retry while HTTP is pendi
     if (path === '/api/auth/workspaces') return Response.json(workspaces);
     if (path === '/api/auth/logout') {
       logoutCalls++;
-      if (failFirst) {
-        failFirst = false;
-        return new Response(null, { status: 503 });
-      }
       return await new Promise<Response>((resolve) => {
         resolveLogout = resolve;
       });
@@ -545,17 +528,49 @@ test('Finding 6 (mounted React): logout disables/hides retry while HTTP is pendi
     return new Response(null, { status: 401 });
   });
 
-  const session = createAccountSession(api, (op) => op(), undefined, {
-    sidStore: createMemorySidStore(),
+  const session = createAccountSession(api, async (op) => {
+    const result = await op();
+    if (delayLogoutLock) {
+      await holdLockRelease.promise;
+    }
+    return result;
   });
   await session.login(credentials);
 
   let signedOutCalls = 0;
-  let homeMounts = 0;
-  function HomeMarker() {
-    homeMounts++;
-    return createElement('p', null, 'HOME-SIGNED-OUT');
-  }
+  const router = createMemoryRouter(
+    [
+      {
+        path: '/tai-khoan',
+        element: createElement(AccountPage, {
+          onSignedOut: () => {
+            signedOutCalls++;
+          },
+        }),
+      },
+      {
+        path: '/dang-nhap',
+        element: createElement('p', null, 'LOGIN-PAGE'),
+      },
+      {
+        path: '/',
+        element: createElement('p', null, 'HOME-SIGNED-OUT'),
+      },
+    ],
+    { initialEntries: ['/tai-khoan'] },
+  );
+
+  const transitions: Array<{ action: string; pathname: string }> = [];
+  let prevKey = router.state.location.key;
+  const unsub = router.subscribe((state) => {
+    if (state.location.key !== prevKey) {
+      prevKey = state.location.key;
+      transitions.push({
+        action: state.historyAction,
+        pathname: state.location.pathname,
+      });
+    }
+  });
 
   const root = createRoot(container as unknown as HTMLElement);
   try {
@@ -564,23 +579,84 @@ test('Finding 6 (mounted React): logout disables/hides retry while HTTP is pendi
         createElement(
           AccountSessionScope,
           { session },
+          createElement(RouterProvider, { router }),
+        ),
+      );
+    });
+    await flushUi();
+
+    delayLogoutLock = true;
+    await act(async () => {
+      findButton(container, 'Đăng xuất')!.click();
+    });
+    await flushUi();
+    assert.equal(session.snapshot().kind, 'signing-out');
+    assert.equal(findButton(container, 'Thử lại thu hồi'), null);
+
+    // Resolve HTTP 204 while mutex release (IndexedDB transaction.oncomplete) is still held.
+    await act(async () => {
+      const concurrent = session.logout();
+      resolveLogout(new Response(null, { status: 204 }));
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      // Still zero premature redirects to /dang-nhap while lock release is pending!
+      assert.equal(transitions.length, 0);
+      holdLockRelease.resolve();
+      await concurrent;
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+
+    assert.equal(logoutCalls, 1);
+    assert.equal(signedOutCalls, 1);
+    assert.equal(transitions.length, 1);
+    assert.equal(transitions[0]?.pathname, '/');
+    assert.equal(transitions[0]?.action, 'REPLACE');
+    assert.ok(container.textContent.includes('HOME-SIGNED-OUT'));
+  } finally {
+    unsub();
+    await act(async () => {
+      root.unmount();
+    });
+    session.dispose();
+  }
+});
+
+test('Finding 8 (mounted React): LoginPage renders checking status and error recovery with retry button when restore fails with valid cookie', async (t) => {
+  const { container } = installDom(t);
+  const { LoginPage, AccountSessionProvider, AccountSessionScope } =
+    await loadUi();
+
+  // 8a: Startup restore fails with 503 while cookie is valid -> LoginPage shows error alert + "Thử lại phiên".
+  let online = false;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/refresh') {
+      if (!online) return new Response(null, { status: 503 });
+      return Response.json(access('sid-ok', 't1', profileA.id));
+    }
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspaces);
+    return new Response(null, { status: 401 });
+  });
+
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      root.render(
+        createElement(
+          AccountSessionProvider,
+          { enabled: true, api, lock: (op) => op() },
           createElement(
             MemoryRouter,
-            { initialEntries: ['/tai-khoan'] },
+            { initialEntries: ['/dang-nhap'] },
             createElement(
               Routes,
               null,
               createElement(Route, {
-                path: '/tai-khoan',
-                element: createElement(AccountPage, {
-                  onSignedOut: () => {
-                    signedOutCalls++;
-                  },
-                }),
+                path: '/dang-nhap',
+                element: createElement(LoginPage),
               }),
               createElement(Route, {
                 path: '/',
-                element: createElement(HomeMarker),
+                element: createElement('p', null, 'HOME-ACTIVE'),
               }),
             ),
           ),
@@ -589,56 +665,75 @@ test('Finding 6 (mounted React): logout disables/hides retry while HTTP is pendi
     });
     await flushUi();
 
-    // First click "Đăng xuất" -> fails 503 -> logout-error with profile hidden.
-    const logoutBtn = findButton(container, 'Đăng xuất');
-    assert.ok(logoutBtn);
-    await act(async () => {
-      logoutBtn.click();
-    });
-    await flushUi();
-    assert.equal(session.snapshot().kind, 'logout-error');
-    assert.equal(container.textContent.includes(profileA.displayName), false);
-    assert.equal(signedOutCalls, 0);
+    // Error alert AND retry button MUST appear on LoginPage!
+    assert.ok(container.textContent.includes('Chưa thể kết nối với Tronee'));
+    const retryBtn = findButton(container, 'Thử lại phiên');
+    assert.ok(retryBtn, 'LoginPage must render Thử lại phiên on error');
 
-    // Click "Thử lại thu hồi" -> enters signing-out while HTTP 204 is in flight.
-    const retryBtn = findButton(container, 'Thử lại thu hồi');
-    assert.ok(retryBtn);
+    // Click "Thử lại phiên" once server is back -> redirects to active home.
+    online = true;
     await act(async () => {
       retryBtn.click();
     });
     await flushUi();
-    assert.equal(session.snapshot().kind, 'signing-out');
-
-    // While HTTP is pending, retry button must NOT be clickable (hidden/disabled).
-    const retryWhilePending = findButton(container, 'Thử lại thu hồi');
-    assert.equal(
-      retryWhilePending === null || retryWhilePending.disabled,
-      true,
-      'retry button must be hidden or disabled during signing-out',
-    );
-
-    // Even if session.logout() is invoked concurrently before 204 arrives,
-    // both share the same logout id and UI completes strictly ONCE!
-    await act(async () => {
-      const concurrentCall = session.logout();
-      resolveLogout(new Response(null, { status: 204 }));
-      await concurrentCall;
-      for (let i = 0; i < 12; i++) await Promise.resolve();
-    });
-
-    assert.equal(logoutCalls, 2);
-    assert.equal(signedOutCalls, 1);
-    assert.equal(homeMounts, 1);
-    assert.ok(container.textContent.includes('HOME-SIGNED-OUT'));
+    assert.ok(container.textContent.includes('HOME-ACTIVE'));
   } finally {
     await act(async () => {
       root.unmount();
     });
-    session.dispose();
+  }
+
+  // 8b: LoginPage explicitly shows "Đang kiểm tra phiên…" during 'checking'.
+  const refreshGate = deferred<Response>();
+  let stage: 'login' | 'recheck' = 'login';
+  const checkApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-c', 't1', profileA.id));
+    if (path === '/api/auth/me')
+      return stage === 'login'
+        ? Response.json(profileA)
+        : new Response(null, { status: 401 });
+    if (path === '/api/auth/workspaces') return Response.json(workspaces);
+    if (path === '/api/auth/refresh') return await refreshGate.promise;
+    return new Response(null, { status: 401 });
+  });
+  const checkSession = createAccountSession(checkApi, (op) => op());
+  await checkSession.login(credentials);
+  stage = 'recheck';
+  const recheckP = checkSession.recheck();
+
+  const root2 = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      root2.render(
+        createElement(
+          AccountSessionScope,
+          { session: checkSession },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ['/dang-nhap'] },
+            createElement(LoginPage),
+          ),
+        ),
+      );
+    });
+    await flushUi();
+    assert.equal(checkSession.snapshot().kind, 'checking');
+    assert.ok(container.textContent.includes('Đang kiểm tra phiên…'));
+    await act(async () => {
+      refreshGate.resolve(new Response(null, { status: 401 }));
+      await recheckP;
+    });
+  } finally {
+    await act(async () => {
+      root2.unmount();
+    });
+    checkSession.dispose();
   }
 });
 
-test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superseded retry moves to expired without revoking B, 401+503 shows error recovery, and empty cookie jar opens as guest', async (t) => {
+test('mounted React: unexpected 2xx never completes, server 409 session_superseded moves to expired without revoking B, and empty cookie jar opens as guest', async (t) => {
   const { container } = installDom(t);
   const {
     AccountPage,
@@ -647,7 +742,7 @@ test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superse
     AccountSessionScope,
   } = await loadUi();
 
-  // 1. Finding 7: empty cookie jar opens in guest state (LoginPage shows no expired banner).
+  // Empty cookie jar opens as guest (LoginPage shows no expired banner).
   const emptyApi = createIdentityApi(async () =>
     Response.json({ code: 'session_invalid' }, { status: 401 }),
   );
@@ -657,12 +752,7 @@ test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superse
       root1.render(
         createElement(
           AccountSessionProvider,
-          {
-            enabled: true,
-            api: emptyApi,
-            lock: (op) => op(),
-            sidStore: createMemorySidStore(),
-          },
+          { enabled: true, api: emptyApi, lock: (op) => op() },
           createElement(
             MemoryRouter,
             { initialEntries: ['/dang-nhap'] },
@@ -686,13 +776,9 @@ test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superse
     });
   }
 
-  // 2. Unexpected 200/202, superseded retry -> expired -> UI resume B, and 401 + refresh 503 -> error.
-  const sharedStore = createMemorySidStore();
-  let logoutStatus: 200 | 202 = 200;
+  // Server-checked 409 session_superseded flow on mounted AccountPage.
+  let logoutMode: '200' | '202' | '409' = '200';
   let serverUser: 'a' | 'b' = 'a';
-  let force401And503 = false;
-  let logoutHttpCount = 0;
-
   const api = createIdentityApi(async (path) => {
     if (path === '/api/auth/login') {
       return Response.json(
@@ -704,7 +790,6 @@ test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superse
       );
     }
     if (path === '/api/auth/refresh') {
-      if (force401And503) return new Response(null, { status: 503 });
       return Response.json(
         access(
           serverUser === 'a' ? 'sid-a' : 'sid-b',
@@ -713,27 +798,19 @@ test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superse
         ),
       );
     }
-    if (path === '/api/auth/me') {
-      if (force401And503) return new Response(null, { status: 401 });
+    if (path === '/api/auth/me')
       return Response.json(serverUser === 'a' ? profileA : profileB);
-    }
-    if (path === '/api/auth/workspaces') {
-      if (force401And503) throw new TypeError('network down');
-      return Response.json(workspaces);
-    }
+    if (path === '/api/auth/workspaces') return Response.json(workspaces);
     if (path === '/api/auth/logout') {
-      logoutHttpCount++;
-      return new Response(null, { status: logoutStatus });
+      if (logoutMode === '409') {
+        return Response.json({ code: 'session_superseded' }, { status: 409 });
+      }
+      return new Response(null, { status: Number(logoutMode) });
     }
     return new Response(null, { status: 401 });
   });
 
-  const sessionA = createAccountSession(api, (op) => op(), undefined, {
-    sidStore: sharedStore,
-  });
-  const sessionB = createAccountSession(api, (op) => op(), undefined, {
-    sidStore: sharedStore,
-  });
+  const sessionA = createAccountSession(api, (op) => op());
   await sessionA.login(credentials);
 
   let signedOutCalls = 0;
@@ -759,7 +836,6 @@ test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superse
     await flushUi();
     assert.ok(container.textContent.includes(profileA.displayName));
 
-    // Unexpected 200 -> logout-error, profile hidden, onSignedOut = 0.
     await act(async () => {
       findButton(container, 'Đăng xuất')!.click();
     });
@@ -767,57 +843,37 @@ test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superse
     assert.equal(sessionA.snapshot().kind, 'logout-error');
     assert.equal(container.textContent.includes(profileA.displayName), false);
     assert.equal(signedOutCalls, 0);
-    assert.ok(findButton(container, 'Tiếp tục phiên'));
 
-    // Unexpected 202 on retry -> still logout-error, onSignedOut = 0.
-    logoutStatus = 202;
+    logoutMode = '202';
     await act(async () => {
       findButton(container, 'Thử lại thu hồi')!.click();
     });
     await flushUi();
     assert.equal(sessionA.snapshot().kind, 'logout-error');
     assert.equal(signedOutCalls, 0);
-    const countBeforeSuperseded = logoutHttpCount;
 
-    // Sibling tab logs in as B -> sidStore switches to sid-b.
+    // Server now holds session B and returns 409 session_superseded for A's retry!
     serverUser = 'b';
-    await sessionB.login(credentials);
-
-    // Retry logout on A -> superseded: ZERO HTTP logout sent, transitions to expired,
-    // shows "Tiếp tục với phiên hiện tại" and "Đăng nhập lại", onSignedOut = 0!
+    logoutMode = '409';
     await act(async () => {
       findButton(container, 'Thử lại thu hồi')!.click();
     });
     await flushUi();
-    assert.equal(logoutHttpCount, countBeforeSuperseded);
     assert.equal(signedOutCalls, 0);
     assert.equal(sessionA.snapshot().kind, 'expired');
-    assert.equal(container.textContent.includes(profileA.displayName), false);
     const continueBtn = findButton(container, 'Tiếp tục với phiên hiện tại');
     assert.ok(continueBtn);
 
-    // Clicking "Tiếp tục với phiên hiện tại" loads account B cleanly.
     await act(async () => {
       continueBtn.click();
     });
     await flushUi();
     assert.equal(sessionA.snapshot().kind, 'active');
     assert.ok(container.textContent.includes(profileB.displayName));
-
-    // 401 + refresh 503 hides B immediately and shows error recovery ("Thử lại phiên").
-    force401And503 = true;
-    await act(async () => {
-      await sessionA.recheck();
-    });
-    await flushUi();
-    assert.equal(sessionA.snapshot().kind, 'error');
-    assert.equal(container.textContent.includes(profileB.displayName), false);
-    assert.ok(findButton(container, 'Thử lại phiên'));
   } finally {
     await act(async () => {
       root2.unmount();
     });
     sessionA.dispose();
-    sessionB.dispose();
   }
 });

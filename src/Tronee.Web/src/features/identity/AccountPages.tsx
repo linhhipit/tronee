@@ -31,8 +31,10 @@ export function accountErrorMessage(error: unknown) {
         return 'Mã xác minh không hợp lệ hoặc đã hết hạn. Hãy yêu cầu gửi lại thư.';
       case 'session_lock_unavailable':
         return 'Chưa thể đồng bộ phiên giữa các tab. Hãy cho phép trình duyệt lưu dữ liệu trang rồi thử lại.';
-      case 'session_storage_unavailable':
-        return 'Không thể xác minh phiên hiện hành trong bộ nhớ trình duyệt để đăng xuất an toàn. Hãy đăng nhập lại.';
+      case 'logout_session_unverified':
+        return 'Không thể xác định phiên cần đăng xuất. Hãy thử lại hoặc đăng nhập lại.';
+      case 'session_superseded':
+        return 'Phiên đăng xuất không còn khớp với phiên hiện tại của trình duyệt.';
       case 'logout_revocation_pending':
         return 'Hãy thử lại thu hồi phiên khi có kết nối mạng.';
     }
@@ -157,7 +159,9 @@ export function LoginPage() {
   return (
     <div className="account-flow">
       <h1>Đăng nhập</h1>
-      {state.kind === 'expired' && <SessionRecovery showLoginLink={false} />}
+      {(state.kind === 'checking' ||
+        state.kind === 'error' ||
+        state.kind === 'expired') && <SessionRecovery showLoginLink={false} />}
       {(state.kind === 'signing-out' || state.kind === 'logout-error') && (
         <LogoutRecovery showLoginLink={false} />
       )}
@@ -423,10 +427,14 @@ export function VerifyEmailPage() {
 }
 
 function LogoutRecovery({
+  onStart,
   onCompleted,
+  onSettled,
   showLoginLink = true,
 }: {
+  onStart?: () => void;
   onCompleted?: (logoutId: number) => void;
+  onSettled?: (completed: boolean) => void;
   showLoginLink?: boolean;
 }) {
   const { session, state } = useAccountSession();
@@ -456,8 +464,17 @@ function LogoutRecovery({
           aria-disabled={retry.pending || resume.pending}
           onClick={() =>
             void retry.run(async () => {
-              const result = await session.logout();
-              if (result.status === 'completed') onCompleted?.(result.id);
+              onStart?.();
+              let completed = false;
+              try {
+                const result = await session.logout();
+                if (result.status === 'completed') {
+                  completed = true;
+                  onCompleted?.(result.id);
+                }
+              } finally {
+                onSettled?.(completed);
+              }
             })
           }
         >
@@ -559,7 +576,6 @@ export function AccountPage({
   function completeSignOut(logoutId: number) {
     if (completedLogoutId.current === logoutId) return;
     completedLogoutId.current = logoutId;
-    setSigningOutHere(true);
     if (!switching) onSignedOut?.();
     finishSignOut();
   }
@@ -568,17 +584,26 @@ export function AccountPage({
     return (
       <div className="account-flow">
         <h1>{heading}</h1>
-        <LogoutRecovery onCompleted={completeSignOut} />
+        <LogoutRecovery
+          onStart={() => {
+            setSigningOutHere(true);
+          }}
+          onCompleted={completeSignOut}
+          onSettled={(completed) => {
+            if (!completed) setSigningOutHere(false);
+          }}
+        />
       </div>
     );
   }
   if (state.kind === 'guest' && signingOutHere) {
+    // Single navigation path: completeSignOut() navigates once when logout()
+    // resolves 'completed', avoiding a competing <Navigate> during the gap.
     return (
-      <Navigate
-        to={switching ? '/dang-nhap' : '/'}
-        replace
-        state={{ signedOut: !switching }}
-      />
+      <div className="account-flow">
+        <h1>{heading}</h1>
+        <p role="status">Đang hoàn tất đăng xuất…</p>
+      </div>
     );
   }
   if (
@@ -626,9 +651,16 @@ export function AccountPage({
           aria-disabled={action.pending}
           onClick={() =>
             void action.run(async () => {
-              const result = await session.logout();
-              if (result.status === 'completed') {
-                completeSignOut(result.id);
+              setSigningOutHere(true);
+              let completed = false;
+              try {
+                const result = await session.logout();
+                if (result.status === 'completed') {
+                  completed = true;
+                  completeSignOut(result.id);
+                }
+              } finally {
+                if (!completed) setSigningOutHere(false);
               }
             })
           }
