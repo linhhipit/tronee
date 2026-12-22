@@ -59,7 +59,7 @@ const menu = {
   admin: [
     { id: 'account-management', label: 'Quản lý tài khoản' },
     { id: 'landlord-verification', label: 'Xác minh chủ trọ' },
-    { id: 'property-review', label: 'Duyệt khu trọ' },
+    { id: 'property-review', label: 'Duyệt tài sản' },
     { id: 'catalog', label: 'Danh mục' },
     { id: 'review-moderation', label: 'Kiểm duyệt đánh giá' },
     { id: 'support', label: 'Hỗ trợ' },

@@ -14,13 +14,19 @@ import uuid
 
 asset_links_path = "/.well-known/assetlinks.json"
 dev_host = "app-links-dev.tronee.test"
-SPA_PATHS = ("/thong-bao", "/hop-dong/00000000-0000-4000-8000-000000000001")
+SPA_PATHS = ("/thong-bao", "/apiary", "/hop-dong/00000000-0000-4000-8000-000000000001")
 health_responses = {"/health/live": {"status": "live"}, "/health/ready": {"status": "ready"}}
 unknown_health_path = "/health/other"
 api_requests = (
     ("POST", "/api/auth/refresh"),
     ("GET", "/api/notifications?workspace=tenant&limit=20"),
     ("GET", "/api/notifications/00000000-0000-4000-8000-000000000001/resolve"),
+    ("GET", "/api/properties?offset=0"),
+    ("POST", "/api/properties"),
+    ("GET", "/api/public/properties/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/api/admin/property-applications?offset=0"),
+    ("GET", "/api/unknown"),
+    ("GET", "/api"),
 )
 client_forwarded_headers = (
     ("Forwarded", "for=203.0.113.23"),
@@ -132,7 +138,7 @@ def stub_configuration():
         "host": "$http_x_forwarded_host",
         "proto": "$http_x_forwarded_proto",
     })
-    routes.append(f"location ~ ^/api/(auth/|notifications(?:/|$)) {{ return 200 '{echo}'; }}")
+    routes.append(f"location ~ ^/api(?:/|$) {{ return 200 '{echo}'; }}")
     return (
         "pid /tmp/nginx.pid; events {} http {\n"
         "client_body_temp_path /tmp/client; proxy_temp_path /tmp/proxy;\n"
