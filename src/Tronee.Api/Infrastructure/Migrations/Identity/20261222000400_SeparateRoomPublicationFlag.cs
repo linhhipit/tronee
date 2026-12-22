@@ -115,20 +115,31 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                 name: "CK_Rooms_Values",
                 table: "Rooms");
 
-            // Controlled rollback guard (D57-159):
-            // Under the legacy schema, a room with Status in ('Reserved', 'Occupied', 'Maintenance') has no
-            // separate IsPublished flag, so it would appear publicly if its parent property is Published.
-            // If the parent property is Hidden or soft-deleted, the legacy schema still keeps the room
-            // non-public while preserving its operational Status, and a subsequent Up recomputes IsPublished
-            // fail-closed.
-            // Recovery path before running Down: hide the parent property via API (POST /api/properties/{id}/publication
-            // with published=false -> Status='Hidden'), then run Down.
+            // Controlled rollback guard (D57-159, Q04):
+            // Before backfilling or dropping IsPublished, project the post-backfill Status for EVERY row in "Rooms"
+            // (including soft-deleted rows, because legacy CK_Rooms_Values applies to all rows) and reject Down with
+            // per-category counts if any row cannot be safely represented under the legacy schema:
+            //   1. published_parent_hidden: live hidden room with Status <> 'Available' under a live Published parent
+            //      property (legacy schema has no IsPublished flag, so it would become publicly visible).
+            //   2. fixed_null_rent: Fixed room (live or soft-deleted) with MonthlyRent IS NULL whose post-backfill
+            //      Status <> 'Hidden' (rejected by legacy CK_Rooms_Values).
+            //   3. invalid_status: row whose post-backfill Status is outside the legacy allowed set.
+            //   4. other_legacy_check: any other row violating legacy CK_Rooms_Values.
+            // Recovery paths before running Down:
+            //   - Hidden rooms under a Published parent: hide the parent property via API
+            //     (POST /api/properties/{id}/publication with published=false -> Status='Hidden').
+            //   - Fixed rooms missing MonthlyRent: set a valid rent via POST /api/properties/{id}/rooms/{roomId}/pricing
+            //     (allowed at any Status and keeps IsPublished unchanged so listings stay hidden), or backfill
+            //     soft-deleted rows before running Down.
             migrationBuilder.Sql("""
                 DO $$
                 DECLARE
-                    unrepresentable_count integer;
+                    published_parent_hidden_count integer;
+                    fixed_null_rent_count integer;
+                    invalid_status_count integer;
+                    other_check_violation_count integer;
                 BEGIN
-                    SELECT count(*) INTO unrepresentable_count
+                    SELECT count(*) INTO published_parent_hidden_count
                     FROM "Rooms" AS r
                     INNER JOIN "RentalProperties" AS p ON p."Id" = r."RentalPropertyId"
                     WHERE r."DeletedAt" IS NULL
@@ -137,8 +148,53 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                       AND p."DeletedAt" IS NULL
                       AND p."Status" = 'Published';
 
-                    IF unrepresentable_count > 0 THEN
-                        RAISE EXCEPTION 'Cannot roll back SeparateRoomPublicationFlag: % hidden room row(s) with non-Available operational status (Reserved/Occupied/Maintenance) belong to a Published property. Hide the parent property via API before running Down.', unrepresentable_count;
+                    WITH projected AS (
+                        SELECT
+                            r."RoomNumber",
+                            r."AreaM2",
+                            r."MaxOccupants",
+                            r."PricingMode",
+                            r."MonthlyRent",
+                            CASE
+                                WHEN NOT r."IsPublished" AND r."Status" = 'Available' THEN 'Hidden'
+                                ELSE r."Status"
+                            END AS next_status
+                        FROM "Rooms" AS r
+                    )
+                    SELECT
+                        count(*) FILTER (
+                            WHERE p."PricingMode" = 'Fixed'
+                              AND p."MonthlyRent" IS NULL
+                              AND p.next_status <> 'Hidden'
+                        ),
+                        count(*) FILTER (
+                            WHERE p.next_status IS NULL
+                               OR p.next_status NOT IN ('Hidden', 'Available', 'Reserved', 'Occupied', 'Maintenance')
+                        ),
+                        count(*) FILTER (
+                            WHERE NOT (p."PricingMode" = 'Fixed' AND p."MonthlyRent" IS NULL AND p.next_status <> 'Hidden')
+                              AND p.next_status IN ('Hidden', 'Available', 'Reserved', 'Occupied', 'Maintenance')
+                              AND (
+                                  btrim(p."RoomNumber") <> ''
+                                  AND p."AreaM2" > 0
+                                  AND p."MaxOccupants" > 0
+                                  AND (
+                                      (p."PricingMode" = 'ByOccupancy' AND p."MonthlyRent" IS NULL)
+                                      OR (p."PricingMode" = 'Fixed'
+                                          AND ((p."MonthlyRent" IS NULL AND p.next_status = 'Hidden') OR p."MonthlyRent" > 0)
+                                          AND (p.next_status = 'Hidden' OR p."MonthlyRent" IS NOT NULL))
+                                  )
+                              ) IS NOT TRUE
+                        )
+                    INTO fixed_null_rent_count, invalid_status_count, other_check_violation_count
+                    FROM projected AS p;
+
+                    IF published_parent_hidden_count > 0
+                       OR fixed_null_rent_count > 0
+                       OR invalid_status_count > 0
+                       OR other_check_violation_count > 0 THEN
+                        RAISE EXCEPTION 'Cannot roll back SeparateRoomPublicationFlag: published_parent_hidden=%, fixed_null_rent=%, invalid_status=%, other_legacy_check=% room row(s). Hide published parent properties via API and set valid MonthlyRent via POST /rooms/{roomId}/pricing (or backfill soft-deleted rows) before running Down.',
+                            published_parent_hidden_count, fixed_null_rent_count, invalid_status_count, other_check_violation_count;
                     END IF;
                 END;
                 $$;
