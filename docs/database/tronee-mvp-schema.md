@@ -352,7 +352,7 @@ API/màn hình chỉnh sửa phòng nên trả hai danh sách có nguồn rõ r�
 1. Admin tạo/đổi tên/tắt tiện ích và chọn `Scope`. Không xóa vật lý catalog đã được tham chiếu. Không thu hẹp scope khi còn liên kết ở cấp sẽ bị cấm; việc kiểm tra và cập nhật phải tránh ghi đồng thời.
 2. Landlord chỉ gắn/bỏ tiện ích trên bất động sản hoặc phòng thuộc mình, không bị xóa mềm và ở trạng thái cho phép sửa. Chỉ tạo liên kết tới catalog `IsActive = true` và scope cho phép cấp đích. PK kép chặn gắn trùng.
 3. Tắt catalog chặn gắn mới; dữ liệu đã gắn vẫn đọc được. Đổi tên catalog cập nhật nhãn hiện hành, không cần viết lại bảng nối.
-4. Với bộ lọc nhiều tiện ích phòng, các điều kiện về giá, diện tích, trạng thái và **tất cả tiện ích hiệu lực** (chung + riêng) phải cùng khớp một phòng. Không dùng nhiều mệnh đề `Rooms.Any(...)` độc lập khiến các phòng khác nhau cùng làm một tài sản trúng kết quả.
+4. Với bộ lọc nhiều tiện ích phòng, các điều kiện về giá, diện tích, trạng thái, `IsPublished = true` và **tất cả tiện ích hiệu lực** (chung + riêng) phải cùng khớp một phòng; phòng ẩn không được làm tài sản trúng bộ lọc (D57-159). Không dùng nhiều mệnh đề `Rooms.Any(...)` độc lập khiến các phòng khác nhau cùng làm một tài sản trúng kết quả.
 5. Phòng `Maintenance` đang bật `IsPublished = true` có thể vẫn hiện trong kết quả xem/theo dõi nếu bộ lọc không yêu cầu “còn trống”; bộ lọc “có thể thuê ngay” chỉ nhận phòng thực sự khả dụng. Tài sản `Hidden` và phòng ẩn (`IsPublished = false`) không hiện công khai (D57-159).
 
 ### `ListingMedia`
@@ -371,10 +371,10 @@ CHECK bắt buộc **đúng một** trong `RentalPropertyId`, `RoomId` khác nul
 ### Luồng và quy tắc
 
 1. Landlord quản lý media của tài sản/phòng mình sở hữu. Hai gallery riêng về mặt truy vấn và giao diện, cùng lưu trong `ListingMedia` theo owner FK. Nhà nguyên căn không có gallery phòng.
-2. Landlord upload ảnh hợp lệ, backend kiểm tra object/phiên upload và quyền sở hữu, rồi gắn key vào gallery. Ảnh đã gắn vào tài sản/phòng `Published` xuất hiện công khai ngay sau khi ghi DB thành công, không thay `RentalProperties.Status` và không tạo trạng thái duyệt ảnh.
+2. Landlord upload ảnh hợp lệ, backend kiểm tra object/phiên upload và quyền sở hữu, rồi gắn key vào gallery. Ảnh đã gắn vào tài sản `Published`, hoặc vào phòng có `IsPublished = true` thuộc tài sản `Published`, xuất hiện công khai ngay sau khi ghi DB thành công, không thay `RentalProperties.Status` và không tạo trạng thái duyệt ảnh.
 3. Ảnh thường đầu tiên được gắn vào một gallery trở thành ảnh bìa. Landlord có thể chọn ảnh thường khác làm bìa; cập nhật bìa cũ và mới trong một transaction, khóa gallery khi cần chống hai yêu cầu đồng thời. Xóa ảnh bìa khi vẫn còn ảnh thường khác phải chỉ định hoặc tự chọn ảnh bìa thay thế trong cùng transaction; không để gallery công khai có ảnh mà không có bìa. Thêm, bớt hoặc thay ảnh không được làm lộ file chưa ghi thành công. Nếu ghi DB thất bại, gallery và ảnh bìa cũ vẫn giữ nguyên; file upload thừa được dọn sau. Nếu dọn file cũ thất bại, liên kết DB vẫn là nguồn gallery hiện hành và có thể dọn lại.
 4. Đổi hoặc xóa ảnh khi đã có yêu cầu thuê/hợp đồng không sửa snapshot pháp lý đã phát sinh. Việc thay ảnh không làm thay đổi địa chỉ/tọa độ đã khóa sau duyệt.
-5. Khi tài sản/phòng bị ẩn hoặc xóa mềm, ảnh không hiện công khai theo trạng thái của đối tượng cha; không cần ghi trạng thái riêng lên từng ảnh.
+5. Gallery và URL ảnh trả qua API công khai dùng cùng cổng hiển thị của đối tượng chủ: ảnh tài sản chỉ hiện khi tài sản `Published` và chưa xóa; ảnh phòng chỉ hiện khi tài sản cha `Published`, phòng chưa xóa và `IsPublished = true` (D57-159). Khi tài sản bị ẩn, phòng bị tắt `IsPublished` hoặc bị xóa mềm, ảnh không hiện công khai; bật lại cờ khi tài sản cha vẫn `Published` thì ảnh hiện lại. Không cần ghi trạng thái riêng lên từng ảnh.
 
 ### `FavoriteListings`
 
