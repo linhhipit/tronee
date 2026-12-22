@@ -10,8 +10,8 @@ test('lists the public destinations in IA order with sign-in intent', () => {
   assert.equal(navigation.workspace, 'public');
   assert.deepEqual(navigation.items, [
     { id: 'search', label: 'Tìm chỗ thuê' },
-    { id: 'saved-listings', label: 'Tin đã lưu', requiresSignIn: true },
-    { id: 'post-listing', label: 'Đăng tin', requiresSignIn: true },
+    { id: 'saved-listings', label: 'Chỗ thuê đã lưu', requiresSignIn: true },
+    { id: 'post-listing', label: 'Cho thuê trên Tronee', requiresSignIn: true },
     { id: 'sign-in', label: 'Đăng nhập' },
   ]);
 });
@@ -101,7 +101,7 @@ test('shows onboarding in the tenant menu and rejects a landlord workspace reque
   assert.deepEqual(tenant.items, [
     { id: 'rental-journey', label: 'Việc thuê' },
     { id: 'account', label: 'Tài khoản' },
-    { id: 'post-listing', label: 'Đăng tin' },
+    { id: 'post-listing', label: 'Cho thuê trên Tronee' },
   ]);
   assert.deepEqual(buildShellNavigation(session, 'landlord'), {
     state: 'forbidden',
@@ -206,7 +206,7 @@ test('keeps Admin in its own realm and ignores mismatched destinations', () => {
     permissions: ['reconciliation', 'property-review', 'account', 'search'],
   };
   assert.deepEqual(buildShellNavigation(admin).items, [
-    { id: 'property-review', label: 'Duyệt tài sản và tin đăng' },
+    { id: 'property-review', label: 'Duyệt khu trọ' },
     { id: 'reconciliation', label: 'Đối soát' },
   ]);
   for (const workspace of ['public', 'tenant', 'landlord']) {
