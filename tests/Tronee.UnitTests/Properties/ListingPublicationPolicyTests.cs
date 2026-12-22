@@ -105,4 +105,21 @@ public sealed class ListingPublicationPolicyTests
         Assert.Null(await storage.ResolveUploadAsync(Guid.NewGuid(), Guid.NewGuid(), null, Guid.NewGuid(), default));
         Assert.Null(await storage.TryGetPublicUrlAsync("fixtures/sample.jpg", default));
     }
+
+    [Fact]
+    public void PublicReadDefenseReusesExactQ04PropertyAndRoomGates()
+    {
+        (int, decimal)[] completeTiers = [(1, 3_000_000m), (2, 3_500_000m)];
+        (int, decimal)[] incompleteTiers = [(1, 3_000_000m)];
+
+        Assert.False(ListingPublicationPolicy.MeetsPublicPropertyRequirements(hasRentalPolicy: false, hasCoverImage: true, isWholeProperty: false, monthlyRent: null));
+        Assert.False(ListingPublicationPolicy.MeetsPublicPropertyRequirements(hasRentalPolicy: true, hasCoverImage: false, isWholeProperty: false, monthlyRent: null));
+        Assert.False(ListingPublicationPolicy.MeetsPublicPropertyRequirements(hasRentalPolicy: true, hasCoverImage: true, isWholeProperty: true, monthlyRent: null));
+        Assert.True(ListingPublicationPolicy.MeetsPublicPropertyRequirements(hasRentalPolicy: true, hasCoverImage: true, isWholeProperty: true, monthlyRent: 10_000_000m));
+        Assert.True(ListingPublicationPolicy.MeetsPublicPropertyRequirements(hasRentalPolicy: true, hasCoverImage: true, isWholeProperty: false, monthlyRent: null));
+
+        Assert.False(ListingPublicationPolicy.MeetsPublicRoomRequirements(RoomStatus.Available, hasRentalPolicy: true, hasRoomCoverImage: false, RoomDraftCreation.PricingMode.Fixed, 2, 4_000_000m, []));
+        Assert.False(ListingPublicationPolicy.MeetsPublicRoomRequirements(RoomStatus.Available, hasRentalPolicy: true, hasRoomCoverImage: true, RoomDraftCreation.PricingMode.ByOccupancy, 2, null, incompleteTiers));
+        Assert.True(ListingPublicationPolicy.MeetsPublicRoomRequirements(RoomStatus.Occupied, hasRentalPolicy: true, hasRoomCoverImage: true, RoomDraftCreation.PricingMode.ByOccupancy, 2, null, completeTiers));
+    }
 }

@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Property.Domain;
 using Tronee.Api.Infrastructure;
@@ -118,36 +119,52 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         if (id == Guid.Empty)
             return PropertyEndpoints.NotFound();
 
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         var property = await db.Set<PropertyRow>().AsNoTracking().Include(row => row.Type)
             .SingleOrDefaultAsync(row => row.Id == id && row.DeletedAt == null, token);
         if (property is null || !PropertyVisibility.GetPropertyAccess(default, id, property.Visibility()).CanView)
             return PropertyEndpoints.NotFound();
 
-        var ward = await db.Set<WardRow>().AsNoTracking().Include(row => row.Province)
-            .SingleOrDefaultAsync(row => row.Code == property.WardCode, token);
+        var hasPolicy = await db.Set<PropertyPolicyRow>().AsNoTracking()
+            .AnyAsync(row => row.RentalPropertyId == id, token);
         var galleryRows = await db.Set<ListingMediaRow>().AsNoTracking()
             .Where(row => row.RentalPropertyId == id)
             .OrderBy(row => row.Id)
             .ToListAsync(token);
-        var gallery = await media.ProjectItemsAsync(galleryRows, token);
+        var hasCover = galleryRows.Any(row => row.MediaType == ListingMediaType.Image && row.IsCover);
+        if (!ListingPublicationPolicy.MeetsPublicPropertyRequirements(hasPolicy, hasCover,
+                property.Type.RentalMode == "WholeProperty", property.MonthlyRent))
+        {
+            return PropertyEndpoints.NotFound();
+        }
 
-        var publicRooms = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
+        var ward = await db.Set<WardRow>().AsNoTracking().Include(row => row.Province)
+            .SingleOrDefaultAsync(row => row.Code == property.WardCode, token);
+        var candidateRooms = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
             .Where(row => row.RentalPropertyId == id && row.DeletedAt == null && row.IsPublished)
             .OrderBy(row => row.RoomNumber).ThenBy(row => row.Id)
             .ToListAsync(token);
-        var roomIds = publicRooms.Select(room => room.Id).ToArray();
+        var roomIds = candidateRooms.Select(room => room.Id).ToArray();
         var roomCoverRows = roomIds.Length == 0
             ? new Dictionary<Guid, ListingMediaRow>()
             : await db.Set<ListingMediaRow>().AsNoTracking()
-                .Where(row => row.RoomId != null && roomIds.Contains(row.RoomId.Value) && row.IsCover)
+                .Where(row => row.RoomId != null && roomIds.Contains(row.RoomId.Value) &&
+                    row.MediaType == ListingMediaType.Image && row.IsCover)
                 .ToDictionaryAsync(row => row.RoomId!.Value, token);
 
-        var rooms = new List<object>(publicRooms.Count);
-        foreach (var room in publicRooms)
+        var gallery = await media.ProjectItemsAsync(galleryRows, token);
+        var rooms = new List<object>(candidateRooms.Count);
+        foreach (var room in candidateRooms)
         {
-            var cover = roomCoverRows.TryGetValue(room.Id, out var coverRow)
-                ? await media.ProjectItemAsync(coverRow, token)
-                : null;
+            var tiers = room.PriceTiers.Select(tier => (tier.OccupantCount, tier.MonthlyRent)).ToArray();
+            if (!roomCoverRows.TryGetValue(room.Id, out var coverRow) ||
+                !ListingPublicationPolicy.MeetsPublicRoomRequirements(room.Status, hasPolicy, hasRoomCoverImage: true,
+                    room.PricingMode, room.MaxOccupants, room.MonthlyRent, tiers))
+            {
+                continue;
+            }
+
+            var cover = await media.ProjectItemAsync(coverRow, token);
             rooms.Add(new
             {
                 room.Id,
@@ -192,7 +209,8 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         if (propertyId == Guid.Empty || roomId == Guid.Empty)
             return PropertyEndpoints.NotFound();
 
-        var property = await db.Set<PropertyRow>().AsNoTracking()
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+        var property = await db.Set<PropertyRow>().AsNoTracking().Include(row => row.Type)
             .SingleOrDefaultAsync(row => row.Id == propertyId && row.DeletedAt == null, token);
         if (property is null)
             return PropertyEndpoints.NotFound();
@@ -202,10 +220,28 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         if (room is null || !PropertyVisibility.GetRoomAccess(default, propertyId, roomId, property.Visibility(), room.Visibility()).CanView)
             return PropertyEndpoints.NotFound();
 
+        var hasPolicy = await db.Set<PropertyPolicyRow>().AsNoTracking()
+            .AnyAsync(row => row.RentalPropertyId == propertyId, token);
+        var hasPropertyCover = await db.Set<ListingMediaRow>().AsNoTracking().AnyAsync(row =>
+            row.RentalPropertyId == propertyId && row.MediaType == ListingMediaType.Image && row.IsCover, token);
+        if (!ListingPublicationPolicy.MeetsPublicPropertyRequirements(hasPolicy, hasPropertyCover,
+                property.Type.RentalMode == "WholeProperty", property.MonthlyRent))
+        {
+            return PropertyEndpoints.NotFound();
+        }
+
         var galleryRows = await db.Set<ListingMediaRow>().AsNoTracking()
             .Where(row => row.RoomId == roomId)
             .OrderBy(row => row.Id)
             .ToListAsync(token);
+        var hasRoomCover = galleryRows.Any(row => row.MediaType == ListingMediaType.Image && row.IsCover);
+        var tiers = room.PriceTiers.Select(tier => (tier.OccupantCount, tier.MonthlyRent)).ToArray();
+        if (!ListingPublicationPolicy.MeetsPublicRoomRequirements(room.Status, hasPolicy, hasRoomCover,
+                room.PricingMode, room.MaxOccupants, room.MonthlyRent, tiers))
+        {
+            return PropertyEndpoints.NotFound();
+        }
+
         var gallery = await media.ProjectItemsAsync(galleryRows, token);
 
         return Results.Ok(new

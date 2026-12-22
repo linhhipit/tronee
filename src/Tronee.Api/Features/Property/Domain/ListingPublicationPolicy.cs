@@ -115,6 +115,25 @@ internal static class ListingPublicationPolicy
         return RoomPublicationGate.Allowed;
     }
 
+    public static bool MeetsPublicPropertyRequirements(
+        bool hasRentalPolicy,
+        bool hasCoverImage,
+        bool isWholeProperty,
+        decimal? monthlyRent) =>
+        CanPublishProperty(PropertyStatus.Hidden, hasRentalPolicy, hasCoverImage, isWholeProperty, monthlyRent) ==
+        PropertyPublicationGate.Allowed;
+
+    public static bool MeetsPublicRoomRequirements(
+        RoomStatus roomStatus,
+        bool hasRentalPolicy,
+        bool hasRoomCoverImage,
+        RoomDraftCreation.PricingMode pricingMode,
+        int maxOccupants,
+        decimal? monthlyRent,
+        IReadOnlyList<(int OccupantCount, decimal MonthlyRent)> priceTiers) =>
+        CanPublishRoom(PropertyStatus.Published, roomStatus, hasRentalPolicy, hasRoomCoverImage, pricingMode,
+            maxOccupants, monthlyRent, priceTiers) == RoomPublicationGate.Allowed;
+
     public static bool HasValidPublishPrice(
         RoomDraftCreation.PricingMode pricingMode,
         int maxOccupants,
