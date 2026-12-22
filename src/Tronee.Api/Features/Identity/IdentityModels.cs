@@ -20,6 +20,17 @@ internal sealed class VerifyEmailRequest
     public string? Token { get; init; }
 }
 
+internal sealed class LogoutRequest
+{
+    public string? SessionId { get; init; }
+}
+
+internal enum LogoutDecision
+{
+    Completed,
+    Superseded
+}
+
 internal sealed class AccessTokenResponse
 {
     public required string AccessToken { get; init; }

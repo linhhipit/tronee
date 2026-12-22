@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Tronee.Api.Features.Identity;
@@ -7,6 +8,10 @@ internal static class IdentityEndpoints
 {
     internal const string RefreshCookie = "__Host-tronee-refresh";
     internal const string SessionHeader = "X-Tronee-Session";
+    private static readonly JsonSerializerOptions LogoutJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
 
     public static void MapIdentityEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -41,7 +46,7 @@ internal static class IdentityEndpoints
         writes.MapPost("/resend-verification", ResendVerificationAsync).Produces(202).ProducesProblem(400);
         writes.MapPost("/login", LoginAsync).Produces<AccessTokenResponse>().ProducesProblem(401).ProducesProblem(403);
         writes.MapPost("/refresh", RefreshAsync).Produces<AccessTokenResponse>().ProducesProblem(401);
-        writes.MapPost("/logout", LogoutAsync).Produces(204);
+        writes.MapPost("/logout", LogoutAsync).Produces(204).ProducesProblem(400).ProducesProblem(409);
     }
 
     private static async Task<IResult> RegisterAsync(RegisterRequest request, IdentityAccounts accounts,
@@ -112,9 +117,57 @@ internal static class IdentityEndpoints
     private static async Task<IResult> LogoutAsync(HttpContext http, IdentitySessions sessions,
         CancellationToken cancellationToken)
     {
-        await sessions.LogoutAsync(http.Request.Cookies[RefreshCookie], cancellationToken);
+        var (valid, targetSessionId) = await TryReadLogoutTargetAsync(http.Request, cancellationToken);
+        if (!valid)
+        {
+            return Problem(400, "logout_request_invalid", "Yêu cầu đăng xuất không hợp lệ.");
+        }
+
+        var decision = await sessions.LogoutAsync(http.Request.Cookies[RefreshCookie], targetSessionId, cancellationToken);
+        if (decision == LogoutDecision.Superseded)
+        {
+            return Problem(409, "session_superseded",
+                "Phiên đăng xuất không còn khớp với phiên hiện tại của trình duyệt.");
+        }
+
         http.Response.Cookies.Delete(RefreshCookie, SessionCookieOptions());
         return Results.NoContent();
+    }
+
+    private static async Task<(bool Valid, Guid? TargetSessionId)> TryReadLogoutTargetAsync(
+        HttpRequest request, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        await request.Body.CopyToAsync(buffer, cancellationToken);
+        if (buffer.Length == 0)
+        {
+            return (true, null);
+        }
+
+        var bytes = buffer.ToArray();
+        if (bytes.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
+        {
+            return (true, null);
+        }
+
+        LogoutRequest? payload;
+        try
+        {
+            payload = JsonSerializer.Deserialize<LogoutRequest>(bytes, LogoutJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return (false, null);
+        }
+
+        if (payload?.SessionId is null || string.IsNullOrWhiteSpace(payload.SessionId))
+        {
+            return (true, null);
+        }
+
+        return Guid.TryParse(payload.SessionId, out var sessionId)
+            ? (true, sessionId)
+            : (false, null);
     }
 
     private static async Task<IResult> GetProfileAsync(HttpContext http, IdentityAccounts accounts,

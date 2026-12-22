@@ -48,4 +48,14 @@ internal static class SessionRules
 
         return usedAt is null ? RefreshDecision.Rotate : RefreshDecision.Revoke;
     }
+
+    public static LogoutDecision EvaluateLogout(Guid? cookieSessionId, Guid? targetSessionId)
+    {
+        if (cookieSessionId is null || targetSessionId is null)
+        {
+            return LogoutDecision.Completed;
+        }
+
+        return cookieSessionId == targetSessionId ? LogoutDecision.Completed : LogoutDecision.Superseded;
+    }
 }

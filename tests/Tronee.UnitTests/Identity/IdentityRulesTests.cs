@@ -48,6 +48,18 @@ public sealed class IdentityRulesTests
         Assert.Equal(RefreshDecision.Revoke, SessionRules.Refresh(now.AddSeconds(1), null, now, now));
     }
 
+    [Fact]
+    public void LogoutOnlyRevokesMatchingSessionAndSupersedesMismatchedSession()
+    {
+        var sessionA = Guid.NewGuid();
+        var sessionB = Guid.NewGuid();
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, sessionA));
+        Assert.Equal(LogoutDecision.Superseded, SessionRules.EvaluateLogout(sessionB, sessionA));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, null));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(null, sessionA));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(null, null));
+    }
+
     [Theory]
     [InlineData("Tenant", false)]
     [InlineData("Landlord", true)]
