@@ -37,7 +37,8 @@ public sealed class PropertyPostgresTests
         var property = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreatePropertyFoundation", StringComparison.Ordinal));
         var notifications = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateNotifications", StringComparison.Ordinal));
         var listingMedia = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateListingMedia", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia], db.Database.GetMigrations());
+        var roomPublication = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication], db.Database.GetMigrations());
         var sql = db.GetService<IMigrator>().GenerateScript(notifications, property);
         Assert.Contains("CREATE TABLE \"RentalProperties\"", sql, StringComparison.Ordinal);
         Assert.Contains("CREATE UNIQUE INDEX \"IX_Rooms_ActiveNumber\"", sql, StringComparison.Ordinal);
@@ -52,6 +53,11 @@ public sealed class PropertyPostgresTests
         Assert.Contains("CREATE UNIQUE INDEX \"IX_ListingMedia_RoomCover\"", mediaSql, StringComparison.Ordinal);
         Assert.Contains("CK_ListingMedia_Owner", mediaSql, StringComparison.Ordinal);
         Assert.Contains("CK_ListingMedia_CoverImage", mediaSql, StringComparison.Ordinal);
+
+        var flagSql = db.GetService<IMigrator>().GenerateScript(listingMedia, roomPublication);
+        Assert.Contains("ADD \"IsPublished\" boolean", flagSql, StringComparison.Ordinal);
+        Assert.Contains("UPDATE \"Rooms\"", flagSql, StringComparison.Ordinal);
+        Assert.Contains("CK_Rooms_Values", flagSql, StringComparison.Ordinal);
     }
 
     [FixtureFact(OptIn)]
@@ -419,9 +425,11 @@ public sealed class PropertyPostgresTests
 
         var unpricedId = await fixture.SubmitAsync(owner.Token, Submission(propertyTypeCode: "ENTIRE_HOUSE", monthlyRent: null));
         var pricedId = await fixture.SubmitAsync(owner.Token, Submission(propertyTypeCode: "ENTIRE_HOUSE", monthlyRent: 12_000_000m));
+        var pendingHouseId = await fixture.SubmitAsync(owner.Token, Submission(propertyTypeCode: "ENTIRE_HOUSE", monthlyRent: null));
+        var byRoomId = await fixture.SubmitAsync(owner.Token, Submission(propertyTypeCode: "ROOMING_HOUSE", monthlyRent: null));
         await fixture.EnableAdminAsync(admin.Id, null);
 
-        foreach (var propertyId in new[] { unpricedId, pricedId })
+        foreach (var propertyId in new[] { unpricedId, pricedId, byRoomId })
         {
             var route = $"/api/properties/{propertyId}";
             var app = (await fixture.ReadAsync(route, owner.Token)).GetProperty("property");
@@ -437,6 +445,43 @@ public sealed class PropertyPostgresTests
         using var missingRent = await fixture.SendAsync($"/api/properties/{unpricedId}/publication", owner.Token,
             new { Published = true });
         await AssertProblemAsync(missingRent, HttpStatusCode.Conflict, "property_rent_required");
+
+        using var badRentZero = await fixture.SendAsync($"/api/properties/{unpricedId}/monthly-rent", owner.Token,
+            new { MonthlyRent = 0m });
+        await AssertProblemAsync(badRentZero, HttpStatusCode.BadRequest, "property_invalid_rent");
+
+        using var badRentScale = await fixture.SendAsync($"/api/properties/{unpricedId}/monthly-rent", owner.Token,
+            new { MonthlyRent = 100.123m });
+        await AssertProblemAsync(badRentScale, HttpStatusCode.BadRequest, "property_invalid_rent");
+
+        using var strangerRent = await fixture.SendAsync($"/api/properties/{unpricedId}/monthly-rent", stranger.Token,
+            new { MonthlyRent = 11_500_000m });
+        Assert.Equal(HttpStatusCode.NotFound, strangerRent.StatusCode);
+
+        using var pendingRent = await fixture.SendAsync($"/api/properties/{pendingHouseId}/monthly-rent", owner.Token,
+            new { MonthlyRent = 11_500_000m });
+        await AssertProblemAsync(pendingRent, HttpStatusCode.Conflict, "property_not_approved");
+
+        using var byRoomRent = await fixture.SendAsync($"/api/properties/{byRoomId}/monthly-rent", owner.Token,
+            new { MonthlyRent = 11_500_000m });
+        await AssertProblemAsync(byRoomRent, HttpStatusCode.Conflict, "property_not_whole_property");
+
+        using var setRent = await fixture.SendAsync($"/api/properties/{unpricedId}/monthly-rent", owner.Token,
+            new { MonthlyRent = 11_500_000m });
+        Assert.Equal(HttpStatusCode.OK, setRent.StatusCode);
+        Assert.Equal(11_500_000m, (await setRent.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("monthlyRent").GetDecimal());
+
+        using var publishAfterRent = await fixture.SendAsync($"/api/properties/{unpricedId}/publication", owner.Token,
+            new { Published = true });
+        Assert.Equal(HttpStatusCode.OK, publishAfterRent.StatusCode);
+        var publicAfterRent = await fixture.ReadPublicAsync($"/api/public/properties/{unpricedId}");
+        Assert.Equal(11_500_000m, publicAfterRent.GetProperty("monthlyRent").GetDecimal());
+
+        using var updatePublishedRent = await fixture.SendAsync($"/api/properties/{unpricedId}/monthly-rent", owner.Token,
+            new { MonthlyRent = 12_500_000m });
+        Assert.Equal(HttpStatusCode.OK, updatePublishedRent.StatusCode);
+        var publicUpdatedRent = await fixture.ReadPublicAsync($"/api/public/properties/{unpricedId}");
+        Assert.Equal(12_500_000m, publicUpdatedRent.GetProperty("monthlyRent").GetDecimal());
 
         using var badType = await fixture.SendAsync($"/api/properties/{pricedId}/media", owner.Token,
             new { UploadId = Guid.NewGuid(), MediaType = "Video" });
@@ -632,6 +677,303 @@ public sealed class PropertyPostgresTests
         using var allowedDelete = await fixture.SendAsync($"{address}/rooms/{roomId}/media/{roomCoverId}", owner.Token,
             method: HttpMethod.Delete);
         Assert.Equal(HttpStatusCode.OK, allowedDelete.StatusCode);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_HidingMaintenanceReservedAndOccupiedRoomsPreservesOperationalStatus()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var id = await fixture.SubmitAsync(owner.Token);
+        var address = $"/api/properties/{id}";
+        await fixture.EnableAdminAsync(admin.Id, id);
+        var app = (await fixture.ReadAsync(address, owner.Token)).GetProperty("property");
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"/api/admin/property-applications/{id}/decision",
+            admin.Token, Decision(app.GetProperty("evidenceId").GetGuid()))).StatusCode);
+        var (template, _) = await fixture.SeedSettingsAsync();
+        await fixture.SavePolicyAsync(address, owner.Token, template);
+        var propUpload = fixture.StageListingImage(owner.Id, id, null);
+        Assert.Equal(HttpStatusCode.Created, (await fixture.SendAsync($"{address}/media", owner.Token, new { UploadId = propUpload })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = true })).StatusCode);
+
+        var states = new[] { RoomStatus.Maintenance, RoomStatus.Reserved, RoomStatus.Occupied };
+        var rooms = new Dictionary<RoomStatus, Guid>();
+        foreach (var status in states)
+        {
+            using var created = await fixture.SendAsync($"{address}/rooms", owner.Token, new
+            {
+                RoomNumber = $"S-{status}",
+                Floor = 1,
+                AreaM2 = 20m,
+                MaxOccupants = 2,
+                PricingMode = "Fixed",
+                MonthlyRent = 4_000_000m
+            });
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            var roomId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            var roomUpload = fixture.StageListingImage(owner.Id, id, roomId);
+            Assert.Equal(HttpStatusCode.Created, (await fixture.SendAsync($"{address}/rooms/{roomId}/media", owner.Token,
+                new { UploadId = roomUpload })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/rooms/{roomId}/publication", owner.Token,
+                new { Published = true })).StatusCode);
+            rooms[status] = roomId;
+        }
+
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            foreach (var (status, roomId) in rooms)
+            {
+                Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == roomId)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, status)));
+            }
+        }
+
+        var before = await fixture.ReadPublicAsync($"/api/public/properties/{id}");
+        Assert.Equal(3, before.GetProperty("rooms").GetArrayLength());
+        foreach (var (status, roomId) in rooms)
+        {
+            var roomView = await fixture.ReadPublicAsync($"/api/public/properties/{id}/rooms/{roomId}");
+            Assert.Equal(status.ToString(), roomView.GetProperty("status").GetString());
+        }
+
+        foreach (var (status, roomId) in rooms)
+        {
+            using var hidden = await fixture.SendAsync($"{address}/rooms/{roomId}/publication", owner.Token,
+                new { Published = false });
+            Assert.Equal(HttpStatusCode.OK, hidden.StatusCode);
+            var body = await hidden.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.False(body.GetProperty("isPublished").GetBoolean());
+            Assert.Equal(status.ToString(), body.GetProperty("status").GetString());
+            Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/public/properties/{id}/rooms/{roomId}")).StatusCode);
+        }
+
+        var afterHide = await fixture.ReadPublicAsync($"/api/public/properties/{id}");
+        Assert.Empty(afterHide.GetProperty("rooms").EnumerateArray());
+
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            foreach (var (status, roomId) in rooms)
+            {
+                var persisted = await db.Set<RoomRow>().AsNoTracking().SingleAsync(row => row.Id == roomId);
+                Assert.Equal(status, persisted.Status);
+                Assert.False(persisted.IsPublished);
+            }
+        }
+
+        foreach (var status in new[] { RoomStatus.Maintenance, RoomStatus.Occupied })
+        {
+            var roomId = rooms[status];
+            using var republished = await fixture.SendAsync($"{address}/rooms/{roomId}/publication", owner.Token,
+                new { Published = true });
+            Assert.Equal(HttpStatusCode.OK, republished.StatusCode);
+            var body = await republished.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(body.GetProperty("isPublished").GetBoolean());
+            Assert.Equal(status.ToString(), body.GetProperty("status").GetString());
+            var roomView = await fixture.ReadPublicAsync($"/api/public/properties/{id}/rooms/{roomId}");
+            Assert.Equal(status.ToString(), roomView.GetProperty("status").GetString());
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_ConcurrentCoverMutationsAndOutOfScopeRoomMediaAreSafe()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var stranger = await fixture.AccountAsync(AuthRoles.Landlord);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var propA = await fixture.SubmitAsync(owner.Token);
+        var propB = await fixture.SubmitAsync(owner.Token);
+        await fixture.EnableAdminAsync(admin.Id, null);
+
+        foreach (var propId in new[] { propA, propB })
+        {
+            var app = (await fixture.ReadAsync($"/api/properties/{propId}", owner.Token)).GetProperty("property");
+            Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"/api/admin/property-applications/{propId}/decision",
+                admin.Token, Decision(app.GetProperty("evidenceId").GetGuid()))).StatusCode);
+        }
+
+        // Concurrent Race 1 on propA: delete current cover while switching cover to another image.
+        var m1 = await RegisterMediaAsync(fixture, $"/api/properties/{propA}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propA, null));
+        var m2 = await RegisterMediaAsync(fixture, $"/api/properties/{propA}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propA, null));
+        _ = await RegisterMediaAsync(fixture, $"/api/properties/{propA}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propA, null));
+
+        var race1 = await Task.WhenAll(
+            fixture.SendAsync($"/api/properties/{propA}/media/{m1}", owner.Token, method: HttpMethod.Delete),
+            fixture.SendAsync($"/api/properties/{propA}/media/{m2}/cover", owner.Token, new { }));
+        Assert.All(race1, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        foreach (var response in race1)
+            response.Dispose();
+
+        // Concurrent Race 2 on propB: switch cover to target while deleting the same target image.
+        _ = await RegisterMediaAsync(fixture, $"/api/properties/{propB}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propB, null));
+        var b2 = await RegisterMediaAsync(fixture, $"/api/properties/{propB}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propB, null));
+        _ = await RegisterMediaAsync(fixture, $"/api/properties/{propB}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propB, null));
+
+        var race2 = await Task.WhenAll(
+            fixture.SendAsync($"/api/properties/{propB}/media/{b2}/cover", owner.Token, new { }),
+            fixture.SendAsync($"/api/properties/{propB}/media/{b2}", owner.Token, method: HttpMethod.Delete));
+        Assert.Contains(race2[0].StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.NotFound });
+        Assert.Equal(HttpStatusCode.OK, race2[1].StatusCode);
+        foreach (var response in race2)
+            response.Dispose();
+
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var propAMedia = await db.Set<ListingMediaRow>().AsNoTracking().Where(row => row.RentalPropertyId == propA).ToListAsync();
+            Assert.Equal(2, propAMedia.Count);
+            Assert.Single(propAMedia, row => row.IsCover);
+            var propBMedia = await db.Set<ListingMediaRow>().AsNoTracking().Where(row => row.RentalPropertyId == propB).ToListAsync();
+            Assert.Equal(2, propBMedia.Count);
+            Assert.Single(propBMedia, row => row.IsCover);
+        }
+
+        // Room media out-of-scope authorization across all four operations (GET, POST, cover, DELETE).
+        using var roomRes = await fixture.SendAsync($"/api/properties/{propA}/rooms", owner.Token, new
+        {
+            RoomNumber = "R01",
+            Floor = 1,
+            AreaM2 = 18m,
+            MaxOccupants = 2,
+            PricingMode = "Fixed",
+            MonthlyRent = 3_200_000m
+        });
+        Assert.Equal(HttpStatusCode.Created, roomRes.StatusCode);
+        var roomA = (await roomRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var rm1 = await RegisterMediaAsync(fixture, $"/api/properties/{propA}/rooms/{roomA}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propA, roomA));
+        var rm2 = await RegisterMediaAsync(fixture, $"/api/properties/{propA}/rooms/{roomA}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, propA, roomA));
+
+        var snapshotBefore = await SnapshotListingMediaAsync(fixture);
+        var strangerUpload = fixture.StageListingImage(stranger.Id, propA, roomA);
+        var wrongPropUpload = fixture.StageListingImage(owner.Id, propB, roomA);
+
+        // 1. Stranger Landlord attempting all four room media operations on owner's room.
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propA}/rooms/{roomA}/media", stranger.Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propA}/rooms/{roomA}/media", stranger.Token, new { UploadId = strangerUpload })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propA}/rooms/{roomA}/media/{rm2}/cover", stranger.Token, new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propA}/rooms/{roomA}/media/{rm1}", stranger.Token, method: HttpMethod.Delete)).StatusCode);
+
+        // 2. Owner attempting all four room media operations via another owned property (propB + roomA).
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propB}/rooms/{roomA}/media", owner.Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propB}/rooms/{roomA}/media", owner.Token, new { UploadId = wrongPropUpload })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propB}/rooms/{roomA}/media/{rm2}/cover", owner.Token, new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/properties/{propB}/rooms/{roomA}/media/{rm1}", owner.Token, method: HttpMethod.Delete)).StatusCode);
+
+        // 3. Owner attempting cover/delete on roomA using a mediaId belonging to propertyA's gallery.
+        using var crossCover = await fixture.SendAsync($"/api/properties/{propA}/rooms/{roomA}/media/{m2}/cover", owner.Token, new { });
+        await AssertProblemAsync(crossCover, HttpStatusCode.NotFound, "listing_media_not_found");
+        using var crossDelete = await fixture.SendAsync($"/api/properties/{propA}/rooms/{roomA}/media/{m2}", owner.Token, method: HttpMethod.Delete);
+        await AssertProblemAsync(crossDelete, HttpStatusCode.NotFound, "listing_media_not_found");
+
+        var snapshotAfter = await SnapshotListingMediaAsync(fixture);
+        Assert.Equal(snapshotBefore, snapshotAfter);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_UpgradeFromPropertyFoundationPreservesRoomsAndConvertsHiddenFlag()
+    {
+        var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres") ??
+            throw new InvalidOperationException("Cần PostgreSQL Testing cô lập.");
+        var schema = $"upgrade_{Guid.NewGuid():N}";
+        await using var control = new NpgsqlConnection(connection);
+        await control.OpenAsync();
+        await using (var create = new NpgsqlCommand($"""CREATE SCHEMA "{schema}" """, control))
+            await create.ExecuteNonQueryAsync();
+        try
+        {
+            var isolated = new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema };
+            await using var app = ApiTests.CreateApp(overrides: new()
+            {
+                ["ConnectionStrings:Postgres"] = isolated.ConnectionString,
+                ["Identity:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+            });
+            await using var scope = app.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var propertyFoundation = Assert.Single(db.Database.GetMigrations(),
+                name => name.EndsWith("_CreatePropertyFoundation", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(propertyFoundation);
+
+            var now = DateTimeOffset.UtcNow;
+            var ownerId = Guid.NewGuid();
+            var adminId = Guid.NewGuid();
+            var propertyId = Guid.NewGuid();
+            var hiddenRoomId = Guid.NewGuid();
+            var availableRoomId = Guid.NewGuid();
+            var reservedRoomId = Guid.NewGuid();
+            var occupiedRoomId = Guid.NewGuid();
+            var maintenanceRoomId = Guid.NewGuid();
+
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "AuthUsers" ("Id", "Email", "NormalizedEmail", "DisplayName", "Role", "CreatedAt", "VerifiedAt")
+                VALUES ({ownerId}, 'upgrade-owner@example.invalid', 'UPGRADE-OWNER@EXAMPLE.INVALID', 'Owner', 'Landlord', {now}, {now}),
+                       ({adminId}, 'upgrade-admin@example.invalid', 'UPGRADE-ADMIN@EXAMPLE.INVALID', 'Admin', 'Admin', {now}, {now});
+                INSERT INTO "AdministrativeProvinces" ("Code", "Name", "IsActive") VALUES ('UPG', 'Tỉnh nâng cấp', true);
+                INSERT INTO "AdministrativeWards" ("Code", "ProvinceCode", "Name", "IsActive") VALUES ('UPG1', 'UPG', 'Xã nâng cấp', true);
+                INSERT INTO "RentalProperties" ("Id", "OwnerUserId", "PropertyTypeCode", "Name", "Description", "AddressLine", "WardCode", "Latitude", "Longitude", "Status", "ReviewedByAdminId", "ReviewedAt", "CreatedAt", "UpdatedAt")
+                VALUES ({propertyId}, {ownerId}, 'ROOMING_HOUSE', 'Khu nâng cấp', 'Mô tả', 'Địa chỉ', 'UPG1', 10.5, 106.5, 'Published', {adminId}, {now}, {now}, {now});
+                INSERT INTO "Rooms" ("Id", "RentalPropertyId", "RoomNumber", "Floor", "AreaM2", "MaxOccupants", "PricingMode", "MonthlyRent", "Status", "CreatedAt", "UpdatedAt")
+                VALUES ({hiddenRoomId}, {propertyId}, 'U-HID', 1, 18.00, 2, 'Fixed', NULL, 'Hidden', {now}, {now}),
+                       ({availableRoomId}, {propertyId}, 'U-AVL', 1, 20.00, 2, 'Fixed', 3500000.00, 'Available', {now}, {now}),
+                       ({reservedRoomId}, {propertyId}, 'U-RSV', 2, 22.00, 2, 'Fixed', 4000000.00, 'Reserved', {now}, {now}),
+                       ({occupiedRoomId}, {propertyId}, 'U-OCC', 2, 24.00, 2, 'Fixed', 4500000.00, 'Occupied', {now}, {now}),
+                       ({maintenanceRoomId}, {propertyId}, 'U-MNT', 3, 21.00, 2, 'Fixed', 3800000.00, 'Maintenance', {now}, {now});
+                """);
+
+            await db.Database.MigrateAsync();
+
+            var upgraded = await db.Set<RoomRow>().AsNoTracking()
+                .Where(row => row.RentalPropertyId == propertyId)
+                .ToDictionaryAsync(row => row.Id);
+            Assert.Equal(5, upgraded.Count);
+            Assert.Equal((RoomStatus.Available, false, (decimal?)null),
+                (upgraded[hiddenRoomId].Status, upgraded[hiddenRoomId].IsPublished, upgraded[hiddenRoomId].MonthlyRent));
+            Assert.Equal((RoomStatus.Available, true, 3_500_000m),
+                (upgraded[availableRoomId].Status, upgraded[availableRoomId].IsPublished, upgraded[availableRoomId].MonthlyRent));
+            Assert.Equal((RoomStatus.Reserved, true),
+                (upgraded[reservedRoomId].Status, upgraded[reservedRoomId].IsPublished));
+            Assert.Equal((RoomStatus.Occupied, true),
+                (upgraded[occupiedRoomId].Status, upgraded[occupiedRoomId].IsPublished));
+            Assert.Equal((RoomStatus.Maintenance, true),
+                (upgraded[maintenanceRoomId].Status, upgraded[maintenanceRoomId].IsPublished));
+
+            db.Add(new ListingMediaRow { Id = Guid.NewGuid(), RentalPropertyId = propertyId, ObjectKey = "fixtures/upgrade/prop-cover.jpg", MediaType = ListingMediaType.Image, IsCover = true });
+            db.Add(new ListingMediaRow { Id = Guid.NewGuid(), RoomId = availableRoomId, ObjectKey = "fixtures/upgrade/room-cover.jpg", MediaType = ListingMediaType.Image, IsCover = true });
+            await db.SaveChangesAsync();
+            Assert.Equal(2, await db.Set<ListingMediaRow>().CountAsync());
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"""DROP SCHEMA "{schema}" CASCADE""", control);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task<Guid> RegisterMediaAsync(PropertyFixture fixture, string path, string token, Guid uploadId)
+    {
+        using var response = await fixture.SendAsync(path, token, new { UploadId = uploadId });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+    }
+
+    private static async Task<(Guid Id, Guid? PropertyId, Guid? RoomId, string ObjectKey, bool IsCover)[]>
+        SnapshotListingMediaAsync(PropertyFixture fixture)
+    {
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        return (await db.Set<ListingMediaRow>().AsNoTracking().OrderBy(row => row.Id).ToListAsync())
+            .Select(row => (row.Id, row.RentalPropertyId, row.RoomId, row.ObjectKey, row.IsCover))
+            .ToArray();
     }
 
     private static async Task AssertProblemAsync(HttpResponseMessage response, HttpStatusCode status, string code)
