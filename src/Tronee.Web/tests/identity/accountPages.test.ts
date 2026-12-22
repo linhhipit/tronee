@@ -325,6 +325,7 @@ let uiLoader:
         onSignedOut?: () => void;
       }) => ReactNode;
       LoginPage: () => ReactNode;
+      RegisterPage: () => ReactNode;
       AccountSessionProvider: (props: {
         enabled?: boolean;
         api?: ReturnType<typeof createIdentityApi>;
@@ -397,6 +398,7 @@ function loadUi() {
         onSignedOut?: () => void;
       }) => ReactNode,
       LoginPage: pages.LoginPage as unknown as () => ReactNode,
+      RegisterPage: pages.RegisterPage as unknown as () => ReactNode,
       AccountSessionProvider:
         sessionUi.AccountSessionProvider as unknown as (props: {
           enabled?: boolean;
@@ -875,5 +877,131 @@ test('mounted React: unexpected 2xx never completes, server 409 session_supersed
       root2.unmount();
     });
     sessionA.dispose();
+  }
+});
+
+test('mounted React: LoginPage explains its locked button while the first restore runs', async (t) => {
+  const { container } = installDom(t);
+  const { LoginPage, AccountSessionProvider } = await loadUi();
+  const gate = deferred<Response>();
+  const api = createIdentityApi(async () => await gate.promise);
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      root.render(
+        createElement(
+          AccountSessionProvider,
+          { api, lock: (op) => op() },
+          createElement(MemoryRouter, null, createElement(LoginPage)),
+        ),
+      );
+    });
+    assert.equal(findButton(container, 'Đăng nhập')?.disabled, true);
+    assert.ok(container.textContent.includes('Đang kiểm tra phiên…'));
+    await act(async () => {
+      gate.resolve(new Response(null, { status: 401 }));
+    });
+    await flushUi();
+    assert.equal(findButton(container, 'Đăng nhập')?.disabled, false);
+    assert.equal(container.textContent.includes('Đang kiểm tra phiên…'), false);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+  }
+});
+
+test('mounted React: a page the user has left does not navigate when its action settles', async (t) => {
+  const { container } = installDom(t);
+  const { AccountPage, LoginPage, RegisterPage, AccountSessionScope } =
+    await loadUi();
+  const savedFormData = globalThis.FormData;
+  t.after(() => {
+    globalThis.FormData = savedFormData;
+  });
+  globalThis.FormData = class {
+    get(name: string) {
+      return name === 'email' ? credentials.email : credentials.password;
+    }
+  } as unknown as typeof FormData;
+  for (const [action, page, start, stay] of [
+    ['login', LoginPage, '/dang-nhap', false],
+    ['login', LoginPage, '/dang-nhap', true],
+    ['register', RegisterPage, '/dang-ky', false],
+    ['register', RegisterPage, '/dang-ky', true],
+    ['logout', AccountPage, '/tai-khoan', false],
+  ] as const) {
+    const gate = deferred<Response>();
+    let hold = false;
+    const api = createIdentityApi(async (path) => {
+      if (hold && path === `/api/auth/${action}`) return await gate.promise;
+      if (path === '/api/auth/login')
+        return Response.json(access('sid-a', 't1', profileA.id));
+      if (path === '/api/auth/me') return Response.json(profileA);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      return new Response(null, { status: 401 });
+    });
+    const session = createAccountSession(api, (op) => op());
+    if (action === 'logout') await session.login(credentials);
+    else await session.restore();
+    hold = true;
+    const router = createMemoryRouter(
+      [
+        { path: start, element: createElement(page as () => ReactNode) },
+        { path: '*', element: createElement('p', null, 'OTHER-PAGE') },
+      ],
+      { initialEntries: [start] },
+    );
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            AccountSessionScope,
+            { session },
+            createElement(RouterProvider, { router }),
+          ),
+        );
+      });
+      await flushUi();
+      await act(async () => {
+        if (action === 'logout') findButton(container, 'Đăng xuất')!.click();
+        else {
+          const form = container.querySelectorAll('form')[0]!;
+          Object.assign(form, { querySelector: () => null });
+          form.dispatchEvent(
+            new Event('submit', { bubbles: true, cancelable: true }),
+          );
+        }
+      });
+      await flushUi();
+      if (!stay) {
+        await act(async () => {
+          await router.navigate('/tim-phong');
+        });
+      }
+      await act(async () => {
+        gate.resolve(
+          action === 'login'
+            ? Response.json(access('sid-a', 't1', profileA.id))
+            : new Response(null, { status: action === 'logout' ? 204 : 202 }),
+        );
+      });
+      await flushUi();
+      assert.equal(
+        router.state.location.pathname,
+        !stay ? '/tim-phong' : action === 'login' ? '/' : '/xac-minh-email',
+        action,
+      );
+      assert.equal(
+        session.snapshot().kind,
+        action === 'login' ? 'active' : 'guest',
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      session.dispose();
+    }
   }
 });

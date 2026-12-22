@@ -33,6 +33,25 @@ const pendingLogoutError = () =>
   new IdentityError(503, 'logout_revocation_pending');
 const unverifiedLogoutTarget = () =>
   new IdentityError(503, 'logout_session_unverified');
+// The server applied the write, but its account is no longer on screen.
+const writeOutlivedSession = () =>
+  new IdentityError(409, 'write_completed_session_changed');
+
+function isRead(init?: RequestInit) {
+  return ['GET', 'HEAD'].includes((init?.method ?? 'GET').toUpperCase());
+}
+
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal | null) {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  });
+}
 
 function isAccessExpired(current: Access) {
   return !(Date.parse(current.expiresAt) > Date.now());
@@ -196,11 +215,12 @@ function readAccountResponses(
 async function revokeSessionOnServer(
   api: IdentityApi,
   sessionId: string,
+  accessToken: string,
 ): Promise<'completed' | 'superseded'> {
   try {
-    // Server enforces target sessionId match: 204 completes, 409 session_superseded
-    // preserves the newer browser cookie without revoking it.
-    await api.logout(sessionId);
+    // The bearer token lets the server revoke this session even after another tab
+    // replaced or cleared the cookie. 409 means the session was not revoked.
+    await api.logout(sessionId, accessToken);
     return 'completed';
   } catch (error) {
     if (error instanceof IdentityError) {
@@ -222,15 +242,24 @@ type ActiveBundle = {
 type PendingLogout = {
   readonly id: number;
   readonly targetSessionId: string | null;
+  readonly accessToken: string | null;
 };
+
+// One recovery turn sends at most one refresh, whoever needs it.
+type Turn = { refresh?: Promise<Access> };
+
+type Flow = { settled: Promise<void> };
 
 type RequestRecovery = {
   readonly fromGen: number;
   readonly checkingGen: number;
   readonly owner: number;
   readonly previousAccess: Access;
-  readonly previousProfileId: string;
   readonly refreshPromise: Promise<Access>;
+  readonly settled: Promise<void>;
+  readonly settle: () => void;
+  committedGen: number | null;
+  verification?: Promise<void>;
   callers: number;
 };
 
@@ -257,25 +286,14 @@ export function createAccountSession(
   let logoutSeq = 0;
   let pendingLogout: PendingLogout | null = null;
   let snapshot: Snapshot = { kind: 'loading' };
-  let bootstrap: Promise<void> | undefined;
-  let checking: Promise<void> | undefined;
-  let guestCheck: Promise<void> | undefined;
-  let renewal:
-    | {
-        readonly gen: number;
-        readonly owner: number;
-        readonly promise: Promise<Access>;
-      }
-    | undefined;
+  // Advances on login, logout and account changes, not on a renewal of one session.
+  let boundary = 0;
+  let lastAccess: Access | null = null;
+  // Either a flow (restore, recheck, guest check, login) or a request recovery
+  // owns the current turn. Later signals join the owner.
+  let flow: Flow | undefined;
   let recovery: RequestRecovery | undefined;
-  let verifying:
-    | {
-        readonly gen: number;
-        readonly owner: number;
-        readonly accessToken: string;
-        readonly promise: Promise<void>;
-      }
-    | undefined;
+  let turn: Turn | undefined;
   let inFlightLogout: Promise<LogoutOutcome> | undefined;
   let periodicTimer: ReturnType<typeof setInterval> | undefined;
   let connected = false;
@@ -300,18 +318,18 @@ export function createAccountSession(
   function bumpGeneration() {
     generation++;
     committed = null;
-    renewal = undefined;
+    flow = undefined;
     recovery = undefined;
-    verifying = undefined;
-    bootstrap = undefined;
-    checking = undefined;
-    guestCheck = undefined;
+    turn = undefined;
     return generation;
   }
 
   function enterChecking(expectedGen: number, owner: number): number | null {
     if (!isCurrent(expectedGen, owner)) return null;
+    // Hiding the profile does not end the turn or change its owner.
+    const kept = { flow, turn };
     const nextGen = bumpGeneration();
+    ({ flow, turn } = kept);
     publish({ kind: 'checking' });
     return nextGen;
   }
@@ -393,25 +411,40 @@ export function createAccountSession(
     );
   }
 
-  // Runs refresh under mutex and returns the token locally without mutating committed.
-  async function refreshUnderLock(gen: number, owner: number): Promise<Access> {
+  function startFlow(body: () => Promise<void>): Promise<void> {
+    const entry: Flow = { settled: Promise.resolve() };
+    const run = (async () => {
+      try {
+        await body();
+      } finally {
+        if (flow === entry) {
+          flow = undefined;
+          turn = undefined;
+        }
+      }
+    })();
+    entry.settled = run.catch(() => {});
+    flow = entry;
+    return run;
+  }
+
+  // Refreshes once per turn under the mutex without changing the committed account.
+  async function refreshOnce(gen: number, owner: number): Promise<Access> {
     requireCurrent(gen, owner);
-    if (renewal && renewal.gen === gen && renewal.owner === owner) {
-      return renewal.promise;
-    }
-    const promise = lock(async () => {
-      requireCurrent(gen, owner);
-      const next = await api.refresh();
-      requireCurrent(gen, owner);
+    const current = (turn ??= {});
+    const requireTurn = () => {
+      if (disposed || owner !== lifecycle || turn !== current) throw expired();
+    };
+    current.refresh ??= lock(async () => {
+      requireTurn();
+      const next = await api.refresh(() => {
+        // Hide the profile on the 401 status, before the body or mutex settles.
+        if (turn === current && snapshot.kind === 'active') clear('expired');
+      });
+      requireTurn();
       return next;
     });
-    const entry = { gen, owner, promise };
-    renewal = entry;
-    const release = () => {
-      if (renewal === entry) renewal = undefined;
-    };
-    void promise.then(release, release);
-    return promise;
+    return current.refresh;
   }
 
   function commitActive(
@@ -434,6 +467,8 @@ export function createAccountSession(
 
     // Every new committed bundle advances generation atomically with token, key,
     // profile, and workspaces so stale-generation responses are always rejected.
+    if (lastAccess && !sameSession(lastAccess, token)) boundary++;
+    lastAccess = token;
     const nextGen = bumpGeneration();
     const nextAccount: Account = { key: nextGen, profile, workspaces };
     committed = { key: nextGen, access: token, account: nextAccount };
@@ -442,253 +477,102 @@ export function createAccountSession(
     publish({ kind: 'active', account: nextAccount });
   }
 
-  async function verifyAndCommitToken(
-    expectedGen: number,
+  // Shared by restore and recheck. Reads the account with the current token, then
+  // renews at most once.
+  async function runCheck(
+    startGen: number,
     owner: number,
-    token: Access,
-  ): Promise<void> {
-    requireCurrent(expectedGen, owner);
-    if (
-      verifying &&
-      verifying.gen === expectedGen &&
-      verifying.owner === owner &&
-      verifying.accessToken === token.accessToken
-    ) {
-      return verifying.promise;
+    previous: Access | null,
+  ) {
+    let gen = startGen;
+    const hide = () => {
+      gen = enterChecking(gen, owner) ?? gen;
+    };
+    const end = () => {
+      if (isCurrent(gen, owner)) clear(everActive ? 'expired' : 'guest');
+    };
+    try {
+      if (previous && !isAccessExpired(previous)) {
+        const read = await readAccountResponses(
+          api,
+          previous.accessToken,
+          hide,
+        );
+        requireCurrent(gen, owner);
+        if (read.kind === 'ok') {
+          commitActive(gen, owner, previous, read.profile, read.workspaces);
+          return;
+        }
+        // Transient 5xx/network without 401 keeps the current active state.
+        if (read.kind === 'error') return;
+      }
+      const next = await refreshOnce(gen, owner);
+      requireCurrent(gen, owner);
+      if (previous && !sameSession(previous, next)) {
+        boundary++;
+        hide();
+      }
+      const read = await readAccountResponses(api, next.accessToken, end);
+      requireCurrent(gen, owner);
+      if (read.kind !== 'ok') throw read.error;
+      commitActive(gen, owner, next, read.profile, read.workspaces);
+    } catch (error) {
+      if (!isCurrent(gen, owner)) return;
+      if (error instanceof IdentityError && error.status === 401) end();
+      else if (snapshot.kind !== 'active') failToError(gen, owner, error);
     }
-    const promise = (async () => {
-      const read = await readAccountResponses(api, token.accessToken);
-      requireCurrent(expectedGen, owner);
-      if (read.kind === 'unauthorized') {
-        clear('expired');
-        throw read.error;
-      }
-      if (read.kind === 'error') {
-        failToError(expectedGen, owner, read.error);
-        throw read.error;
-      }
-      commitActive(expectedGen, owner, token, read.profile, read.workspaces);
-    })();
-    const entry = {
-      gen: expectedGen,
-      owner,
-      accessToken: token.accessToken,
-      promise,
-    };
-    verifying = entry;
-    const release = () => {
-      if (verifying === entry) verifying = undefined;
-    };
-    void promise.then(release, release);
-    return promise;
   }
 
-  async function restore() {
+  async function restore(): Promise<void> {
     if (disposed) return;
-    if (bootstrap) return bootstrap;
+    if (flow) return flow.settled;
+    if (recovery) return recovery.settled;
     const owner = lifecycle;
-    const startBundle = committed;
-    const previousAccess = startBundle?.access ?? null;
-    let activeGen = generation;
-    if (!startBundle) {
-      activeGen = bumpGeneration();
+    const previous = committed?.access ?? null;
+    if (!previous) {
+      // A refresh whose only caller aborted may still be running. Reuse it.
+      const pending = turn;
+      bumpGeneration();
+      turn = pending;
       publish({ kind: 'loading' });
     }
-    const pending = (async () => {
-      try {
-        let token = previousAccess;
-        let canRefresh = true;
-        if (!token || isAccessExpired(token)) {
-          token = await refreshUnderLock(activeGen, owner);
-          canRefresh = false;
-        }
-        requireCurrent(activeGen, owner);
-        if (previousAccess && !sameSession(previousAccess, token)) {
-          const nextGen = enterChecking(activeGen, owner);
-          if (nextGen === null) return;
-          activeGen = nextGen;
-        }
-        let read = await readAccountResponses(api, token.accessToken, () => {
-          if (canRefresh) {
-            const nextGen = enterChecking(activeGen, owner);
-            if (nextGen !== null) activeGen = nextGen;
-          }
-        });
-        requireCurrent(activeGen, owner);
-        if (read.kind === 'unauthorized' && canRefresh) {
-          token = await refreshUnderLock(activeGen, owner);
-          requireCurrent(activeGen, owner);
-          read = await readAccountResponses(api, token.accessToken);
-          requireCurrent(activeGen, owner);
-        }
-        if (read.kind === 'unauthorized') {
-          clear(everActive ? 'expired' : 'guest');
-          return;
-        }
-        if (read.kind === 'error') {
-          if (snapshot.kind !== 'active') {
-            failToError(activeGen, owner, read.error);
-          }
-          return;
-        }
-        commitActive(activeGen, owner, token, read.profile, read.workspaces);
-      } catch (error) {
-        if (!isCurrent(activeGen, owner)) return;
-        if (error instanceof IdentityError && error.status === 401) {
-          clear(everActive ? 'expired' : 'guest');
-        } else if (snapshot.kind !== 'active') {
-          failToError(activeGen, owner, error);
-        }
-      }
-    })();
-    bootstrap = pending;
-    void pending.finally(() => {
-      if (bootstrap === pending) bootstrap = undefined;
-    });
-    return pending;
+    const gen = generation;
+    return startFlow(() => runCheck(gen, owner, previous));
   }
 
   async function checkFromGuest() {
-    if (disposed || snapshot.kind !== 'guest') return;
-    if (guestCheck) return guestCheck;
     const owner = lifecycle;
-    const startGen = generation;
-    const pending = (async () => {
+    const gen = generation;
+    return startFlow(async () => {
       try {
-        const token = await refreshUnderLock(startGen, owner);
-        requireCurrent(startGen, owner);
+        const token = await refreshOnce(gen, owner);
+        requireCurrent(gen, owner);
         const read = await readAccountResponses(api, token.accessToken);
-        requireCurrent(startGen, owner);
+        requireCurrent(gen, owner);
         if (read.kind === 'ok') {
-          commitActive(startGen, owner, token, read.profile, read.workspaces);
+          commitActive(gen, owner, token, read.profile, read.workspaces);
         }
         // On 401 or transient 5xx/network, stay silently in guest.
       } catch {
         // Keep guest silently if no active session exists or network is down.
       }
-    })();
-    guestCheck = pending;
-    void pending.finally(() => {
-      if (guestCheck === pending) guestCheck = undefined;
     });
-    return pending;
   }
 
-  async function recheck() {
+  async function recheck(): Promise<void> {
     if (disposed) return;
-    if (snapshot.kind === 'error') {
-      await restore();
-      return;
+    if (flow) return flow.settled;
+    if (recovery) return;
+    if (snapshot.kind === 'guest') return checkFromGuest();
+    if (['active', 'checking', 'error'].includes(snapshot.kind)) {
+      return restore();
     }
-    if (snapshot.kind === 'checking') {
-      if (!checking && !bootstrap && !recovery) {
-        await restore();
-      }
-      return;
-    }
-    if (snapshot.kind === 'guest') {
-      await checkFromGuest();
-      return;
-    }
-    if (snapshot.kind !== 'active' || !committed) return;
-    if (checking) return checking;
-    const owner = lifecycle;
-    let activeGen = generation;
-    const startBundle = committed;
-    const previousAccess = startBundle.access;
-    const pending = (async () => {
-      try {
-        if (isAccessExpired(previousAccess)) {
-          const next = await refreshUnderLock(activeGen, owner);
-          requireCurrent(activeGen, owner);
-          if (!sameSession(previousAccess, next)) {
-            const nextGen = enterChecking(activeGen, owner);
-            if (nextGen === null) return;
-            activeGen = nextGen;
-          }
-          const read = await readAccountResponses(api, next.accessToken);
-          requireCurrent(activeGen, owner);
-          if (read.kind === 'unauthorized') {
-            clear('expired');
-            return;
-          }
-          if (read.kind === 'error') {
-            if (snapshot.kind !== 'active') {
-              failToError(activeGen, owner, read.error);
-            }
-            return;
-          }
-          commitActive(activeGen, owner, next, read.profile, read.workspaces);
-          return;
-        }
-
-        const initial = await readAccountResponses(
-          api,
-          previousAccess.accessToken,
-          () => {
-            // Hide synchronously on the first 401 before waiting on sibling
-            // request or response body.
-            const nextGen = enterChecking(activeGen, owner);
-            if (nextGen !== null) activeGen = nextGen;
-          },
-        );
-        requireCurrent(activeGen, owner);
-        if (initial.kind === 'ok') {
-          commitActive(
-            activeGen,
-            owner,
-            previousAccess,
-            initial.profile,
-            initial.workspaces,
-          );
-          return;
-        }
-        if (initial.kind === 'error') {
-          // Transient 5xx/network without 401 keeps current active state.
-          return;
-        }
-
-        // 401 already synchronously hid profile and bumped activeGen above.
-        const refreshed = await refreshUnderLock(activeGen, owner);
-        requireCurrent(activeGen, owner);
-        const retry = await readAccountResponses(api, refreshed.accessToken);
-        requireCurrent(activeGen, owner);
-        if (retry.kind === 'unauthorized') {
-          clear('expired');
-          return;
-        }
-        if (retry.kind === 'error') {
-          failToError(activeGen, owner, retry.error);
-          return;
-        }
-        commitActive(
-          activeGen,
-          owner,
-          refreshed,
-          retry.profile,
-          retry.workspaces,
-        );
-      } catch (error) {
-        if (!isCurrent(activeGen, owner)) return;
-        if (error instanceof IdentityError && error.status === 401) {
-          clear('expired');
-        } else if (snapshot.kind !== 'active') {
-          failToError(activeGen, owner, error);
-        }
-      }
-    })();
-    checking = pending;
-    void pending.finally(() => {
-      if (checking === pending) checking = undefined;
-    });
-    return pending;
   }
 
   function joinOrStartRecovery(
     sendGen: number,
     owner: number,
     previousAccess: Access,
-    previousProfileId: string,
   ): RequestRecovery {
     if (
       recovery &&
@@ -701,79 +585,128 @@ export function createAccountSession(
     }
     const checkingGen = enterChecking(sendGen, owner);
     if (checkingGen === null) throw expired();
-    const refreshPromise = refreshUnderLock(checkingGen, owner);
+    // Take the turn from a running recheck, including the refresh it started.
+    flow = undefined;
+    let settle = () => {};
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
     const slot: RequestRecovery = {
       fromGen: sendGen,
       checkingGen,
       owner,
       previousAccess,
-      previousProfileId,
-      refreshPromise,
+      refreshPromise: refreshOnce(checkingGen, owner),
+      settled,
+      settle,
+      committedGen: null,
       callers: 1,
     };
     recovery = slot;
     return slot;
   }
 
+  function isSlotCurrent(slot: RequestRecovery) {
+    return (
+      isCurrent(slot.checkingGen, slot.owner) ||
+      (slot.committedGen !== null && isCurrent(slot.committedGen, slot.owner))
+    );
+  }
+
+  function verifySlot(slot: RequestRecovery, token: Access) {
+    const { checkingGen, owner } = slot;
+    slot.verification ??= (async () => {
+      const read = await readAccountResponses(api, token.accessToken);
+      if (!isCurrent(checkingGen, owner)) return;
+      if (read.kind === 'unauthorized') clear('expired');
+      else if (read.kind === 'error') {
+        failToError(checkingGen, owner, read.error);
+      } else {
+        commitActive(checkingGen, owner, token, read.profile, read.workspaces);
+        slot.committedGen = generation;
+      }
+    })();
+    return slot.verification;
+  }
+
+  function releaseCaller(slot: RequestRecovery) {
+    slot.callers--;
+    if (slot.callers > 0) return;
+    if (recovery === slot) {
+      recovery = undefined;
+      turn = undefined;
+    }
+    slot.settle();
+  }
+
+  // Leaves 'checking' at once when the last waiting caller aborts. A refresh in
+  // flight stays shared, so a prompt retry does not rotate the cookie again.
+  function abandonRecovery(slot: RequestRecovery, error: unknown) {
+    const pending = turn;
+    releaseCaller(slot);
+    if (slot.callers > 0 || !isCurrent(slot.checkingGen, slot.owner)) return;
+    failToError(slot.checkingGen, slot.owner, error);
+    if (!pending?.refresh) return;
+    turn = pending;
+    const release = () => {
+      if (turn === pending && !flow && !recovery) turn = undefined;
+    };
+    void pending.refresh.then(release, release);
+  }
+
   async function recoverAndRetryRequest(
     slot: RequestRecovery,
+    sentBoundary: number,
     path: string,
     init?: RequestInit,
   ): Promise<Response> {
     const { checkingGen, owner, previousAccess } = slot;
-    let decremented = false;
-    const releaseCaller = () => {
-      if (decremented) return;
-      decremented = true;
-      slot.callers = Math.max(0, slot.callers - 1);
-      if (recovery === slot && slot.callers === 0) {
-        recovery = undefined;
-      }
-    };
+    const signal = init?.signal;
+    let retry: Response;
     try {
-      init?.signal?.throwIfAborted();
-      const next = await slot.refreshPromise;
-      const alreadyCommittedSameToken = () =>
-        !disposed &&
-        owner === lifecycle &&
-        committed !== null &&
-        committed.access.accessToken === next.accessToken;
-      if (!isCurrent(checkingGen, owner) && !alreadyCommittedSameToken()) {
-        throw expired();
-      }
-      if (!sameSession(previousAccess, next)) {
-        if (isCurrent(checkingGen, owner)) clear('expired');
-        throw expired();
-      }
-      init?.signal?.throwIfAborted();
-      const retry = await api.protectedRequest(path, next.accessToken, init);
-      const stillValid =
-        isCurrent(checkingGen, owner) || alreadyCommittedSameToken();
-      if (!stillValid) throw expired();
+      const next = await abortable(slot.refreshPromise, signal);
+      if (!isSlotCurrent(slot)) throw expired();
+      if (!sameSession(previousAccess, next)) throw expired();
+      retry = await api.protectedRequest(path, next.accessToken, init);
       if (retry.status === 401) {
-        clear('expired');
+        if (isSlotCurrent(slot)) clear('expired');
         throw expired();
       }
-      releaseCaller();
-      // Operation succeeded for the caller: run session profile verification
-      // separately so verification failures only update snapshot and NEVER throw
-      // away the caller's already-succeeded response.
+      // Verification updates the snapshot only. It never replaces the response.
       if (isCurrent(checkingGen, owner)) {
-        await verifyAndCommitToken(checkingGen, owner, next).catch(() => {});
+        await abortable(verifySlot(slot, next), signal);
       }
-      return retry;
     } catch (error) {
-      releaseCaller();
-      if (isCurrent(checkingGen, owner)) {
-        if (error instanceof IdentityError && error.status === 401) {
-          clear('expired');
-        } else if (slot.callers === 0) {
-          // Never leave snapshot stuck in 'checking' on abort or transport error.
-          failToError(checkingGen, owner, error);
+      if (signal?.aborted) abandonRecovery(slot, error);
+      else {
+        releaseCaller(slot);
+        if (isCurrent(checkingGen, owner)) {
+          if (error instanceof IdentityError && error.status === 401) {
+            clear('expired');
+          } else if (slot.callers === 0) {
+            failToError(checkingGen, owner, error);
+          }
         }
       }
       throw error;
     }
+    releaseCaller(slot);
+    if (!isRead(init)) return deliverWrite(retry, sentBoundary, owner);
+    if (!isSlotCurrent(slot)) throw expired();
+    return retry;
+  }
+
+  // A renewal never hides the outcome of a write. After logout or an account
+  // change, report completion without handing over the old account's data.
+  function deliverWrite(
+    response: Response,
+    sentBoundary: number,
+    owner: number,
+  ) {
+    if (!disposed && owner === lifecycle && boundary === sentBoundary) {
+      return response;
+    }
+    throw response.ok ? writeOutlivedSession() : expired();
   }
 
   async function request(key: number, path: string, init?: RequestInit) {
@@ -785,25 +718,26 @@ export function createAccountSession(
       throw expired();
     }
     const previous = startBundle.access;
-    const previousProfileId = startBundle.account.profile.id;
+    const sentBoundary = boundary;
+    const recover = () =>
+      recoverAndRetryRequest(
+        joinOrStartRecovery(key, owner, previous),
+        sentBoundary,
+        path,
+        init,
+      );
 
-    if (isAccessExpired(previous)) {
-      const slot = joinOrStartRecovery(key, owner, previous, previousProfileId);
-      return await recoverAndRetryRequest(slot, path, init);
-    }
+    if (isAccessExpired(previous)) return recover();
 
     const response = await api.protectedRequest(
       path,
       previous.accessToken,
       init,
     );
-    if (response.status === 401) {
-      // Hide synchronously on 401 before waiting on any other operation.
-      const slot = joinOrStartRecovery(key, owner, previous, previousProfileId);
-      return await recoverAndRetryRequest(slot, path, init);
-    }
-    // Non-401 response from a superseded generation is discarded so stale-generation
-    // data is never returned to the caller after a 401 or bundle transition.
+    // Hide synchronously on 401 before waiting on any other operation.
+    if (response.status === 401) return recover();
+    if (!isRead(init)) return deliverWrite(response, sentBoundary, owner);
+    // A read from a superseded generation never reaches the caller.
     requireCurrent(key, owner);
     return response;
   }
@@ -816,45 +750,37 @@ export function createAccountSession(
     });
     if (disposed || owner !== lifecycle) throw expired();
     pendingLogout = null;
-    let activeGen = bumpGeneration();
+    boundary++;
+    let gen = bumpGeneration();
     publish({ kind: 'loading' });
     notifyChange();
-    try {
-      let token = issued;
-      let read = await readAccountResponses(api, token.accessToken, () => {
-        const nextGen = enterChecking(activeGen, owner);
-        if (nextGen !== null) activeGen = nextGen;
-      });
-      requireCurrent(activeGen, owner);
-      if (read.kind === 'unauthorized') {
-        token = await refreshUnderLock(activeGen, owner);
-        requireCurrent(activeGen, owner);
-        if (!sameSession(issued, token)) {
-          clear('expired');
-          throw expired();
+    return startFlow(async () => {
+      try {
+        let token = issued;
+        let read = await readAccountResponses(api, token.accessToken, () => {
+          gen = enterChecking(gen, owner) ?? gen;
+        });
+        requireCurrent(gen, owner);
+        if (read.kind === 'unauthorized') {
+          token = await refreshOnce(gen, owner);
+          requireCurrent(gen, owner);
+          if (!sameSession(issued, token)) throw expired();
+          read = await readAccountResponses(api, token.accessToken);
+          requireCurrent(gen, owner);
         }
-        read = await readAccountResponses(api, token.accessToken);
-        requireCurrent(activeGen, owner);
-      }
-      if (read.kind === 'unauthorized') {
-        clear('expired');
-        throw read.error;
-      }
-      if (read.kind === 'error') {
-        failToError(activeGen, owner, read.error);
-        throw read.error;
-      }
-      commitActive(activeGen, owner, token, read.profile, read.workspaces);
-    } catch (error) {
-      if (isCurrent(activeGen, owner)) {
-        if (error instanceof IdentityError && error.status === 401) {
-          clear('expired');
-        } else {
-          failToError(activeGen, owner, error);
+        if (read.kind !== 'ok') throw read.error;
+        commitActive(gen, owner, token, read.profile, read.workspaces);
+      } catch (error) {
+        if (isCurrent(gen, owner)) {
+          if (error instanceof IdentityError && error.status === 401) {
+            clear('expired');
+          } else {
+            failToError(gen, owner, error);
+          }
         }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 
   async function logout(): Promise<LogoutOutcome> {
@@ -872,8 +798,10 @@ export function createAccountSession(
             targetSessionId: committed
               ? (tokenClaims(committed.access)?.sid ?? null)
               : null,
+            accessToken: committed?.access.accessToken ?? null,
           };
     pendingLogout = target;
+    boundary++;
     const key = bumpGeneration();
     publish({ kind: 'signing-out', logoutId: target.id });
     const pending: Promise<LogoutOutcome> = (async () => {
@@ -881,10 +809,14 @@ export function createAccountSession(
         const serverDecision = await lock(
           async (): Promise<'completed' | 'superseded' | 'stale'> => {
             if (!isCurrent(key, owner)) return 'stale';
-            if (!target.targetSessionId) {
+            if (!target.targetSessionId || !target.accessToken) {
               throw unverifiedLogoutTarget();
             }
-            return await revokeSessionOnServer(api, target.targetSessionId);
+            return await revokeSessionOnServer(
+              api,
+              target.targetSessionId,
+              target.accessToken,
+            );
           },
         );
         if (serverDecision === 'stale' || !isCurrent(key, owner)) {

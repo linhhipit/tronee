@@ -1057,3 +1057,309 @@ test('stale login, restore, and logout callbacks emit zero publishes after dispo
   await pendingLogout;
   assert.equal(logoutPublishes, 0);
 });
+
+const jsonAccount = (path: unknown) =>
+  Response.json(path === '/api/auth/me' ? profileA : workspacesTenant);
+
+function activeKey(session: ReturnType<typeof createAccountSession>) {
+  const snapshot = session.snapshot();
+  assert.equal(snapshot.kind, 'active');
+  return snapshot.account.key;
+}
+
+test('logout proves the target session with its own bearer token, also on retry', async () => {
+  const sent: Array<string | null> = [];
+  let status = 503;
+  const api = createIdentityApi(async (path, init) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/logout') {
+      sent.push(bearerSid(init));
+      if (status === 409) {
+        return Response.json({ code: 'logout_session_unverified' }, { status });
+      }
+      return new Response(null, { status });
+    }
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  for (status of [503, 409]) {
+    await assert.rejects(session.logout(), { status });
+    assert.equal(session.snapshot().kind, 'logout-error');
+  }
+  status = 204;
+  assert.equal((await session.logout()).status, 'completed');
+  assert.deepEqual(sent, ['sid-a', 'sid-a', 'sid-a']);
+  session.dispose();
+});
+
+test('a refresh 401 hides the profile before its body or the mutex settles', async () => {
+  const slowBody = new ReadableStream({ start() {} });
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1', -1000));
+    if (path === '/api/auth/refresh')
+      return new Response(slowBody, { status: 401 });
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  void session.recheck();
+  await flushTurns();
+  assert.equal(session.snapshot().kind, 'expired');
+  session.dispose();
+});
+
+test('a profile 401 after a successful refresh hides the profile in the same turn', async () => {
+  let revoked = false;
+  let refreshes = 0;
+  const hanging = deferred<Response>();
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1', -1000));
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      return Response.json(access('sid-a', 't2'));
+    }
+    if (!revoked) return jsonAccount(path);
+    return path === '/api/auth/me'
+      ? new Response(null, { status: 401 })
+      : await hanging.promise;
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  revoked = true;
+  await session.recheck();
+  assert.equal(session.snapshot().kind, 'expired');
+  assert.equal(refreshes, 1);
+  session.dispose();
+});
+
+test('concurrent recoveries never deliver a read from an earlier generation', async () => {
+  const slow = deferred<Response>();
+  let workspaces = workspacesTenant;
+  const api = createIdentityApi(async (path, init) => {
+    const renewed = new Headers(init?.headers)
+      .get('Authorization')
+      ?.endsWith('.t2');
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/refresh')
+      return Response.json(access('sid-a', 't2'));
+    if (path === '/api/auth/workspaces') return Response.json(workspaces);
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (!renewed) return new Response(null, { status: 401 });
+    return path === '/api/slow' ? await slow.promise : Response.json({});
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const key = activeKey(session);
+  const fast = session.request(key, '/api/fast');
+  const stale = session.request(key, '/api/slow');
+  assert.equal((await fast).status, 200);
+  const renewedKey = activeKey(session);
+
+  // The token stays the same, but the account rights change.
+  workspaces = workspacesLandlord;
+  await session.recheck();
+  assert.notEqual(activeKey(session), renewedKey);
+  slow.resolve(Response.json({ stale: true }));
+  await assert.rejects(stale, { status: 401 });
+  session.dispose();
+});
+
+test('logout during profile verification drops the read that waits for it', async () => {
+  const gate = deferred<Response>();
+  let calls = 0;
+  let loggedIn = false;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/refresh')
+      return Response.json(access('sid-a', 't2'));
+    if (path === '/api/data')
+      return calls++ === 0
+        ? new Response(null, { status: 401 })
+        : Response.json({ private: true });
+    return loggedIn ? await gate.promise : jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  loggedIn = true;
+  const read = session.request(activeKey(session), '/api/data');
+  const rejected = assert.rejects(read, { status: 401 });
+  await flushTurns();
+  await session.logout().catch(() => {});
+  gate.resolve(new Response(null, { status: 503 }));
+  await rejected;
+  session.dispose();
+});
+
+test('a write that succeeds during a renewal keeps its result, and never crosses accounts', async () => {
+  for (const change of ['renewal', 'logout', 'account'] as const) {
+    const write = deferred<Response>();
+    const read = deferred<Response>();
+    let sid = 'sid-a';
+    let issued = 0;
+    let expiresInMs = 20;
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login' || path === '/api/auth/refresh')
+        return Response.json(
+          access(sid, `t${++issued}`, 'user-1', expiresInMs),
+        );
+      if (path === '/api/auth/logout')
+        return new Response(null, { status: 204 });
+      if (path === '/api/properties') return await write.promise;
+      if (path === '/api/read') return await read.promise;
+      return jsonAccount(path);
+    });
+    const session = createAccountSession(api, (op) => op());
+    await session.login(credentials);
+    const key = activeKey(session);
+    const created = session.request(key, '/api/properties', { method: 'POST' });
+    const listed = session.request(key, '/api/read');
+    const readRejected = assert.rejects(listed, { status: 401 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expiresInMs = 60_000;
+    if (change === 'renewal') await session.recheck();
+    if (change === 'logout') await session.logout();
+    if (change === 'account') {
+      sid = 'sid-b';
+      await session.recheck();
+      assert.equal(session.snapshot().kind, 'active');
+    }
+    write.resolve(Response.json({ id: 'property-1' }, { status: 201 }));
+    read.resolve(Response.json({ stale: true }));
+    await readRejected;
+    if (change === 'renewal') {
+      const response = await created;
+      assert.equal(response.status, 201);
+      assert.deepEqual(await response.json(), { id: 'property-1' });
+    } else {
+      await assert.rejects(created, {
+        code: 'write_completed_session_changed',
+      });
+    }
+    session.dispose();
+  }
+});
+
+test('signals that arrive during a recovery join it instead of refreshing again', async (t) => {
+  const env = installLifecycleGlobals(t);
+  for (const start of ['restore', 'recheck', 'request', 'startup'] as const) {
+    for (const stage of ['refresh', 'profile'] as const) {
+      const refreshGate = deferred<void>();
+      const profileGate = deferred<void>();
+      let refreshes = 0;
+      let recovering = false;
+      const api = createIdentityApi(async (path, init) => {
+        const renewed = new Headers(init?.headers)
+          .get('Authorization')
+          ?.endsWith('.t2');
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1', 'user-1', -1000));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          await refreshGate.promise;
+          return Response.json(access('sid-a', 't2'));
+        }
+        if (recovering && renewed && path !== '/api/data')
+          await profileGate.promise;
+        return jsonAccount(path);
+      });
+      const session = createAccountSession(api, (op) => op());
+      session.attachLifecycle();
+      if (start !== 'startup') await session.login(credentials);
+      recovering = true;
+      const running =
+        start === 'request'
+          ? session.request(activeKey(session), '/api/data')
+          : start === 'recheck'
+            ? session.recheck()
+            : session.restore();
+      await flushTurns();
+      if (stage === 'profile') {
+        refreshGate.resolve();
+        await flushTurns();
+      }
+      env.fire('focus');
+      env.fire('online');
+      env.fire('visibilitychange');
+      env.tickTimers();
+      void session.otherTabChanged();
+      const explicit = session.restore();
+      await flushTurns();
+      refreshGate.resolve();
+      await flushTurns();
+      profileGate.resolve();
+      await Promise.all([running, explicit]);
+      await flushTurns();
+      assert.equal(refreshes, 1, `${start} at ${stage}`);
+      assert.equal(session.snapshot().kind, 'active');
+      session.dispose();
+    }
+  }
+});
+
+test('a request with an expired token shares the refresh of a running recheck', async () => {
+  const gate = deferred<void>();
+  let refreshes = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1', -1000));
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      await gate.promise;
+      return Response.json(access('sid-a', 't2'));
+    }
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const recheck = session.recheck();
+  await flushTurns();
+  const request = session.request(activeKey(session), '/api/data');
+  gate.resolve();
+  await recheck;
+  assert.equal((await request).status, 200);
+  assert.equal(refreshes, 1);
+  assert.equal(session.snapshot().kind, 'active');
+  session.dispose();
+});
+
+test('abort leaves checking at once, and a prompt retry reuses the pending refresh', async () => {
+  const gate = deferred<void>();
+  let refreshes = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      await gate.promise;
+      return Response.json(access('sid-a', 't2'));
+    }
+    if (path === '/api/data') return new Response(null, { status: 401 });
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const key = activeKey(session);
+  const first = new AbortController();
+  const second = new AbortController();
+  const requests = [first, second].map((controller) =>
+    session.request(key, '/api/data', { signal: controller.signal }),
+  );
+  await flushTurns();
+
+  // Another caller still needs the recovery after the first abort.
+  first.abort();
+  await assert.rejects(requests[0]!, { name: 'AbortError' });
+  assert.equal(session.snapshot().kind, 'checking');
+  second.abort();
+  await assert.rejects(requests[1]!, { name: 'AbortError' });
+  assert.equal(session.snapshot().kind, 'error');
+
+  const retry = session.restore();
+  gate.resolve();
+  await retry;
+  assert.equal(session.snapshot().kind, 'active');
+  assert.equal(refreshes, 1);
+  session.dispose();
+});

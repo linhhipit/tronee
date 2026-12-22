@@ -68,3 +68,37 @@ test('logout sends optional sessionId, requires HTTP 204, rejects unexpected 2xx
   );
   await assert.rejects(unauthorizedApi.logout(sid), { status: 401 });
 });
+
+test('logout sends the bearer token, and refresh reports a 401 before its body settles', async () => {
+  let authorization: string | null = null;
+  const api = createIdentityApi(async (_path, init) => {
+    authorization = new Headers(init?.headers).get('Authorization');
+    return new Response(null, { status: 204 });
+  });
+  await api.logout('11111111-1111-1111-1111-111111111111', 'token-a');
+  assert.equal(authorization, 'Bearer token-a');
+
+  let endBody = () => {};
+  const slowBody = new ReadableStream({
+    start(controller) {
+      endBody = () => controller.close();
+    },
+  });
+  const slow = createIdentityApi(
+    async () => new Response(slowBody, { status: 401 }),
+  );
+  let reported = false;
+  let settled = false;
+  const refresh = slow
+    .refresh(() => {
+      reported = true;
+    })
+    .catch((error: unknown) => {
+      settled = true;
+      return error;
+    });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual({ reported, settled }, { reported: true, settled: false });
+  endBody();
+  assert.ok((await refresh) instanceof IdentityError);
+});

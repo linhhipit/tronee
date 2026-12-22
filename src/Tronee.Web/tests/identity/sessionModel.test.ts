@@ -94,6 +94,7 @@ async function runModel(t: TestContext, seed: number) {
     s9SingleCompletionChecks: 0,
     s10StaleGenerationChecks: 0,
     s11Sync401HideChecks: 0,
+    s12RevokedLogoutChecks: 0,
     accountSwitches: 0,
     deliveredHints: 0,
     droppedHints: 0,
@@ -109,7 +110,7 @@ async function runModel(t: TestContext, seed: number) {
 
     // Realistic server truth: bearer sessions are validated by sid + RevokedAt
     // independently of the browser's current refresh cookie jar, and server
-    // POST /api/auth/logout checks target sessionId against activeCookie.sid.
+    // POST /api/auth/logout needs the target's cookie or live bearer token.
     type ServerSession = {
       sid: string;
       sub: string;
@@ -121,11 +122,13 @@ async function runModel(t: TestContext, seed: number) {
       sessions: Map<string, ServerSession>;
       revokedSids: Set<string>;
       transient503: boolean;
+      rejectLogoutBearer: boolean;
     } = {
       activeCookie: null,
       sessions: new Map(),
       revokedSids: new Set(),
       transient503: false,
+      rejectLogoutBearer: false,
     };
     let seq = 0;
 
@@ -167,6 +170,7 @@ async function runModel(t: TestContext, seed: number) {
       let nextLogoutStatus: 204 | 401 | 200 | 202 | 503 = 204;
       let deferNextWorkspaces: ((r: Response) => void) | null = null;
       let holdWorkspacesOnce = false;
+      let logoutTarget: string | null = null;
       const completedLogoutIds = new Set<number>();
 
       const api: IdentityApi = {
@@ -208,8 +212,10 @@ async function runModel(t: TestContext, seed: number) {
           server.activeCookie = updated;
           return issueAccess(updated);
         },
-        async logout(targetSessionId?: string) {
+        async logout(targetSessionId?: string, bearer?: string) {
           const status = nextLogoutStatus;
+          const target = targetSessionId!;
+          logoutTarget = target;
           if (status === 200 || status === 202) {
             coverage.logoutBad2xx++;
             throw new IdentityError(502, 'response_invalid');
@@ -218,19 +224,25 @@ async function runModel(t: TestContext, seed: number) {
             coverage.logout5xx++;
             throw new IdentityError(503, 'service_unavailable');
           }
-          // Server-enforced target sessionId check (409 session_superseded).
-          if (
-            targetSessionId &&
-            server.activeCookie &&
-            server.activeCookie.sid !== targetSessionId
-          ) {
-            throw new IdentityError(409, 'session_superseded');
+          const revoked = server.revokedSids.has(target);
+          const ownsCookie = server.activeCookie?.sid === target;
+          const ownsBearer =
+            !server.rejectLogoutBearer &&
+            !revoked &&
+            parseBearer(bearer ?? '')?.sid === target;
+          if (!revoked && !ownsCookie && !ownsBearer) {
+            throw new IdentityError(
+              409,
+              server.activeCookie
+                ? 'session_superseded'
+                : 'logout_session_unverified',
+            );
           }
-          if (server.activeCookie) {
-            server.revokedSids.add(server.activeCookie.sid);
-            server.activeCookie = null;
+          if (!revoked) {
+            server.revokedSids.add(target);
             coverage.revocations++;
           }
+          if (ownsCookie) server.activeCookie = null;
           if (status === 204) {
             coverage.logout204++;
             return new Response(null, { status: 204 });
@@ -374,6 +386,7 @@ async function runModel(t: TestContext, seed: number) {
         },
         refreshCount: () => refreshesInOperation,
         sawTerminal401: () => sawTerminal401,
+        lastLogoutTarget: () => logoutTarget,
         armHoldWorkspaces() {
           holdWorkspacesOnce = true;
         },
@@ -513,6 +526,13 @@ async function runModel(t: TestContext, seed: number) {
             }
             if (out1.value.status === 'completed') {
               a.recordUiCompletion(out1.value);
+              coverage.s12RevokedLogoutChecks++;
+              const target = a.lastLogoutTarget();
+              if (!target || !server.revokedSids.has(target)) {
+                errors.push(
+                  `S12 logout completed while session ${target} is active`,
+                );
+              }
             }
           }
           if (out1.value !== 'threw' && out1.value.status === 'superseded') {
@@ -838,7 +858,8 @@ async function runModel(t: TestContext, seed: number) {
           break;
         }
         case 14: {
-          // Targeted S8 interleaving: A fails logout (503), B logs in, A retries -> server 409 superseded, B intact!
+          // Targeted S8 interleaving: A fails logout (503), B logs in, A retries.
+          // A live bearer revokes A, a rejected one ends in 409. B stays intact.
           if (a.session.snapshot().kind === 'active' && !server.transient503) {
             a.setNextLogoutStatus(503);
             await runAndDrain(() => a.session.logout());
@@ -848,6 +869,12 @@ async function runModel(t: TestContext, seed: number) {
               );
               const sessionBSid = server.activeCookie?.sid ?? null;
               a.setNextLogoutStatus(204);
+              server.rejectLogoutBearer = pick(2) === 0;
+              const expected =
+                server.rejectLogoutBearer &&
+                !server.revokedSids.has(a.lastLogoutTarget() ?? '')
+                  ? 'superseded'
+                  : 'completed';
               const retryOut: { value: LogoutOutcome | 'threw' } = {
                 value: 'threw',
               };
@@ -858,13 +885,14 @@ async function runModel(t: TestContext, seed: number) {
                   retryOut.value = 'threw';
                 }
               });
+              server.rejectLogoutBearer = false;
               coverage.s8SupersededLogoutChecks++;
               if (
                 retryOut.value === 'threw' ||
-                retryOut.value.status !== 'superseded'
+                retryOut.value.status !== expected
               ) {
                 errors.push(
-                  `S8 expected superseded on A retry after B login, got ${JSON.stringify(retryOut.value)}`,
+                  `S8 expected ${expected} on A retry after B login, got ${JSON.stringify(retryOut.value)}`,
                 );
               }
               if (sessionBSid && server.revokedSids.has(sessionBSid)) {
@@ -954,7 +982,7 @@ async function runModel(t: TestContext, seed: number) {
   );
 }
 
-test('two-tab server-truth session model checks S1 to S11 across three seeded interleavings', async (t) => {
+test('two-tab server-truth session model checks S1 to S12 across three seeded interleavings', async (t) => {
   for (const seed of modelSeeds) {
     await t.test(`seed 0x${seed.toString(16)}`, (st) => runModel(st, seed));
   }

@@ -37,6 +37,8 @@ export function accountErrorMessage(error: unknown) {
         return 'Phiên đăng xuất không còn khớp với phiên hiện tại của trình duyệt.';
       case 'logout_revocation_pending':
         return 'Hãy thử lại thu hồi phiên khi có kết nối mạng.';
+      case 'write_completed_session_changed':
+        return 'Thao tác đã hoàn tất nhưng phiên đã thay đổi. Hãy kiểm tra kết quả trước khi thử lại.';
     }
     if (error.status === 429)
       return 'Bạn đã gửi quá nhiều yêu cầu. Hãy chờ rồi thử lại.';
@@ -69,6 +71,19 @@ function useAccountAction() {
     }
   }
   return { pending, error, run };
+}
+
+// Tells a slow action whether its page is still on screen when it settles.
+function usePageGuard() {
+  const { pathname } = useLocation();
+  const shown = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    shown.current = pathname;
+    return () => {
+      shown.current = null;
+    };
+  }, [pathname]);
+  return () => shown.current === pathname;
 }
 
 function ActionError({ error }: { error: unknown }) {
@@ -139,6 +154,7 @@ function PasswordField({ registration }: { registration: boolean }) {
 export function LoginPage() {
   const { session, state } = useAccountSession();
   const navigate = useNavigate();
+  const onPage = usePageGuard();
   const action = useAccountAction();
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -149,7 +165,7 @@ export function LoginPage() {
         email: String(data.get('email')),
         password: String(data.get('password')),
       });
-      void navigate('/', { replace: true });
+      if (onPage()) void navigate('/', { replace: true });
     });
   }
 
@@ -159,7 +175,8 @@ export function LoginPage() {
   return (
     <div className="account-flow">
       <h1>Đăng nhập</h1>
-      {(state.kind === 'checking' ||
+      {((state.kind === 'loading' && !action.pending) ||
+        state.kind === 'checking' ||
         state.kind === 'error' ||
         state.kind === 'expired') && <SessionRecovery showLoginLink={false} />}
       {(state.kind === 'signing-out' || state.kind === 'logout-error') && (
@@ -205,6 +222,7 @@ export function LoginPage() {
 export function RegisterPage() {
   const { session } = useAccountSession();
   const navigate = useNavigate();
+  const onPage = usePageGuard();
   const action = useAccountAction();
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -216,6 +234,7 @@ export function RegisterPage() {
         email: String(data.get('email')),
         password: String(data.get('password')),
       });
+      if (!onPage()) return;
       void navigate('/xac-minh-email', {
         replace: true,
         state: { registered: true },
@@ -561,6 +580,7 @@ export function AccountPage({
 }) {
   const { state, session } = useAccountSession();
   const navigate = useNavigate();
+  const onPage = usePageGuard();
   const action = useAccountAction();
   const [signingOutHere, setSigningOutHere] = useState(false);
   const completedLogoutId = useRef<number | null>(null);
@@ -576,6 +596,7 @@ export function AccountPage({
   function completeSignOut(logoutId: number) {
     if (completedLogoutId.current === logoutId) return;
     completedLogoutId.current = logoutId;
+    if (!onPage()) return;
     if (!switching) onSignedOut?.();
     finishSignOut();
   }

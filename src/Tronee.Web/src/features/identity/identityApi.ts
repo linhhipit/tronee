@@ -60,8 +60,19 @@ export async function accountResponse<T>(response: Response): Promise<T> {
 }
 
 export function createIdentityApi(fetcher: typeof fetch = fetch) {
-  async function write(path: string, status?: number, body?: unknown) {
+  async function write(
+    path: string,
+    status?: number,
+    body?: unknown,
+    options: {
+      bearer?: string | undefined;
+      onUnauthorized?: (() => void) | undefined;
+    } = {},
+  ) {
     const headers = new Headers({ 'X-Tronee-Session': '1' });
+    if (options.bearer) {
+      headers.set('Authorization', 'Bearer ' + options.bearer);
+    }
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     const response = await fetcher('/api/auth/' + path, {
       method: 'POST',
@@ -72,6 +83,7 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
       redirect: 'error',
       signal: AbortSignal.timeout(15_000),
     });
+    if (response.status === 401) options.onUnauthorized?.();
     if (!response.ok) throw await responseError(response);
     if (status !== undefined && response.status !== status)
       throw new IdentityError(502, 'response_invalid');
@@ -120,9 +132,10 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
     verify: (token: string) => write('verify-email', 204, { token }),
     login: async (input: Credentials) =>
       readAccess(await write('login', 200, input)),
-    refresh: async () => readAccess(await write('refresh', 200)),
-    logout: (sessionId?: string) =>
-      write('logout', 204, sessionId ? { sessionId } : undefined),
+    refresh: async (onUnauthorized?: () => void) =>
+      readAccess(await write('refresh', 200, undefined, { onUnauthorized })),
+    logout: (sessionId?: string, bearer?: string) =>
+      write('logout', 204, sessionId ? { sessionId } : undefined, { bearer }),
     protectedRequest,
   };
 }
