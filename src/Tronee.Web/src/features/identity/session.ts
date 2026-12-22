@@ -25,11 +25,17 @@ type Snapshot =
   | { kind: 'active'; account: Account };
 
 type Revocation = {
+  role: 'owner' | 'observer';
   readonly intent: LogoutIntent;
   persisted: boolean;
   confirmed: boolean;
   request?: Promise<void>;
+  lastError?: unknown;
 };
+
+function sameIntent(a: LogoutIntent, b: LogoutIntent) {
+  return a.epoch === b.epoch && a.logoutId === b.logoutId;
+}
 export type RevocationLock = {
   available: boolean;
   held(epoch: string): Promise<boolean>;
@@ -166,7 +172,8 @@ export function createAccountSession(
   }
 
   function clear(kind: 'guest' | 'expired') {
-    if (revocation) revocationLock?.release(revocation.intent.epoch);
+    if (revocation?.role === 'owner')
+      revocationLock?.release(revocation.intent.epoch);
     invalidate();
     stopTimer();
     revocation = null;
@@ -177,6 +184,7 @@ export function createAccountSession(
   function scheduleRetry(current: Revocation) {
     if (
       disposed ||
+      current.role !== 'owner' ||
       revocation !== current ||
       timer !== undefined ||
       (current.persisted && !current.confirmed)
@@ -193,7 +201,56 @@ export function createAccountSession(
     if (typeof timer === 'object' && 'unref' in timer) timer.unref();
   }
 
+  async function reconcileObserver(current: Revocation, owner = lifecycle) {
+    if (current.role !== 'observer' || revocation !== current) return;
+    const stored = storage.read();
+    if (stored && !stored.blocked && stored.epoch !== current.intent.epoch) {
+      if (!disposed && owner === lifecycle && revocation === current)
+        clear(stored.epoch ? 'expired' : 'guest');
+      return;
+    }
+    if (!revocationLock?.available) {
+      if (stored && !stored.blocked && !stored.pending) {
+        if (!disposed && owner === lifecycle && revocation === current)
+          clear('guest');
+      } else if (stored && !stored.blocked && stored.pending) {
+        if (!current.persisted) {
+          current.persisted = true;
+          if (
+            !disposed &&
+            owner === lifecycle &&
+            snapshot.kind === 'logout-error'
+          )
+            publish({ ...snapshot, persisted: true });
+        }
+      }
+      return;
+    }
+    const lockHeld = await revocationLock.held(current.intent.epoch);
+    if (disposed || owner !== lifecycle || revocation !== current) return;
+    const latest = storage.read();
+    if (!latest || latest.blocked) return;
+    if (latest.epoch !== current.intent.epoch) {
+      clear(latest.epoch ? 'expired' : 'guest');
+      return;
+    }
+    if (!lockHeld && !latest.pending) {
+      clear('guest');
+      return;
+    }
+    const nowPersisted = Boolean(latest.pending);
+    if (current.persisted !== nowPersisted) {
+      current.persisted = nowPersisted;
+      if (snapshot.kind === 'logout-error')
+        publish({ ...snapshot, persisted: nowPersisted });
+    }
+  }
+
   function reconcileRevocation(current: Revocation) {
+    if (current.role !== 'owner') {
+      void reconcileObserver(current);
+      return;
+    }
     const stored = storage.read();
     if (stored && !stored.blocked && stored.epoch !== current.intent.epoch) {
       clear('expired');
@@ -231,13 +288,27 @@ export function createAccountSession(
   }
 
   function onLifecycleFlush(event?: Event) {
-    if (revocation) reconcileRevocation(revocation);
-    else if (event && syncEvents.has(event.type)) void otherTabChanged();
+    if (revocation) {
+      if (revocation.role === 'observer') void reconcileObserver(revocation);
+      else reconcileRevocation(revocation);
+    } else if (event && syncEvents.has(event.type)) void otherTabChanged();
   }
 
   function attachLifecycle() {
     lifecycle++;
     disposed = false;
+    if (
+      revocation?.role === 'owner' &&
+      !revocation.request &&
+      !revocation.confirmed &&
+      snapshot.kind === 'signing-out'
+    ) {
+      publish({
+        kind: 'logout-error',
+        error: revocation.lastError ?? pendingError(),
+        persisted: revocation.persisted,
+      });
+    }
     if (connected) return;
     connected = true;
     for (const event of windowEvents)
@@ -265,7 +336,7 @@ export function createAccountSession(
   function adopt(intent: LogoutIntent, persisted = true) {
     invalidate();
     epoch = intent.epoch;
-    revocation = { intent, persisted, confirmed: false };
+    revocation = { role: 'observer', intent, persisted, confirmed: false };
     publish({ kind: 'logout-error', error: pendingError(), persisted });
   }
 
@@ -410,6 +481,11 @@ export function createAccountSession(
 
   async function restore() {
     const owner = lifecycle;
+    if (revocation?.role === 'observer') {
+      await reconcileObserver(revocation, owner);
+      if (disposed || owner !== lifecycle) return;
+      if (!revocation && snapshot.kind === 'guest') return;
+    }
     const key = generation;
     if (revocationLock && !revocationLock.available) {
       if (!disposed) clear('guest');
@@ -631,10 +707,30 @@ export function createAccountSession(
     const stored = storage.read();
     if (revocation) {
       const current = revocation;
-      reconcileRevocation(current);
-      if (revocation !== current) {
-        if (snapshot.kind === 'expired') throw expired();
-        return;
+      if (current.role === 'observer') {
+        await reconcileObserver(current, owner);
+        if (disposed || owner !== lifecycle) return;
+        if (revocation !== current) {
+          if (snapshot.kind === 'expired') throw expired();
+          return;
+        }
+        if (
+          revocationLock?.available &&
+          !(await revocationLock.acquire(current.intent.epoch))
+        ) {
+          return;
+        }
+        if (disposed || owner !== lifecycle || revocation !== current) {
+          revocationLock?.release(current.intent.epoch);
+          return;
+        }
+        current.role = 'owner';
+      } else {
+        reconcileRevocation(current);
+        if (revocation !== current) {
+          if (snapshot.kind === 'expired') throw expired();
+          return;
+        }
       }
       if (current.request) return current.request;
       if (current.confirmed) return;
@@ -665,6 +761,7 @@ export function createAccountSession(
       invalidate();
       epoch = captured;
       revocation = {
+        role: 'owner',
         intent: stored?.pending ?? logoutIntent(captured),
         persisted: Boolean(stored?.pending),
         confirmed: false,
@@ -676,7 +773,11 @@ export function createAccountSession(
     if (revocation !== current) throw expired();
     if (!current.persisted) notifyChange();
     const pending = lock(async () => {
-      if (disposed || owner !== lifecycle || revocation !== current)
+      if (
+        disposed ||
+        revocation !== current ||
+        !sameIntent(revocation.intent, current.intent)
+      )
         throw expired();
       // This read and the HTTP request run under the same lock as login.
       const latest = storage.read();
@@ -690,17 +791,23 @@ export function createAccountSession(
         return;
       }
       await revokeCookie(api);
-      if (disposed || owner !== lifecycle) throw expired();
+      if (
+        revocation !== current ||
+        !sameIntent(revocation.intent, current.intent)
+      )
+        return;
       current.confirmed = true;
       revocationLock?.release(current.intent.epoch);
-      if (revocation === current) {
-        publish({ kind: 'guest' });
-        reconcileRevocation(current);
-      }
+      publish({ kind: 'guest' });
+      reconcileRevocation(current);
     }).catch((error: unknown) => {
-      if (!disposed && owner === lifecycle && revocation === current) {
+      if (
+        revocation === current &&
+        sameIntent(revocation.intent, current.intent)
+      ) {
+        current.lastError = error;
         reconcileRevocation(current);
-        if (!disposed && owner === lifecycle && revocation === current)
+        if (revocation === current)
           publish({
             kind: 'logout-error',
             error,
@@ -719,11 +826,15 @@ export function createAccountSession(
 
   async function otherTabChanged() {
     if (disposed) return;
+    const owner = lifecycle;
     if (revocation) {
-      reconcileRevocation(revocation);
+      if (revocation.role === 'observer') {
+        await reconcileObserver(revocation, owner);
+      } else {
+        reconcileRevocation(revocation);
+      }
       return;
     }
-    const owner = lifecycle;
     const key = generation;
     try {
       if (snapshot.kind === 'syncing' && suspendedAccount) {

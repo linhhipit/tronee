@@ -157,11 +157,7 @@ export function LoginPage() {
   return (
     <div className="account-flow">
       <h1>Đăng nhập</h1>
-      {state.kind === 'expired' && (
-        <p role="status">
-          Phiên của bạn đã kết thúc. Đăng nhập lại để tiếp tục.
-        </p>
-      )}
+      {state.kind === 'expired' && <SessionRecovery showLoginLink={false} />}
       {(state.kind === 'signing-out' || state.kind === 'logout-error') && (
         <LogoutRecovery showLoginLink={false} />
       )}
@@ -433,7 +429,27 @@ function LogoutRecovery({
   const { session, state } = useAccountSession();
   const retry = useAccountAction();
   if (state.kind === 'signing-out') {
-    return <p role="status">Đang đăng xuất và thu hồi phiên trên máy chủ…</p>;
+    return (
+      <>
+        <p role="status">Đang đăng xuất và thu hồi phiên trên máy chủ…</p>
+        <div className="account-links">
+          <button
+            type="button"
+            className="btn-secondary"
+            aria-disabled={retry.pending}
+            onClick={() =>
+              void retry.run(async () => {
+                await session.logout();
+                onCompleted?.();
+              })
+            }
+          >
+            {retry.pending ? 'Đang thu hồi phiên…' : 'Thử lại thu hồi'}
+          </button>
+          {showLoginLink && <Link to="/dang-nhap">Đăng nhập lại</Link>}
+        </div>
+      </>
+    );
   }
   if (state.kind !== 'logout-error') return null;
   return (
@@ -465,10 +481,15 @@ function LogoutRecovery({
   );
 }
 
-export function SessionRecovery() {
+export function SessionRecovery({
+  showLoginLink = true,
+}: {
+  showLoginLink?: boolean;
+} = {}) {
   const { session, state } = useAccountSession();
+  const resume = useAccountAction();
   if (state.kind === 'signing-out' || state.kind === 'logout-error') {
-    return <LogoutRecovery />;
+    return <LogoutRecovery showLoginLink={showLoginLink} />;
   }
   if (state.kind === 'syncing') {
     return (
@@ -484,7 +505,34 @@ export function SessionRecovery() {
           >
             Kiểm tra lại phiên
           </button>
-          <Link to="/dang-nhap">Đăng nhập lại</Link>
+          {showLoginLink && <Link to="/dang-nhap">Đăng nhập lại</Link>}
+        </div>
+      </>
+    );
+  }
+  if (state.kind === 'expired') {
+    return (
+      <>
+        <p role="status">
+          Phiên của bạn đã kết thúc. Tiếp tục với phiên hiện tại hoặc đăng nhập
+          lại.
+        </p>
+        <div className="account-links">
+          <button
+            type="button"
+            className="btn-secondary"
+            aria-disabled={resume.pending}
+            onClick={() =>
+              void resume.run(async () => {
+                await session.restore();
+              })
+            }
+          >
+            {resume.pending
+              ? 'Đang kiểm tra phiên…'
+              : 'Tiếp tục với phiên hiện tại'}
+          </button>
+          {showLoginLink && <Link to="/dang-nhap">Đăng nhập lại</Link>}
         </div>
       </>
     );
@@ -545,7 +593,8 @@ export function AccountPage({
   if (
     state.kind === 'loading' ||
     state.kind === 'error' ||
-    state.kind === 'syncing'
+    state.kind === 'syncing' ||
+    state.kind === 'expired'
   ) {
     return (
       <div className="account-flow">

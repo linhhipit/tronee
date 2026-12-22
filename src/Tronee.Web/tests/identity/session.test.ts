@@ -2351,6 +2351,60 @@ test('stale login, guardUsable, and logout callbacks emit zero publishes and pre
     );
     assert.deepEqual(logoutSession.snapshot(), remountedAfterLogout);
     logoutSession.dispose();
+
+    // Subcase 4: Permanently disposed owner logout emits zero publishes when API settles.
+    storage.map.clear();
+    let resolveDisposedLogout!: (response: Response) => void;
+    const disposedHeld = new Set<string>();
+    const disposedLock = {
+      available: true,
+      async held(ep: string) {
+        return disposedHeld.has(ep);
+      },
+      async acquire(ep: string) {
+        disposedHeld.add(ep);
+        return true;
+      },
+      release(ep: string) {
+        disposedHeld.delete(ep);
+      },
+    };
+    const disposedApi = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('disposed-owner-sid', 'initial'));
+      if (path === '/api/auth/me') return Response.json(profile);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      if (path === '/api/auth/logout') {
+        return await new Promise<Response>((resolve) => {
+          resolveDisposedLogout = resolve;
+        });
+      }
+      return new Response(null, { status: 401 });
+    });
+    const disposedSession = createAccountSession(
+      disposedApi,
+      (operation) => operation(),
+      () => {},
+      createSessionStorage(),
+      disposedLock,
+    );
+    disposedSession.attachLifecycle();
+    await disposedSession.login(input);
+    const pendingDisposedLogout = disposedSession.logout();
+    await Promise.resolve();
+    disposedSession.dispose();
+    let disposedPublishes = 0;
+    disposedSession.subscribe(() => {
+      disposedPublishes++;
+    });
+    resolveDisposedLogout(new Response(null, { status: 204 }));
+    await pendingDisposedLogout;
+    assert.equal(
+      disposedPublishes,
+      0,
+      'permanently disposed owner logout must emit zero publishes',
+    );
+    assert.equal(disposedHeld.size, 0);
   } finally {
     restoreStorage();
   }

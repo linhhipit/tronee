@@ -134,6 +134,9 @@ async function runModel(
     fenceHideChecks: 0,
     fenceRestore4xxChecks: 0,
     remountNoPublishChecks: 0,
+    postConfirmNoZombieMarkerChecks: 0,
+    postConfirmObserverExitChecks: 0,
+    remountLogoutReconcileChecks: 0,
   };
 
   for (let schedule = 0; schedule < options.scheduleCount; schedule++) {
@@ -148,6 +151,8 @@ async function runModel(
     let cookie: string | null = null;
     let loginId = 0;
     const outstanding = new Set<string>();
+    const confirmedEpochs = new Set<string>();
+    const clearedAfterConfirm = new Set<string>();
     let expectedLogout: string | undefined;
     const shared = {
       getItem(key: string) {
@@ -216,7 +221,13 @@ async function runModel(
             serverReply = (status) => {
               if (status === 204 || status === 401) {
                 if (target && target === cookie) cookie = null;
-                if (held?.action.target) outstanding.delete(held.action.target);
+                if (held?.action.target) {
+                  outstanding.delete(held.action.target);
+                  confirmedEpochs.add(held.action.target);
+                  if (!durable.has(pendingLogoutKey(held.action.target))) {
+                    clearedAfterConfirm.add(held.action.target);
+                  }
+                }
                 if (status === 401) coverage.logoutUnauthorized++;
                 else coverage.logoutSuccesses++;
               } else coverage.logoutFailures++;
@@ -367,6 +378,17 @@ async function runModel(
       const hadFenceWhileActive = Boolean(
         before.kind === 'active' && hadFence && canRead && canWrite,
       );
+      const observerEpoch = storedEpoch();
+      const observerAwaitingConfirmed = Boolean(
+        target.label === 'B' &&
+        before.kind === 'logout-error' &&
+        observerEpoch &&
+        confirmedEpochs.has(observerEpoch) &&
+        !revocationEpochs.has(observerEpoch) &&
+        !currentMarker() &&
+        !hadFence &&
+        canRead,
+      );
       if (hadFenceWhileActive && before.kind === 'active') {
         target.suspendedKey = before.account.key;
         target.suspendedEpoch = activeEpoch;
@@ -386,6 +408,13 @@ async function runModel(
         if (after.kind === 'active' || after.kind === 'guest')
           errors.push(
             `I8 open active tab did not hide profile into syncing state during fence got=${after.kind}`,
+          );
+      }
+      if (observerAwaitingConfirmed) {
+        coverage.postConfirmObserverExitChecks++;
+        if (after.kind === 'logout-error' || after.kind === 'signing-out')
+          errors.push(
+            `I10 observer tab stayed stuck in ${after.kind} after owner confirmed 204/401`,
           );
       }
     }
@@ -571,6 +600,34 @@ async function runModel(
                 `I9 stale login callback published or mutated state after remount publishes=${stalePublishes}`,
               );
             }
+          } else if (
+            held?.action.name === 'logout' &&
+            held.action.owner === 'A'
+          ) {
+            const targetEpoch = held.action.target;
+            a.session.dispose();
+            listeners(1);
+            a.session.attachLifecycle();
+            listeners(2);
+            const status = [204, 401, 503][pick(3)] ?? 204;
+            reply(status);
+            await settle();
+            coverage.remountLogoutReconcileChecks++;
+            const afterKind = a.session.snapshot().kind;
+            if (afterKind === 'active' || afterKind === 'signing-out') {
+              errors.push(
+                `I11 owner logout after remount left unexpected state=${afterKind} status=${status}`,
+              );
+            }
+            if (
+              (status === 204 || status === 401) &&
+              targetEpoch &&
+              revocationEpochs.has(targetEpoch)
+            ) {
+              errors.push(
+                `I11 owner logout after remount did not release lock on status=${status}`,
+              );
+            }
           }
           break;
         }
@@ -589,6 +646,17 @@ async function runModel(
         coverage.resumedPersistence++;
         if (a.session.snapshot().kind !== viewBefore)
           errors.push('I3 persistence changed the pending revocation state');
+      }
+      const currentStored = storedEpoch();
+      if (currentStored && confirmedEpochs.has(currentStored)) {
+        if (!currentMarker()) {
+          clearedAfterConfirm.add(currentStored);
+          coverage.postConfirmNoZombieMarkerChecks++;
+        } else if (clearedAfterConfirm.has(currentStored)) {
+          errors.push(
+            `I10 pending marker reappeared after owner confirmed 204/401 epoch=${currentStored}`,
+          );
+        }
       }
       assert.deepEqual(
         errors,
@@ -627,7 +695,7 @@ test('schedule 1519 regression: storage write failure before profile publish fai
   });
 });
 
-test('two-tab session model checks I1 to I9 across three seeded interleavings', async (t) => {
+test('two-tab session model checks I1 to I11 across three seeded interleavings', async (t) => {
   for (const seed of modelSeeds) {
     await t.test(`seed 0x${seed.toString(16)}`, (st) =>
       runModel(st, {
