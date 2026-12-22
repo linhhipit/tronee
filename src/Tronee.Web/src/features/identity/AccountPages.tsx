@@ -49,7 +49,7 @@ export function accountErrorMessage(error: unknown) {
 }
 
 export function logoutErrorMessage(error: unknown) {
-  return `Phiên trên thiết bị này đã được đóng, nhưng chưa thể thu hồi phiên trên máy chủ. ${accountErrorMessage(error)}`;
+  return `Chưa đăng xuất xong vì máy chủ chưa xác nhận thu hồi phiên. ${accountErrorMessage(error)}`;
 }
 
 function useAccountAction() {

@@ -1545,3 +1545,79 @@ test('a late 401 is never sent again for another session or after logout', async
     session.dispose();
   }
 });
+
+test('a late 401 leads to at most one more send, and never with the rejected token', async () => {
+  for (const method of ['GET', 'POST']) {
+    // renewed: another caller renewed the token, and the new one is rejected too.
+    // updated: the same, but the workspaces change before the second 401.
+    // unchanged: only the workspaces changed, so the token was never renewed.
+    for (const stage of ['renewed', 'updated', 'unchanged'] as const) {
+      const late = deferred<Response>();
+      const second = deferred<Response>();
+      const renewal = deferred<void>();
+      const sent: string[] = [];
+      let refreshes = 0;
+      let workspaces = workspacesTenant;
+      const api = createIdentityApi(async (path, init) => {
+        const token = new Headers(init?.headers)
+          .get('Authorization')
+          ?.split('.')
+          .at(-1);
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          await renewal.promise;
+          return Response.json(access('sid-a', `t${refreshes + 1}`));
+        }
+        if (path === '/api/late') {
+          sent.push(token!);
+          if (sent.length > 2) return Response.json({});
+          return await (sent.length === 1 ? late : second).promise;
+        }
+        if (path === '/api/data' && token === 't1')
+          return new Response(null, { status: 401 });
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        return jsonAccount(path);
+      });
+      const session = createAccountSession(api, (op) => op());
+      await session.login(credentials);
+      const label = `${method} ${stage}`;
+      const slow = session.request(activeKey(session), '/api/late', { method });
+      const outcome = slow.then(
+        (response) => response.status,
+        (error: IdentityError) => error.status,
+      );
+      if (stage === 'unchanged') {
+        const before = activeKey(session);
+        workspaces = workspacesLandlord;
+        await session.recheck();
+        assert.notEqual(activeKey(session), before);
+      } else {
+        renewal.resolve();
+        await session.request(activeKey(session), '/api/data');
+      }
+      late.resolve(new Response(null, { status: 401 }));
+      await flushTurns();
+      if (stage === 'unchanged') {
+        assert.equal(session.snapshot().kind, 'checking', label);
+        assert.deepEqual(sent, ['t1'], label);
+        renewal.resolve();
+        second.resolve(Response.json({}));
+        assert.equal(await outcome, 200, label);
+        assert.equal(session.snapshot().kind, 'active', label);
+      } else {
+        if (stage === 'updated') {
+          workspaces = workspacesLandlord;
+          await session.recheck();
+        }
+        second.resolve(new Response(null, { status: 401 }));
+        assert.equal(await outcome, 401, label);
+        assert.equal(session.snapshot().kind, 'expired', label);
+      }
+      assert.deepEqual(sent, ['t1', 't2'], label);
+      assert.equal(refreshes, 1, label);
+      session.dispose();
+    }
+  }
+});

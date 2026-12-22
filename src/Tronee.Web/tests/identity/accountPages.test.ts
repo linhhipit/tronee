@@ -868,9 +868,8 @@ test('mounted React: unexpected 2xx never completes, server 409 session_supersed
       container.textContent.includes('Phiên của bạn đã kết thúc'),
       false,
     );
-    assert.ok(
-      container.textContent.includes('chưa thể thu hồi phiên trên máy chủ'),
-    );
+    assert.equal(container.textContent.includes('đã được đóng'), false);
+    assert.ok(container.textContent.includes('Chưa đăng xuất xong'));
     assert.ok(findButton(container, 'Thử lại thu hồi'));
     const continueBtn = findButton(container, 'Tiếp tục phiên');
     assert.ok(continueBtn);

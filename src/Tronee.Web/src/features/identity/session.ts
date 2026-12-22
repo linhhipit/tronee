@@ -669,23 +669,55 @@ export function createAccountSession(
     return response;
   }
 
-  // A 401 can arrive after another caller already renewed the same session. The
-  // server rejected the old token only, so send once more with the current one.
-  async function retryAfterRenewal(
-    previous: Access,
+  // Ends the session on screen if it still uses a token that the server rejected.
+  function endRejected(token: Access, owner: number) {
+    if (
+      !disposed &&
+      owner === lifecycle &&
+      committed?.access.accessToken === token.accessToken
+    ) {
+      clear('expired');
+    }
+  }
+
+  // Handles a 401 for a request whose generation has passed. The request is sent
+  // at most once more, and never with the token that was just rejected.
+  async function retryLate(
+    rejected: Access,
     sentBoundary: number,
     owner: number,
     path: string,
     init?: RequestInit,
-  ) {
-    const running = flow?.settled ?? recovery?.settled;
-    if (running) await abortable(running, init?.signal);
+  ): Promise<Response> {
+    const stillUsed = () =>
+      committed?.access.accessToken === rejected.accessToken;
+    if (!stillUsed()) {
+      const running = flow?.settled ?? recovery?.settled;
+      if (running) await abortable(running, init?.signal);
+    }
     if (disposed || owner !== lifecycle || boundary !== sentBoundary) {
       throw expired();
     }
     if (snapshot.kind === 'error') throw snapshot.error;
-    if (!committed || !sameSession(previous, committed.access)) throw expired();
-    return sendRequest(committed.key, path, init, true);
+    if (!committed || !sameSession(rejected, committed.access)) throw expired();
+    const { key, access } = committed;
+    // Only the profile or workspaces changed, so the session still needs a renewal.
+    if (stillUsed() || isAccessExpired(access)) {
+      return recoverAndRetryRequest(
+        joinOrStartRecovery(key, owner, access),
+        sentBoundary,
+        path,
+        init,
+      );
+    }
+    const response = await send(path, access.accessToken, init);
+    if (response.status === 401) {
+      endRejected(access, owner);
+      throw expired();
+    }
+    if (!isRead(init)) return deliverWrite(response, sentBoundary, owner);
+    requireCurrent(key, owner);
+    return response;
   }
 
   async function recoverAndRetryRequest(
@@ -705,6 +737,7 @@ export function createAccountSession(
       retry = await send(path, next.accessToken, init);
       if (retry.status === 401) {
         if (isSlotCurrent(slot)) clear('expired');
+        else endRejected(next, owner);
         throw expired();
       }
       // Verification updates the snapshot only. It never replaces the response.
@@ -749,15 +782,10 @@ export function createAccountSession(
     throw response.ok ? writeOutlivedSession() : expired();
   }
 
-  function request(key: number, path: string, init?: RequestInit) {
-    return sendRequest(key, path, init, false);
-  }
-
-  async function sendRequest(
+  async function request(
     key: number,
     path: string,
-    init: RequestInit | undefined,
-    resent: boolean,
+    init?: RequestInit,
   ): Promise<Response> {
     const owner = lifecycle;
     requireCurrent(key, owner);
@@ -782,8 +810,8 @@ export function createAccountSession(
     if (response.status === 401) {
       const joinable =
         recovery?.fromGen === key && isCurrent(recovery.checkingGen, owner);
-      if (!resent && !joinable && !isCurrent(key, owner)) {
-        return retryAfterRenewal(previous, sentBoundary, owner, path, init);
+      if (!joinable && !isCurrent(key, owner)) {
+        return retryLate(previous, sentBoundary, owner, path, init);
       }
       // Hide synchronously on 401 before waiting on any other operation.
       return recover();
