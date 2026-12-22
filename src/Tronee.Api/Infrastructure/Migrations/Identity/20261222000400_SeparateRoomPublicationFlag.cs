@@ -116,22 +116,29 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                 table: "Rooms");
 
             // Controlled rollback guard (D57-159):
-            // The legacy schema cannot represent a hidden room with non-Available operational status
-            // (Reserved, Occupied, or Maintenance) for either Fixed or ByOccupancy pricing.
-            // Recovery path before running Down: re-publish those rooms (IsPublished = true) or hide
-            // the parent property (Status = 'Hidden') and re-publish those rooms so operational status
-            // is preserved without exposing them publicly.
+            // Under the legacy schema, a room with Status in ('Reserved', 'Occupied', 'Maintenance') has no
+            // separate IsPublished flag, so it would appear publicly if its parent property is Published.
+            // If the parent property is Hidden or soft-deleted, the legacy schema still keeps the room
+            // non-public while preserving its operational Status, and a subsequent Up recomputes IsPublished
+            // fail-closed.
+            // Recovery path before running Down: hide the parent property via API (POST /api/properties/{id}/publication
+            // with published=false -> Status='Hidden'), then run Down.
             migrationBuilder.Sql("""
                 DO $$
                 DECLARE
                     unrepresentable_count integer;
                 BEGIN
                     SELECT count(*) INTO unrepresentable_count
-                    FROM "Rooms"
-                    WHERE NOT "IsPublished" AND "Status" <> 'Available';
+                    FROM "Rooms" AS r
+                    INNER JOIN "RentalProperties" AS p ON p."Id" = r."RentalPropertyId"
+                    WHERE r."DeletedAt" IS NULL
+                      AND NOT r."IsPublished"
+                      AND r."Status" <> 'Available'
+                      AND p."DeletedAt" IS NULL
+                      AND p."Status" = 'Published';
 
                     IF unrepresentable_count > 0 THEN
-                        RAISE EXCEPTION 'Cannot roll back SeparateRoomPublicationFlag: % room row(s) are hidden with non-Available operational status (Reserved/Occupied/Maintenance). Re-publish those rooms (or hide the parent property first) before running Down.', unrepresentable_count;
+                        RAISE EXCEPTION 'Cannot roll back SeparateRoomPublicationFlag: % hidden room row(s) with non-Available operational status (Reserved/Occupied/Maintenance) belong to a Published property. Hide the parent property via API before running Down.', unrepresentable_count;
                     END IF;
                 END;
                 $$;
