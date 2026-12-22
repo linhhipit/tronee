@@ -8,6 +8,7 @@ namespace Tronee.Api.Features.Property;
 internal sealed record RoomPriceRequest(int OccupantCount, decimal MonthlyRent);
 internal sealed record SaveRoomRequest(string? RoomNumber, int? Floor, decimal? AreaM2, int? MaxOccupants,
     string? PricingMode, decimal? MonthlyRent, IReadOnlyList<RoomPriceRequest>? PriceTiers);
+internal sealed record SaveRoomPricingRequest(decimal? MonthlyRent, IReadOnlyList<RoomPriceRequest>? PriceTiers);
 
 internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications applications, TimeProvider clock)
 {
@@ -67,16 +68,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         room.PricingMode = draft.PricingMode;
         room.MonthlyRent = input.MonthlyRent;
         room.UpdatedAt = now;
-        var requested = tiers.ToDictionary(tier => tier.OccupantCount);
-        foreach (var existing in room.PriceTiers.ToArray())
-        {
-            if (requested.Remove(existing.OccupantCount, out var matching))
-                existing.MonthlyRent = matching.MonthlyRent;
-            else
-                room.PriceTiers.Remove(existing);
-        }
-        foreach (var tier in requested.Values)
-            room.PriceTiers.Add(new() { RoomId = room.Id, OccupantCount = tier.OccupantCount, MonthlyRent = tier.MonthlyRent });
+        ApplyPriceTiers(room, tiers);
         try
         {
             await db.SaveChangesAsync(token);
@@ -89,6 +81,56 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         }
 
         return roomId is null ? Results.Created($"/api/properties/{propertyId}/rooms/{room.Id}", Project(room)) : Results.Ok(Project(room));
+    }
+
+    public async Task<IResult> SavePricingAsync(PropertyActor actor, Guid propertyId, Guid roomId,
+        SaveRoomPricingRequest input, CancellationToken token)
+    {
+        var tiers = input.PriceTiers ?? [];
+        if (tiers.Any(tier => tier is null))
+            return PropertyEndpoints.Invalid("room_invalid_price", "Giá thuê chưa hợp lệ với cách tính giá đã chọn.");
+
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate: true, token);
+        if (property is null || property.Type.RentalMode != "ByRoom")
+            return PropertyEndpoints.NotFound();
+
+        if (property.Status is not (PropertyStatus.Hidden or PropertyStatus.Published))
+            return PropertyEndpoints.Conflict("property_not_approved", "Tài sản chưa được duyệt.");
+
+        var room = await LoadRoomAsync(propertyId, roomId, token);
+        if (room is null)
+            return PropertyEndpoints.NotFound();
+
+        var tierTuples = tiers.Select(tier => (tier.OccupantCount, tier.MonthlyRent)).ToArray();
+        var outcome = ListingPublicationPolicy.EvaluateRoomPricingUpdate(
+            room.PricingMode, room.MaxOccupants, room.IsPublished, input.MonthlyRent, tierTuples);
+        if (outcome == RoomPricingUpdateOutcome.InvalidPrice)
+            return PropertyEndpoints.Invalid("room_invalid_price", "Giá thuê chưa hợp lệ với cách tính giá đã chọn.");
+        if (outcome == RoomPricingUpdateOutcome.PublishedPriceRequired)
+            return PropertyEndpoints.Conflict("room_price_required",
+                "Phòng đang hiển thị công khai phải có giá thuê hoặc đủ bậc giá hợp lệ.");
+
+        room.MonthlyRent = input.MonthlyRent;
+        room.UpdatedAt = clock.GetUtcNow();
+        ApplyPriceTiers(room, tiers);
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Results.Ok(Project(room));
+    }
+
+    private static void ApplyPriceTiers(RoomRow room, IReadOnlyList<RoomPriceRequest> tiers)
+    {
+        var requested = tiers.ToDictionary(tier => tier.OccupantCount);
+        foreach (var existing in room.PriceTiers.ToArray())
+        {
+            if (requested.Remove(existing.OccupantCount, out var matching))
+                existing.MonthlyRent = matching.MonthlyRent;
+            else
+                room.PriceTiers.Remove(existing);
+        }
+        foreach (var tier in requested.Values)
+            room.PriceTiers.Add(new() { RoomId = room.Id, OccupantCount = tier.OccupantCount, MonthlyRent = tier.MonthlyRent });
     }
 
     public async Task<IResult> GetOwnedRoomAsync(PropertyActor actor, Guid propertyId, Guid id, CancellationToken token)

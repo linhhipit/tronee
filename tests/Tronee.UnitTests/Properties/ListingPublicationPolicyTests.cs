@@ -122,4 +122,37 @@ public sealed class ListingPublicationPolicyTests
         Assert.False(ListingPublicationPolicy.MeetsPublicRoomRequirements(RoomStatus.Available, hasRentalPolicy: true, hasRoomCoverImage: true, RoomDraftCreation.PricingMode.ByOccupancy, 2, null, incompleteTiers));
         Assert.True(ListingPublicationPolicy.MeetsPublicRoomRequirements(RoomStatus.Occupied, hasRentalPolicy: true, hasRoomCoverImage: true, RoomDraftCreation.PricingMode.ByOccupancy, 2, null, completeTiers));
     }
+
+    [Fact]
+    public void RoomPricingUpdateValidatesDraftAndQ04RulesForHiddenAndPublishedRooms()
+    {
+        (int, decimal)[] completeTiers = [(1, 3_000_000m), (2, 3_600_000m)];
+        (int, decimal)[] incompleteTiers = [(1, 3_000_000m)];
+        (int, decimal)[] duplicateTiers = [(1, 3_000_000m), (1, 3_500_000m)];
+        (int, decimal)[] outOfRangeTiers = [(1, 3_000_000m), (3, 4_000_000m)];
+
+        Assert.Equal(RoomPricingUpdateOutcome.Allowed,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.Fixed, 2, isPublished: false, null, []));
+        Assert.Equal(RoomPricingUpdateOutcome.Allowed,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.Fixed, 2, isPublished: true, 4_000_000m, []));
+        Assert.Equal(RoomPricingUpdateOutcome.PublishedPriceRequired,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.Fixed, 2, isPublished: true, null, []));
+        Assert.Equal(RoomPricingUpdateOutcome.InvalidPrice,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.Fixed, 2, isPublished: false, 0m, []));
+        Assert.Equal(RoomPricingUpdateOutcome.InvalidPrice,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.Fixed, 2, isPublished: false, 3_500_000m, incompleteTiers));
+
+        Assert.Equal(RoomPricingUpdateOutcome.Allowed,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.ByOccupancy, 2, isPublished: false, null, incompleteTiers));
+        Assert.Equal(RoomPricingUpdateOutcome.Allowed,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.ByOccupancy, 2, isPublished: true, null, completeTiers));
+        Assert.Equal(RoomPricingUpdateOutcome.PublishedPriceRequired,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.ByOccupancy, 2, isPublished: true, null, incompleteTiers));
+        Assert.Equal(RoomPricingUpdateOutcome.InvalidPrice,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.ByOccupancy, 2, isPublished: false, 3_000_000m, completeTiers));
+        Assert.Equal(RoomPricingUpdateOutcome.InvalidPrice,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.ByOccupancy, 2, isPublished: false, null, duplicateTiers));
+        Assert.Equal(RoomPricingUpdateOutcome.InvalidPrice,
+            ListingPublicationPolicy.EvaluateRoomPricingUpdate(RoomDraftCreation.PricingMode.ByOccupancy, 2, isPublished: false, null, outOfRangeTiers));
+    }
 }

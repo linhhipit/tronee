@@ -40,6 +40,8 @@ internal static class PropertyEndpoints
             CancellationToken token) => rooms.GetOwnedRoomAsync(Actor(user), propertyId, roomId, token));
         landlord.MapPost("/rooms/{roomId:guid}/draft", (Guid propertyId, Guid roomId, SaveRoomRequest input, ClaimsPrincipal user,
             PropertyRooms rooms, CancellationToken token) => rooms.SaveDraftAsync(Actor(user), propertyId, roomId, input, token));
+        landlord.MapPost("/rooms/{roomId:guid}/pricing", (Guid propertyId, Guid roomId, SaveRoomPricingRequest input, ClaimsPrincipal user,
+            PropertyRooms rooms, CancellationToken token) => rooms.SavePricingAsync(Actor(user), propertyId, roomId, input, token));
         landlord.MapGet("/rental-policy", (Guid propertyId, ClaimsPrincipal user, PropertyRentalSettings settings,
             CancellationToken token) => settings.GetPolicyAsync(Actor(user), propertyId, token));
         landlord.MapPost("/rental-policy", (Guid propertyId, SaveRentalPolicyRequest input, ClaimsPrincipal user,

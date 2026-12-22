@@ -35,6 +35,13 @@ internal enum RoomPublicationGate
     ValidPriceRequired
 }
 
+internal enum RoomPricingUpdateOutcome
+{
+    Allowed,
+    InvalidPrice,
+    PublishedPriceRequired
+}
+
 internal static class ListingPublicationPolicy
 {
     public static bool TryParseSupportedMediaType(string? value, out ListingMediaType mediaType)
@@ -150,4 +157,32 @@ internal static class ListingPublicationPolicy
                 priceTiers.Select(tier => tier.OccupantCount).Distinct().Count() == maxOccupants,
             _ => false
         };
+
+    public static RoomPricingUpdateOutcome EvaluateRoomPricingUpdate(
+        RoomDraftCreation.PricingMode pricingMode,
+        int maxOccupants,
+        bool isPublished,
+        decimal? monthlyRent,
+        IReadOnlyList<(int OccupantCount, decimal MonthlyRent)> priceTiers)
+    {
+        var validDraftPrices = pricingMode switch
+        {
+            RoomDraftCreation.PricingMode.Fixed =>
+                priceTiers.Count == 0 && (monthlyRent is null || PropertySubmission.IsRent(monthlyRent)),
+            RoomDraftCreation.PricingMode.ByOccupancy =>
+                monthlyRent is null && maxOccupants > 0 &&
+                priceTiers.All(tier => tier.OccupantCount >= 1 && tier.OccupantCount <= maxOccupants &&
+                    PropertySubmission.IsRent(tier.MonthlyRent)) &&
+                priceTiers.Select(tier => tier.OccupantCount).Distinct().Count() == priceTiers.Count,
+            _ => false
+        };
+
+        if (!validDraftPrices)
+            return RoomPricingUpdateOutcome.InvalidPrice;
+
+        if (isPublished && !HasValidPublishPrice(pricingMode, maxOccupants, monthlyRent, priceTiers))
+            return RoomPricingUpdateOutcome.PublishedPriceRequired;
+
+        return RoomPricingUpdateOutcome.Allowed;
+    }
 }
