@@ -158,7 +158,9 @@ export function LoginPage() {
     <div className="account-flow">
       <h1>Đăng nhập</h1>
       {state.kind === 'expired' && <SessionRecovery showLoginLink={false} />}
-      {(state.kind === 'signing-out' || state.kind === 'logout-error') && (
+      {(state.kind === 'signing-out' ||
+        state.kind === 'logout-error' ||
+        state.kind === 'waiting-other-tab') && (
         <LogoutRecovery showLoginLink={false} />
       )}
       <form
@@ -428,6 +430,18 @@ function LogoutRecovery({
 }) {
   const { session, state } = useAccountSession();
   const retry = useAccountAction();
+  if (state.kind === 'waiting-other-tab') {
+    return (
+      <>
+        <p role="status">Đang chờ tab khác hoàn tất đăng xuất…</p>
+        {showLoginLink && (
+          <div className="account-links">
+            <Link to="/dang-nhap">Đăng nhập lại</Link>
+          </div>
+        )}
+      </>
+    );
+  }
   if (state.kind === 'signing-out') {
     return (
       <>
@@ -439,8 +453,8 @@ function LogoutRecovery({
             aria-disabled={retry.pending}
             onClick={() =>
               void retry.run(async () => {
-                await session.logout();
-                onCompleted?.();
+                const result = await session.logout();
+                if (result === 'completed') onCompleted?.();
               })
             }
           >
@@ -468,8 +482,8 @@ function LogoutRecovery({
           aria-disabled={retry.pending}
           onClick={() =>
             void retry.run(async () => {
-              await session.logout();
-              onCompleted?.();
+              const result = await session.logout();
+              if (result === 'completed') onCompleted?.();
             })
           }
         >
@@ -488,7 +502,11 @@ export function SessionRecovery({
 } = {}) {
   const { session, state } = useAccountSession();
   const resume = useAccountAction();
-  if (state.kind === 'signing-out' || state.kind === 'logout-error') {
+  if (
+    state.kind === 'signing-out' ||
+    state.kind === 'logout-error' ||
+    state.kind === 'waiting-other-tab'
+  ) {
     return <LogoutRecovery showLoginLink={showLoginLink} />;
   }
   if (state.kind === 'syncing') {
@@ -573,7 +591,11 @@ export function AccountPage({
     });
   }
 
-  if (state.kind === 'signing-out' || state.kind === 'logout-error') {
+  if (
+    state.kind === 'signing-out' ||
+    state.kind === 'logout-error' ||
+    state.kind === 'waiting-other-tab'
+  ) {
     return (
       <div className="account-flow">
         <h1>{heading}</h1>
@@ -634,10 +656,12 @@ export function AccountPage({
           aria-disabled={action.pending}
           onClick={() =>
             void action.run(async () => {
-              setSigningOutHere(true);
-              if (!switching) onSignedOut?.();
-              await session.logout();
-              finishSignOut();
+              const result = await session.logout();
+              if (result === 'completed') {
+                setSigningOutHere(true);
+                if (!switching) onSignedOut?.();
+                finishSignOut();
+              }
             })
           }
         >

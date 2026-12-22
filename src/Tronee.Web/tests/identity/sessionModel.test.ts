@@ -6,12 +6,14 @@ import {
   type IdentityApi,
 } from '../../src/features/identity/identityApi.ts';
 import { createAccountSession } from '../../src/features/identity/session.ts';
+import { browserRevocationLock } from '../../src/features/identity/sessionLock.ts';
 import {
   pendingLogoutKey,
   sessionEpochKey,
   sessionLoginKey,
   sessionStorage,
 } from '../../src/features/identity/sessionStorage.ts';
+import { createFakeLockManager } from './fakeWebLocks.ts';
 
 const modelSeeds = [0x9954977c, 0x5eedc0de, 0x71a22f09] as const;
 const schedules = 2_500;
@@ -99,20 +101,9 @@ async function runModel(
     now = end;
   }
 
-  const revocationEpochs = new Set<string>();
-  const revocationLock = {
-    available: true,
-    async held(epoch: string) {
-      return revocationEpochs.has(epoch);
-    },
-    async acquire(epoch: string) {
-      revocationEpochs.add(epoch);
-      return true;
-    },
-    release(epoch: string) {
-      revocationEpochs.delete(epoch);
-    },
-  };
+  const fakeLocks = createFakeLockManager();
+  const isLockHeld = (ep: string) =>
+    fakeLocks.isExclusiveHeld('tronee.revocation.' + ep);
 
   const coverage = {
     logins: 0,
@@ -137,10 +128,12 @@ async function runModel(
     postConfirmNoZombieMarkerChecks: 0,
     postConfirmObserverExitChecks: 0,
     remountLogoutReconcileChecks: 0,
+    singleHttpLogoutChecks: 0,
+    logoutWaitingResultChecks: 0,
   };
 
   for (let schedule = 0; schedule < options.scheduleCount; schedule++) {
-    revocationEpochs.clear();
+    fakeLocks.reset();
     now = 0;
     const history: string[] = [];
     const errors: string[] = [];
@@ -216,6 +209,10 @@ async function runModel(
             coverage.logoutCalls++;
             if (target && held.action.target !== epochOf(target))
               errors.push('I2 logout targeted a different epoch');
+            if (held.action.target && confirmedEpochs.has(held.action.target))
+              errors.push(
+                'I12 duplicate HTTP logout after epoch was already confirmed 204/401',
+              );
           }
           return new Promise((resolve, reject) => {
             serverReply = (status) => {
@@ -224,6 +221,7 @@ async function runModel(
                 if (held?.action.target) {
                   outstanding.delete(held.action.target);
                   confirmedEpochs.add(held.action.target);
+                  coverage.singleHttpLogoutChecks++;
                   if (!durable.has(pendingLogoutKey(held.action.target))) {
                     clearedAfterConfirm.add(held.action.target);
                   }
@@ -292,7 +290,7 @@ async function runModel(
           });
         },
         sessionStorage(() => shared),
-        revocationLock,
+        browserRevocationLock(fakeLocks.locks),
       );
       const tab = {
         label,
@@ -327,7 +325,7 @@ async function runModel(
           );
         if (currentMarker())
           errors.push('I1 published over a current pending marker');
-        if (revocationEpochs.has(shown))
+        if (isLockHeld(shown))
           errors.push(
             "I1' published while a live tab held the revocation lock",
           );
@@ -370,7 +368,7 @@ async function runModel(
           : undefined;
       const hadUnpersistedLock = Boolean(
         activeEpoch &&
-        revocationEpochs.has(activeEpoch) &&
+        isLockHeld(activeEpoch) &&
         !currentMarker() &&
         canRead &&
         canWrite,
@@ -381,10 +379,11 @@ async function runModel(
       const observerEpoch = storedEpoch();
       const observerAwaitingConfirmed = Boolean(
         target.label === 'B' &&
-        before.kind === 'logout-error' &&
+        (before.kind === 'waiting-other-tab' ||
+          before.kind === 'logout-error') &&
         observerEpoch &&
         confirmedEpochs.has(observerEpoch) &&
-        !revocationEpochs.has(observerEpoch) &&
+        !isLockHeld(observerEpoch) &&
         !currentMarker() &&
         !hadFence &&
         canRead,
@@ -412,7 +411,11 @@ async function runModel(
       }
       if (observerAwaitingConfirmed) {
         coverage.postConfirmObserverExitChecks++;
-        if (after.kind === 'logout-error' || after.kind === 'signing-out')
+        if (
+          after.kind === 'waiting-other-tab' ||
+          after.kind === 'logout-error' ||
+          after.kind === 'signing-out'
+        )
           errors.push(
             `I10 observer tab stayed stuck in ${after.kind} after owner confirmed 204/401`,
           );
@@ -430,8 +433,10 @@ async function runModel(
       const epochBefore = storedEpoch();
       const markerBefore = currentMarker();
       const viewBefore = a.session.snapshot().kind;
-      const selected = options.fixedActions?.[step] ?? pick(20);
+      const selected = options.fixedActions?.[step] ?? pick(21);
       history.push(selected.toString());
+      const bWasWaitingBeforeStep =
+        b.session.snapshot().kind === 'waiting-other-tab';
       switch (selected) {
         case 0:
           a.run({ name: 'login' });
@@ -504,7 +509,7 @@ async function runModel(
                 canWrite &&
                 !durable.has(sessionLoginKey) &&
                 !currentMarker() &&
-                !(epochAt4xx && revocationEpochs.has(epochAt4xx))
+                !(epochAt4xx && isLockHeld(epochAt4xx))
               ) {
                 await tab.session.otherTabChanged();
                 await settle();
@@ -557,7 +562,7 @@ async function runModel(
               : undefined;
           const hadUnpersistedLockB = Boolean(
             activeEpochB &&
-            revocationEpochs.has(activeEpochB) &&
+            isLockHeld(activeEpochB) &&
             !currentMarker() &&
             canRead &&
             canWrite,
@@ -622,7 +627,7 @@ async function runModel(
             if (
               (status === 204 || status === 401) &&
               targetEpoch &&
-              revocationEpochs.has(targetEpoch)
+              isLockHeld(targetEpoch)
             ) {
               errors.push(
                 `I11 owner logout after remount did not release lock on status=${status}`,
@@ -634,8 +639,64 @@ async function runModel(
         case 19:
           await notifyTab(pick(2) ? a : b);
           break;
+        case 20: {
+          const ep = storedEpoch();
+          const bKind = b.session.snapshot().kind;
+          if (
+            ep &&
+            isLockHeld(ep) &&
+            (bKind === 'active' || bKind === 'waiting-other-tab')
+          ) {
+            let settledOutcome: string | undefined;
+            void b.session.logout().then(
+              (outcome) => {
+                settledOutcome = outcome;
+              },
+              () => {
+                settledOutcome = 'error';
+              },
+            );
+            await settle();
+            if (settledOutcome !== undefined) {
+              coverage.logoutWaitingResultChecks++;
+              if (settledOutcome !== 'waiting-other-tab') {
+                errors.push(
+                  `I13 logout while another tab held lock returned=${settledOutcome}`,
+                );
+              }
+              if (b.session.snapshot().kind === 'active') {
+                errors.push(
+                  'I13 logout while another tab held lock kept profile active',
+                );
+              }
+            }
+          }
+          break;
+        }
       }
       await settle();
+      if (
+        bWasWaitingBeforeStep &&
+        storedEpoch() &&
+        confirmedEpochs.has(storedEpoch()!) &&
+        !isLockHeld(storedEpoch()!) &&
+        !currentMarker() &&
+        canRead &&
+        canWrite &&
+        !durable.has(sessionLoginKey)
+      ) {
+        coverage.postConfirmObserverExitChecks++;
+        const afterB = b.session.snapshot().kind;
+        if (
+          afterB === 'waiting-other-tab' ||
+          afterB === 'logout-error' ||
+          afterB === 'signing-out'
+        ) {
+          errors.push(
+            `I10 observer stayed stuck in ${afterB} after exclusive lock released asynchronously`,
+          );
+        }
+      }
       if (
         epochBefore === storedEpoch() &&
         !markerBefore &&
@@ -667,6 +728,11 @@ async function runModel(
     a.session.dispose();
     b.session.dispose();
     listeners(0);
+    assert.equal(
+      fakeLocks.pendingCount(),
+      0,
+      'I4 dispose cancels observer shared lock waiters immediately',
+    );
     assert.equal(timers.size, 0, 'I4 dispose cancels retries immediately');
     for (let step = 0; step < steps && (lockQueue.length || held); step++) {
       reply(503);
@@ -695,7 +761,7 @@ test('schedule 1519 regression: storage write failure before profile publish fai
   });
 });
 
-test('two-tab session model checks I1 to I11 across three seeded interleavings', async (t) => {
+test('two-tab session model checks I1 to I13 across three seeded interleavings', async (t) => {
   for (const seed of modelSeeds) {
     await t.test(`seed 0x${seed.toString(16)}`, (st) =>
       runModel(st, {

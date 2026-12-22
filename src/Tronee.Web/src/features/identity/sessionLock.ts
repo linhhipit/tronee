@@ -96,7 +96,9 @@ export function browserRevocationLock(
       const name = 'tronee.revocation.' + epoch;
       try {
         const state = await locks.query();
-        return (state.held ?? []).some((lock) => lock.name === name);
+        return (state.held ?? []).some(
+          (lock) => lock.name === name && lock.mode === 'exclusive',
+        );
       } catch {
         return true;
       }
@@ -133,6 +135,17 @@ export function browserRevocationLock(
     },
     release(epoch: string) {
       releases.get(epoch)?.();
+    },
+    async waitForRelease(epoch: string, signal: AbortSignal): Promise<boolean> {
+      if (!locks || signal.aborted) return false;
+      const name = 'tronee.revocation.' + epoch;
+      try {
+        return await locks.request(name, { mode: 'shared', signal }, (lock) =>
+          Boolean(lock),
+        );
+      } catch {
+        return false;
+      }
     },
   };
 }

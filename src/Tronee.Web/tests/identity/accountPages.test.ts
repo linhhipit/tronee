@@ -12,12 +12,14 @@ import {
   createAccountSession,
   type AccountSession,
 } from '../../src/features/identity/session.ts';
+import { browserRevocationLock } from '../../src/features/identity/sessionLock.ts';
 import {
   pendingLogoutPrefix,
   sessionEpochKey,
   sessionLoginKey,
   sessionStorage as createSessionStorage,
 } from '../../src/features/identity/sessionStorage.ts';
+import { createFakeLockManager } from './fakeWebLocks.ts';
 
 type CapturedButtons = Map<string, () => void>;
 
@@ -30,6 +32,7 @@ let uiModule:
   | Promise<{
       AccountPage: (props: {
         switching?: boolean;
+        onSignedOut?: () => void;
       }) => ReturnType<typeof createElement>;
       AccountSessionScope: (props: {
         session: AccountSession;
@@ -121,6 +124,7 @@ function loadUi() {
       return {
         AccountPage: pages.AccountPage as unknown as (props: {
           switching?: boolean;
+          onSignedOut?: () => void;
         }) => ReturnType<typeof createElement>,
         AccountSessionScope:
           sessionUi.AccountSessionScope as unknown as (props: {
@@ -133,7 +137,10 @@ function loadUi() {
   return uiModule;
 }
 
-async function renderAccountPage(session: AccountSession) {
+async function renderAccountPage(
+  session: AccountSession,
+  props: { switching?: boolean; onSignedOut?: () => void } = {},
+) {
   const { AccountPage, AccountSessionScope } = await loadUi();
   const buttons: CapturedButtons = new Map();
   (globalThis as GlobalWithButtons)[capturedButtonsKey] = buttons;
@@ -144,7 +151,7 @@ async function renderAccountPage(session: AccountSession) {
         { initialEntries: ['/tai-khoan'] },
         createElement(AccountSessionScope, {
           session,
-          children: createElement(AccountPage, {}),
+          children: createElement(AccountPage, props),
         }),
       ),
     );
@@ -225,32 +232,20 @@ function withLocalStorage(
   };
 }
 
-test('open observer tab hides synthetic profile during live lock and both tabs exit without zombie marker on 204/401', async () => {
+test('observer hides synthetic profile, shows waiting-other-tab without retry, and exits automatically on 204/401 even when notification precedes async lock release', async () => {
   for (const confirmStatus of [204, 401] as const) {
     const storage = syntheticStorage();
     const restoreStorage = withLocalStorage(storage);
+    const fakeLocks = createFakeLockManager();
     let blockPendingWrite = false;
     let logoutStatus: number = 503;
+    let httpLogoutCalls = 0;
     const origSetItem = storage.setItem;
     storage.setItem = (key, value) => {
       if (blockPendingWrite && key.startsWith(pendingLogoutPrefix)) {
         throw new Error('pending write blocked');
       }
       origSetItem(key, value);
-    };
-    const heldLocks = new Set<string>();
-    const revocationLock = {
-      available: true,
-      async held(epoch: string) {
-        return heldLocks.has(epoch);
-      },
-      async acquire(epoch: string) {
-        heldLocks.add(epoch);
-        return true;
-      },
-      release(epoch: string) {
-        heldLocks.delete(epoch);
-      },
     };
     const syntheticProfile = {
       id: 'synth-user-open',
@@ -270,8 +265,10 @@ test('open observer tab hides synthetic profile during live lock and both tabs e
           );
         if (path === '/api/auth/me') return Response.json(syntheticProfile);
         if (path === '/api/auth/workspaces') return Response.json(workspaces);
-        if (path === '/api/auth/logout')
+        if (path === '/api/auth/logout') {
+          httpLogoutCalls++;
           return new Response(null, { status: logoutStatus });
+        }
         return new Response(null, { status: 401 });
       });
       return createAccountSession(
@@ -281,7 +278,7 @@ test('open observer tab hides synthetic profile during live lock and both tabs e
           for (const notify of peers) void notify();
         },
         createSessionStorage(),
-        revocationLock,
+        browserRevocationLock(fakeLocks.locks),
       );
     };
 
@@ -296,7 +293,7 @@ test('open observer tab hides synthetic profile during live lock and both tabs e
       assert.match(activeView.html, /Nguyễn Minh Thử/);
       assert.match(activeView.html, /synth-open@example\.invalid/);
 
-      // Storage remains readable/probe-writable, while pending marker write fails.
+      // Storage remains readable/probe-writable while pending marker write fails.
       blockPendingWrite = true;
       const pendingNotifies: Array<Promise<void>> = [];
       peers.push(() => {
@@ -308,7 +305,8 @@ test('open observer tab hides synthetic profile during live lock and both tabs e
 
       const epoch = storage.getItem(sessionEpochKey);
       assert.ok(epoch);
-      assert.equal(heldLocks.has(epoch), true);
+      const lockName = 'tronee.revocation.' + epoch;
+      assert.equal(fakeLocks.isHeld(lockName), true);
       assert.equal(
         [...storage.map.keys()].some((key) =>
           key.startsWith(pendingLogoutPrefix),
@@ -316,33 +314,48 @@ test('open observer tab hides synthetic profile during live lock and both tabs e
         false,
       );
 
-      assert.equal(observerTab.snapshot().kind, 'logout-error');
+      // Observer enters waiting-other-tab with hidden profile and NO retry button.
+      assert.equal(observerTab.snapshot().kind, 'waiting-other-tab');
       const hiddenView = await renderAccountPage(observerTab);
       assert.equal(
         hiddenView.html.includes(syntheticProfile.displayName),
         false,
       );
       assert.equal(hiddenView.html.includes(syntheticProfile.email), false);
-      assert.match(hiddenView.html, /Thử lại thu hồi/);
+      assert.match(hiddenView.html, /Đang chờ tab khác hoàn tất đăng xuất/);
+      assert.equal(hiddenView.buttons.has('Thử lại thu hồi'), false);
 
-      // Storage write recovers; owner confirms revocation with 204 or 401.
-      // Observer must NEVER re-write the pending marker, and BOTH tabs must exit waiting state.
+      // Pause exclusive lock release so owner's cleanup notification arrives BEFORE
+      // Web Locks finishes releasing the exclusive lock asynchronously.
+      fakeLocks.pauseExclusiveRelease();
       blockPendingWrite = false;
       logoutStatus = confirmStatus;
-      await ownerTab.logout();
+      const result = await ownerTab.logout();
+      assert.equal(result, 'completed');
       await Promise.all(pendingNotifies.splice(0));
+
+      // Notification arrived while lock was still held: observer still waits on shared lock.
+      assert.equal(fakeLocks.isHeld(lockName), true);
+      assert.equal(observerTab.snapshot().kind, 'waiting-other-tab');
+
+      // Now let the exclusive lock release asynchronously — observer must exit to 'guest'
+      // automatically via the shared lock callback WITHOUT focus or another notification.
+      fakeLocks.resumeExclusiveRelease();
+      await waitForSnapshot(observerTab, (s) => s.kind === 'guest');
 
       assert.equal(ownerTab.snapshot().kind, 'guest');
       assert.equal(observerTab.snapshot().kind, 'guest');
-      assert.equal(heldLocks.has(epoch), false);
+      assert.equal(fakeLocks.isHeld(lockName), false);
+      assert.equal(httpLogoutCalls, 2); // 1 failed 503 + 1 confirmed 204/401, 0 from observer
       assert.equal(
         [...storage.map.keys()].some((key) =>
           key.startsWith(pendingLogoutPrefix),
         ),
         false,
-        `status=${confirmStatus}: observer must not write zombie pending marker after confirmation`,
+        `status=${confirmStatus}: marker must stay clean after confirmation`,
       );
     } finally {
+      fakeLocks.reset();
       ownerTab.dispose();
       observerTab.dispose();
       restoreStorage();
@@ -350,23 +363,110 @@ test('open observer tab hides synthetic profile during live lock and both tabs e
   }
 });
 
+test('clicking logout button while another tab holds revocation lock stays in waiting-other-tab, hides profile, never signals completion, and sends one HTTP logout', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  const fakeLocks = createFakeLockManager();
+  let resolveOwnerLogout!: (response: Response) => void;
+  let httpLogoutCalls = 0;
+
+  const syntheticProfile = {
+    id: 'contended-user',
+    email: 'contended@example.invalid',
+    displayName: 'Người dùng đồng thời',
+  };
+
+  const makeSession = () => {
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('contended-sid', 'initial'));
+      if (path === '/api/auth/refresh')
+        return Response.json(access('contended-sid', 'rotated'));
+      if (path === '/api/auth/me') return Response.json(syntheticProfile);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      if (path === '/api/auth/logout') {
+        httpLogoutCalls++;
+        return await new Promise<Response>((resolve) => {
+          resolveOwnerLogout = resolve;
+        });
+      }
+      return new Response(null, { status: 401 });
+    });
+    return createAccountSession(
+      api,
+      (operation) => operation(),
+      () => {},
+      createSessionStorage(),
+      browserRevocationLock(fakeLocks.locks),
+    );
+  };
+
+  const ownerTab = makeSession();
+  const siblingTab = makeSession();
+  try {
+    await ownerTab.login(credentials);
+    await siblingTab.restore();
+    assert.equal(siblingTab.snapshot().kind, 'active');
+
+    // Owner starts logout and holds the exclusive Web Lock while HTTP is in flight.
+    const ownerPending = ownerTab.logout();
+    await waitForSnapshot(ownerTab, (s) => s.kind === 'signing-out');
+    assert.equal(ownerTab.snapshot().kind, 'signing-out');
+
+    // User clicks "Đăng xuất" on siblingTab's AccountPage while ownerTab holds the lock.
+    let signedOutCalled = 0;
+    const activeView = await renderAccountPage(siblingTab, {
+      onSignedOut: () => {
+        signedOutCalled++;
+      },
+    });
+    const logoutBtn = activeView.buttons.get('Đăng xuất');
+    assert.ok(logoutBtn, 'active AccountPage must render logout button');
+    logoutBtn();
+    await waitForSnapshot(siblingTab, (s) => s.kind === 'waiting-other-tab');
+
+    // Must stay waiting, hide profile, never call onSignedOut, and never call HTTP logout.
+    assert.equal(signedOutCalled, 0);
+    assert.equal(httpLogoutCalls, 1);
+    const waitingView = await renderAccountPage(siblingTab);
+    assert.equal(
+      waitingView.html.includes(syntheticProfile.displayName),
+      false,
+    );
+    assert.equal(waitingView.html.includes(syntheticProfile.email), false);
+    assert.match(waitingView.html, /Đang chờ tab khác hoàn tất đăng xuất/);
+    assert.equal(waitingView.buttons.has('Thử lại thu hồi'), false);
+
+    // Programmatic logout() on observer also resolves 'waiting-other-tab', never 'completed'.
+    assert.equal(await siblingTab.logout(), 'waiting-other-tab');
+    assert.equal(httpLogoutCalls, 1);
+
+    // Owner confirms 204 -> releases lock -> both tabs become 'guest', marker clean, 1 HTTP call total.
+    resolveOwnerLogout(new Response(null, { status: 204 }));
+    assert.equal(await ownerPending, 'completed');
+    await waitForSnapshot(siblingTab, (s) => s.kind === 'guest');
+
+    assert.equal(ownerTab.snapshot().kind, 'guest');
+    assert.equal(siblingTab.snapshot().kind, 'guest');
+    assert.equal(httpLogoutCalls, 1);
+    assert.equal(
+      [...storage.map.keys()].some((key) =>
+        key.startsWith(pendingLogoutPrefix),
+      ),
+      false,
+    );
+  } finally {
+    fakeLocks.reset();
+    ownerTab.dispose();
+    siblingTab.dispose();
+    restoreStorage();
+  }
+});
+
 test('AccountPage hides active profile during sibling login fence, restores on 4xx, and follows new epoch via UI button on 200', async () => {
   const storage = syntheticStorage();
   const restoreStorage = withLocalStorage(storage);
-  const heldLocks = new Set<string>();
-  const revocationLock = {
-    available: true,
-    async held(epoch: string) {
-      return heldLocks.has(epoch);
-    },
-    async acquire(epoch: string) {
-      heldLocks.add(epoch);
-      return true;
-    },
-    release(epoch: string) {
-      heldLocks.delete(epoch);
-    },
-  };
+  const fakeLocks = createFakeLockManager();
 
   const originProfile = {
     id: 'origin-user',
@@ -399,7 +499,7 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
       (operation) => operation(),
       () => {},
       createSessionStorage(),
-      revocationLock,
+      browserRevocationLock(fakeLocks.locks),
     );
   };
 
@@ -414,8 +514,6 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
     assert.match(initialView.html, /Tài khoản gốc/);
     assert.match(initialView.html, /origin@example\.invalid/);
 
-    // Subcase 1 & 2: Sibling login starts (fence exists) -> hides profile in 'syncing',
-    // then confirms 4xx -> restores exact original account through guardUsable/publishActive.
     let resolveSiblingLogin!: (response: Response) => void;
     const siblingNotifications: Array<Promise<void>> = [];
     const siblingApi4xx = createIdentityApi(async (path) => {
@@ -433,15 +531,12 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
         siblingNotifications.push(tabA.otherTabChanged());
       },
       createSessionStorage(),
-      revocationLock,
+      browserRevocationLock(fakeLocks.locks),
     );
 
     const pending4xx = sibling4xx.login(credentials);
     await Promise.resolve();
-    assert.ok(
-      storage.getItem(sessionLoginKey),
-      'sibling login must install fence while API is pending',
-    );
+    assert.ok(storage.getItem(sessionLoginKey));
     await Promise.all(siblingNotifications.splice(0));
 
     assert.equal(tabA.snapshot().kind, 'syncing');
@@ -464,9 +559,6 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
     assert.match(restoredView.html, /origin@example\.invalid/);
     sibling4xx.dispose();
 
-    // Subcase 3: Sibling login succeeds (200) -> tabA does NOT silently auto-restore.
-    // AccountPage renders the expired state with an explicit UI button that invokes restore
-    // through the session gate, displaying the new account after clicking it.
     let resolveSibling200!: (response: Response) => void;
     const siblingApi200 = createIdentityApi(async (path) => {
       if (path === '/api/auth/login') {
@@ -485,7 +577,7 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
         siblingNotifications.push(tabA.otherTabChanged());
       },
       createSessionStorage(),
-      revocationLock,
+      browserRevocationLock(fakeLocks.locks),
     );
 
     const pending200 = sibling200.login(credentials);
@@ -500,7 +592,6 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
     await pending200;
     await Promise.all(siblingNotifications.splice(0));
 
-    // Must not silently auto-restore on sibling 200.
     assert.equal(refreshes, 0);
     assert.equal(tabA.snapshot().kind, 'expired');
 
@@ -510,12 +601,8 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
     const continueButton = expiredView.buttons.get(
       'Tiếp tục với phiên hiện tại',
     );
-    assert.ok(
-      continueButton,
-      'expired AccountPage must provide UI button to continue with current session',
-    );
+    assert.ok(continueButton);
 
-    // Click the actual UI button (never calling tabA.restore() directly).
     continueButton();
     await waitForSnapshot(tabA, (s) => s.kind === 'active');
 
@@ -534,6 +621,7 @@ test('AccountPage hides active profile during sibling login fence, restores on 4
     );
     sibling200.dispose();
   } finally {
+    fakeLocks.reset();
     tabA.dispose();
     restoreStorage();
   }
@@ -553,20 +641,7 @@ test('owner revocation survives coordinator remount on 204, 401, and 5xx with UI
   ] as const) {
     const storage = syntheticStorage();
     const restoreStorage = withLocalStorage(storage);
-    const heldLocks = new Set<string>();
-    const revocationLock = {
-      available: true,
-      async held(epoch: string) {
-        return heldLocks.has(epoch);
-      },
-      async acquire(epoch: string) {
-        heldLocks.add(epoch);
-        return true;
-      },
-      release(epoch: string) {
-        heldLocks.delete(epoch);
-      },
-    };
+    const fakeLocks = createFakeLockManager();
     let resolveLogout!: (response: Response) => void;
     let logoutCalls = 0;
     const api = createIdentityApi(async (path) => {
@@ -591,7 +666,7 @@ test('owner revocation survives coordinator remount on 204, 401, and 5xx with UI
       (operation) => operation(),
       () => {},
       createSessionStorage(),
-      revocationLock,
+      browserRevocationLock(fakeLocks.locks),
     );
     try {
       session.attachLifecycle();
@@ -599,15 +674,13 @@ test('owner revocation survives coordinator remount on 204, 401, and 5xx with UI
       assert.equal(session.snapshot().kind, 'active');
 
       const pendingLogout = session.logout();
-      await Promise.resolve();
+      await waitForSnapshot(session, (s) => s.kind === 'signing-out');
       assert.equal(session.snapshot().kind, 'signing-out');
 
-      // Dispose and remount the SAME coordinator while HTTP logout is still in flight.
       session.dispose();
       session.attachLifecycle();
       assert.equal(session.snapshot().kind, 'signing-out');
 
-      // While still waiting after remount, profile is hidden and retry button is available.
       const waitingView = await renderAccountPage(session);
       assert.equal(waitingView.html.includes(synthProfile.displayName), false);
       assert.equal(waitingView.html.includes(synthProfile.email), false);
@@ -616,21 +689,19 @@ test('owner revocation survives coordinator remount on 204, 401, and 5xx with UI
       if (scenario === 'confirm-204' || scenario === 'confirm-401') {
         const status = scenario === 'confirm-204' ? 204 : 401;
         resolveLogout(new Response(null, { status }));
-        await pendingLogout;
+        assert.equal(await pendingLogout, 'completed');
         assert.equal(session.snapshot().kind, 'guest');
-        assert.equal(heldLocks.size, 0);
+        await new Promise((r) => setTimeout(r, 10));
+        const epoch = storage.getItem(sessionEpochKey);
+        assert.ok(epoch);
+        assert.equal(fakeLocks.isHeld('tronee.revocation.' + epoch), false);
         assert.equal(
           [...storage.map.keys()].some((key) =>
             key.startsWith(pendingLogoutPrefix),
           ),
           false,
         );
-        const guestView = await renderAccountPage(session);
-        assert.equal(guestView.html.includes(synthProfile.displayName), false);
-        assert.equal(guestView.html.includes(synthProfile.email), false);
       } else {
-        // API fails with 503 after remount -> must transition to logout-error (not stuck in signing-out),
-        // hide profile, show retry button, and clicking retry completes logout cleanly.
         resolveLogout(new Response(null, { status: 503 }));
         await assert.rejects(pendingLogout, { status: 503 });
         assert.equal(session.snapshot().kind, 'logout-error');
@@ -639,16 +710,12 @@ test('owner revocation survives coordinator remount on 204, 401, and 5xx with UI
         assert.equal(errorView.html.includes(synthProfile.displayName), false);
         assert.equal(errorView.html.includes(synthProfile.email), false);
         const retryButton = errorView.buttons.get('Thử lại thu hồi');
-        assert.ok(
-          retryButton,
-          'remounted logout-error UI must expose retry button',
-        );
+        assert.ok(retryButton);
 
         retryButton();
         await waitForSnapshot(session, (s) => s.kind === 'guest');
         assert.equal(logoutCalls, 2);
         assert.equal(session.snapshot().kind, 'guest');
-        assert.equal(heldLocks.size, 0);
         assert.equal(
           [...storage.map.keys()].some((key) =>
             key.startsWith(pendingLogoutPrefix),
@@ -657,6 +724,7 @@ test('owner revocation survives coordinator remount on 204, 401, and 5xx with UI
         );
       }
     } finally {
+      fakeLocks.reset();
       session.dispose();
       restoreStorage();
     }

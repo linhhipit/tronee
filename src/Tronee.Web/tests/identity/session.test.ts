@@ -12,7 +12,11 @@ import {
   sessionEpochKey,
   sessionStorage as createSessionStorage,
 } from '../../src/features/identity/sessionStorage.ts';
-import { browserSessionLock } from '../../src/features/identity/sessionLock.ts';
+import {
+  browserRevocationLock,
+  browserSessionLock,
+} from '../../src/features/identity/sessionLock.ts';
+import { createFakeLockManager } from './fakeWebLocks.ts';
 
 const input = {
   email: 'fixture@example.invalid',
@@ -1988,20 +1992,7 @@ test('a live unpersisted revocation lock blocks a new tab restore until server c
       throw new Error('blocked');
     setItem(key, value);
   };
-  const held = new Set<string>();
-  const revocationLock = {
-    available: true,
-    async held(epoch: string) {
-      return held.has(epoch);
-    },
-    async acquire(epoch: string) {
-      held.add(epoch);
-      return true;
-    },
-    release(epoch: string) {
-      held.delete(epoch);
-    },
-  };
+  const fakeLocks = createFakeLockManager();
   let refreshes = 0;
   let logoutStatus = 503;
   const make = () => {
@@ -2021,7 +2012,7 @@ test('a live unpersisted revocation lock blocks a new tab restore until server c
       (operation) => operation(),
       () => {},
       createSessionStorage(),
-      revocationLock,
+      browserRevocationLock(fakeLocks.locks),
     );
   };
   const a = make();
@@ -2034,15 +2025,19 @@ test('a live unpersisted revocation lock blocks a new tab restore until server c
     assert.equal(active.kind, 'logout-error');
     const epoch = storage.getItem(sessionEpochKey);
     assert.ok(epoch);
-    assert.equal(held.has(epoch), true);
+    const lockName = 'tronee.revocation.' + epoch;
+    assert.equal(fakeLocks.isHeld(lockName), true);
     await b.restore();
-    assert.notEqual(b.snapshot().kind, 'active');
+    assert.equal(b.snapshot().kind, 'waiting-other-tab');
     assert.equal(refreshes, 0);
     writable = true;
     logoutStatus = 204;
-    await a.logout();
-    assert.equal(held.has(epoch), false);
+    assert.equal(await a.logout(), 'completed');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(fakeLocks.isHeld(lockName), false);
+    assert.equal(b.snapshot().kind, 'guest');
   } finally {
+    fakeLocks.reset();
     a.dispose();
     b.dispose();
     restoreStorage();
@@ -2068,16 +2063,8 @@ test('storage write failure across any async guard boundary blocks publish in re
       }
     }
   };
-  const revocationLock = {
-    available: true,
-    async held() {
-      return false;
-    },
-    async acquire() {
-      return true;
-    },
-    release() {},
-  };
+  const fakeLocks = createFakeLockManager();
+  const revocationLock = browserRevocationLock(fakeLocks.locks);
   let workspaceVersion = 1;
   const makeApi = () =>
     createIdentityApi(async (path) => {
@@ -2261,6 +2248,9 @@ test('stale login, guardUsable, and logout callbacks emit zero publishes and pre
         return true;
       },
       release() {},
+      async waitForRelease() {
+        return false;
+      },
     };
     const guardApi = createIdentityApi(async (path) => {
       if (path === '/api/auth/login')
@@ -2320,6 +2310,9 @@ test('stale login, guardUsable, and logout callbacks emit zero publishes and pre
         });
       },
       release() {},
+      async waitForRelease() {
+        return false;
+      },
     };
     const logoutSession = createAccountSession(
       guardApi,
@@ -2355,26 +2348,18 @@ test('stale login, guardUsable, and logout callbacks emit zero publishes and pre
     // Subcase 4: Permanently disposed owner logout emits zero publishes when API settles.
     storage.map.clear();
     let resolveDisposedLogout!: (response: Response) => void;
-    const disposedHeld = new Set<string>();
-    const disposedLock = {
-      available: true,
-      async held(ep: string) {
-        return disposedHeld.has(ep);
-      },
-      async acquire(ep: string) {
-        disposedHeld.add(ep);
-        return true;
-      },
-      release(ep: string) {
-        disposedHeld.delete(ep);
-      },
-    };
+    let markDisposedLogoutEntered!: () => void;
+    const disposedLogoutEntered = new Promise<void>((resolve) => {
+      markDisposedLogoutEntered = resolve;
+    });
+    const disposedLocks = createFakeLockManager();
     const disposedApi = createIdentityApi(async (path) => {
       if (path === '/api/auth/login')
         return Response.json(access('disposed-owner-sid', 'initial'));
       if (path === '/api/auth/me') return Response.json(profile);
       if (path === '/api/auth/workspaces') return Response.json(workspaces);
       if (path === '/api/auth/logout') {
+        markDisposedLogoutEntered();
         return await new Promise<Response>((resolve) => {
           resolveDisposedLogout = resolve;
         });
@@ -2386,26 +2371,106 @@ test('stale login, guardUsable, and logout callbacks emit zero publishes and pre
       (operation) => operation(),
       () => {},
       createSessionStorage(),
-      disposedLock,
+      browserRevocationLock(disposedLocks.locks),
     );
     disposedSession.attachLifecycle();
     await disposedSession.login(input);
+    const disposedEpoch = storage.getItem(sessionEpochKey);
+    assert.ok(disposedEpoch);
     const pendingDisposedLogout = disposedSession.logout();
-    await Promise.resolve();
+    await disposedLogoutEntered;
     disposedSession.dispose();
     let disposedPublishes = 0;
     disposedSession.subscribe(() => {
       disposedPublishes++;
     });
     resolveDisposedLogout(new Response(null, { status: 204 }));
-    await pendingDisposedLogout;
+    assert.equal(await pendingDisposedLogout, 'completed');
     assert.equal(
       disposedPublishes,
       0,
       'permanently disposed owner logout must emit zero publishes',
     );
-    assert.equal(disposedHeld.size, 0);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(
+      disposedLocks.isHeld('tronee.revocation.' + disposedEpoch),
+      false,
+    );
+    disposedLocks.reset();
   } finally {
+    restoreStorage();
+  }
+});
+
+test('observer aborts shared lock wait on dispose and re-attaches on remount to exit when owner releases', async () => {
+  const storage = syntheticStorage();
+  const restoreStorage = withLocalStorage(storage);
+  const fakeLocks = createFakeLockManager();
+  let resolveOwnerLogout!: (response: Response) => void;
+  let markOwnerLogoutEntered!: () => void;
+  const ownerLogoutEntered = new Promise<void>((resolve) => {
+    markOwnerLogoutEntered = resolve;
+  });
+  const make = () => {
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('observer-abort-sid', 'initial'));
+      if (path === '/api/auth/refresh')
+        return Response.json(access('observer-abort-sid', 'rotated'));
+      if (path === '/api/auth/me') return Response.json(profile);
+      if (path === '/api/auth/workspaces') return Response.json(workspaces);
+      if (path === '/api/auth/logout') {
+        markOwnerLogoutEntered();
+        return await new Promise<Response>((resolve) => {
+          resolveOwnerLogout = resolve;
+        });
+      }
+      return new Response(null, { status: 401 });
+    });
+    return createAccountSession(
+      api,
+      (operation) => operation(),
+      () => {},
+      createSessionStorage(),
+      browserRevocationLock(fakeLocks.locks),
+    );
+  };
+  const owner = make();
+  const observer = make();
+  try {
+    owner.attachLifecycle();
+    observer.attachLifecycle();
+    await owner.login(input);
+    await observer.restore();
+    const epoch = storage.getItem(sessionEpochKey);
+    assert.ok(epoch);
+    const lockName = 'tronee.revocation.' + epoch;
+
+    const ownerLogout = owner.logout();
+    await ownerLogoutEntered;
+    await observer.otherTabChanged();
+    assert.equal(observer.snapshot().kind, 'waiting-other-tab');
+    assert.equal(fakeLocks.pendingCount(lockName), 1);
+
+    // Dispose aborts the pending shared lock waiter cleanly.
+    observer.dispose();
+    assert.equal(fakeLocks.pendingCount(lockName), 0);
+
+    // Remount on the same coordinator re-attaches the shared lock waiter.
+    observer.attachLifecycle();
+    assert.equal(fakeLocks.pendingCount(lockName), 1);
+
+    // Owner confirms 204 and releases lock -> remounted observer exits automatically to guest.
+    resolveOwnerLogout(new Response(null, { status: 204 }));
+    assert.equal(await ownerLogout, 'completed');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(observer.snapshot().kind, 'guest');
+    assert.equal(fakeLocks.pendingCount(lockName), 0);
+    assert.equal(fakeLocks.isHeld(lockName), false);
+  } finally {
+    fakeLocks.reset();
+    owner.dispose();
+    observer.dispose();
     restoreStorage();
   }
 });
