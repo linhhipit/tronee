@@ -340,13 +340,15 @@ test('Finding 1 (server-checked logout): sends sid claim, handles 409 session_su
   assert.equal(currentCookieSid, sidB);
 
   // Tab A retries -> sends sidA -> server rejects with 409 session_superseded!
-  const retryOutcome = await tabA.logout();
-  assert.equal(retryOutcome.status, 'superseded');
+  await assert.rejects(tabA.logout(), {
+    status: 409,
+    code: 'session_superseded',
+  });
   assert.deepEqual(sentLogoutSessionIds, [sidA, sidA]);
   assert.equal(revokedSids.has(sidB), false);
   assert.equal(revokedSids.has(sidA), false);
   assert.equal(currentCookieSid, sidB);
-  assert.equal(tabA.snapshot().kind, 'expired');
+  assert.equal(tabA.snapshot().kind, 'logout-error');
 
   // Missing sid claim fails closed without sending an unguarded HTTP logout.
   let unguardedCalls = 0;
@@ -1362,4 +1364,184 @@ test('abort leaves checking at once, and a prompt retry reuses the pending refre
   assert.equal(session.snapshot().kind, 'active');
   assert.equal(refreshes, 1);
   session.dispose();
+});
+
+test('an abort after the server answered a write keeps the result and its body', async () => {
+  for (const stage of ['first', 'resent'] as const) {
+    const verify = deferred<void>();
+    let renewed = false;
+    let writes = 0;
+    let refreshes = 0;
+    const api = createIdentityApi(async (path, init) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('sid-a', 't1'));
+      if (path === '/api/auth/refresh') {
+        refreshes++;
+        renewed = true;
+        return Response.json(access('sid-a', 't2'));
+      }
+      if (path === '/api/properties') {
+        writes++;
+        if (stage === 'resent' && !renewed)
+          return new Response(null, { status: 401 });
+        // Like fetch, an aborted signal also breaks a body still being read.
+        const body = new ReadableStream({
+          start(controller) {
+            init?.signal?.addEventListener('abort', () =>
+              controller.error(init.signal?.reason),
+            );
+            setTimeout(() => {
+              if (init?.signal?.aborted) return;
+              controller.enqueue(new TextEncoder().encode('{"id":"p-1"}'));
+              controller.close();
+            }, 30);
+          },
+        });
+        return new Response(body, { status: 201 });
+      }
+      if (renewed) await verify.promise;
+      return jsonAccount(path);
+    });
+    const session = createAccountSession(api, (op) => op());
+    await session.login(credentials);
+    const controller = new AbortController();
+    const created = session.request(activeKey(session), '/api/properties', {
+      method: 'POST',
+      signal: controller.signal,
+    });
+    await flushTurns();
+    controller.abort();
+    // Resolves before verification does, so the caller is not kept waiting.
+    const response = await created;
+    assert.equal(response.status, 201, stage);
+    assert.deepEqual(await response.json(), { id: 'p-1' });
+
+    // The recovery still owns the turn, so a signal does not refresh again.
+    const recheck = session.recheck();
+    verify.resolve();
+    await recheck;
+    await flushTurns();
+    assert.equal(session.snapshot().kind, 'active');
+    assert.equal(refreshes, stage === 'resent' ? 1 : 0);
+    assert.equal(writes, stage === 'resent' ? 2 : 1);
+    session.dispose();
+  }
+});
+
+test('an abort before the server answers a write still cancels it', async () => {
+  const api = createIdentityApi(async (path, init) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path !== '/api/properties') return jsonAccount(path);
+    return await new Promise<Response>((_resolve, reject) => {
+      init!.signal!.addEventListener('abort', () =>
+        reject(init!.signal!.reason),
+      );
+    });
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const controller = new AbortController();
+  const created = session.request(activeKey(session), '/api/properties', {
+    method: 'POST',
+    signal: controller.signal,
+  });
+  await flushTurns();
+  controller.abort();
+  await assert.rejects(created, { name: 'AbortError' });
+  assert.equal(session.snapshot().kind, 'active');
+  session.dispose();
+});
+
+test('a 401 that arrives after the session was renewed is sent again with the new token', async () => {
+  for (const method of ['GET', 'POST']) {
+    for (const stage of ['renewed', 'renewing'] as const) {
+      const late = deferred<Response>();
+      const refresh = deferred<void>();
+      const sent: string[] = [];
+      let refreshes = 0;
+      let expired = false;
+      const api = createIdentityApi(async (path, init) => {
+        const token = new Headers(init?.headers)
+          .get('Authorization')
+          ?.split('.')
+          .at(-1);
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          await refresh.promise;
+          return Response.json(access('sid-a', 't2'));
+        }
+        if (path === '/api/late') {
+          sent.push(token!);
+          return token === 't1' ? await late.promise : Response.json({});
+        }
+        if (expired && token === 't1')
+          return new Response(null, { status: 401 });
+        return jsonAccount(path);
+      });
+      const session = createAccountSession(api, (op) => op());
+      await session.login(credentials);
+      const slow = session.request(activeKey(session), '/api/late', { method });
+      expired = true;
+      // A recheck renews with its own flow, a request with a shared recovery.
+      const other =
+        stage === 'renewing'
+          ? session.recheck()
+          : session.request(activeKey(session), '/api/data');
+      await flushTurns();
+      if (stage === 'renewed') {
+        refresh.resolve();
+        await other;
+      }
+      late.resolve(new Response(null, { status: 401 }));
+      await flushTurns();
+      refresh.resolve();
+      await other;
+      assert.equal((await slow).status, 200, `${method} ${stage}`);
+      assert.deepEqual(sent, ['t1', 't2']);
+      assert.equal(refreshes, 1);
+      assert.equal(session.snapshot().kind, 'active');
+      session.dispose();
+    }
+  }
+});
+
+test('a late 401 is never sent again for another session or after logout', async () => {
+  for (const change of ['logout', 'account'] as const) {
+    const late = deferred<Response>();
+    let sid = 'sid-a';
+    let sends = 0;
+    let expired = false;
+    const api = createIdentityApi(async (path, init) => {
+      if (path === '/api/auth/login' || path === '/api/auth/refresh')
+        return Response.json(access(sid, 't-' + sid));
+      if (path === '/api/auth/logout')
+        return new Response(null, { status: 204 });
+      if (path === '/api/late') {
+        sends++;
+        return await late.promise;
+      }
+      if (expired && bearerSid(init) === 'sid-a')
+        return new Response(null, { status: 401 });
+      return jsonAccount(path);
+    });
+    const session = createAccountSession(api, (op) => op());
+    await session.login(credentials);
+    const slow = session.request(activeKey(session), '/api/late', {
+      method: 'POST',
+    });
+    const rejected = assert.rejects(slow, { status: 401 });
+    if (change === 'logout') await session.logout();
+    else {
+      sid = 'sid-b';
+      expired = true;
+      await session.recheck();
+      assert.equal(session.snapshot().kind, 'active');
+    }
+    late.resolve(new Response(null, { status: 401 }));
+    await rejected;
+    assert.equal(sends, 1);
+    session.dispose();
+  }
 });

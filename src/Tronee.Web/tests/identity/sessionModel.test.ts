@@ -494,7 +494,6 @@ async function runModel(t: TestContext, seed: number) {
           const statuses = [204, 401, 200, 202, 503] as const;
           const status = statuses[pick(statuses.length)] ?? 204;
           a.setNextLogoutStatus(status);
-          const cookieBefore = server.activeCookie?.sid ?? null;
           const wasLogoutError = a.session.snapshot().kind === 'logout-error';
           const out1: { value: LogoutOutcome | 'threw' } = { value: 'threw' };
           const out2: { value: LogoutOutcome | 'threw' } = { value: 'threw' };
@@ -535,17 +534,7 @@ async function runModel(t: TestContext, seed: number) {
               }
             }
           }
-          if (out1.value !== 'threw' && out1.value.status === 'superseded') {
-            coverage.s8SupersededLogoutChecks++;
-            if (cookieBefore && server.revokedSids.has(cookieBefore)) {
-              errors.push(
-                `S8 superseded logout revoked current session ${cookieBefore}`,
-              );
-            }
-            if (a.session.snapshot().kind !== 'expired') {
-              errors.push(`S8 superseded logout did not transition to expired`);
-            }
-          } else if (status === 204 || status === 401) {
+          if (status === 204 || status === 401) {
             if (
               !wasLogoutError &&
               out1.value !== 'threw' &&
@@ -873,7 +862,7 @@ async function runModel(t: TestContext, seed: number) {
               const expected =
                 server.rejectLogoutBearer &&
                 !server.revokedSids.has(a.lastLogoutTarget() ?? '')
-                  ? 'superseded'
+                  ? 'threw'
                   : 'completed';
               const retryOut: { value: LogoutOutcome | 'threw' } = {
                 value: 'threw',
@@ -888,12 +877,19 @@ async function runModel(t: TestContext, seed: number) {
               server.rejectLogoutBearer = false;
               coverage.s8SupersededLogoutChecks++;
               if (
-                retryOut.value === 'threw' ||
-                retryOut.value.status !== expected
+                (retryOut.value === 'threw'
+                  ? 'threw'
+                  : retryOut.value.status) !== expected
               ) {
                 errors.push(
                   `S8 expected ${expected} on A retry after B login, got ${JSON.stringify(retryOut.value)}`,
                 );
+              }
+              if (
+                expected === 'threw' &&
+                a.session.snapshot().kind !== 'logout-error'
+              ) {
+                errors.push('S8 a rejected retry must stay in logout-error');
               }
               if (sessionBSid && server.revokedSids.has(sessionBSid)) {
                 errors.push(`S8 retry on A revoked B session ${sessionBSid}`);

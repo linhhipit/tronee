@@ -34,7 +34,7 @@ export function accountErrorMessage(error: unknown) {
       case 'logout_session_unverified':
         return 'Không thể xác định phiên cần đăng xuất. Hãy thử lại hoặc đăng nhập lại.';
       case 'session_superseded':
-        return 'Phiên đăng xuất không còn khớp với phiên hiện tại của trình duyệt.';
+        return 'Trình duyệt đang dùng một phiên khác. Hãy thử lại thu hồi hoặc tiếp tục với phiên hiện tại.';
       case 'logout_revocation_pending':
         return 'Hãy thử lại thu hồi phiên khi có kết nối mạng.';
       case 'write_completed_session_changed':

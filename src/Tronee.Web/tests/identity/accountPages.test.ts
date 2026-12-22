@@ -735,7 +735,7 @@ test('Finding 8 (mounted React): LoginPage renders checking status and error rec
   }
 });
 
-test('mounted React: unexpected 2xx never completes, server 409 session_superseded moves to expired without revoking B, and empty cookie jar opens as guest', async (t) => {
+test('mounted React: unexpected 2xx never completes, server 409 session_superseded stays an unfinished logout without revoking B, and empty cookie jar opens as guest', async (t) => {
   const { container } = installDom(t);
   const {
     AccountPage,
@@ -862,8 +862,17 @@ test('mounted React: unexpected 2xx never completes, server 409 session_supersed
     });
     await flushUi();
     assert.equal(signedOutCalls, 0);
-    assert.equal(sessionA.snapshot().kind, 'expired');
-    const continueBtn = findButton(container, 'Tiếp tục với phiên hiện tại');
+    assert.equal(sessionA.snapshot().kind, 'logout-error');
+    // The server did not revoke A, so the page must not say that it ended.
+    assert.equal(
+      container.textContent.includes('Phiên của bạn đã kết thúc'),
+      false,
+    );
+    assert.ok(
+      container.textContent.includes('chưa thể thu hồi phiên trên máy chủ'),
+    );
+    assert.ok(findButton(container, 'Thử lại thu hồi'));
+    const continueBtn = findButton(container, 'Tiếp tục phiên');
     assert.ok(continueBtn);
 
     await act(async () => {

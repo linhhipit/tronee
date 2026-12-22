@@ -20,7 +20,7 @@ export type Snapshot =
   | { kind: 'logout-error'; error: unknown; logoutId: number }
   | { kind: 'active'; account: Account };
 
-export type LogoutStatus = 'completed' | 'superseded' | 'failed';
+export type LogoutStatus = 'completed' | 'failed';
 export type LogoutOutcome = {
   readonly status: LogoutStatus;
   readonly id: number;
@@ -216,21 +216,16 @@ async function revokeSessionOnServer(
   api: IdentityApi,
   sessionId: string,
   accessToken: string,
-): Promise<'completed' | 'superseded'> {
+): Promise<'completed'> {
   try {
     // The bearer token lets the server revoke this session even after another tab
-    // replaced or cleared the cookie. 409 means the session was not revoked.
+    // replaced or cleared the cookie. 409 means the session was not revoked, so it
+    // stays a failed logout.
     await api.logout(sessionId, accessToken);
-    return 'completed';
   } catch (error) {
-    if (error instanceof IdentityError) {
-      if (error.status === 401) return 'completed';
-      if (error.status === 409 && error.code === 'session_superseded') {
-        return 'superseded';
-      }
-    }
-    throw error;
+    if (!(error instanceof IdentityError && error.status === 401)) throw error;
   }
+  return 'completed';
 }
 
 type ActiveBundle = {
@@ -654,6 +649,45 @@ export function createAccountSession(
     void pending.refresh.then(release, release);
   }
 
+  // Once the server has answered a write, a later abort must not hide the outcome
+  // or cut its body short. Returns the API promise itself: a wrapper would delay
+  // hiding the profile after a 401.
+  function send(path: string, bearer: string, init?: RequestInit) {
+    const signal = init?.signal;
+    if (!signal || isRead(init))
+      return api.protectedRequest(path, bearer, init);
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    const response = api.protectedRequest(path, bearer, {
+      ...init,
+      signal: controller.signal,
+    });
+    const detach = () => signal.removeEventListener('abort', abort);
+    void response.then(detach, detach);
+    return response;
+  }
+
+  // A 401 can arrive after another caller already renewed the same session. The
+  // server rejected the old token only, so send once more with the current one.
+  async function retryAfterRenewal(
+    previous: Access,
+    sentBoundary: number,
+    owner: number,
+    path: string,
+    init?: RequestInit,
+  ) {
+    const running = flow?.settled ?? recovery?.settled;
+    if (running) await abortable(running, init?.signal);
+    if (disposed || owner !== lifecycle || boundary !== sentBoundary) {
+      throw expired();
+    }
+    if (snapshot.kind === 'error') throw snapshot.error;
+    if (!committed || !sameSession(previous, committed.access)) throw expired();
+    return sendRequest(committed.key, path, init, true);
+  }
+
   async function recoverAndRetryRequest(
     slot: RequestRecovery,
     sentBoundary: number,
@@ -663,19 +697,19 @@ export function createAccountSession(
     const { checkingGen, owner, previousAccess } = slot;
     const signal = init?.signal;
     let retry: Response;
+    let verified = Promise.resolve();
     try {
       const next = await abortable(slot.refreshPromise, signal);
       if (!isSlotCurrent(slot)) throw expired();
       if (!sameSession(previousAccess, next)) throw expired();
-      retry = await api.protectedRequest(path, next.accessToken, init);
+      retry = await send(path, next.accessToken, init);
       if (retry.status === 401) {
         if (isSlotCurrent(slot)) clear('expired');
         throw expired();
       }
       // Verification updates the snapshot only. It never replaces the response.
-      if (isCurrent(checkingGen, owner)) {
-        await abortable(verifySlot(slot, next), signal);
-      }
+      if (isCurrent(checkingGen, owner)) verified = verifySlot(slot, next);
+      if (isRead(init)) await abortable(verified, signal);
     } catch (error) {
       if (signal?.aborted) abandonRecovery(slot, error);
       else {
@@ -690,8 +724,14 @@ export function createAccountSession(
       }
       throw error;
     }
+    if (!isRead(init)) {
+      // The server has answered, so an abort only ends the wait. The slot stays
+      // open until verification settles, which also leaves 'checking'.
+      const released = verified.finally(() => releaseCaller(slot));
+      await abortable(released, signal).catch(() => {});
+      return deliverWrite(retry, sentBoundary, owner);
+    }
     releaseCaller(slot);
-    if (!isRead(init)) return deliverWrite(retry, sentBoundary, owner);
     if (!isSlotCurrent(slot)) throw expired();
     return retry;
   }
@@ -709,7 +749,16 @@ export function createAccountSession(
     throw response.ok ? writeOutlivedSession() : expired();
   }
 
-  async function request(key: number, path: string, init?: RequestInit) {
+  function request(key: number, path: string, init?: RequestInit) {
+    return sendRequest(key, path, init, false);
+  }
+
+  async function sendRequest(
+    key: number,
+    path: string,
+    init: RequestInit | undefined,
+    resent: boolean,
+  ): Promise<Response> {
     const owner = lifecycle;
     requireCurrent(key, owner);
     init?.signal?.throwIfAborted();
@@ -729,13 +778,16 @@ export function createAccountSession(
 
     if (isAccessExpired(previous)) return recover();
 
-    const response = await api.protectedRequest(
-      path,
-      previous.accessToken,
-      init,
-    );
-    // Hide synchronously on 401 before waiting on any other operation.
-    if (response.status === 401) return recover();
+    const response = await send(path, previous.accessToken, init);
+    if (response.status === 401) {
+      const joinable =
+        recovery?.fromGen === key && isCurrent(recovery.checkingGen, owner);
+      if (!resent && !joinable && !isCurrent(key, owner)) {
+        return retryAfterRenewal(previous, sentBoundary, owner, path, init);
+      }
+      // Hide synchronously on 401 before waiting on any other operation.
+      return recover();
+    }
     if (!isRead(init)) return deliverWrite(response, sentBoundary, owner);
     // A read from a superseded generation never reaches the caller.
     requireCurrent(key, owner);
@@ -807,7 +859,7 @@ export function createAccountSession(
     const pending: Promise<LogoutOutcome> = (async () => {
       try {
         const serverDecision = await lock(
-          async (): Promise<'completed' | 'superseded' | 'stale'> => {
+          async (): Promise<'completed' | 'stale'> => {
             if (!isCurrent(key, owner)) return 'stale';
             if (!target.targetSessionId || !target.accessToken) {
               throw unverifiedLogoutTarget();
@@ -821,10 +873,6 @@ export function createAccountSession(
         );
         if (serverDecision === 'stale' || !isCurrent(key, owner)) {
           return { status: 'failed', id: target.id };
-        }
-        if (serverDecision === 'superseded') {
-          clear('expired');
-          return { status: 'superseded', id: target.id };
         }
         // Publish guest only after the mutex has fully released so there is no
         // gap between snapshot 'guest' and the resolved LogoutOutcome.
