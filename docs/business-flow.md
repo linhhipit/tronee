@@ -76,7 +76,7 @@ API kiểm tra quyền dựa trên actor và quan hệ với bản ghi ở mỗi
 | PROP-02 | Tài sản đã duyệt | Landlord gửi thay địa chỉ/tọa độ | BE từ chối và giữ dữ liệu cũ. |
 | PROP-03 | Ward đổi tên hoặc có ánh xạ 1–1 đã xác nhận | Hệ thống cập nhật catalog | Địa chỉ hiển thị mới, quyết định duyệt và file đã ký giữ nguyên. |
 | PROP-04 | Khu có phòng công khai | Chủ trọ chuyển khu sang Hidden | Khu và phòng con ẩn khỏi kênh công khai và chặn yêu cầu mới. |
-| PROP-05 | Phòng Available thuộc khu Published | Chủ trọ đưa phòng vào Maintenance | Phòng vẫn hiển thị và có thể lưu. Yêu cầu mới bị chặn. |
+| PROP-05 | Phòng Available đang công khai (`IsPublished = true`) thuộc khu Published | Chủ trọ đưa phòng vào Maintenance | Phòng vẫn hiển thị và có thể lưu. Yêu cầu mới bị chặn. Phòng đang ẩn (`IsPublished = false`) chuyển sang Maintenance thì vẫn ẩn khỏi kênh công khai (D57-159). |
 | PROP-06 | Khu có Wi-Fi chung, phòng có điều hòa riêng | Người dùng mở chi tiết phòng | Hiện cả hai. Thao tác sửa phòng chỉ sửa liên kết tiện ích riêng. |
 | PROP-07 | Phòng đang được thuê | Chủ trọ yêu cầu xóa mềm phòng hoặc tài sản cha | Từ chối xóa. Giao dịch và hồ sơ đang hiệu lực vẫn truy cập theo quyền. |
 | PROP-08 | Người có tài khoản là người ở cùng đã bắt đầu cư trú | Gửi đánh giá hợp lệ lần đầu theo hợp đồng | Đánh giá hiện trên tài sản. Lần gửi lặp không tạo đánh giá thứ hai. |

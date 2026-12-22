@@ -387,10 +387,10 @@ SmartRental lưu `(UserId, RoomingHouseId, CreatedAt)` với PK kép; chỉ lưu
 | `Id uuid` PK | Bảng có hai owner FK nullable nên cần khóa ổn định cho ORM và thao tác xóa. |
 | `UserId uuid` FK | Người lưu tin; role Landlord vẫn có quyền lưu như người thuê. |
 | `RentalPropertyId uuid` NULL, FK | Lưu cả khu trọ hoặc nhà nguyên căn. |
-| `RoomId uuid` NULL, FK | Theo dõi đúng phòng, kể cả phòng `Maintenance` còn công khai. |
+| `RoomId uuid` NULL, FK | Theo dõi đúng phòng, kể cả phòng `Maintenance` còn công khai (`IsPublished = true`). |
 | `CreatedAt timestamptz` | Sắp danh sách theo thời điểm người dùng lưu tin. |
 
-CHECK đúng một trong hai FK đối tượng khác null. Hai unique index có điều kiện trên `(UserId, RentalPropertyId)` và `(UserId, RoomId)` chặn lưu trùng. Không thêm `IsActive` hoặc `DeletedAt`: bỏ yêu thích là xóa liên kết hiện hành. Lưu/gỡ nên là hành động tường minh thay vì toggle. Khi tài sản chuyển `Hidden`, giữ liên kết nhưng không trả nội dung bị ẩn ở API công khai; khi trở lại `Published`, mục lưu có thể xuất hiện lại. Phòng `Maintenance` tiếp tục xem được khi tài sản cha `Published`, nhưng không gửi yêu cầu thuê mới.
+CHECK đúng một trong hai FK đối tượng khác null. Hai unique index có điều kiện trên `(UserId, RentalPropertyId)` và `(UserId, RoomId)` chặn lưu trùng. Không thêm `IsActive` hoặc `DeletedAt`: bỏ yêu thích là xóa liên kết hiện hành. Lưu/gỡ nên là hành động tường minh thay vì toggle. Khi tài sản chuyển `Hidden`, giữ liên kết nhưng không trả nội dung bị ẩn ở API công khai; khi trở lại `Published`, mục lưu có thể xuất hiện lại. Khi phòng bị ẩn (`IsPublished = false`), giữ liên kết lưu nhưng không trả nội dung phòng ở API công khai; khi phòng công khai lại, mục lưu có thể xuất hiện lại (D57-159). Phòng `Maintenance` tiếp tục xem được khi tài sản cha `Published` và phòng có `IsPublished = true`, nhưng không gửi yêu cầu thuê mới.
 
 ### `RentalPropertyReviews`
 
