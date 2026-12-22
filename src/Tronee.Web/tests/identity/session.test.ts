@@ -1,0 +1,1623 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import {
+  createIdentityApi,
+  IdentityError,
+  type IdentityApi,
+} from '../../src/features/identity/identityApi.ts';
+import { createAccountSession } from '../../src/features/identity/session.ts';
+import { browserSessionLock } from '../../src/features/identity/sessionLock.ts';
+
+function access(
+  sid: string,
+  token: string,
+  sub = 'user-1',
+  expiresInMs = 60_000,
+) {
+  const claims = Buffer.from(JSON.stringify({ sid, sub })).toString(
+    'base64url',
+  );
+  return {
+    accessToken: ['fixture', claims, token].join('.'),
+    expiresAt: new Date(Date.now() + expiresInMs).toISOString(),
+  };
+}
+
+function accessWithoutSid(token: string, sub = 'user-1') {
+  const claims = Buffer.from(JSON.stringify({ sub })).toString('base64url');
+  return {
+    accessToken: ['fixture', claims, token].join('.'),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushTurns() {
+  for (let i = 0; i < 4; i++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function installLifecycleGlobals(t: TestContext) {
+  const events = new Map<string, Set<EventListener>>();
+  const intervals = new Map<number, () => void>();
+  let visibilityState: DocumentVisibilityState = 'visible';
+  let timerSeq = 0;
+  const savedAdd = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'addEventListener',
+  );
+  const savedRem = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'removeEventListener',
+  );
+  const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const add = (name: string, fn: EventListener) => {
+    let set = events.get(name);
+    if (!set) {
+      set = new Set();
+      events.set(name, set);
+    }
+    set.add(fn);
+  };
+  const remove = (name: string, fn: EventListener) => {
+    events.get(name)?.delete(fn);
+  };
+  Object.defineProperty(globalThis, 'addEventListener', {
+    configurable: true,
+    value: add,
+  });
+  Object.defineProperty(globalThis, 'removeEventListener', {
+    configurable: true,
+    value: remove,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener: add,
+      removeEventListener: remove,
+    },
+  });
+  t.mock.method(globalThis, 'setInterval', (fn: () => void) => {
+    const id = ++timerSeq;
+    intervals.set(id, fn);
+    return id;
+  });
+  t.mock.method(globalThis, 'clearInterval', (id: number) => {
+    intervals.delete(id);
+  });
+  t.after(() => {
+    if (savedAdd)
+      Object.defineProperty(globalThis, 'addEventListener', savedAdd);
+    else Reflect.deleteProperty(globalThis, 'addEventListener');
+    if (savedRem)
+      Object.defineProperty(globalThis, 'removeEventListener', savedRem);
+    else Reflect.deleteProperty(globalThis, 'removeEventListener');
+    if (savedDoc) Object.defineProperty(globalThis, 'document', savedDoc);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  return {
+    events,
+    intervals,
+    setVisible(v: DocumentVisibilityState) {
+      visibilityState = v;
+    },
+    fire(name: string) {
+      for (const fn of events.get(name) ?? []) fn(new Event(name));
+    },
+    tickTimers() {
+      for (const fn of intervals.values()) fn();
+    },
+  };
+}
+
+const credentials = {
+  email: 'fixture@example.invalid',
+  password: ['synthetic', 'session'].join('-'),
+};
+const profileA = {
+  id: 'user-1',
+  email: 'user-1@example.invalid',
+  displayName: 'Người dùng A',
+};
+const profileB = {
+  id: 'user-2',
+  email: 'user-2@example.invalid',
+  displayName: 'Người dùng B',
+};
+const workspacesTenant = {
+  allowedWorkspaces: ['tenant'],
+  adminPermissions: [],
+  requiresAdminMfa: false,
+};
+const workspacesLandlord = {
+  allowedWorkspaces: ['tenant', 'landlord'],
+  adminPermissions: [],
+  requiresAdminMfa: false,
+};
+const workspacesB = {
+  allowedWorkspaces: ['landlord'],
+  adminPermissions: [],
+  requiresAdminMfa: false,
+};
+
+function bearerSid(init?: RequestInit) {
+  const auth = new Headers(init?.headers).get('authorization') ?? '';
+  const seg = auth.replace(/^Bearer\s+/i, '').split('.')[1];
+  if (!seg) return null;
+  return (
+    (JSON.parse(Buffer.from(seg, 'base64url').toString()) as { sid?: string })
+      .sid ?? null
+  );
+}
+
+test('two protected 401s share one refresh and retry each read once', async () => {
+  let refreshes = 0;
+  let calls = 0;
+  const api = createIdentityApi(async (path, init) => {
+    calls++;
+    const auth = new Headers(init?.headers).get('authorization');
+    if (path === '/api/auth/login') return Response.json(access('sid-1', 't1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      return Response.json(access('sid-1', 't2'));
+    }
+    if (auth?.endsWith('.t1')) return new Response(null, { status: 401 });
+    return Response.json({ path });
+  });
+
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const active = session.snapshot();
+  assert.equal(active.kind, 'active');
+
+  const [first, second] = await Promise.all([
+    session.request(active.account.key, '/api/orders'),
+    session.request(active.account.key, '/api/invoices'),
+  ]);
+  assert.equal(refreshes, 1);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(session.snapshot().kind, 'active');
+  assert.ok(calls >= 6);
+  session.dispose();
+});
+
+test('a second unauthorized result stops at one refresh and clears the account to expired', async () => {
+  let refreshes = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-1', 't1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      return Response.json(access('sid-1', 't2'));
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const active = session.snapshot();
+  assert.equal(active.kind, 'active');
+
+  await assert.rejects(
+    session.request(active.account.key, '/api/protected'),
+    (error: unknown) => error instanceof IdentityError && error.status === 401,
+  );
+  assert.equal(refreshes, 1);
+  assert.equal(session.snapshot().kind, 'expired');
+  session.dispose();
+});
+
+test('a cookie rotated to a different sub or sid cannot replay a protected request in the old session', async () => {
+  let protectedCalls = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/refresh')
+      return Response.json(access('sid-b', 't2', 'user-2'));
+    protectedCalls++;
+    return new Response(null, { status: 401 });
+  });
+
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const active = session.snapshot();
+  assert.equal(active.kind, 'active');
+
+  await assert.rejects(
+    session.request(active.account.key, '/api/protected'),
+    (error: unknown) => error instanceof IdentityError && error.status === 401,
+  );
+  assert.equal(protectedCalls, 1);
+  assert.equal(session.snapshot().kind, 'expired');
+  session.dispose();
+});
+
+test('session writes fail closed if Web Locks and IndexedDB are unavailable', async (t) => {
+  const savedLocks = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const savedIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {},
+  });
+  Object.defineProperty(globalThis, 'indexedDB', {
+    configurable: true,
+    value: undefined,
+  });
+  t.after(() => {
+    if (savedLocks) Object.defineProperty(globalThis, 'navigator', savedLocks);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+    if (savedIdb) Object.defineProperty(globalThis, 'indexedDB', savedIdb);
+    else Reflect.deleteProperty(globalThis, 'indexedDB');
+  });
+
+  const lock = browserSessionLock();
+  await assert.rejects(
+    lock(async () => 'never'),
+    (error: unknown) =>
+      error instanceof IdentityError &&
+      error.code === 'session_lock_unavailable',
+  );
+});
+
+test('Finding 1 (server-checked logout): sends sid claim, handles 409 session_superseded without revoking B, and fails closed when sid is missing', async () => {
+  let currentCookieSid: string | null = null;
+  const revokedSids = new Set<string>();
+  let failLogoutOnce = true;
+  const sentLogoutSessionIds: Array<string | undefined> = [];
+
+  function makeApi(sub: 'user-1' | 'user-2', sid: string) {
+    return createIdentityApi(async (path, init) => {
+      if (path === '/api/auth/login') {
+        currentCookieSid = sid;
+        return Response.json(access(sid, 't1', sub));
+      }
+      if (path === '/api/auth/me') {
+        return Response.json(sub === 'user-1' ? profileA : profileB);
+      }
+      if (path === '/api/auth/workspaces') {
+        return Response.json(sub === 'user-1' ? workspacesTenant : workspacesB);
+      }
+      if (path === '/api/auth/logout') {
+        const parsed =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as { sessionId?: string })
+            : {};
+        sentLogoutSessionIds.push(parsed.sessionId);
+        if (failLogoutOnce) {
+          failLogoutOnce = false;
+          return new Response(null, { status: 503 });
+        }
+        if (
+          parsed.sessionId &&
+          currentCookieSid &&
+          parsed.sessionId !== currentCookieSid
+        ) {
+          return Response.json({ code: 'session_superseded' }, { status: 409 });
+        }
+        if (currentCookieSid) {
+          revokedSids.add(currentCookieSid);
+          currentCookieSid = null;
+        }
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 401 });
+    });
+  }
+
+  const sidA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const sidB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const tabA = createAccountSession(makeApi('user-1', sidA), (op) => op());
+  const tabB = createAccountSession(makeApi('user-2', sidB), (op) => op());
+
+  await tabA.login(credentials);
+  await assert.rejects(
+    tabA.logout(),
+    (err: unknown) => err instanceof IdentityError && err.status === 503,
+  );
+  assert.equal(tabA.snapshot().kind, 'logout-error');
+
+  // Tab B logs in -> browser cookie is now sidB (no localStorage needed!).
+  await tabB.login(credentials);
+  assert.equal(currentCookieSid, sidB);
+
+  // Tab A retries -> sends sidA -> server rejects with 409 session_superseded!
+  await assert.rejects(tabA.logout(), {
+    status: 409,
+    code: 'session_superseded',
+  });
+  assert.deepEqual(sentLogoutSessionIds, [sidA, sidA]);
+  assert.equal(revokedSids.has(sidB), false);
+  assert.equal(revokedSids.has(sidA), false);
+  assert.equal(currentCookieSid, sidB);
+  assert.equal(tabA.snapshot().kind, 'logout-error');
+
+  // Missing sid claim fails closed without sending an unguarded HTTP logout.
+  let unguardedCalls = 0;
+  const noSidApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(accessWithoutSid('t1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/logout') {
+      unguardedCalls++;
+      return new Response(null, { status: 204 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const noSidSession = createAccountSession(noSidApi, (op) => op());
+  await noSidSession.login(credentials);
+  await assert.rejects(
+    noSidSession.logout(),
+    (err: unknown) =>
+      err instanceof IdentityError && err.code === 'logout_session_unverified',
+  );
+  assert.equal(unguardedCalls, 0);
+  assert.equal(noSidSession.snapshot().kind, 'logout-error');
+
+  tabA.dispose();
+  tabB.dispose();
+  noSidSession.dispose();
+});
+
+test('Finding 2: 401 hides profile synchronously even while sibling fetch or sibling response body hangs', async () => {
+  // Case 2a: /me returns 401 while /workspaces fetch hangs indefinitely.
+  const hangingWsFetch = deferred<Response>();
+  const refreshGateA = deferred<Response>();
+  let refreshesA = 0;
+  let stageA: 'login' | 'recheck' = 'login';
+  const apiA = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/me') {
+      return stageA === 'login'
+        ? Response.json(profileA)
+        : new Response(null, { status: 401 });
+    }
+    if (path === '/api/auth/workspaces') {
+      return stageA === 'login'
+        ? Response.json(workspacesTenant)
+        : await hangingWsFetch.promise;
+    }
+    if (path === '/api/auth/refresh') {
+      refreshesA++;
+      return await refreshGateA.promise;
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  const sessionA = createAccountSession(apiA, (op) => op());
+  await sessionA.login(credentials);
+  assert.equal(sessionA.snapshot().kind, 'active');
+
+  stageA = 'recheck';
+  const recheckA = sessionA.recheck();
+  await flushTurns();
+  // Even though hangingWsFetch NEVER resolved, profile is ALREADY hidden ('checking')
+  // and refresh has ALREADY started (max 1)!
+  assert.equal(sessionA.snapshot().kind, 'checking');
+  assert.equal(refreshesA, 1);
+
+  refreshGateA.resolve(new Response(null, { status: 503 }));
+  await recheckA;
+  assert.equal(sessionA.snapshot().kind, 'error');
+  assert.equal(refreshesA, 1);
+  sessionA.dispose();
+
+  // Case 2b: /workspaces returns 401 while /me returned 200 whose .json() body hangs indefinitely!
+  const hangingMeBody = deferred<unknown>();
+  const refreshGateB = deferred<Response>();
+  let refreshesB = 0;
+  let stageB: 'login' | 'recheck' = 'login';
+  const apiB = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-b', 't1'));
+    if (path === '/api/auth/me') {
+      if (stageB === 'login') return Response.json(profileA);
+      const fakeSlowBodyResponse = {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'application/json' }),
+        json: () => hangingMeBody.promise,
+      } as unknown as Response;
+      return fakeSlowBodyResponse;
+    }
+    if (path === '/api/auth/workspaces') {
+      return stageB === 'login'
+        ? Response.json(workspacesTenant)
+        : new Response(null, { status: 401 });
+    }
+    if (path === '/api/auth/refresh') {
+      refreshesB++;
+      return await refreshGateB.promise;
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  const sessionB = createAccountSession(apiB, (op) => op());
+  await sessionB.login(credentials);
+  stageB = 'recheck';
+  const recheckB = sessionB.recheck();
+  await flushTurns();
+  assert.equal(sessionB.snapshot().kind, 'checking');
+  assert.equal(refreshesB, 1);
+
+  refreshGateB.resolve(new Response(null, { status: 401 }));
+  await recheckB;
+  assert.equal(sessionB.snapshot().kind, 'expired');
+  assert.equal(refreshesB, 1);
+  sessionB.dispose();
+});
+
+test('Finding 3: stale 200 from earlier recheck or request arriving after 401 cannot re-show profile or return stale data', async () => {
+  const slowRecheckMe = deferred<Response>();
+  const slowProtectedRead = deferred<Response>();
+  const refreshGate = deferred<Response>();
+  let mode: 'login' | 'race' = 'login';
+
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-1', 't1'));
+    if (path === '/api/auth/me') {
+      return mode === 'login'
+        ? Response.json(profileA)
+        : await slowRecheckMe.promise;
+    }
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/refresh') return await refreshGate.promise;
+    if (path === '/api/slow-read') return await slowProtectedRead.promise;
+    if (path === '/api/trigger-401') return new Response(null, { status: 401 });
+    return new Response(null, { status: 401 });
+  });
+
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const active = session.snapshot();
+  assert.equal(active.kind, 'active');
+
+  mode = 'race';
+  const oldRecheck = session.recheck();
+  const oldRead = session.request(active.account.key, '/api/slow-read');
+  const trigger401 = session
+    .request(active.account.key, '/api/trigger-401')
+    .catch((e: unknown) => e);
+  await flushTurns();
+
+  // Triggered 401 bumped generation and hid profile into 'checking'.
+  assert.equal(session.snapshot().kind, 'checking');
+
+  // Resolve slow 200 from old recheck -> MUST be discarded (snapshot stays 'checking')!
+  slowRecheckMe.resolve(Response.json(profileA));
+  await oldRecheck;
+  assert.equal(session.snapshot().kind, 'checking');
+
+  // Resolve slow 200 from old request -> MUST reject (stale generation)!
+  slowProtectedRead.resolve(Response.json({ stale: true }));
+  await assert.rejects(
+    oldRead,
+    (err: unknown) => err instanceof IdentityError && err.status === 401,
+  );
+  assert.equal(session.snapshot().kind, 'checking');
+
+  // Refresh returns 503 -> transitions to 'error', profile NEVER flashed active!
+  refreshGate.resolve(new Response(null, { status: 503 }));
+  const triggerErr = await trigger401;
+  assert.ok(triggerErr instanceof IdentityError && triggerErr.status === 503);
+  assert.equal(session.snapshot().kind, 'error');
+  session.dispose();
+});
+
+test('Finding 4: aborted or transport-failed recovery exits checking to error, and all recheck signals recover from error/checking', async (t) => {
+  const env = installLifecycleGlobals(t);
+
+  // 4a: Abort during refresh after 401 exits 'checking' -> 'error'.
+  const refreshGate = deferred<Response>();
+  const abortApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-1', 't1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/refresh') return await refreshGate.promise;
+    return new Response(null, { status: 401 });
+  });
+  const abortSession = createAccountSession(abortApi, (op) => op());
+  await abortSession.login(credentials);
+  const activeAbort = abortSession.snapshot();
+  assert.equal(activeAbort.kind, 'active');
+
+  const ac = new AbortController();
+  const reqAbort = abortSession.request(activeAbort.account.key, '/api/x', {
+    signal: ac.signal,
+  });
+  await flushTurns();
+  assert.equal(abortSession.snapshot().kind, 'checking');
+  ac.abort(new DOMException('Aborted', 'AbortError'));
+  refreshGate.resolve(Response.json(access('sid-1', 't2')));
+  await assert.rejects(reqAbort);
+  assert.equal(abortSession.snapshot().kind, 'error');
+  abortSession.dispose();
+
+  // 4b: Network error on retry fetch (both expired-token branch and 401 branch) exits 'checking' -> 'error'.
+  for (const expiresInMs of [-1000, 60_000] as const) {
+    let calls = 0;
+    const netApi = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('sid-2', 't1', 'user-1', expiresInMs));
+      if (path === '/api/auth/me') return Response.json(profileA);
+      if (path === '/api/auth/workspaces')
+        return Response.json(workspacesTenant);
+      if (path === '/api/auth/refresh')
+        return Response.json(access('sid-2', 't2', 'user-1', 60_000));
+      calls++;
+      if (expiresInMs > 0 && calls === 1)
+        return new Response(null, { status: 401 });
+      throw new TypeError('Network transport failure');
+    });
+    const netSession = createAccountSession(netApi, (op) => op());
+    await netSession.login(credentials);
+    const act = netSession.snapshot();
+    assert.equal(act.kind, 'active');
+    await assert.rejects(
+      netSession.request(act.account.key, '/api/write'),
+      TypeError,
+    );
+    assert.equal(netSession.snapshot().kind, 'error');
+    netSession.dispose();
+  }
+
+  // 4c: Offline startup 'error' recovers via ALL 5 signals: online, focus, visibilitychange, hint, and periodic timer.
+  for (const trigger of [
+    'online',
+    'focus',
+    'visibilitychange',
+    'hint',
+    'timer',
+  ] as const) {
+    let online = false;
+    let refreshes = 0;
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/refresh') {
+        refreshes++;
+        if (!online) throw new TypeError('Offline');
+        return Response.json(access(`sid-${trigger}`, 't1'));
+      }
+      if (path === '/api/auth/me') return Response.json(profileA);
+      if (path === '/api/auth/workspaces')
+        return Response.json(workspacesTenant);
+      return new Response(null, { status: 401 });
+    });
+    const session = createAccountSession(api, (op) => op());
+    session.attachLifecycle();
+    await session.restore();
+    assert.equal(session.snapshot().kind, 'error');
+    assert.equal(refreshes, 1);
+
+    online = true;
+    env.setVisible('visible');
+    if (trigger === 'online') env.fire('online');
+    else if (trigger === 'focus') env.fire('focus');
+    else if (trigger === 'visibilitychange') env.fire('visibilitychange');
+    else if (trigger === 'hint') void session.otherTabChanged();
+    else env.tickTimers();
+
+    await flushTurns();
+    assert.equal(
+      session.snapshot().kind,
+      'active',
+      `expected recovery from error via ${trigger}`,
+    );
+    assert.equal(refreshes, 2);
+    session.dispose();
+  }
+});
+
+test('Finding 5: slow refreshWorkspaces from earlier generation cannot overwrite same-session Landlord promotion', async () => {
+  const slowOldWs = deferred<Response>();
+  let holdNextWs = false;
+  let promoted = false;
+
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-same', 't1', 'user-1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') {
+      if (holdNextWs) {
+        holdNextWs = false;
+        return await slowOldWs.promise;
+      }
+      return Response.json(promoted ? workspacesLandlord : workspacesTenant);
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const before = session.snapshot();
+  assert.equal(before.kind, 'active');
+  assert.deepEqual(before.account.workspaces, workspacesTenant);
+
+  // Start slow refreshWorkspaces on gen 1 (will resolve with old tenant-only permissions).
+  holdNextWs = true;
+  const staleWsCall = session
+    .refreshWorkspaces(before.account.key)
+    .catch(() => {});
+
+  // User is approved as Landlord in the SAME session and SAME token -> recheck commits new generation!
+  promoted = true;
+  await session.recheck();
+  const afterPromotion = session.snapshot();
+  assert.equal(afterPromotion.kind, 'active');
+  assert.notEqual(afterPromotion.account.key, before.account.key);
+  assert.deepEqual(afterPromotion.account.workspaces, workspacesLandlord);
+
+  // Slow old refreshWorkspaces resolves with stale tenant-only list -> MUST be ignored!
+  slowOldWs.resolve(Response.json(workspacesTenant));
+  await staleWsCall;
+
+  const finalSnap = session.snapshot();
+  assert.equal(finalSnap.kind, 'active');
+  assert.deepEqual(finalSnap.account.workspaces, workspacesLandlord);
+  session.dispose();
+});
+
+test('Finding 6: request() returns succeeded write response to caller even when post-retry profile verification fails', async () => {
+  let writeAttempt = 0;
+  let failProfileAfterWrite = false;
+  const api = createIdentityApi(async (path, init) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-w', 't1'));
+    if (path === '/api/auth/refresh')
+      return Response.json(access('sid-w', 't2'));
+    if (path === '/api/auth/me') {
+      return failProfileAfterWrite
+        ? new Response(null, { status: 503 })
+        : Response.json(profileA);
+    }
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/contracts' && init?.method === 'POST') {
+      writeAttempt++;
+      if (writeAttempt === 1) return new Response(null, { status: 401 });
+      failProfileAfterWrite = true;
+      return Response.json({ id: 'contract-42' }, { status: 201 });
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const active = session.snapshot();
+  assert.equal(active.kind, 'active');
+
+  const response = await session.request(active.account.key, '/api/contracts', {
+    method: 'POST',
+    body: JSON.stringify({ unit: 'A1' }),
+  });
+  // Caller receives its 201 Created response intact (NOT thrown as session error)!
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { id: 'contract-42' });
+  // Session snapshot independently reflects the profile verification failure.
+  assert.equal(session.snapshot().kind, 'error');
+  session.dispose();
+});
+
+test('Finding 9: guest tab silently rechecks on hint, focus, online, visibilitychange, and timer', async (t) => {
+  const env = installLifecycleGlobals(t);
+
+  for (const trigger of [
+    'hint',
+    'focus',
+    'online',
+    'visibilitychange',
+    'timer',
+  ] as const) {
+    let signedInOnServer = false;
+    let refreshes = 0;
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/refresh') {
+        refreshes++;
+        if (!signedInOnServer) {
+          return Response.json({ code: 'session_invalid' }, { status: 401 });
+        }
+        return Response.json(access(`sid-guest-${trigger}`, 't1'));
+      }
+      if (path === '/api/auth/me') return Response.json(profileA);
+      if (path === '/api/auth/workspaces')
+        return Response.json(workspacesTenant);
+      return new Response(null, { status: 401 });
+    });
+
+    const session = createAccountSession(api, (op) => op());
+    session.attachLifecycle();
+    await session.restore();
+    assert.equal(session.snapshot().kind, 'guest');
+
+    // While server returns 401, guest recheck stays silently in guest (zero publishes).
+    let guestPublishes = 0;
+    session.subscribe(() => guestPublishes++);
+    env.setVisible('visible');
+    if (trigger === 'hint') await session.otherTabChanged();
+    else if (trigger === 'focus') env.fire('focus');
+    else if (trigger === 'online') env.fire('online');
+    else if (trigger === 'visibilitychange') env.fire('visibilitychange');
+    else env.tickTimers();
+    await flushTurns();
+    assert.equal(session.snapshot().kind, 'guest');
+    assert.equal(guestPublishes, 0);
+    assert.equal(refreshes, 2);
+
+    // Once another tab creates a server session, the guest tab activates on the next signal!
+    signedInOnServer = true;
+    if (trigger === 'hint') await session.otherTabChanged();
+    else if (trigger === 'focus') env.fire('focus');
+    else if (trigger === 'online') env.fire('online');
+    else if (trigger === 'visibilitychange') env.fire('visibilitychange');
+    else env.tickTimers();
+    await flushTurns();
+    assert.equal(
+      session.snapshot().kind,
+      'active',
+      `expected guest tab to activate on ${trigger}`,
+    );
+    session.dispose();
+  }
+});
+
+test('logout completes only on 204 or 401, rejects unexpected 2xx and 5xx, and does not auto-restore from logout-error', async () => {
+  let logoutStatus = 200;
+  let hintCount = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-1', 't1'));
+    if (path === '/api/auth/refresh')
+      return Response.json(access('sid-1', 't2'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/logout') {
+      return new Response(null, { status: logoutStatus });
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  const session = createAccountSession(
+    api,
+    (op) => op(),
+    () => {
+      hintCount++;
+    },
+  );
+  await session.login(credentials);
+  hintCount = 0;
+
+  logoutStatus = 200;
+  await assert.rejects(
+    session.logout(),
+    (err: unknown) =>
+      err instanceof IdentityError && err.code === 'response_invalid',
+  );
+  assert.equal(session.snapshot().kind, 'logout-error');
+  assert.equal(hintCount, 0);
+
+  await session.recheck();
+  await session.otherTabChanged();
+  assert.equal(session.snapshot().kind, 'logout-error');
+
+  logoutStatus = 202;
+  await assert.rejects(
+    session.logout(),
+    (err: unknown) =>
+      err instanceof IdentityError && err.code === 'response_invalid',
+  );
+  assert.equal(session.snapshot().kind, 'logout-error');
+
+  logoutStatus = 503;
+  await assert.rejects(
+    session.logout(),
+    (err: unknown) => err instanceof IdentityError && err.status === 503,
+  );
+  assert.equal(session.snapshot().kind, 'logout-error');
+
+  await session.restore();
+  assert.equal(session.snapshot().kind, 'active');
+
+  logoutStatus = 204;
+  const r204 = await session.logout();
+  assert.equal(r204.status, 'completed');
+  assert.equal(session.snapshot().kind, 'guest');
+  assert.equal(hintCount, 1);
+
+  await session.login(credentials);
+  hintCount = 0;
+  logoutStatus = 401;
+  const r401 = await session.logout();
+  assert.equal(r401.status, 'completed');
+  assert.equal(session.snapshot().kind, 'guest');
+  assert.equal(hintCount, 1);
+  session.dispose();
+});
+
+test('atomic identity hides A before reading B, blocks cross-account requests while B is pending or errors, and commits B together', async () => {
+  let mode: 'a' | 'b-pending' | 'b-ok' = 'a';
+  const pendingMeB = deferred<Response>();
+  const protectedTokens: string[] = [];
+
+  const api = createIdentityApi(async (path, init) => {
+    const sid = bearerSid(init);
+    if (path === '/api/auth/login') {
+      return Response.json(access('sid-a', 'ta1', 'user-1', -1000));
+    }
+    if (path === '/api/auth/refresh') {
+      if (mode === 'a')
+        return Response.json(access('sid-a', 'ta2', 'user-1', -1000));
+      return Response.json(access('sid-b', 'tb1', 'user-2', 60_000));
+    }
+    if (path === '/api/auth/me') {
+      if (sid === 'sid-a') return Response.json(profileA);
+      if (mode === 'b-pending') return await pendingMeB.promise;
+      return Response.json(profileB);
+    }
+    if (path === '/api/auth/workspaces') {
+      return Response.json(sid === 'sid-b' ? workspacesB : workspacesTenant);
+    }
+    if (sid) protectedTokens.push(sid);
+    return Response.json({ sid });
+  });
+
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const activeA = session.snapshot();
+  assert.equal(activeA.kind, 'active');
+
+  mode = 'b-pending';
+  const recheckPending = session.recheck();
+  await flushTurns();
+  assert.equal(session.snapshot().kind, 'checking');
+
+  await assert.rejects(
+    session.request(activeA.account.key, '/api/protected'),
+    (err: unknown) => err instanceof IdentityError && err.status === 401,
+  );
+  assert.deepEqual(protectedTokens, []);
+
+  pendingMeB.resolve(new Response(null, { status: 503 }));
+  await recheckPending;
+  assert.equal(session.snapshot().kind, 'error');
+
+  mode = 'b-ok';
+  await session.restore();
+  const activeB = session.snapshot();
+  assert.equal(activeB.kind, 'active');
+  assert.notEqual(activeB.account.key, activeA.account.key);
+  assert.equal(activeB.account.profile.id, 'user-2');
+  assert.deepEqual(activeB.account.workspaces, workspacesB);
+
+  const res = await session.request(activeB.account.key, '/api/protected');
+  assert.equal(res.status, 200);
+  assert.deepEqual(protectedTokens, ['sid-b']);
+  session.dispose();
+});
+
+test('failed sibling login 4xx leaves active tab untouched', async () => {
+  let activeHints = 0;
+  const activeApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    return new Response(null, { status: 401 });
+  });
+  const siblingApi = createIdentityApi(async () =>
+    Response.json({ code: 'credentials_invalid' }, { status: 401 }),
+  );
+
+  const active = createAccountSession(activeApi, (op) => op());
+  const sibling = createAccountSession(
+    siblingApi,
+    (op) => op(),
+    () => {
+      activeHints++;
+      void active.otherTabChanged();
+    },
+  );
+
+  await active.login(credentials);
+  await assert.rejects(
+    sibling.login(credentials),
+    (err: unknown) => err instanceof IdentityError && err.status === 401,
+  );
+  assert.equal(activeHints, 0);
+  const snap = active.snapshot();
+  assert.equal(snap.kind, 'active');
+  assert.equal(snap.account.profile.id, 'user-1');
+  active.dispose();
+  sibling.dispose();
+});
+
+test('StrictMode lifecycle attaches listeners and periodic timer only on attachLifecycle and cleans all on dispose', (t) => {
+  const env = installLifecycleGlobals(t);
+  const api: IdentityApi = createIdentityApi(
+    async () => new Response(null, { status: 401 }),
+  );
+  const session = createAccountSession(api, (op) => op());
+  assert.equal(env.events.size, 0);
+  assert.equal(env.intervals.size, 0);
+
+  session.attachLifecycle();
+  assert.equal(env.events.get('focus')?.size, 1);
+  assert.equal(env.events.get('online')?.size, 1);
+  assert.equal(env.events.get('visibilitychange')?.size, 1);
+  assert.equal(env.intervals.size, 1);
+
+  session.dispose();
+  assert.equal(env.events.get('focus')?.size, 0);
+  assert.equal(env.events.get('online')?.size, 0);
+  assert.equal(env.events.get('visibilitychange')?.size, 0);
+  assert.equal(env.intervals.size, 0);
+
+  session.attachLifecycle();
+  assert.equal(env.events.get('focus')?.size, 1);
+  assert.equal(env.intervals.size, 1);
+  session.dispose();
+  assert.equal(env.events.get('focus')?.size, 0);
+  assert.equal(env.intervals.size, 0);
+});
+
+test('stale login, restore, and logout callbacks emit zero publishes after dispose or remount', async () => {
+  const loginGate = deferred<Response>();
+  const loginApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return await loginGate.promise;
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    return new Response(null, { status: 401 });
+  });
+  const loginSession = createAccountSession(loginApi, (op) => op());
+  let loginPublishes = 0;
+  loginSession.subscribe(() => loginPublishes++);
+  const pendingLogin = loginSession.login(credentials).catch(() => {});
+  loginSession.dispose();
+  loginPublishes = 0;
+  loginGate.resolve(Response.json(access('sid-1', 't1')));
+  await pendingLogin;
+  assert.equal(loginPublishes, 0);
+
+  const restoreGate = deferred<Response>();
+  let restoreCalls = 0;
+  const restoreApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/refresh') {
+      restoreCalls++;
+      if (restoreCalls === 1) return await restoreGate.promise;
+      return Response.json({ code: 'session_invalid' }, { status: 401 });
+    }
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    return new Response(null, { status: 401 });
+  });
+  const restoreSession = createAccountSession(restoreApi, (op) => op());
+  let restorePublishes = 0;
+  restoreSession.subscribe(() => restorePublishes++);
+  const pendingRestore = restoreSession.restore();
+  restoreSession.dispose();
+  restorePublishes = 0;
+  restoreGate.resolve(Response.json(access('sid-stale', 't1')));
+  await pendingRestore;
+  assert.equal(restorePublishes, 0);
+
+  // Remount same coordinator: late restore from mount 1 cannot touch mount 2.
+  const restoreGate2 = deferred<Response>();
+  let mountCall = 0;
+  const remountApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/refresh') {
+      mountCall++;
+      if (mountCall === 1) return await restoreGate2.promise;
+      return Response.json({ code: 'session_invalid' }, { status: 401 });
+    }
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    return new Response(null, { status: 401 });
+  });
+  const remountSession = createAccountSession(remountApi, (op) => op());
+  remountSession.attachLifecycle();
+  const mount1Restore = remountSession.restore();
+  remountSession.dispose();
+  remountSession.attachLifecycle();
+  await remountSession.restore();
+  assert.equal(remountSession.snapshot().kind, 'guest');
+  let postRemountPublishes = 0;
+  remountSession.subscribe(() => postRemountPublishes++);
+  restoreGate2.resolve(Response.json(access('sid-old', 't1')));
+  await mount1Restore;
+  assert.equal(postRemountPublishes, 0);
+  assert.equal(remountSession.snapshot().kind, 'guest');
+  remountSession.dispose();
+
+  const logoutGate = deferred<Response>();
+  const logoutApi = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-2', 't1'));
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspacesTenant);
+    if (path === '/api/auth/logout') return await logoutGate.promise;
+    return new Response(null, { status: 401 });
+  });
+  const logoutSession = createAccountSession(logoutApi, (op) => op());
+  await logoutSession.login(credentials);
+  let logoutPublishes = 0;
+  logoutSession.subscribe(() => logoutPublishes++);
+  const pendingLogout = logoutSession.logout().catch(() => {});
+  logoutSession.dispose();
+  logoutPublishes = 0;
+  logoutGate.resolve(new Response(null, { status: 204 }));
+  await pendingLogout;
+  assert.equal(logoutPublishes, 0);
+});
+
+const jsonAccount = (path: unknown) =>
+  Response.json(path === '/api/auth/me' ? profileA : workspacesTenant);
+
+function activeKey(session: ReturnType<typeof createAccountSession>) {
+  const snapshot = session.snapshot();
+  assert.equal(snapshot.kind, 'active');
+  return snapshot.account.key;
+}
+
+test('logout proves the target session with its own bearer token, also on retry', async () => {
+  const sent: Array<string | null> = [];
+  let status = 503;
+  const api = createIdentityApi(async (path, init) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/logout') {
+      sent.push(bearerSid(init));
+      if (status === 409) {
+        return Response.json({ code: 'logout_session_unverified' }, { status });
+      }
+      return new Response(null, { status });
+    }
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  for (status of [503, 409]) {
+    await assert.rejects(session.logout(), { status });
+    assert.equal(session.snapshot().kind, 'logout-error');
+  }
+  status = 204;
+  assert.equal((await session.logout()).status, 'completed');
+  assert.deepEqual(sent, ['sid-a', 'sid-a', 'sid-a']);
+  session.dispose();
+});
+
+test('a refresh 401 hides the profile before its body or the mutex settles', async () => {
+  const slowBody = new ReadableStream({ start() {} });
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1', -1000));
+    if (path === '/api/auth/refresh')
+      return new Response(slowBody, { status: 401 });
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  void session.recheck();
+  await flushTurns();
+  assert.equal(session.snapshot().kind, 'expired');
+  session.dispose();
+});
+
+test('a profile 401 after a successful refresh hides the profile in the same turn', async () => {
+  let revoked = false;
+  let refreshes = 0;
+  const hanging = deferred<Response>();
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1', -1000));
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      return Response.json(access('sid-a', 't2'));
+    }
+    if (!revoked) return jsonAccount(path);
+    return path === '/api/auth/me'
+      ? new Response(null, { status: 401 })
+      : await hanging.promise;
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  revoked = true;
+  await session.recheck();
+  assert.equal(session.snapshot().kind, 'expired');
+  assert.equal(refreshes, 1);
+  session.dispose();
+});
+
+test('concurrent recoveries never deliver a read from an earlier generation', async () => {
+  const slow = deferred<Response>();
+  let workspaces = workspacesTenant;
+  const api = createIdentityApi(async (path, init) => {
+    const renewed = new Headers(init?.headers)
+      .get('Authorization')
+      ?.endsWith('.t2');
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/refresh')
+      return Response.json(access('sid-a', 't2'));
+    if (path === '/api/auth/workspaces') return Response.json(workspaces);
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (!renewed) return new Response(null, { status: 401 });
+    return path === '/api/slow' ? await slow.promise : Response.json({});
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const key = activeKey(session);
+  const fast = session.request(key, '/api/fast');
+  const stale = session.request(key, '/api/slow');
+  assert.equal((await fast).status, 200);
+  const renewedKey = activeKey(session);
+
+  // The token stays the same, but the account rights change.
+  workspaces = workspacesLandlord;
+  await session.recheck();
+  assert.notEqual(activeKey(session), renewedKey);
+  slow.resolve(Response.json({ stale: true }));
+  await assert.rejects(stale, { status: 401 });
+  session.dispose();
+});
+
+test('logout during profile verification drops the read that waits for it', async () => {
+  const gate = deferred<Response>();
+  let calls = 0;
+  let loggedIn = false;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/refresh')
+      return Response.json(access('sid-a', 't2'));
+    if (path === '/api/data')
+      return calls++ === 0
+        ? new Response(null, { status: 401 })
+        : Response.json({ private: true });
+    return loggedIn ? await gate.promise : jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  loggedIn = true;
+  const read = session.request(activeKey(session), '/api/data');
+  const rejected = assert.rejects(read, { status: 401 });
+  await flushTurns();
+  await session.logout().catch(() => {});
+  gate.resolve(new Response(null, { status: 503 }));
+  await rejected;
+  session.dispose();
+});
+
+test('a write that succeeds during a renewal keeps its result, and never crosses accounts', async () => {
+  for (const change of ['renewal', 'logout', 'account'] as const) {
+    const write = deferred<Response>();
+    const read = deferred<Response>();
+    let sid = 'sid-a';
+    let issued = 0;
+    let expiresInMs = 20;
+    const api = createIdentityApi(async (path) => {
+      if (path === '/api/auth/login' || path === '/api/auth/refresh')
+        return Response.json(
+          access(sid, `t${++issued}`, 'user-1', expiresInMs),
+        );
+      if (path === '/api/auth/logout')
+        return new Response(null, { status: 204 });
+      if (path === '/api/properties') return await write.promise;
+      if (path === '/api/read') return await read.promise;
+      return jsonAccount(path);
+    });
+    const session = createAccountSession(api, (op) => op());
+    await session.login(credentials);
+    const key = activeKey(session);
+    const created = session.request(key, '/api/properties', { method: 'POST' });
+    const listed = session.request(key, '/api/read');
+    const readRejected = assert.rejects(listed, { status: 401 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expiresInMs = 60_000;
+    if (change === 'renewal') await session.recheck();
+    if (change === 'logout') await session.logout();
+    if (change === 'account') {
+      sid = 'sid-b';
+      await session.recheck();
+      assert.equal(session.snapshot().kind, 'active');
+    }
+    write.resolve(Response.json({ id: 'property-1' }, { status: 201 }));
+    read.resolve(Response.json({ stale: true }));
+    await readRejected;
+    if (change === 'renewal') {
+      const response = await created;
+      assert.equal(response.status, 201);
+      assert.deepEqual(await response.json(), { id: 'property-1' });
+    } else {
+      await assert.rejects(created, {
+        code: 'write_completed_session_changed',
+      });
+    }
+    session.dispose();
+  }
+});
+
+test('signals that arrive during a recovery join it instead of refreshing again', async (t) => {
+  const env = installLifecycleGlobals(t);
+  for (const start of ['restore', 'recheck', 'request', 'startup'] as const) {
+    for (const stage of ['refresh', 'profile'] as const) {
+      const refreshGate = deferred<void>();
+      const profileGate = deferred<void>();
+      let refreshes = 0;
+      let recovering = false;
+      const api = createIdentityApi(async (path, init) => {
+        const renewed = new Headers(init?.headers)
+          .get('Authorization')
+          ?.endsWith('.t2');
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1', 'user-1', -1000));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          await refreshGate.promise;
+          return Response.json(access('sid-a', 't2'));
+        }
+        if (recovering && renewed && path !== '/api/data')
+          await profileGate.promise;
+        return jsonAccount(path);
+      });
+      const session = createAccountSession(api, (op) => op());
+      session.attachLifecycle();
+      if (start !== 'startup') await session.login(credentials);
+      recovering = true;
+      const running =
+        start === 'request'
+          ? session.request(activeKey(session), '/api/data')
+          : start === 'recheck'
+            ? session.recheck()
+            : session.restore();
+      await flushTurns();
+      if (stage === 'profile') {
+        refreshGate.resolve();
+        await flushTurns();
+      }
+      env.fire('focus');
+      env.fire('online');
+      env.fire('visibilitychange');
+      env.tickTimers();
+      void session.otherTabChanged();
+      const explicit = session.restore();
+      await flushTurns();
+      refreshGate.resolve();
+      await flushTurns();
+      profileGate.resolve();
+      await Promise.all([running, explicit]);
+      await flushTurns();
+      assert.equal(refreshes, 1, `${start} at ${stage}`);
+      assert.equal(session.snapshot().kind, 'active');
+      session.dispose();
+    }
+  }
+});
+
+test('a request with an expired token shares the refresh of a running recheck', async () => {
+  const gate = deferred<void>();
+  let refreshes = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1', -1000));
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      await gate.promise;
+      return Response.json(access('sid-a', 't2'));
+    }
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const recheck = session.recheck();
+  await flushTurns();
+  const request = session.request(activeKey(session), '/api/data');
+  gate.resolve();
+  await recheck;
+  assert.equal((await request).status, 200);
+  assert.equal(refreshes, 1);
+  assert.equal(session.snapshot().kind, 'active');
+  session.dispose();
+});
+
+test('abort leaves checking at once, and a prompt retry reuses the pending refresh', async () => {
+  const gate = deferred<void>();
+  let refreshes = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path === '/api/auth/refresh') {
+      refreshes++;
+      await gate.promise;
+      return Response.json(access('sid-a', 't2'));
+    }
+    if (path === '/api/data') return new Response(null, { status: 401 });
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const key = activeKey(session);
+  const first = new AbortController();
+  const second = new AbortController();
+  const requests = [first, second].map((controller) =>
+    session.request(key, '/api/data', { signal: controller.signal }),
+  );
+  await flushTurns();
+
+  // Another caller still needs the recovery after the first abort.
+  first.abort();
+  await assert.rejects(requests[0]!, { name: 'AbortError' });
+  assert.equal(session.snapshot().kind, 'checking');
+  second.abort();
+  await assert.rejects(requests[1]!, { name: 'AbortError' });
+  assert.equal(session.snapshot().kind, 'error');
+
+  const retry = session.restore();
+  gate.resolve();
+  await retry;
+  assert.equal(session.snapshot().kind, 'active');
+  assert.equal(refreshes, 1);
+  session.dispose();
+});
+
+test('an abort after the server answered a write keeps the result and its body', async () => {
+  for (const stage of ['first', 'resent'] as const) {
+    const verify = deferred<void>();
+    let renewed = false;
+    let writes = 0;
+    let refreshes = 0;
+    const api = createIdentityApi(async (path, init) => {
+      if (path === '/api/auth/login')
+        return Response.json(access('sid-a', 't1'));
+      if (path === '/api/auth/refresh') {
+        refreshes++;
+        renewed = true;
+        return Response.json(access('sid-a', 't2'));
+      }
+      if (path === '/api/properties') {
+        writes++;
+        if (stage === 'resent' && !renewed)
+          return new Response(null, { status: 401 });
+        // Like fetch, an aborted signal also breaks a body still being read.
+        const body = new ReadableStream({
+          start(controller) {
+            init?.signal?.addEventListener('abort', () =>
+              controller.error(init.signal?.reason),
+            );
+            setTimeout(() => {
+              if (init?.signal?.aborted) return;
+              controller.enqueue(new TextEncoder().encode('{"id":"p-1"}'));
+              controller.close();
+            }, 30);
+          },
+        });
+        return new Response(body, { status: 201 });
+      }
+      if (renewed) await verify.promise;
+      return jsonAccount(path);
+    });
+    const session = createAccountSession(api, (op) => op());
+    await session.login(credentials);
+    const controller = new AbortController();
+    const created = session.request(activeKey(session), '/api/properties', {
+      method: 'POST',
+      signal: controller.signal,
+    });
+    await flushTurns();
+    controller.abort();
+    // Resolves before verification does, so the caller is not kept waiting.
+    const response = await created;
+    assert.equal(response.status, 201, stage);
+    assert.deepEqual(await response.json(), { id: 'p-1' });
+
+    // The recovery still owns the turn, so a signal does not refresh again.
+    const recheck = session.recheck();
+    verify.resolve();
+    await recheck;
+    await flushTurns();
+    assert.equal(session.snapshot().kind, 'active');
+    assert.equal(refreshes, stage === 'resent' ? 1 : 0);
+    assert.equal(writes, stage === 'resent' ? 2 : 1);
+    session.dispose();
+  }
+});
+
+test('an abort before the server answers a write still cancels it', async () => {
+  const api = createIdentityApi(async (path, init) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path !== '/api/properties') return jsonAccount(path);
+    return await new Promise<Response>((_resolve, reject) => {
+      init!.signal!.addEventListener('abort', () =>
+        reject(init!.signal!.reason),
+      );
+    });
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const controller = new AbortController();
+  const created = session.request(activeKey(session), '/api/properties', {
+    method: 'POST',
+    signal: controller.signal,
+  });
+  await flushTurns();
+  controller.abort();
+  await assert.rejects(created, { name: 'AbortError' });
+  assert.equal(session.snapshot().kind, 'active');
+  session.dispose();
+});
+
+test('a 401 that arrives after the session was renewed is sent again with the new token', async () => {
+  for (const method of ['GET', 'POST']) {
+    for (const stage of ['renewed', 'renewing'] as const) {
+      const late = deferred<Response>();
+      const refresh = deferred<void>();
+      const sent: string[] = [];
+      let refreshes = 0;
+      let expired = false;
+      const api = createIdentityApi(async (path, init) => {
+        const token = new Headers(init?.headers)
+          .get('Authorization')
+          ?.split('.')
+          .at(-1);
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          await refresh.promise;
+          return Response.json(access('sid-a', 't2'));
+        }
+        if (path === '/api/late') {
+          sent.push(token!);
+          return token === 't1' ? await late.promise : Response.json({});
+        }
+        if (expired && token === 't1')
+          return new Response(null, { status: 401 });
+        return jsonAccount(path);
+      });
+      const session = createAccountSession(api, (op) => op());
+      await session.login(credentials);
+      const slow = session.request(activeKey(session), '/api/late', { method });
+      expired = true;
+      // A recheck renews with its own flow, a request with a shared recovery.
+      const other =
+        stage === 'renewing'
+          ? session.recheck()
+          : session.request(activeKey(session), '/api/data');
+      await flushTurns();
+      if (stage === 'renewed') {
+        refresh.resolve();
+        await other;
+      }
+      late.resolve(new Response(null, { status: 401 }));
+      await flushTurns();
+      refresh.resolve();
+      await other;
+      assert.equal((await slow).status, 200, `${method} ${stage}`);
+      assert.deepEqual(sent, ['t1', 't2']);
+      assert.equal(refreshes, 1);
+      assert.equal(session.snapshot().kind, 'active');
+      session.dispose();
+    }
+  }
+});
+
+test('a late 401 is never sent again for another session or after logout', async () => {
+  for (const change of ['logout', 'account'] as const) {
+    const late = deferred<Response>();
+    let sid = 'sid-a';
+    let sends = 0;
+    let expired = false;
+    const api = createIdentityApi(async (path, init) => {
+      if (path === '/api/auth/login' || path === '/api/auth/refresh')
+        return Response.json(access(sid, 't-' + sid));
+      if (path === '/api/auth/logout')
+        return new Response(null, { status: 204 });
+      if (path === '/api/late') {
+        sends++;
+        return await late.promise;
+      }
+      if (expired && bearerSid(init) === 'sid-a')
+        return new Response(null, { status: 401 });
+      return jsonAccount(path);
+    });
+    const session = createAccountSession(api, (op) => op());
+    await session.login(credentials);
+    const slow = session.request(activeKey(session), '/api/late', {
+      method: 'POST',
+    });
+    const rejected = assert.rejects(slow, { status: 401 });
+    if (change === 'logout') await session.logout();
+    else {
+      sid = 'sid-b';
+      expired = true;
+      await session.recheck();
+      assert.equal(session.snapshot().kind, 'active');
+    }
+    late.resolve(new Response(null, { status: 401 }));
+    await rejected;
+    assert.equal(sends, 1);
+    session.dispose();
+  }
+});
+
+test('a late 401 leads to at most one more send, and never with the rejected token', async () => {
+  for (const method of ['GET', 'POST']) {
+    // renewed: another caller renewed the token, and the new one is rejected too.
+    // updated: the same, but the workspaces change before the second 401.
+    // unchanged: only the workspaces changed, so the token was never renewed.
+    for (const stage of ['renewed', 'updated', 'unchanged'] as const) {
+      const late = deferred<Response>();
+      const second = deferred<Response>();
+      const renewal = deferred<void>();
+      const sent: string[] = [];
+      let refreshes = 0;
+      let workspaces = workspacesTenant;
+      const api = createIdentityApi(async (path, init) => {
+        const token = new Headers(init?.headers)
+          .get('Authorization')
+          ?.split('.')
+          .at(-1);
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          await renewal.promise;
+          return Response.json(access('sid-a', `t${refreshes + 1}`));
+        }
+        if (path === '/api/late') {
+          sent.push(token!);
+          if (sent.length > 2) return Response.json({});
+          return await (sent.length === 1 ? late : second).promise;
+        }
+        if (path === '/api/data' && token === 't1')
+          return new Response(null, { status: 401 });
+        if (path === '/api/auth/workspaces') return Response.json(workspaces);
+        return jsonAccount(path);
+      });
+      const session = createAccountSession(api, (op) => op());
+      await session.login(credentials);
+      const label = `${method} ${stage}`;
+      const slow = session.request(activeKey(session), '/api/late', { method });
+      const outcome = slow.then(
+        (response) => response.status,
+        (error: IdentityError) => error.status,
+      );
+      if (stage === 'unchanged') {
+        const before = activeKey(session);
+        workspaces = workspacesLandlord;
+        await session.recheck();
+        assert.notEqual(activeKey(session), before);
+      } else {
+        renewal.resolve();
+        await session.request(activeKey(session), '/api/data');
+      }
+      late.resolve(new Response(null, { status: 401 }));
+      await flushTurns();
+      if (stage === 'unchanged') {
+        assert.equal(session.snapshot().kind, 'checking', label);
+        assert.deepEqual(sent, ['t1'], label);
+        renewal.resolve();
+        second.resolve(Response.json({}));
+        assert.equal(await outcome, 200, label);
+        assert.equal(session.snapshot().kind, 'active', label);
+      } else {
+        if (stage === 'updated') {
+          workspaces = workspacesLandlord;
+          await session.recheck();
+        }
+        second.resolve(new Response(null, { status: 401 }));
+        assert.equal(await outcome, 401, label);
+        assert.equal(session.snapshot().kind, 'expired', label);
+      }
+      assert.deepEqual(sent, ['t1', 't2'], label);
+      assert.equal(refreshes, 1, label);
+      session.dispose();
+    }
+  }
+});

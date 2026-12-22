@@ -82,7 +82,7 @@ internal sealed class IdentitySessions(TroneeDbContext db, TimeProvider clock, I
         return issue;
     }
 
-    public async Task LogoutAsync(string? raw, CancellationToken cancellationToken)
+    public async Task LogoutCurrentAsync(string? raw, CancellationToken cancellationToken)
     {
         var hash = AuthTokens.Hash(raw);
         if (hash is null)
@@ -94,6 +94,34 @@ internal sealed class IdentitySessions(TroneeDbContext db, TimeProvider clock, I
         await db.Set<AuthSession>().Where(session => session.RevokedAt == null &&
                 db.Set<RefreshCredential>().Any(credential => credential.SessionId == session.Id && credential.Hash == hash))
             .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, now), cancellationToken);
+    }
+
+    public async Task<LogoutResult> LogoutTargetAsync(Guid targetSessionId, string? raw, Guid? bearerSessionId,
+        CancellationToken cancellationToken)
+    {
+        var hash = AuthTokens.Hash(raw);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Lock the target row, as refresh does, so a concurrent rotation cannot outlive this decision.
+        var targets = await db.Set<AuthSession>().FromSql($"""
+            SELECT * FROM "AuthSessions" WHERE "Id" = {targetSessionId} FOR UPDATE
+            """).ToListAsync(cancellationToken);
+        var target = targets.SingleOrDefault();
+        var cookieSessionId = hash is null
+            ? null
+            : await db.Set<RefreshCredential>().Where(credential => credential.Hash == hash)
+                .Select(credential => (Guid?)credential.SessionId).SingleOrDefaultAsync(cancellationToken);
+        var now = clock.GetUtcNow();
+        var active = target is { RevokedAt: null } && target.ExpiresAt > now;
+        var decision = SessionRules.EvaluateLogout(targetSessionId, active, cookieSessionId, bearerSessionId);
+        if (decision == LogoutDecision.Completed && target is { RevokedAt: null })
+        {
+            target.RevokedAt = now;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        // Another session may own the browser cookie by now. Keep that cookie.
+        return new LogoutResult(decision, cookieSessionId is null || cookieSessionId == targetSessionId);
     }
 
     private SessionIssue IssueRefresh(AuthSession session, DateTimeOffset now)
