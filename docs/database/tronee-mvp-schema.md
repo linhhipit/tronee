@@ -283,12 +283,13 @@ Với mọi loại `RentalProperty`, người tạo phải cung cấp giấy t�
 | `MaxOccupants` | `int` NOT NULL | Giới hạn số người và số mốc giá theo người. |
 | `PricingMode` | `varchar(20)` NOT NULL | `Fixed` hoặc `ByOccupancy`; giữ lựa chọn cả khi phòng nháp chưa nhập giá. |
 | `MonthlyRent` | `numeric(14,2)` NULL | Giá tháng hiện hành khi `Fixed`; null khi `ByOccupancy`. |
-| `Status` | `varchar(20)` NOT NULL, mặc định `Hidden` | Trạng thái hiện tại của phòng: `Hidden`, `Available`, `Reserved`, `Occupied`, `Maintenance`. |
+| `Status` | `varchar(20)` NOT NULL, mặc định `Available` | Trạng thái vận hành hiện tại của phòng: `Available`, `Reserved`, `Occupied`, `Maintenance` (tách cờ công khai/ẩn sang `IsPublished` theo D57-159). |
+| `IsPublished` | `boolean` NOT NULL, mặc định `false` | Cờ hiển thị công khai tách khỏi trạng thái vận hành; phòng nháp mới tạo có `Status = Available` và `IsPublished = false` (D57-159). |
 | `CreatedAt` | `timestamptz` NOT NULL | Thời điểm tạo phòng và thứ tự quản lý. |
 | `UpdatedAt` | `timestamptz` NOT NULL | Thời điểm thay đổi hiện hành. |
 | `DeletedAt` | `timestamptz` NULL | Xóa mềm phòng từng được tham chiếu bởi giao dịch/hợp đồng. |
 
-`RoomNumber` không rỗng sau trim, unique không phân biệt hoa/thường trong cùng tài sản với `DeletedAt IS NULL`; `AreaM2 > 0`, `MaxOccupants > 0`. `MonthlyRent` null hoặc dương. `ByOccupancy` bắt buộc `MonthlyRent IS NULL`; `Fixed` không được có tier. Phòng `Fixed` phải có giá dương trước khi chuyển sang `Available`. Chỉ tạo phòng dưới tài sản `ByRoom` đã duyệt; kiểm tra xuyên bảng trong use case ghi. `Status` biểu thị trạng thái hiện tại để quản lý và tìm kiếm; hợp đồng/giữ chỗ là chứng cứ có thẩm quyền cho `Occupied`/`Reserved`.
+`RoomNumber` không rỗng sau trim, unique không phân biệt hoa/thường trong cùng tài sản với `DeletedAt IS NULL`; `AreaM2 > 0`, `MaxOccupants > 0`. `MonthlyRent` null hoặc dương. `ByOccupancy` bắt buộc `MonthlyRent IS NULL`; `Fixed` không được có tier. Phòng `Fixed` phải có giá dương trước khi bật `IsPublished = true` (cho phép `MonthlyRent IS NULL` khi `IsPublished = false`). Chỉ tạo phòng dưới tài sản `ByRoom` đã duyệt; kiểm tra xuyên bảng trong use case ghi. `Status` biểu thị trạng thái vận hành hiện tại; hợp đồng/giữ chỗ là chứng cứ có thẩm quyền cho `Occupied`/`Reserved`. Khi nâng cấp từ dữ liệu cũ dùng `Status = 'Hidden'`, migration chuyển hàng `Status = 'Hidden'` sang `Status = 'Available'`, `IsPublished = false`, và đặt `IsPublished = true` cho các hàng đã ở `Available`, `Reserved`, `Occupied`, `Maintenance` để bảo toàn trạng thái vận hành và hiển thị hiện hành (D57-159).
 
 ### 4. `RoomPriceTiers`
 
@@ -315,13 +316,12 @@ Các chuyển trạng thái hợp lệ: `Pending → Hidden/Rejected` (Admin), `
 
 | `Rooms.Status` | Ai được chuyển trạng thái? | Có nhận yêu cầu thuê mới? |
 | --- | --- | --- |
-| `Hidden` | Landlord tạo/ẩn phòng chưa có giữ chỗ hoặc hợp đồng hiệu lực | Không |
-| `Available` (Phòng trống) | Landlord công khai phòng đủ dữ liệu. Sau bàn giao, hệ thống cho khả dụng nếu đủ điều kiện vận hành và khoảng trống đủ thời hạn thuê tối thiểu. | Có nếu tài sản cha `Published` và toàn bộ khoảng ngày yêu cầu còn trống |
+| `Available` (Phòng trống) | Trạng thái vận hành mặc định của phòng mới tạo (cùng `IsPublished = false`). Sau bàn giao, hệ thống cho khả dụng nếu đủ điều kiện vận hành và khoảng trống đủ thời hạn thuê tối thiểu. | Có nếu tài sản cha `Published`, `IsPublished = true` và toàn bộ khoảng ngày yêu cầu còn trống |
 | `Reserved` (Đang giữ chỗ) | Chỉ luồng giữ chỗ độc quyền hoặc cam kết tiếp theo chưa bắt đầu mà khoảng trống trước đó ngắn hơn thời hạn thuê tối thiểu. | Không cho yêu cầu xung đột |
 | `Occupied` (Đang thuê) | Chỉ luồng hợp đồng hiệu lực | Không cho yêu cầu xung đột |
 | `Maintenance` (Bảo trì) | Landlord chuyển từ phòng trống sang bảo trì và ngược lại | Không |
 
-Phòng chỉ xuất hiện công khai nếu tài sản cha ở `Published` và chưa xóa; bản thân phòng cũng chưa xóa và không `Hidden`. Phòng `Maintenance` vẫn hiển thị với nhãn tạm ngừng để người thuê có thể theo dõi, nhưng không nhận yêu cầu mới; `Reserved` và `Occupied` có thể hiển thị với nhãn tương ứng và chặn yêu cầu xung đột. Nếu tài sản cha `Hidden`, mọi phòng con biến mất khỏi kênh công khai kể cả phòng `Maintenance`. `Reserved` chỉ dùng khi một giao dịch thực sự giữ độc quyền phòng, không dùng cho mọi yêu cầu xem/thuê đang chờ. Landlord không được tự gán `Reserved` hoặc `Occupied`. Tạo/hủy giữ chỗ, bắt đầu/kết thúc hợp đồng và cập nhật `Rooms.Status` phải cùng transaction; lệnh tạo giao dịch cũng kiểm tra ràng buộc không có giữ chỗ/hợp đồng xung đột, không chỉ tin vào `Status`. Khi chuyển phòng sang `Maintenance`, các yêu cầu mới bị từ chối; yêu cầu đã gửi trước đó cần quy tắc xử lý riêng, không tự động hủy hợp đồng. `Rooms.Status` là trạng thái hiện tại, không mô tả mọi khoảng trống/đặt trước trong tương lai.
+Cờ `Rooms.IsPublished` điều khiển hiển thị công khai độc lập với `Rooms.Status` (D57-159). Chủ trọ được ẩn (`IsPublished = false`) hoặc công khai (`IsPublished = true`, khi đủ điều kiện Q04) phòng ở mọi trạng thái vận hành mà không làm đổi `Reserved`, `Occupied`, `Maintenance` hay các cam kết thuê hiện có. Phòng chỉ xuất hiện công khai nếu tài sản cha ở `Published` và chưa xóa, đồng thời bản thân phòng chưa xóa và `IsPublished = true`. Phòng `Maintenance` có `IsPublished = true` vẫn hiển thị với nhãn tạm ngừng để người thuê có thể theo dõi, nhưng không nhận yêu cầu mới; `Reserved` và `Occupied` có `IsPublished = true` có thể hiển thị với nhãn tương ứng và chặn yêu cầu xung đột. Khi tắt `IsPublished = false`, phòng ở mọi trạng thái vận hành đều biến mất khỏi kênh công khai và chặn yêu cầu thuê mới; yêu cầu `Pending` được giữ và BE kiểm lại khả dụng trước khi accept. Nếu tài sản cha `Hidden`, mọi phòng con biến mất khỏi kênh công khai kể cả phòng có `IsPublished = true`. `Reserved` chỉ dùng khi một giao dịch thực sự giữ độc quyền phòng, không dùng cho mọi yêu cầu xem/thuê đang chờ. Landlord không được tự gán `Reserved` hoặc `Occupied`. Tạo/hủy giữ chỗ, bắt đầu/kết thúc hợp đồng và cập nhật `Rooms.Status` phải cùng transaction; lệnh tạo giao dịch cũng kiểm tra ràng buộc không có giữ chỗ/hợp đồng xung đột, không chỉ tin vào `Status`. Khi chuyển phòng sang `Maintenance`, các yêu cầu mới bị từ chối; yêu cầu đã gửi trước đó cần quy tắc xử lý riêng, không tự động hủy hợp đồng. `Rooms.Status` là trạng thái hiện tại, không mô tả mọi khoảng trống/đặt trước trong tương lai.
 
 Chỉ `RentalProperties` và `Rooms` có `DeletedAt`. Xóa mềm tài sản chặn công khai, tạo phòng và yêu cầu thuê mới cho toàn bộ phòng con mà không cần ghi `DeletedAt` lên từng phòng. Xóa mềm một phòng không xóa tài sản cha. Không cho xóa mềm khi còn nghĩa vụ thuê/hợp đồng đang hiệu lực hoặc cam kết giữ chỗ trong tương lai; lịch sử vẫn tham chiếu đến bản ghi đã xóa mềm. `RentalPropertyTypes` dùng `IsActive` để ngừng chọn mới và giữ FK cũ. `RoomPriceTiers` chỉ là giá hiện hành: khi đổi mode/giá có thể thay hoặc xóa vật lý trong transaction, vì giá đã thỏa thuận nằm trong snapshot giao dịch.
 
@@ -352,8 +352,8 @@ API/màn hình chỉnh sửa phòng nên trả hai danh sách có nguồn rõ r�
 1. Admin tạo/đổi tên/tắt tiện ích và chọn `Scope`. Không xóa vật lý catalog đã được tham chiếu. Không thu hẹp scope khi còn liên kết ở cấp sẽ bị cấm; việc kiểm tra và cập nhật phải tránh ghi đồng thời.
 2. Landlord chỉ gắn/bỏ tiện ích trên bất động sản hoặc phòng thuộc mình, không bị xóa mềm và ở trạng thái cho phép sửa. Chỉ tạo liên kết tới catalog `IsActive = true` và scope cho phép cấp đích. PK kép chặn gắn trùng.
 3. Tắt catalog chặn gắn mới; dữ liệu đã gắn vẫn đọc được. Đổi tên catalog cập nhật nhãn hiện hành, không cần viết lại bảng nối.
-4. Với bộ lọc nhiều tiện ích phòng, các điều kiện về giá, diện tích, trạng thái và **tất cả tiện ích hiệu lực** (chung + riêng) phải cùng khớp một phòng. Không dùng nhiều mệnh đề `Rooms.Any(...)` độc lập khiến các phòng khác nhau cùng làm một tài sản trúng kết quả.
-5. Phòng `Maintenance` có thể vẫn hiện trong kết quả xem/theo dõi nếu bộ lọc không yêu cầu “còn trống”; bộ lọc “có thể thuê ngay” chỉ nhận phòng thực sự khả dụng. Tài sản `Hidden` và phòng `Hidden` không hiện công khai.
+4. Với bộ lọc nhiều tiện ích phòng, các điều kiện về giá, diện tích, trạng thái, `IsPublished = true` và **tất cả tiện ích hiệu lực** (chung + riêng) phải cùng khớp một phòng; phòng ẩn không được làm tài sản trúng bộ lọc (D57-159). Không dùng nhiều mệnh đề `Rooms.Any(...)` độc lập khiến các phòng khác nhau cùng làm một tài sản trúng kết quả.
+5. Phòng `Maintenance` đang bật `IsPublished = true` có thể vẫn hiện trong kết quả xem/theo dõi nếu bộ lọc không yêu cầu “còn trống”; bộ lọc “có thể thuê ngay” chỉ nhận phòng thực sự khả dụng. Tài sản `Hidden` và phòng ẩn (`IsPublished = false`) không hiện công khai (D57-159).
 
 ### `ListingMedia`
 
@@ -371,10 +371,10 @@ CHECK bắt buộc **đúng một** trong `RentalPropertyId`, `RoomId` khác nul
 ### Luồng và quy tắc
 
 1. Landlord quản lý media của tài sản/phòng mình sở hữu. Hai gallery riêng về mặt truy vấn và giao diện, cùng lưu trong `ListingMedia` theo owner FK. Nhà nguyên căn không có gallery phòng.
-2. Landlord upload ảnh hợp lệ, backend kiểm tra object/phiên upload và quyền sở hữu, rồi gắn key vào gallery. Ảnh đã gắn vào tài sản/phòng `Published` xuất hiện công khai ngay sau khi ghi DB thành công, không thay `RentalProperties.Status` và không tạo trạng thái duyệt ảnh.
+2. Landlord upload ảnh hợp lệ, backend kiểm tra object/phiên upload và quyền sở hữu, rồi gắn key vào gallery. Ảnh đã gắn vào tài sản `Published`, hoặc vào phòng có `IsPublished = true` thuộc tài sản `Published`, xuất hiện công khai ngay sau khi ghi DB thành công, không thay `RentalProperties.Status` và không tạo trạng thái duyệt ảnh.
 3. Ảnh thường đầu tiên được gắn vào một gallery trở thành ảnh bìa. Landlord có thể chọn ảnh thường khác làm bìa; cập nhật bìa cũ và mới trong một transaction, khóa gallery khi cần chống hai yêu cầu đồng thời. Xóa ảnh bìa khi vẫn còn ảnh thường khác phải chỉ định hoặc tự chọn ảnh bìa thay thế trong cùng transaction; không để gallery công khai có ảnh mà không có bìa. Thêm, bớt hoặc thay ảnh không được làm lộ file chưa ghi thành công. Nếu ghi DB thất bại, gallery và ảnh bìa cũ vẫn giữ nguyên; file upload thừa được dọn sau. Nếu dọn file cũ thất bại, liên kết DB vẫn là nguồn gallery hiện hành và có thể dọn lại.
 4. Đổi hoặc xóa ảnh khi đã có yêu cầu thuê/hợp đồng không sửa snapshot pháp lý đã phát sinh. Việc thay ảnh không làm thay đổi địa chỉ/tọa độ đã khóa sau duyệt.
-5. Khi tài sản/phòng bị ẩn hoặc xóa mềm, ảnh không hiện công khai theo trạng thái của đối tượng cha; không cần ghi trạng thái riêng lên từng ảnh.
+5. Gallery và URL ảnh trả qua API công khai dùng cùng cổng hiển thị của đối tượng chủ: ảnh tài sản chỉ hiện khi tài sản `Published` và chưa xóa; ảnh phòng chỉ hiện khi tài sản cha `Published`, phòng chưa xóa và `IsPublished = true` (D57-159). Khi tài sản bị ẩn, phòng bị tắt `IsPublished` hoặc bị xóa mềm, ảnh không hiện công khai; bật lại cờ khi tài sản cha vẫn `Published` thì ảnh hiện lại. Không cần ghi trạng thái riêng lên từng ảnh.
 
 ### `FavoriteListings`
 
@@ -387,10 +387,10 @@ SmartRental lưu `(UserId, RoomingHouseId, CreatedAt)` với PK kép; chỉ lưu
 | `Id uuid` PK | Bảng có hai owner FK nullable nên cần khóa ổn định cho ORM và thao tác xóa. |
 | `UserId uuid` FK | Người lưu tin; role Landlord vẫn có quyền lưu như người thuê. |
 | `RentalPropertyId uuid` NULL, FK | Lưu cả khu trọ hoặc nhà nguyên căn. |
-| `RoomId uuid` NULL, FK | Theo dõi đúng phòng, kể cả phòng `Maintenance` còn công khai. |
+| `RoomId uuid` NULL, FK | Theo dõi đúng phòng, kể cả phòng `Maintenance` còn công khai (`IsPublished = true`). |
 | `CreatedAt timestamptz` | Sắp danh sách theo thời điểm người dùng lưu tin. |
 
-CHECK đúng một trong hai FK đối tượng khác null. Hai unique index có điều kiện trên `(UserId, RentalPropertyId)` và `(UserId, RoomId)` chặn lưu trùng. Không thêm `IsActive` hoặc `DeletedAt`: bỏ yêu thích là xóa liên kết hiện hành. Lưu/gỡ nên là hành động tường minh thay vì toggle. Khi tài sản chuyển `Hidden`, giữ liên kết nhưng không trả nội dung bị ẩn ở API công khai; khi trở lại `Published`, mục lưu có thể xuất hiện lại. Phòng `Maintenance` tiếp tục xem được khi tài sản cha `Published`, nhưng không gửi yêu cầu thuê mới.
+CHECK đúng một trong hai FK đối tượng khác null. Hai unique index có điều kiện trên `(UserId, RentalPropertyId)` và `(UserId, RoomId)` chặn lưu trùng. Không thêm `IsActive` hoặc `DeletedAt`: bỏ yêu thích là xóa liên kết hiện hành. Lưu/gỡ nên là hành động tường minh thay vì toggle. Khi tài sản chuyển `Hidden`, giữ liên kết nhưng không trả nội dung bị ẩn ở API công khai; khi trở lại `Published`, mục lưu có thể xuất hiện lại. Khi phòng bị ẩn (`IsPublished = false`), giữ liên kết lưu nhưng không trả nội dung phòng ở API công khai; khi phòng công khai lại, mục lưu có thể xuất hiện lại (D57-159). Phòng `Maintenance` tiếp tục xem được khi tài sản cha `Published` và phòng có `IsPublished = true`, nhưng không gửi yêu cầu thuê mới.
 
 ### `RentalPropertyReviews`
 
