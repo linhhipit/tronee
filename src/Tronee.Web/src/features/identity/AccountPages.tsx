@@ -31,8 +31,6 @@ export function accountErrorMessage(error: unknown) {
         return 'Mã xác minh không hợp lệ hoặc đã hết hạn. Hãy yêu cầu gửi lại thư.';
       case 'session_lock_unavailable':
         return 'Chưa thể đồng bộ phiên giữa các tab. Hãy cho phép trình duyệt lưu dữ liệu trang rồi thử lại.';
-      case 'session_storage_unavailable':
-        return 'Trình duyệt đang chặn lưu trữ. Hãy cho phép lưu dữ liệu trang rồi thử lại.';
       case 'logout_revocation_pending':
         return 'Hãy thử lại thu hồi phiên khi có kết nối mạng.';
     }
@@ -158,9 +156,7 @@ export function LoginPage() {
     <div className="account-flow">
       <h1>Đăng nhập</h1>
       {state.kind === 'expired' && <SessionRecovery showLoginLink={false} />}
-      {(state.kind === 'signing-out' ||
-        state.kind === 'logout-error' ||
-        state.kind === 'waiting-other-tab') && (
+      {(state.kind === 'signing-out' || state.kind === 'logout-error') && (
         <LogoutRecovery showLoginLink={false} />
       )}
       <form
@@ -430,18 +426,7 @@ function LogoutRecovery({
 }) {
   const { session, state } = useAccountSession();
   const retry = useAccountAction();
-  if (state.kind === 'waiting-other-tab') {
-    return (
-      <>
-        <p role="status">Đang chờ tab khác hoàn tất đăng xuất…</p>
-        {showLoginLink && (
-          <div className="account-links">
-            <Link to="/dang-nhap">Đăng nhập lại</Link>
-          </div>
-        )}
-      </>
-    );
-  }
+  const resume = useAccountAction();
   if (state.kind === 'signing-out') {
     return (
       <>
@@ -469,17 +454,11 @@ function LogoutRecovery({
   return (
     <>
       <p role="alert">{logoutErrorMessage(state.error)}</p>
-      {state.persisted === false && (
-        <p role="status">
-          Trình duyệt không lưu bền được trạng thái chờ thu hồi. Hãy thử lại thu
-          hồi trước khi đóng trang.
-        </p>
-      )}
       <div className="account-links">
         <button
           type="button"
           className="btn-secondary"
-          aria-disabled={retry.pending}
+          aria-disabled={retry.pending || resume.pending}
           onClick={() =>
             void retry.run(async () => {
               const result = await session.logout();
@@ -488,6 +467,18 @@ function LogoutRecovery({
           }
         >
           {retry.pending ? 'Đang thu hồi phiên…' : 'Thử lại thu hồi'}
+        </button>
+        <button
+          type="button"
+          className="btn-secondary"
+          aria-disabled={resume.pending || retry.pending}
+          onClick={() =>
+            void resume.run(async () => {
+              await session.restore();
+            })
+          }
+        >
+          {resume.pending ? 'Đang kiểm tra phiên…' : 'Tiếp tục phiên'}
         </button>
         {showLoginLink && <Link to="/dang-nhap">Đăng nhập lại</Link>}
       </div>
@@ -502,31 +493,8 @@ export function SessionRecovery({
 } = {}) {
   const { session, state } = useAccountSession();
   const resume = useAccountAction();
-  if (
-    state.kind === 'signing-out' ||
-    state.kind === 'logout-error' ||
-    state.kind === 'waiting-other-tab'
-  ) {
+  if (state.kind === 'signing-out' || state.kind === 'logout-error') {
     return <LogoutRecovery showLoginLink={showLoginLink} />;
-  }
-  if (state.kind === 'syncing') {
-    return (
-      <>
-        <p role="status">
-          Đang đồng bộ phiên từ tab khác… Hồ sơ tạm ẩn cho đến khi hoàn tất.
-        </p>
-        <div className="account-links">
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => void session.otherTabChanged()}
-          >
-            Kiểm tra lại phiên
-          </button>
-          {showLoginLink && <Link to="/dang-nhap">Đăng nhập lại</Link>}
-        </div>
-      </>
-    );
   }
   if (state.kind === 'expired') {
     return (
@@ -591,15 +559,16 @@ export function AccountPage({
     });
   }
 
-  if (
-    state.kind === 'signing-out' ||
-    state.kind === 'logout-error' ||
-    state.kind === 'waiting-other-tab'
-  ) {
+  if (state.kind === 'signing-out' || state.kind === 'logout-error') {
     return (
       <div className="account-flow">
         <h1>{heading}</h1>
-        <LogoutRecovery onCompleted={finishSignOut} />
+        <LogoutRecovery
+          onCompleted={() => {
+            if (!switching) onSignedOut?.();
+            finishSignOut();
+          }}
+        />
       </div>
     );
   }
@@ -615,7 +584,6 @@ export function AccountPage({
   if (
     state.kind === 'loading' ||
     state.kind === 'error' ||
-    state.kind === 'syncing' ||
     state.kind === 'expired'
   ) {
     return (

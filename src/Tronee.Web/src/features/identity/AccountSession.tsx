@@ -8,14 +8,10 @@ import {
 } from 'react';
 import { createIdentityApi } from './identityApi';
 import { createAccountSession, type AccountSession } from './session';
-import { browserRevocationLock, browserSessionLock } from './sessionLock';
-import {
-  pendingLogoutPrefix,
-  sessionEpochKey,
-  sessionLoginKey,
-} from './sessionStorage';
+import { browserSessionLock } from './sessionLock';
 
 const channelName = 'tronee.account-change.v1';
+const hintStorageKey = 'tronee.session-hint.v1';
 const AccountContext = createContext<AccountSession | null>(null);
 
 export function AccountSessionProvider({
@@ -28,18 +24,25 @@ export function AccountSessionProvider({
   const [runtime] = useState(() => {
     let channel: BroadcastChannel | null = null;
     function notifyChange() {
+      // Hints only; each tab verifies session state with the server.
       try {
         channel?.postMessage('changed');
       } catch {
-        /* Session guards read storage even if delivery fails. */
+        /* Ignore BroadcastChannel delivery failures. */
+      }
+      try {
+        globalThis.localStorage?.setItem(
+          hintStorageKey,
+          `${Date.now()}-${Math.random()}`,
+        );
+      } catch {
+        /* Ignore blocked storage; BroadcastChannel and periodic recheck cover hints. */
       }
     }
     const session = createAccountSession(
       createIdentityApi(),
       browserSessionLock(),
       notifyChange,
-      undefined,
-      browserRevocationLock(),
     );
     return {
       session,
@@ -48,18 +51,13 @@ export function AccountSessionProvider({
         try {
           channel = new BroadcastChannel(channelName);
         } catch {
-          /* Use storage events when the channel is unavailable. */
+          /* Fall back to storage events and focus/visibility/periodic checks. */
         }
         const changed = () => {
           void session.otherTabChanged();
         };
         const onStorage = (event: StorageEvent) => {
-          if (
-            event.key === null ||
-            event.key === sessionEpochKey ||
-            event.key === sessionLoginKey ||
-            event.key.startsWith(pendingLogoutPrefix)
-          ) {
+          if (event.key === null || event.key === hintStorageKey) {
             changed();
           }
         };
@@ -79,19 +77,12 @@ export function AccountSessionProvider({
   useEffect(() => {
     if (!enabled) return;
     const disconnect = runtime.connect();
-    void runtime.session.restore();
-    function refreshPermissions() {
-      const current = runtime.session.snapshot();
-      if (current.kind === 'active') {
-        void runtime.session
-          .refreshWorkspaces(current.account.key)
-          .catch(() => {});
-      }
+    const kind = runtime.session.snapshot().kind;
+    if (kind !== 'logout-error' && kind !== 'signing-out') {
+      void runtime.session.restore();
     }
-    window.addEventListener('focus', refreshPermissions);
     return () => {
       disconnect();
-      window.removeEventListener('focus', refreshPermissions);
     };
   }, [enabled, runtime]);
 

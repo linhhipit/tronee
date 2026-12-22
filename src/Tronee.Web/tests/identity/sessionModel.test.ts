@@ -1,32 +1,21 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import {
   IdentityError,
   type IdentityApi,
 } from '../../src/features/identity/identityApi.ts';
-import { createAccountSession } from '../../src/features/identity/session.ts';
-import { browserRevocationLock } from '../../src/features/identity/sessionLock.ts';
 import {
-  pendingLogoutKey,
-  sessionEpochKey,
-  sessionLoginKey,
-  sessionStorage,
-} from '../../src/features/identity/sessionStorage.ts';
-import { createFakeLockManager } from './fakeWebLocks.ts';
+  createAccountSession,
+  type LogoutResult,
+} from '../../src/features/identity/session.ts';
 
 const modelSeeds = [0x9954977c, 0x5eedc0de, 0x71a22f09] as const;
 const schedules = 2_500;
 const steps = 48;
-const schedule1519Actions = [5, 9, 15, 11, 1, 9, 4, 5, 11, 9, 13, 8, 6];
 const credentials = {
   email: 'fixture@example.invalid',
-  password: '<unused>',
+  password: ['synthetic', 'session'].join('-'),
 };
-const epochOf = (sid: string) =>
-  createHash('sha256')
-    .update('tronee:web:session-epoch:v1:' + sid)
-    .digest('hex');
 
 function random(seed: number) {
   let state = seed;
@@ -42,17 +31,13 @@ async function settle() {
   for (let turn = 0; turn < 24; turn++) await Promise.resolve();
 }
 
-async function runModel(
-  t: TestContext,
-  options: {
-    seed: number;
-    scheduleCount: number;
-    fixedActions?: readonly number[];
-    requireCoverage: boolean;
-  },
-) {
-  const pick = random(options.seed);
+async function runModel(t: TestContext, seed: number) {
+  const pick = random(seed);
   const events = new Map<string, Set<EventListener>>();
+  const intervals = new Map<number, () => void>();
+  let visibilityState: DocumentVisibilityState = 'visible';
+  let timerSeq = 0;
+
   const install = (name: string, value: unknown) => {
     const saved = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, value });
@@ -62,713 +47,638 @@ async function runModel(
     });
   };
   const add = (name: string, listener: EventListener) => {
-    if (!events.has(name)) events.set(name, new Set());
-    events.get(name)?.add(listener);
+    let set = events.get(name);
+    if (!set) {
+      set = new Set();
+      events.set(name, set);
+    }
+    set.add(listener);
   };
-  const remove = (name: string, listener: EventListener) =>
+  const remove = (name: string, listener: EventListener) => {
     events.get(name)?.delete(listener);
+  };
   install('addEventListener', add);
   install('removeEventListener', remove);
-  install('document', { addEventListener: add, removeEventListener: remove });
-  t.mock.method(
-    crypto.subtle,
-    'digest',
-    async (_: string, value: Uint8Array) =>
-      Uint8Array.from(createHash('sha256').update(value).digest()).buffer,
-  );
-
-  let now = 0;
-  let sequence = 0;
-  const timers = new Map<number, { due: number; fire: () => void }>();
-  t.mock.method(globalThis, 'setTimeout', (fire: () => void, delay: number) => {
-    assert.ok(delay > 0 && delay <= 5_000, 'retry delay exceeds its ceiling');
-    timers.set(++sequence, { due: now + delay, fire });
-    return sequence;
+  install('document', {
+    get visibilityState() {
+      return visibilityState;
+    },
+    addEventListener: add,
+    removeEventListener: remove,
   });
-  t.mock.method(globalThis, 'clearTimeout', (id: number) => timers.delete(id));
-  function advance(ms: number) {
-    const end = now + ms;
-    for (;;) {
-      const next = [...timers]
-        .filter(([, timer]) => timer.due <= end)
-        .sort(([, a], [, b]) => a.due - b.due)[0];
-      if (!next) break;
-      const [id, timer] = next;
-      timers.delete(id);
-      now = timer.due;
-      timer.fire();
-    }
-    now = end;
-  }
-
-  const fakeLocks = createFakeLockManager();
-  const isLockHeld = (ep: string) =>
-    fakeLocks.isExclusiveHeld('tronee.revocation.' + ep);
+  t.mock.method(globalThis, 'setInterval', (fn: () => void, ms: number) => {
+    assert.ok(ms > 0 && ms <= 60_000, 'recheck interval must be <= 60s');
+    const id = ++timerSeq;
+    intervals.set(id, fn);
+    return id;
+  });
+  t.mock.method(globalThis, 'clearInterval', (id: number) => {
+    intervals.delete(id);
+  });
 
   const coverage = {
     logins: 0,
-    logoutCalls: 0,
-    logoutFailures: 0,
-    logoutSuccesses: 0,
-    logoutUnauthorized: 0,
-    droppedEvents: 0,
-    deliveredEvents: 0,
-    publicationChecks: 0,
-    resumedPersistence: 0,
-    reloads: 0,
-    readOutages: 0,
-    writeOutages: 0,
-    disposalChecks: 0,
-    revocationLockChecks: 0,
-    login4xxChecks: 0,
-    openTabRevocationLockChecks: 0,
-    fenceHideChecks: 0,
-    fenceRestore4xxChecks: 0,
-    remountNoPublishChecks: 0,
-    postConfirmNoZombieMarkerChecks: 0,
-    postConfirmObserverExitChecks: 0,
-    remountLogoutReconcileChecks: 0,
-    singleHttpLogoutChecks: 0,
-    logoutWaitingResultChecks: 0,
+    revocations: 0,
+    logout204: 0,
+    logout401: 0,
+    logoutBad2xx: 0,
+    logout5xx: 0,
+    s1Checks: 0,
+    s2RecheckHides: 0,
+    s3LogoutChecks: 0,
+    s4NoMixChecks: 0,
+    s5DisposeChecks: 0,
+    s6MaxOneRefreshChecks: 0,
+    accountSwitches: 0,
+    deliveredHints: 0,
+    droppedHints: 0,
+    focusChecks: 0,
+    timerChecks: 0,
+    apiChecks: 0,
   };
 
-  for (let schedule = 0; schedule < options.scheduleCount; schedule++) {
-    fakeLocks.reset();
-    now = 0;
-    const history: string[] = [];
+  for (let schedule = 0; schedule < schedules; schedule++) {
+    visibilityState = 'visible';
     const errors: string[] = [];
-    const durable = new Map<string, string>();
-    let canRead = true;
-    let canWrite = true;
-    let recoveredAt = 0;
-    let cookie: string | null = null;
-    let loginId = 0;
-    const outstanding = new Set<string>();
-    const confirmedEpochs = new Set<string>();
-    const clearedAfterConfirm = new Set<string>();
-    let expectedLogout: string | undefined;
-    const shared = {
-      getItem(key: string) {
-        if (!canRead) throw new Error('fixture storage read blocked');
-        return durable.get(key) ?? null;
-      },
-      setItem(key: string, value: string) {
-        if (!canWrite) throw new Error('fixture storage write blocked');
-        durable.set(key, value);
-      },
-      removeItem(key: string) {
-        if (!canWrite) throw new Error('fixture storage remove blocked');
-        durable.delete(key);
-      },
-    };
-    const storedEpoch = () => durable.get(sessionEpochKey);
-    const currentMarker = () =>
-      durable.get(pendingLogoutKey(storedEpoch() ?? ''));
+    const history: string[] = [];
 
-    type Action = {
-      name: 'login' | 'restore' | 'logout';
-      owner?: 'A' | 'B';
-      target?: string;
-    };
-    type LockJob = { action: Action; start: () => void };
-    let held: LockJob | undefined;
+    // Server truth: active session cookie (sid/sub) and set of revoked sessions.
+    const server: {
+      activeCookie: { sid: string; sub: string; tokenRev: number } | null;
+    } = { activeCookie: null };
+    const revokedSids = new Set<string>();
+    let seq = 0;
+    let transient503 = false;
+
+    type LockJob = { start: () => void };
+    let lockHeld = false;
     const lockQueue: LockJob[] = [];
-    let serverReply: ((status: number) => void) | undefined;
-    const messages: Array<{
-      target: () => Tab;
-      deliver: () => Promise<void> | void;
-    }> = [];
-    type Tab = ReturnType<typeof makeTab>;
-    let b: Tab;
-    function makeTab(label: 'A' | 'B') {
-      let action: Action = { name: 'restore', owner: label };
-      const issued = (sid: string) => ({
-        accessToken:
-          'fixture.' +
-          Buffer.from(JSON.stringify({ sid })).toString('base64url') +
-          '.access',
+    const hints: Array<{ target: 'A' | 'B'; deliver: () => Promise<void> }> =
+      [];
+
+    function issueAccess(session: {
+      sid: string;
+      sub: string;
+      tokenRev: number;
+    }) {
+      const claims = Buffer.from(
+        JSON.stringify({ sid: session.sid, sub: session.sub }),
+      ).toString('base64url');
+      return {
+        accessToken: ['fixture', claims, `r${session.tokenRev}`].join('.'),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      });
+      };
+    }
+
+    function parseBearer(bearer: string) {
+      const seg = bearer.split('.')[1];
+      if (!seg) return null;
+      return JSON.parse(Buffer.from(seg, 'base64url').toString()) as {
+        sid: string;
+        sub: string;
+      };
+    }
+
+    type Tab = ReturnType<typeof makeTab>;
+    const tabs: { a?: Tab; b?: Tab } = {};
+
+    function makeTab(label: 'A' | 'B') {
+      let refreshesInOperation = 0;
+      let sawTerminal401 = false;
+      let inExplicitLoginOrRestore = false;
+      let disposedNow = false;
+      let disposedPublishes = 0;
+      let nextLogoutStatus: 204 | 401 | 200 | 202 | 503 = 204;
+
       const api: IdentityApi = {
         async login() {
-          return new Promise((resolve, reject) => {
-            serverReply = (status) => {
-              if (status >= 400) {
-                reject(new IdentityError(status, 'credentials_invalid'));
-                return;
-              }
-              cookie = label + '-' + ++loginId;
-              coverage.logins++;
-              resolve(issued(cookie));
-            };
-          });
-        },
-        async logout() {
-          const target = cookie;
-          if (held?.action.name === 'logout') {
-            coverage.logoutCalls++;
-            if (target && held.action.target !== epochOf(target))
-              errors.push('I2 logout targeted a different epoch');
-            if (held.action.target && confirmedEpochs.has(held.action.target))
-              errors.push(
-                'I12 duplicate HTTP logout after epoch was already confirmed 204/401',
-              );
+          if (transient503) {
+            throw new IdentityError(503, 'service_unavailable');
           }
-          return new Promise((resolve, reject) => {
-            serverReply = (status) => {
-              if (status === 204 || status === 401) {
-                if (target && target === cookie) cookie = null;
-                if (held?.action.target) {
-                  outstanding.delete(held.action.target);
-                  confirmedEpochs.add(held.action.target);
-                  coverage.singleHttpLogoutChecks++;
-                  if (!durable.has(pendingLogoutKey(held.action.target))) {
-                    clearedAfterConfirm.add(held.action.target);
-                  }
-                }
-                if (status === 401) coverage.logoutUnauthorized++;
-                else coverage.logoutSuccesses++;
-              } else coverage.logoutFailures++;
-              if (status >= 400)
-                reject(new IdentityError(status, 'fixture_logout'));
-              else resolve(new Response(null, { status }));
-            };
-          });
+          seq++;
+          const sid = `${label}-sid-${seq}`;
+          const sub = `user-${(seq % 3) + 1}`;
+          server.activeCookie = { sid, sub, tokenRev: 1 };
+          coverage.logins++;
+          return issueAccess(server.activeCookie);
         },
         async refresh() {
-          if (!cookie) throw new IdentityError(401, 'session_invalid');
-          return issued(cookie);
+          refreshesInOperation++;
+          if (transient503) {
+            throw new IdentityError(503, 'service_unavailable');
+          }
+          if (
+            !server.activeCookie ||
+            revokedSids.has(server.activeCookie.sid)
+          ) {
+            sawTerminal401 = true;
+            throw new IdentityError(401, 'session_invalid');
+          }
+          server.activeCookie = {
+            ...server.activeCookie,
+            tokenRev: server.activeCookie.tokenRev + 1,
+          };
+          return issueAccess(server.activeCookie);
+        },
+        async logout() {
+          const status = nextLogoutStatus;
+          if (status === 204 || status === 401) {
+            if (server.activeCookie) {
+              revokedSids.add(server.activeCookie.sid);
+              server.activeCookie = null;
+              coverage.revocations++;
+            }
+            if (status === 204) {
+              coverage.logout204++;
+              return new Response(null, { status: 204 });
+            }
+            coverage.logout401++;
+            throw new IdentityError(401, 'session_invalid');
+          }
+          if (status === 200 || status === 202) {
+            coverage.logoutBad2xx++;
+            throw new IdentityError(502, 'response_invalid');
+          }
+          coverage.logout5xx++;
+          throw new IdentityError(503, 'service_unavailable');
         },
         async protectedRequest(path, bearer) {
-          const segment = bearer.split('.')[1];
-          assert.ok(segment, 'fixture bearer must contain a session ID');
-          const sid = JSON.parse(Buffer.from(segment, 'base64url').toString())
-            .sid as string;
-          return path.endsWith('/me')
-            ? Response.json({
-                id: sid,
-                email: credentials.email,
-                displayName: 'Tài khoản thử',
-              })
-            : Response.json({
-                allowedWorkspaces: ['tenant'],
-                adminPermissions: [],
-                requiresAdminMfa: false,
-              });
+          if (transient503) return new Response(null, { status: 503 });
+          const claims = parseBearer(bearer);
+          if (
+            !claims ||
+            !server.activeCookie ||
+            revokedSids.has(claims.sid) ||
+            server.activeCookie.sid !== claims.sid
+          ) {
+            if (refreshesInOperation >= 1) {
+              sawTerminal401 = true;
+            }
+            return new Response(null, { status: 401 });
+          }
+          if (path === '/api/auth/me') {
+            return Response.json({
+              id: claims.sub,
+              email: `${claims.sub}@example.invalid`,
+              displayName: `Tên ${claims.sub}`,
+              role: 'tenant',
+              verifiedAt: '2026-12-01T00:00:00Z',
+            });
+          }
+          if (path === '/api/auth/workspaces') {
+            return Response.json({
+              allowedWorkspaces: [`ws-${claims.sub}`],
+              adminPermissions: [],
+              requiresAdminMfa: false,
+            });
+          }
+          return Response.json({ ok: true, sub: claims.sub });
         },
         async register() {
-          throw new Error('Unused fixture endpoint');
+          throw new Error('unused');
         },
         async resend() {
-          throw new Error('Unused fixture endpoint');
+          throw new Error('unused');
         },
         async verify() {
-          throw new Error('Unused fixture endpoint');
+          throw new Error('unused');
         },
       };
+
       const session = createAccountSession(
         api,
         <T>(run: () => Promise<T>) =>
           new Promise<T>((resolve, reject) => {
-            const job: LockJob = {
-              action,
+            lockQueue.push({
               start() {
                 void run()
                   .then(resolve, reject)
                   .finally(() => {
-                    held = undefined;
+                    lockHeld = false;
                   });
               },
-            };
-            lockQueue.push(job);
+            });
           }),
         () => {
-          const peer = label === 'A' ? () => b : () => a;
-          messages.push({
-            target: peer,
-            deliver: () => peer().session.otherTabChanged(),
+          const target = label === 'A' ? 'B' : 'A';
+          hints.push({
+            target,
+            deliver: () =>
+              (target === 'A' ? tabs.a : tabs.b)!.session.otherTabChanged(),
           });
         },
-        sessionStorage(() => shared),
-        browserRevocationLock(fakeLocks.locks),
       );
-      const tab = {
-        label,
-        session,
-        fresh: false,
-        suspendedKey: undefined as number | undefined,
-        suspendedEpoch: undefined as string | undefined,
-        run(next: Action) {
-          action = { ...next, owner: label };
-          const result =
-            next.name === 'login'
-              ? session.login(credentials)
-              : next.name === 'logout'
-                ? session.logout()
-                : session.restore();
-          void result.catch(() => {});
-        },
-      };
+
       session.subscribe(() => {
-        const view = session.snapshot();
-        if (view.kind !== 'active') return;
-        coverage.publicationChecks++;
-        const shown = epochOf(view.account.profile.id);
-        if (
-          !canRead ||
-          !canWrite ||
-          durable.has(sessionLoginKey) ||
-          storedEpoch() !== shown
-        )
-          errors.push(
-            `I2 published without matching durable epoch and usable storage tab=${label} epoch=${shown} stored=${storedEpoch()} read=${canRead} write=${canWrite} blocked=${durable.has(sessionLoginKey)} hist=${history.join('/')}`,
-          );
-        if (currentMarker())
-          errors.push('I1 published over a current pending marker');
-        if (isLockHeld(shown))
-          errors.push(
-            "I1' published while a live tab held the revocation lock",
-          );
-        coverage.revocationLockChecks++;
-        if (
-          tab.fresh &&
-          outstanding.has(shown) &&
-          (!canRead || !canWrite || now - recoveredAt > 5_000)
-        )
-          errors.push(
-            'I1 new tab published outside the unpersisted recovery window',
-          );
-        tab.fresh = false;
+        if (disposedNow) {
+          disposedPublishes++;
+          errors.push(`S5 published after dispose tab=${label}`);
+          return;
+        }
+        const snap = session.snapshot();
+        if (snap.kind === 'active') {
+          coverage.s4NoMixChecks++;
+          const { profile, workspaces } = snap.account;
+          if (
+            profile.email !== `${profile.id}@example.invalid` ||
+            profile.displayName !== `Tên ${profile.id}` ||
+            workspaces.allowedWorkspaces[0] !== `ws-${profile.id}`
+          ) {
+            errors.push(
+              `S4 mixed account profile=${profile.id} email=${profile.email} ws=${workspaces.allowedWorkspaces.join(',')}`,
+            );
+          }
+          if (sawTerminal401) {
+            if (inExplicitLoginOrRestore) {
+              sawTerminal401 = false;
+              coverage.s1Checks++;
+            } else {
+              errors.push(`S1 showed profile after 401 without login/restore`);
+            }
+          }
+        }
       });
       session.attachLifecycle();
-      return tab;
-    }
-    function grant() {
-      if (!held && lockQueue.length) {
-        held = lockQueue.splice(pick(lockQueue.length), 1)[0];
-        held?.start();
-      }
-    }
-    function reply(status: number) {
-      const finish = serverReply;
-      serverReply = undefined;
-      finish?.(status);
-    }
-    function listeners(expected: number) {
-      for (const group of events.values())
-        assert.equal(group.size, expected, 'I4 lifecycle listeners');
-      coverage.disposalChecks++;
-    }
-    async function notifyTab(target: Tab) {
-      const before = target.session.snapshot();
-      const hadFence = durable.has(sessionLoginKey);
-      const activeEpoch =
-        before.kind === 'active'
-          ? epochOf(before.account.profile.id)
-          : undefined;
-      const hadUnpersistedLock = Boolean(
-        activeEpoch &&
-        isLockHeld(activeEpoch) &&
-        !currentMarker() &&
-        canRead &&
-        canWrite,
-      );
-      const hadFenceWhileActive = Boolean(
-        before.kind === 'active' && hadFence && canRead && canWrite,
-      );
-      const observerEpoch = storedEpoch();
-      const observerAwaitingConfirmed = Boolean(
-        target.label === 'B' &&
-        (before.kind === 'waiting-other-tab' ||
-          before.kind === 'logout-error') &&
-        observerEpoch &&
-        confirmedEpochs.has(observerEpoch) &&
-        !isLockHeld(observerEpoch) &&
-        !currentMarker() &&
-        !hadFence &&
-        canRead,
-      );
-      if (hadFenceWhileActive && before.kind === 'active') {
-        target.suspendedKey = before.account.key;
-        target.suspendedEpoch = activeEpoch;
-      }
-      await target.session.otherTabChanged();
-      await settle();
-      const after = target.session.snapshot();
-      if (hadUnpersistedLock) {
-        coverage.openTabRevocationLockChecks++;
-        if (after.kind === 'active')
-          errors.push(
-            'I7 open active tab kept profile after notification while live revocation lock held',
-          );
-      }
-      if (hadFenceWhileActive) {
-        coverage.fenceHideChecks++;
-        if (after.kind === 'active' || after.kind === 'guest')
-          errors.push(
-            `I8 open active tab did not hide profile into syncing state during fence got=${after.kind}`,
-          );
-      }
-      if (observerAwaitingConfirmed) {
-        coverage.postConfirmObserverExitChecks++;
-        if (
-          after.kind === 'waiting-other-tab' ||
-          after.kind === 'logout-error' ||
-          after.kind === 'signing-out'
-        )
-          errors.push(
-            `I10 observer tab stayed stuck in ${after.kind} after owner confirmed 204/401`,
-          );
-      }
-    }
-    const a = makeTab('A');
-    b = makeTab('B');
-    a.run({ name: 'login' });
-    grant();
-    reply(200);
-    await settle();
 
-    const stepCount = options.fixedActions?.length ?? steps;
-    for (let step = 0; step < stepCount; step++) {
-      const epochBefore = storedEpoch();
-      const markerBefore = currentMarker();
-      const viewBefore = a.session.snapshot().kind;
-      const selected = options.fixedActions?.[step] ?? pick(21);
-      history.push(selected.toString());
-      const bWasWaitingBeforeStep =
-        b.session.snapshot().kind === 'waiting-other-tab';
-      switch (selected) {
-        case 0:
-          a.run({ name: 'login' });
-          break;
-        case 1:
-          b.run({ name: 'login' });
-          break;
-        case 2:
-        case 3: {
-          const view = a.session.snapshot();
-          if (view.kind === 'active') {
-            expectedLogout = epochOf(view.account.profile.id);
-            outstanding.add(expectedLogout);
+      return {
+        label,
+        session,
+        resetRefreshCounter() {
+          refreshesInOperation = 0;
+        },
+        refreshCount: () => refreshesInOperation,
+        sawTerminal401: () => sawTerminal401,
+        async withExplicitAuth(fn: () => Promise<unknown>) {
+          inExplicitLoginOrRestore = true;
+          try {
+            await fn();
+          } finally {
+            inExplicitLoginOrRestore = false;
           }
+        },
+        setNextLogoutStatus(s: 204 | 401 | 200 | 202 | 503) {
+          nextLogoutStatus = s;
+        },
+        disposeTab() {
+          disposedNow = true;
+          session.dispose();
+          if (disposedPublishes !== 0) {
+            errors.push(`S5 published during/after dispose`);
+          }
+          coverage.s5DisposeChecks++;
+        },
+      };
+    }
+
+    function pumpLocks() {
+      let guard = 0;
+      while (!lockHeld && lockQueue.length && guard++ < 16) {
+        lockHeld = true;
+        const next = lockQueue.splice(pick(lockQueue.length), 1)[0];
+        next?.start();
+      }
+    }
+
+    async function runAndDrain(fn: () => Promise<unknown>) {
+      const done = fn().catch(() => {});
+      for (let i = 0; i < 8; i++) {
+        pumpLocks();
+        await settle();
+      }
+      await done;
+      pumpLocks();
+      await settle();
+    }
+
+    const a = makeTab('A');
+    let b = makeTab('B');
+    tabs.a = a;
+    tabs.b = b;
+
+    // Initial login on A and restore on B.
+    await runAndDrain(() =>
+      a.withExplicitAuth(() => a.session.login(credentials)),
+    );
+    await runAndDrain(() => b.withExplicitAuth(() => b.session.restore()));
+
+    for (let step = 0; step < steps; step++) {
+      const action = pick(14);
+      history.push(action.toString());
+      switch (action) {
+        case 0: {
+          // Login on A or B (possibly switching account).
+          const tab = pick(2) ? a : b;
+          const before = tab.session.snapshot();
+          const prevSub =
+            before.kind === 'active' ? before.account.profile.id : null;
+          tab.resetRefreshCounter();
+          await runAndDrain(() =>
+            tab.withExplicitAuth(() => tab.session.login(credentials)),
+          );
+          const after = tab.session.snapshot();
           if (
-            expectedLogout &&
-            ['active', 'signing-out', 'logout-error'].includes(view.kind)
-          )
-            a.run({ name: 'logout', target: expectedLogout });
+            prevSub &&
+            after.kind === 'active' &&
+            after.account.profile.id !== prevSub
+          ) {
+            coverage.accountSwitches++;
+          }
           break;
         }
-        case 4:
-        case 5:
-          advance([199, 200, 700, 5_000][pick(4)] ?? 200);
+        case 1: {
+          // Logout on A with 204, 401, 200, 202, or 503 -> verify S3.
+          const statuses = [204, 401, 200, 202, 503] as const;
+          const status = statuses[pick(statuses.length)] ?? 204;
+          a.setNextLogoutStatus(status);
+          const result: { outcome: LogoutResult | 'threw' } = {
+            outcome: 'threw',
+          };
+          await runAndDrain(async () => {
+            try {
+              result.outcome = await a.session.logout();
+            } catch {
+              result.outcome = 'threw';
+            }
+          });
+          coverage.s3LogoutChecks++;
+          if (status === 204 || status === 401) {
+            if (result.outcome !== 'completed') {
+              errors.push(
+                `S3 logout status=${status} expected completed got=${result.outcome}`,
+              );
+            }
+          } else if (result.outcome === 'completed') {
+            errors.push(
+              `S3 logout status=${status} must never return completed`,
+            );
+          }
           break;
+        }
+        case 2: {
+          // Server-side revocation (e.g. admin revoke or other device).
+          if (server.activeCookie) {
+            revokedSids.add(server.activeCookie.sid);
+            server.activeCookie = null;
+            coverage.revocations++;
+          }
+          break;
+        }
+        case 3:
+        case 4: {
+          // Deliver queued BroadcastChannel/storage hint -> verify S2 & S6.
+          if (hints.length) {
+            const hint = hints.splice(pick(hints.length), 1)[0]!;
+            const receiver = hint.target === 'A' ? a : b;
+            const wasActive = receiver.session.snapshot().kind === 'active';
+            const wasLogoutError =
+              receiver.session.snapshot().kind === 'logout-error';
+            const serverRevoked = server.activeCookie === null;
+            receiver.resetRefreshCounter();
+            await runAndDrain(() => hint.deliver());
+            coverage.deliveredHints++;
+            if (receiver.refreshCount() > 1) {
+              errors.push(
+                `S6 hint recheck refreshed ${receiver.label}=${receiver.refreshCount()}`,
+              );
+            }
+            coverage.s6MaxOneRefreshChecks++;
+            if (
+              wasLogoutError &&
+              receiver.session.snapshot().kind !== 'logout-error'
+            ) {
+              errors.push('logout-error tab auto-restored on hint');
+            }
+            if (wasActive && serverRevoked && !transient503) {
+              coverage.s2RecheckHides++;
+              if (receiver.session.snapshot().kind === 'active') {
+                errors.push(
+                  `S2 active tab ${receiver.label} did not hide revoked profile on hint recheck`,
+                );
+              }
+            }
+          }
+          break;
+        }
+        case 5: {
+          // Drop queued hint.
+          if (hints.length) {
+            hints.splice(pick(hints.length), 1);
+            coverage.droppedHints++;
+          }
+          break;
+        }
         case 6: {
-          canWrite = !canWrite;
-          if (canWrite && canRead) recoveredAt = now;
-          if (!canWrite) coverage.writeOutages++;
+          // Focus / online -> verify S2 & S6 on all active tabs.
+          visibilityState = 'visible';
+          const wasActive = {
+            A: a.session.snapshot().kind === 'active',
+            B: b.session.snapshot().kind === 'active',
+          };
+          const wasLogoutError = {
+            A: a.session.snapshot().kind === 'logout-error',
+            B: b.session.snapshot().kind === 'logout-error',
+          };
+          const serverRevoked = server.activeCookie === null;
+          a.resetRefreshCounter();
+          b.resetRefreshCounter();
+          const ev = pick(2) ? 'focus' : 'online';
+          await runAndDrain(async () => {
+            for (const fn of events.get(ev) ?? []) fn(new Event(ev));
+          });
+          coverage.focusChecks++;
+          for (const tab of [a, b]) {
+            if (tab.refreshCount() > 1) {
+              errors.push(
+                `S6 focus recheck refreshed ${tab.label}=${tab.refreshCount()}`,
+              );
+            }
+            if (
+              wasLogoutError[tab.label] &&
+              tab.session.snapshot().kind !== 'logout-error'
+            ) {
+              errors.push('logout-error tab auto-restored on focus/online');
+            }
+            if (wasActive[tab.label] && serverRevoked && !transient503) {
+              coverage.s2RecheckHides++;
+              if (tab.session.snapshot().kind === 'active') {
+                errors.push(
+                  `S2 active tab ${tab.label} did not hide revoked profile on focus/online`,
+                );
+              }
+            }
+          }
           break;
         }
         case 7: {
-          canRead = !canRead;
-          if (canWrite && canRead) recoveredAt = now;
-          if (!canRead) coverage.readOutages++;
-          break;
-        }
-        case 8:
-        case 9:
-          grant();
-          break;
-        case 10:
-        case 11:
-          reply(held?.action.name === 'login' ? 200 : 204);
-          break;
-        case 12: {
-          const failedLogin = held?.action.name === 'login';
-          const beforeA = a.session.snapshot();
-          const beforeB = b.session.snapshot();
-          const epochAt4xx = storedEpoch();
-          reply(failedLogin ? 401 : pick(2) ? 503 : 401);
-          if (failedLogin) {
-            await settle();
-            coverage.login4xxChecks++;
-            for (const [tab, before, after] of [
-              [a, beforeA, a.session.snapshot()],
-              [b, beforeB, b.session.snapshot()],
-            ] as const) {
-              if (
-                before.kind === 'active' &&
-                (after.kind !== 'active' ||
-                  after.account.key !== before.account.key)
-              )
-                errors.push('I5 sibling login 4xx changed an active account');
-              if (
-                before.kind === 'syncing' &&
-                tab.suspendedKey !== undefined &&
-                tab.suspendedEpoch === epochAt4xx &&
-                canRead &&
-                canWrite &&
-                !durable.has(sessionLoginKey) &&
-                !currentMarker() &&
-                !(epochAt4xx && isLockHeld(epochAt4xx))
-              ) {
-                await tab.session.otherTabChanged();
-                await settle();
-                const recovered = tab.session.snapshot();
-                coverage.fenceRestore4xxChecks++;
-                if (
-                  recovered.kind !== 'active' ||
-                  recovered.account.key !== tab.suspendedKey
-                ) {
-                  errors.push(
-                    `I8 failed to restore original active account after sibling 4xx tab=${tab.label} got=${recovered.kind}`,
-                  );
-                }
-                tab.suspendedKey = undefined;
-                tab.suspendedEpoch = undefined;
-              }
-            }
-          }
-          break;
-        }
-        case 13:
-          b.session.dispose();
-          listeners(1);
-          b = makeTab('B');
-          b.fresh = true;
-          b.run({ name: 'restore' });
-          coverage.reloads++;
-          break;
-        case 14:
-          if (messages.length) {
-            const msg = messages.splice(pick(messages.length), 1)[0];
-            if (msg) {
-              await notifyTab(msg.target());
-              coverage.deliveredEvents++;
-            }
-          }
-          break;
-        case 15:
-          if (messages.length) {
-            messages.splice(pick(messages.length), 1);
-            coverage.droppedEvents++;
-          }
-          break;
-        case 16: {
-          const eventName = pick(2) ? 'focus' : 'online';
-          const beforeB = b.session.snapshot();
-          const activeEpochB =
-            beforeB.kind === 'active'
-              ? epochOf(beforeB.account.profile.id)
-              : undefined;
-          const hadUnpersistedLockB = Boolean(
-            activeEpochB &&
-            isLockHeld(activeEpochB) &&
-            !currentMarker() &&
-            canRead &&
-            canWrite,
-          );
-          for (const listener of events.get(eventName) ?? [])
-            listener(new Event(eventName));
-          await settle();
-          if (hadUnpersistedLockB) {
-            coverage.openTabRevocationLockChecks++;
-            if (b.session.snapshot().kind === 'active')
+          // Periodic 60s timer tick while visible -> verify S2 & S6 on all active tabs.
+          visibilityState = 'visible';
+          const wasActive = {
+            A: a.session.snapshot().kind === 'active',
+            B: b.session.snapshot().kind === 'active',
+          };
+          const wasLogoutError = {
+            A: a.session.snapshot().kind === 'logout-error',
+            B: b.session.snapshot().kind === 'logout-error',
+          };
+          const serverRevoked = server.activeCookie === null;
+          a.resetRefreshCounter();
+          b.resetRefreshCounter();
+          await runAndDrain(async () => {
+            for (const fn of intervals.values()) fn();
+          });
+          coverage.timerChecks++;
+          for (const tab of [a, b]) {
+            if (tab.refreshCount() > 1) {
               errors.push(
-                'I7 open active tab kept profile after focus/online while live revocation lock held',
-              );
-          }
-          break;
-        }
-        case 17:
-          b.run({ name: 'restore' });
-          break;
-        case 18: {
-          if (held?.action.name === 'login' && held.action.owner === 'B') {
-            b.session.dispose();
-            listeners(1);
-            b.session.attachLifecycle();
-            listeners(2);
-            const afterRemount = b.session.snapshot();
-            let stalePublishes = 0;
-            const unsub = b.session.subscribe(() => {
-              stalePublishes++;
-            });
-            reply(pick(2) ? 200 : 401);
-            await settle();
-            unsub();
-            coverage.remountNoPublishChecks++;
-            if (
-              stalePublishes !== 0 ||
-              b.session.snapshot().kind !== afterRemount.kind
-            ) {
-              errors.push(
-                `I9 stale login callback published or mutated state after remount publishes=${stalePublishes}`,
-              );
-            }
-          } else if (
-            held?.action.name === 'logout' &&
-            held.action.owner === 'A'
-          ) {
-            const targetEpoch = held.action.target;
-            a.session.dispose();
-            listeners(1);
-            a.session.attachLifecycle();
-            listeners(2);
-            const status = [204, 401, 503][pick(3)] ?? 204;
-            reply(status);
-            await settle();
-            coverage.remountLogoutReconcileChecks++;
-            const afterKind = a.session.snapshot().kind;
-            if (afterKind === 'active' || afterKind === 'signing-out') {
-              errors.push(
-                `I11 owner logout after remount left unexpected state=${afterKind} status=${status}`,
+                `S6 timer recheck refreshed ${tab.label}=${tab.refreshCount()}`,
               );
             }
             if (
-              (status === 204 || status === 401) &&
-              targetEpoch &&
-              isLockHeld(targetEpoch)
+              wasLogoutError[tab.label] &&
+              tab.session.snapshot().kind !== 'logout-error'
             ) {
-              errors.push(
-                `I11 owner logout after remount did not release lock on status=${status}`,
-              );
+              errors.push('logout-error tab auto-restored on periodic timer');
             }
-          }
-          break;
-        }
-        case 19:
-          await notifyTab(pick(2) ? a : b);
-          break;
-        case 20: {
-          const ep = storedEpoch();
-          const bKind = b.session.snapshot().kind;
-          if (
-            ep &&
-            isLockHeld(ep) &&
-            (bKind === 'active' || bKind === 'waiting-other-tab')
-          ) {
-            let settledOutcome: string | undefined;
-            void b.session.logout().then(
-              (outcome) => {
-                settledOutcome = outcome;
-              },
-              () => {
-                settledOutcome = 'error';
-              },
-            );
-            await settle();
-            if (settledOutcome !== undefined) {
-              coverage.logoutWaitingResultChecks++;
-              if (settledOutcome !== 'waiting-other-tab') {
+            if (wasActive[tab.label] && serverRevoked && !transient503) {
+              coverage.s2RecheckHides++;
+              if (tab.session.snapshot().kind === 'active') {
                 errors.push(
-                  `I13 logout while another tab held lock returned=${settledOutcome}`,
+                  `S2 active tab ${tab.label} did not hide revoked profile on periodic timer`,
                 );
               }
+            }
+          }
+          break;
+        }
+        case 8: {
+          // API request on B -> verify S1, S2 & S6.
+          const snap = b.session.snapshot();
+          if (snap.kind === 'active') {
+            const serverRevoked = server.activeCookie === null;
+            b.resetRefreshCounter();
+            await runAndDrain(() =>
+              b.session.request(snap.account.key, '/api/protected'),
+            );
+            coverage.apiChecks++;
+            if (b.refreshCount() > 1) {
+              errors.push(`S6 request refreshed ${b.refreshCount()} times`);
+            }
+            coverage.s6MaxOneRefreshChecks++;
+            if (serverRevoked && !transient503) {
+              coverage.s1Checks++;
+              coverage.s2RecheckHides++;
               if (b.session.snapshot().kind === 'active') {
                 errors.push(
-                  'I13 logout while another tab held lock kept profile active',
+                  'S1/S2 active tab stayed active after API 401 on revoked session',
                 );
               }
             }
           }
           break;
         }
-      }
-      await settle();
-      if (
-        bWasWaitingBeforeStep &&
-        storedEpoch() &&
-        confirmedEpochs.has(storedEpoch()!) &&
-        !isLockHeld(storedEpoch()!) &&
-        !currentMarker() &&
-        canRead &&
-        canWrite &&
-        !durable.has(sessionLoginKey)
-      ) {
-        coverage.postConfirmObserverExitChecks++;
-        const afterB = b.session.snapshot().kind;
-        if (
-          afterB === 'waiting-other-tab' ||
-          afterB === 'logout-error' ||
-          afterB === 'signing-out'
-        ) {
-          errors.push(
-            `I10 observer stayed stuck in ${afterB} after exclusive lock released asynchronously`,
+        case 9: {
+          // Explicit restore on A or B.
+          const tab = pick(2) ? a : b;
+          tab.resetRefreshCounter();
+          await runAndDrain(() =>
+            tab.withExplicitAuth(() => tab.session.restore()),
           );
+          if (tab.refreshCount() > 1) {
+            errors.push(`S6 restore refreshed ${tab.refreshCount()} times`);
+          }
+          break;
+        }
+        case 10: {
+          // Toggle transient 503 outage.
+          transient503 = !transient503;
+          break;
+        }
+        case 11: {
+          // Dispose and replace tab B (simulating reload) -> verify S5.
+          b.disposeTab();
+          for (const set of events.values()) {
+            assert.equal(set.size, 1, 'S5 dispose removes tab B listeners');
+          }
+          assert.equal(intervals.size, 1, 'S5 dispose removes tab B timer');
+          b = makeTab('B');
+          tabs.b = b;
+          await runAndDrain(() =>
+            b.withExplicitAuth(() => b.session.restore()),
+          );
+          break;
+        }
+        case 12: {
+          // refreshWorkspaces on B -> verify S4 & S6.
+          const snap = b.session.snapshot();
+          if (snap.kind === 'active') {
+            b.resetRefreshCounter();
+            await runAndDrain(() =>
+              b.session.refreshWorkspaces(snap.account.key),
+            );
+            if (b.refreshCount() > 1) {
+              errors.push(
+                `S6 refreshWorkspaces refreshed ${b.refreshCount()} times`,
+              );
+            }
+          }
+          break;
+        }
+        case 13: {
+          // Toggle visibility hidden -> visible.
+          visibilityState =
+            visibilityState === 'visible' ? 'hidden' : 'visible';
+          if (visibilityState === 'visible') {
+            const wasLogoutErrorA =
+              a.session.snapshot().kind === 'logout-error';
+            a.resetRefreshCounter();
+            b.resetRefreshCounter();
+            await runAndDrain(async () => {
+              for (const fn of events.get('visibilitychange') ?? [])
+                fn(new Event('visibilitychange'));
+            });
+            if (
+              wasLogoutErrorA &&
+              a.session.snapshot().kind !== 'logout-error'
+            ) {
+              errors.push('logout-error tab auto-restored on visibilitychange');
+            }
+          }
+          break;
         }
       }
-      if (
-        epochBefore === storedEpoch() &&
-        !markerBefore &&
-        currentMarker() &&
-        (viewBefore === 'signing-out' || viewBefore === 'logout-error') &&
-        [4, 5, 14, 16].includes(selected)
-      ) {
-        coverage.resumedPersistence++;
-        if (a.session.snapshot().kind !== viewBefore)
-          errors.push('I3 persistence changed the pending revocation state');
-      }
-      const currentStored = storedEpoch();
-      if (currentStored && confirmedEpochs.has(currentStored)) {
-        if (!currentMarker()) {
-          clearedAfterConfirm.add(currentStored);
-          coverage.postConfirmNoZombieMarkerChecks++;
-        } else if (clearedAfterConfirm.has(currentStored)) {
+      for (const tab of [a, b]) {
+        if (tab.sawTerminal401() && tab.session.snapshot().kind === 'active') {
           errors.push(
-            `I10 pending marker reappeared after owner confirmed 204/401 epoch=${currentStored}`,
+            `S1 tab=${tab.label} stayed active after terminal 401 without login/restore`,
           );
         }
       }
       assert.deepEqual(
         errors,
         [],
-        `seed=0x${options.seed.toString(16)} schedule=${schedule} step=${step} actions=${history.join(',')}`,
+        `seed=0x${seed.toString(16)} schedule=${schedule} step=${step} actions=${history.join(',')}`,
       );
     }
-    a.session.dispose();
-    b.session.dispose();
-    listeners(0);
-    assert.equal(
-      fakeLocks.pendingCount(),
-      0,
-      'I4 dispose cancels observer shared lock waiters immediately',
-    );
-    assert.equal(timers.size, 0, 'I4 dispose cancels retries immediately');
-    for (let step = 0; step < steps && (lockQueue.length || held); step++) {
-      reply(503);
-      grant();
-      await settle();
+
+    a.disposeTab();
+    b.disposeTab();
+    for (const set of events.values()) {
+      assert.equal(set.size, 0, 'S5 all listeners cleaned after dispose');
     }
-    advance(10_000);
-    assert.equal(timers.size, 0, 'I4 disposed tabs retain no retries');
+    assert.equal(intervals.size, 0, 'S5 all periodic timers cleaned');
     assert.deepEqual(errors, []);
   }
-  if (options.requireCoverage) {
-    for (const [scenario, count] of Object.entries(coverage))
-      assert.ok(count > 0, `Missing model coverage: ${scenario}`);
+
+  for (const [metric, count] of Object.entries(coverage)) {
+    assert.ok(count > 0, `Missing model coverage: ${metric}`);
   }
   t.diagnostic(
-    `seed=0x${options.seed.toString(16)} schedules=${options.scheduleCount} steps=${options.scheduleCount * (options.fixedActions?.length ?? steps)} ${JSON.stringify(coverage)}`,
+    `seed=0x${seed.toString(16)} schedules=${schedules} steps=${schedules * steps} ${JSON.stringify(coverage)}`,
   );
 }
 
-test('schedule 1519 regression: storage write failure before profile publish fails closed', async (t) => {
-  await runModel(t, {
-    seed: 0x9954977c,
-    scheduleCount: 1,
-    fixedActions: schedule1519Actions,
-    requireCoverage: false,
-  });
-});
-
-test('two-tab session model checks I1 to I13 across three seeded interleavings', async (t) => {
+test('two-tab server-truth session model checks S1 to S6 across three seeded interleavings', async (t) => {
   for (const seed of modelSeeds) {
-    await t.test(`seed 0x${seed.toString(16)}`, (st) =>
-      runModel(st, {
-        seed,
-        scheduleCount: schedules,
-        requireCoverage: true,
-      }),
-    );
+    await t.test(`seed 0x${seed.toString(16)}`, (st) => runModel(st, seed));
   }
 });

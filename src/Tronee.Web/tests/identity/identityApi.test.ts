@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createIdentityApi } from '../../src/features/identity/identityApi.ts';
+import {
+  createIdentityApi,
+  IdentityError,
+} from '../../src/features/identity/identityApi.ts';
 
 test('registration sends the request marker and leaves cookies to the browser', async () => {
   let called = false;
@@ -24,4 +27,27 @@ test('registration sends the request marker and leaves cookies to the browser', 
     password: ['synthetic', 'registration'].join('-'),
   });
   assert.equal(called, true);
+});
+
+test('logout requires HTTP 204 and rejects unexpected 2xx responses as invalid', async () => {
+  for (const status of [200, 201, 202] as const) {
+    const api = createIdentityApi(async () => new Response(null, { status }));
+    await assert.rejects(api.logout(), (error: unknown) => {
+      assert.ok(error instanceof IdentityError);
+      assert.equal(error.status, 502);
+      assert.equal(error.code, 'response_invalid');
+      return true;
+    });
+  }
+
+  const okApi = createIdentityApi(
+    async () => new Response(null, { status: 204 }),
+  );
+  const response = await okApi.logout();
+  assert.equal(response.status, 204);
+
+  const unauthorizedApi = createIdentityApi(async () =>
+    Response.json({ code: 'session_invalid' }, { status: 401 }),
+  );
+  await assert.rejects(unauthorizedApi.logout(), { status: 401 });
 });

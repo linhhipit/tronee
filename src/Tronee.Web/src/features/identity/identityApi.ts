@@ -121,7 +121,7 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
     login: async (input: Credentials) =>
       readAccess(await write('login', 200, input)),
     refresh: async () => readAccess(await write('refresh', 200)),
-    logout: () => write('logout'),
+    logout: () => write('logout', 204),
     protectedRequest,
   };
 }
