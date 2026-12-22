@@ -49,13 +49,15 @@ internal static class SessionRules
         return usedAt is null ? RefreshDecision.Rotate : RefreshDecision.Revoke;
     }
 
-    public static LogoutDecision EvaluateLogout(Guid? cookieSessionId, Guid? targetSessionId)
+    // The refresh cookie or a valid bearer token proves ownership of the target session.
+    public static LogoutDecision EvaluateLogout(Guid targetSessionId, bool targetActive, Guid? cookieSessionId,
+        Guid? bearerSessionId)
     {
-        if (cookieSessionId is null || targetSessionId is null)
+        if (!targetActive || cookieSessionId == targetSessionId || bearerSessionId == targetSessionId)
         {
             return LogoutDecision.Completed;
         }
 
-        return cookieSessionId == targetSessionId ? LogoutDecision.Completed : LogoutDecision.Superseded;
+        return cookieSessionId is null ? LogoutDecision.Unverified : LogoutDecision.Superseded;
     }
 }

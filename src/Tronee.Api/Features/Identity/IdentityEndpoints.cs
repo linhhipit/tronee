@@ -123,14 +123,34 @@ internal static class IdentityEndpoints
             return Problem(400, "logout_request_invalid", "Yêu cầu đăng xuất không hợp lệ.");
         }
 
-        var decision = await sessions.LogoutAsync(http.Request.Cookies[RefreshCookie], targetSessionId, cancellationToken);
-        if (decision == LogoutDecision.Superseded)
+        var cookie = http.Request.Cookies[RefreshCookie];
+        var clearCookie = true;
+        if (targetSessionId is { } target)
         {
-            return Problem(409, "session_superseded",
-                "Phiên đăng xuất không còn khớp với phiên hiện tại của trình duyệt.");
+            // Authentication accepts only a live session, so this claim proves control of that session.
+            Guid? bearer = Guid.TryParse(http.User.FindFirstValue(IdentityAccess.SessionClaim), out var id) ? id : null;
+            var result = await sessions.LogoutTargetAsync(target, cookie, bearer, cancellationToken);
+            switch (result.Decision)
+            {
+                case LogoutDecision.Superseded:
+                    return Problem(409, "session_superseded",
+                        "Phiên đăng xuất không còn khớp với phiên hiện tại của trình duyệt.");
+                case LogoutDecision.Unverified:
+                    return Problem(409, "logout_session_unverified", "Chưa thể xác nhận phiên cần đăng xuất.");
+            }
+
+            clearCookie = result.ClearCookie;
+        }
+        else
+        {
+            await sessions.LogoutCurrentAsync(cookie, cancellationToken);
         }
 
-        http.Response.Cookies.Delete(RefreshCookie, SessionCookieOptions());
+        if (clearCookie)
+        {
+            http.Response.Cookies.Delete(RefreshCookie, SessionCookieOptions());
+        }
+
         return Results.NoContent();
     }
 
@@ -144,28 +164,18 @@ internal static class IdentityEndpoints
             return (true, null);
         }
 
-        var bytes = buffer.ToArray();
-        if (bytes.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
-        {
-            return (true, null);
-        }
-
+        // Only a zero-length body selects the cookie session. Any other body must name a session.
         LogoutRequest? payload;
         try
         {
-            payload = JsonSerializer.Deserialize<LogoutRequest>(bytes, LogoutJsonOptions);
+            payload = JsonSerializer.Deserialize<LogoutRequest>(buffer.ToArray(), LogoutJsonOptions);
         }
         catch (JsonException)
         {
             return (false, null);
         }
 
-        if (payload?.SessionId is null || string.IsNullOrWhiteSpace(payload.SessionId))
-        {
-            return (true, null);
-        }
-
-        return Guid.TryParse(payload.SessionId, out var sessionId)
+        return Guid.TryParse(payload?.SessionId, out var sessionId)
             ? (true, sessionId)
             : (false, null);
     }

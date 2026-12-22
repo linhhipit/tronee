@@ -396,7 +396,7 @@ public sealed class AuthPostgresTests
             Assert.Equal(HttpStatusCode.OK, meBAfter.StatusCode);
         }
 
-        // No cookie => 204 as before.
+        // No cookie, but A is already revoked => 204.
         using (var noCookie = await fixture.PostAsync("logout", new { sessionId = sidA.ToString() }))
         {
             Assert.Equal(HttpStatusCode.NoContent, noCookie.StatusCode);
@@ -418,6 +418,87 @@ public sealed class AuthPostgresTests
         using (var meBFinal = await fixture.GetAsync("/api/auth/me", sessionB.Access))
         {
             Assert.Equal(HttpStatusCode.Unauthorized, meBFinal.StatusCode);
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task LogoutNeverReportsSuccessWhileTheTargetSessionIsActive()
+    {
+        await using var fixture = await IdentityFixture.StartAsync();
+        var passphrase = "synthetic logout proof passphrase";
+        var emails = new[] { "proof-a@example.invalid", "proof-b@example.invalid" };
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var now = DateTimeOffset.UtcNow;
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var passwords = scope.ServiceProvider.GetRequiredService<IdentityPasswords>();
+            db.Set<AuthUser>().AddRange(emails.Select(email => new AuthUser
+            {
+                Id = Guid.NewGuid(),
+                Email = email,
+                NormalizedEmail = email.ToUpperInvariant(),
+                DisplayName = "Fixture Logout Proof",
+                PasswordHash = passwords.Hash(passphrase),
+                Role = AuthRoles.Tenant,
+                CreatedAt = now,
+                VerifiedAt = now
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var first = await fixture.LoginAsync(emails[0], passphrase);
+        var other = await fixture.LoginAsync(emails[1], passphrase);
+        var target = new { sessionId = ReadSidClaim(first.Access).ToString() };
+
+        // Without the cookie or a bearer token for A, the server cannot revoke A and must not report success.
+        foreach (var access in new[] { null, other.Access })
+        {
+            using var unverified = await fixture.PostAsync("logout", target, access: access);
+            await AuthEndpointsTests.AssertProblemAsync(unverified, HttpStatusCode.Conflict, "logout_session_unverified");
+            Assert.False(unverified.Headers.Contains("Set-Cookie"));
+        }
+
+        Assert.Equal(HttpStatusCode.OK, await StatusAsync(first.Access));
+
+        // A malformed body never falls back to the cookie session.
+        foreach (var body in new[] { " \r\n\t", "null", "{}", "{\"sessionId\":null}", "{\"sessionId\":\"\"}", "{\"sessionId\":\" \"}", "[]", "{" })
+        {
+            using var invalid = await fixture.PostAsync("logout", cookie: first.Cookie, rawBody: body);
+            await AuthEndpointsTests.AssertProblemAsync(invalid, HttpStatusCode.BadRequest, "logout_request_invalid");
+            Assert.False(invalid.Headers.Contains("Set-Cookie"));
+        }
+
+        Assert.Equal(HttpStatusCode.OK, await StatusAsync(first.Access));
+
+        // A's bearer token revokes A while the browser cookie of B stays in place.
+        using (var switched = await fixture.PostAsync("logout", target, cookie: other.Cookie, access: first.Access))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, switched.StatusCode);
+            Assert.False(switched.Headers.Contains("Set-Cookie"));
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, await StatusAsync(first.Access));
+        Assert.Equal(HttpStatusCode.OK, await StatusAsync(other.Access));
+
+        // A lost response can be retried after revocation.
+        using (var retried = await fixture.PostAsync("logout", target, access: first.Access))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, retried.StatusCode);
+        }
+
+        // With no cookie left, B's own bearer token is enough to revoke B.
+        using (var bearerOnly = await fixture.PostAsync("logout",
+            new { sessionId = ReadSidClaim(other.Access).ToString() }, access: other.Access))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, bearerOnly.StatusCode);
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, await StatusAsync(other.Access));
+
+        async Task<HttpStatusCode> StatusAsync(string access)
+        {
+            using var response = await fixture.GetAsync("/api/auth/me", access);
+            return response.StatusCode;
         }
     }
 
@@ -515,13 +596,23 @@ public sealed class AuthPostgresTests
             }
         }
 
-        public async Task<HttpResponseMessage> PostAsync(string route, object? requestBody = null, string? cookie = null)
+        public async Task<HttpResponseMessage> PostAsync(string route, object? requestBody = null, string? cookie = null,
+            string? access = null, string? rawBody = null)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/auth/{route}");
             request.Headers.Add(IdentityEndpoints.SessionHeader, "1");
             if (requestBody is not null)
             {
                 request.Content = JsonContent.Create(requestBody);
+            }
+            else if (rawBody is not null)
+            {
+                request.Content = new StringContent(rawBody, System.Text.Encoding.UTF8, "application/json");
+            }
+
+            if (access is not null)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
             }
 
             if (cookie is not null)

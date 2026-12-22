@@ -25,10 +25,13 @@ internal sealed class LogoutRequest
     public string? SessionId { get; init; }
 }
 
+internal sealed record LogoutResult(LogoutDecision Decision, bool ClearCookie);
+
 internal enum LogoutDecision
 {
     Completed,
-    Superseded
+    Superseded,
+    Unverified
 }
 
 internal sealed class AccessTokenResponse

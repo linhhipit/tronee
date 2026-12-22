@@ -53,11 +53,14 @@ public sealed class IdentityRulesTests
     {
         var sessionA = Guid.NewGuid();
         var sessionB = Guid.NewGuid();
-        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, sessionA));
-        Assert.Equal(LogoutDecision.Superseded, SessionRules.EvaluateLogout(sessionB, sessionA));
-        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, null));
-        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(null, sessionA));
-        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(null, null));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, true, sessionA, null));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, true, null, sessionA));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, true, sessionB, sessionA));
+        Assert.Equal(LogoutDecision.Superseded, SessionRules.EvaluateLogout(sessionA, true, sessionB, null));
+        Assert.Equal(LogoutDecision.Unverified, SessionRules.EvaluateLogout(sessionA, true, null, null));
+        Assert.Equal(LogoutDecision.Unverified, SessionRules.EvaluateLogout(sessionA, true, null, sessionB));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, false, null, null));
+        Assert.Equal(LogoutDecision.Completed, SessionRules.EvaluateLogout(sessionA, false, sessionB, null));
     }
 
     [Theory]

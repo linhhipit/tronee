@@ -82,48 +82,46 @@ internal sealed class IdentitySessions(TroneeDbContext db, TimeProvider clock, I
         return issue;
     }
 
-    public async Task<LogoutDecision> LogoutAsync(string? raw, Guid? targetSessionId, CancellationToken cancellationToken)
+    public async Task LogoutCurrentAsync(string? raw, CancellationToken cancellationToken)
     {
         var hash = AuthTokens.Hash(raw);
         if (hash is null)
         {
-            return LogoutDecision.Completed;
+            return;
         }
 
-        if (targetSessionId is null)
-        {
-            var now = clock.GetUtcNow();
-            await db.Set<AuthSession>().Where(session => session.RevokedAt == null &&
-                    db.Set<RefreshCredential>().Any(credential => credential.SessionId == session.Id && credential.Hash == hash))
-                .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, now), cancellationToken);
-            return LogoutDecision.Completed;
-        }
+        var now = clock.GetUtcNow();
+        await db.Set<AuthSession>().Where(session => session.RevokedAt == null &&
+                db.Set<RefreshCredential>().Any(credential => credential.SessionId == session.Id && credential.Hash == hash))
+            .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, now), cancellationToken);
+    }
 
+    public async Task<LogoutResult> LogoutTargetAsync(Guid targetSessionId, string? raw, Guid? bearerSessionId,
+        CancellationToken cancellationToken)
+    {
+        var hash = AuthTokens.Hash(raw);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        // Check target sessionId and revoke inside one row-locked transaction so a newer browser cookie
-        // can never be revoked by a stale logout request from another session.
-        var sessions = await db.Set<AuthSession>().FromSql($"""
-            SELECT s.* FROM "AuthSessions" AS s
-            JOIN "RefreshCredentials" AS r ON r."SessionId" = s."Id"
-            WHERE r."Hash" = {hash}
-            FOR UPDATE OF s
+        // Lock the target row, as refresh does, so a concurrent rotation cannot outlive this decision.
+        var targets = await db.Set<AuthSession>().FromSql($"""
+            SELECT * FROM "AuthSessions" WHERE "Id" = {targetSessionId} FOR UPDATE
             """).ToListAsync(cancellationToken);
-        var session = sessions.SingleOrDefault();
-        var decision = SessionRules.EvaluateLogout(session?.Id, targetSessionId);
-        if (decision == LogoutDecision.Superseded)
+        var target = targets.SingleOrDefault();
+        var cookieSessionId = hash is null
+            ? null
+            : await db.Set<RefreshCredential>().Where(credential => credential.Hash == hash)
+                .Select(credential => (Guid?)credential.SessionId).SingleOrDefaultAsync(cancellationToken);
+        var now = clock.GetUtcNow();
+        var active = target is { RevokedAt: null } && target.ExpiresAt > now;
+        var decision = SessionRules.EvaluateLogout(targetSessionId, active, cookieSessionId, bearerSessionId);
+        if (decision == LogoutDecision.Completed && target is { RevokedAt: null })
         {
-            await transaction.CommitAsync(cancellationToken);
-            return LogoutDecision.Superseded;
-        }
-
-        if (session is { RevokedAt: null })
-        {
-            session.RevokedAt = clock.GetUtcNow();
+            target.RevokedAt = now;
             await db.SaveChangesAsync(cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return LogoutDecision.Completed;
+        // Another session may own the browser cookie by now. Keep that cookie.
+        return new LogoutResult(decision, cookieSessionId is null || cookieSessionId == targetSessionId);
     }
 
     private SessionIssue IssueRefresh(AuthSession session, DateTimeOffset now)
