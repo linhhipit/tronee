@@ -31,6 +31,8 @@ export function accountErrorMessage(error: unknown) {
         return 'Mã xác minh không hợp lệ hoặc đã hết hạn. Hãy yêu cầu gửi lại thư.';
       case 'session_lock_unavailable':
         return 'Chưa thể đồng bộ phiên giữa các tab. Hãy cho phép trình duyệt lưu dữ liệu trang rồi thử lại.';
+      case 'session_storage_unavailable':
+        return 'Không thể xác minh phiên hiện hành trong bộ nhớ trình duyệt để đăng xuất an toàn. Hãy đăng nhập lại.';
       case 'logout_revocation_pending':
         return 'Hãy thử lại thu hồi phiên khi có kết nối mạng.';
     }
@@ -175,10 +177,13 @@ export function LoginPage() {
           aria-disabled={
             action.pending ||
             state.kind === 'loading' ||
+            state.kind === 'checking' ||
             state.kind === 'signing-out'
           }
           disabled={
-            (state.kind === 'loading' || state.kind === 'signing-out') &&
+            (state.kind === 'loading' ||
+              state.kind === 'checking' ||
+              state.kind === 'signing-out') &&
             !action.pending
           }
         >
@@ -421,7 +426,7 @@ function LogoutRecovery({
   onCompleted,
   showLoginLink = true,
 }: {
-  onCompleted?: () => void;
+  onCompleted?: (logoutId: number) => void;
   showLoginLink?: boolean;
 }) {
   const { session, state } = useAccountSession();
@@ -431,22 +436,11 @@ function LogoutRecovery({
     return (
       <>
         <p role="status">Đang đăng xuất và thu hồi phiên trên máy chủ…</p>
-        <div className="account-links">
-          <button
-            type="button"
-            className="btn-secondary"
-            aria-disabled={retry.pending}
-            onClick={() =>
-              void retry.run(async () => {
-                const result = await session.logout();
-                if (result === 'completed') onCompleted?.();
-              })
-            }
-          >
-            {retry.pending ? 'Đang thu hồi phiên…' : 'Thử lại thu hồi'}
-          </button>
-          {showLoginLink && <Link to="/dang-nhap">Đăng nhập lại</Link>}
-        </div>
+        {showLoginLink && (
+          <div className="account-links">
+            <Link to="/dang-nhap">Đăng nhập lại</Link>
+          </div>
+        )}
       </>
     );
   }
@@ -458,11 +452,12 @@ function LogoutRecovery({
         <button
           type="button"
           className="btn-secondary"
+          disabled={retry.pending || resume.pending}
           aria-disabled={retry.pending || resume.pending}
           onClick={() =>
             void retry.run(async () => {
               const result = await session.logout();
-              if (result === 'completed') onCompleted?.();
+              if (result.status === 'completed') onCompleted?.(result.id);
             })
           }
         >
@@ -471,6 +466,7 @@ function LogoutRecovery({
         <button
           type="button"
           className="btn-secondary"
+          disabled={resume.pending || retry.pending}
           aria-disabled={resume.pending || retry.pending}
           onClick={() =>
             void resume.run(async () => {
@@ -523,7 +519,7 @@ export function SessionRecovery({
       </>
     );
   }
-  return state.kind === 'loading' ? (
+  return state.kind === 'loading' || state.kind === 'checking' ? (
     <p role="status">Đang kiểm tra phiên…</p>
   ) : state.kind === 'error' ? (
     <>
@@ -550,6 +546,7 @@ export function AccountPage({
   const navigate = useNavigate();
   const action = useAccountAction();
   const [signingOutHere, setSigningOutHere] = useState(false);
+  const completedLogoutId = useRef<number | null>(null);
   const heading = switching ? 'Đổi tài khoản' : 'Tài khoản';
 
   function finishSignOut() {
@@ -559,16 +556,19 @@ export function AccountPage({
     });
   }
 
+  function completeSignOut(logoutId: number) {
+    if (completedLogoutId.current === logoutId) return;
+    completedLogoutId.current = logoutId;
+    setSigningOutHere(true);
+    if (!switching) onSignedOut?.();
+    finishSignOut();
+  }
+
   if (state.kind === 'signing-out' || state.kind === 'logout-error') {
     return (
       <div className="account-flow">
         <h1>{heading}</h1>
-        <LogoutRecovery
-          onCompleted={() => {
-            if (!switching) onSignedOut?.();
-            finishSignOut();
-          }}
-        />
+        <LogoutRecovery onCompleted={completeSignOut} />
       </div>
     );
   }
@@ -583,6 +583,7 @@ export function AccountPage({
   }
   if (
     state.kind === 'loading' ||
+    state.kind === 'checking' ||
     state.kind === 'error' ||
     state.kind === 'expired'
   ) {
@@ -621,14 +622,13 @@ export function AccountPage({
         <button
           type="button"
           className="btn-secondary"
+          disabled={action.pending}
           aria-disabled={action.pending}
           onClick={() =>
             void action.run(async () => {
               const result = await session.logout();
-              if (result === 'completed') {
-                setSigningOutHere(true);
-                if (!switching) onSignedOut?.();
-                finishSignOut();
+              if (result.status === 'completed') {
+                completeSignOut(result.id);
               }
             })
           }

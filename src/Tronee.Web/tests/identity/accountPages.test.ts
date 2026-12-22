@@ -1,351 +1,823 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router';
+import { act, createElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import ts from 'typescript';
 import { createIdentityApi } from '../../src/features/identity/identityApi.ts';
 import {
   createAccountSession,
   type AccountSession,
+  type SessionSidStore,
 } from '../../src/features/identity/session.ts';
 
-type CapturedButtons = Map<string, () => void>;
+function access(sid: string, token: string, sub = 'user-1') {
+  const claims = Buffer.from(JSON.stringify({ sid, sub })).toString(
+    'base64url',
+  );
+  return {
+    accessToken: ['fixture', claims, token].join('.'),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+}
 
-const capturedButtonsKey = '__troneeCapturedButtons__';
-type GlobalWithButtons = typeof globalThis & {
-  [capturedButtonsKey]?: CapturedButtons;
-};
+function createMemorySidStore(initial: string | null = null): SessionSidStore {
+  let value = initial;
+  return {
+    read: () => ({ ok: true, fingerprint: value }),
+    write: (fp) => {
+      value = fp;
+      return true;
+    },
+    clear: () => {
+      value = null;
+      return true;
+    },
+  };
+}
 
-let uiModule:
+// Lightweight DOM harness so React 19 createRoot + act runs real mounted trees
+// using only the repo's existing react / react-dom dependencies.
+class FakeNode {
+  readonly nodeType: number;
+  readonly nodeName: string;
+  ownerDocument: FakeDocument;
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+  private listeners = new Map<
+    string,
+    Set<EventListenerOrEventListenerObject>
+  >();
+
+  constructor(nodeType: number, nodeName: string, doc: FakeDocument | null) {
+    this.nodeType = nodeType;
+    this.nodeName = nodeName;
+    this.ownerDocument = doc ?? (this as unknown as FakeDocument);
+  }
+  get parentElement() {
+    return this.parentNode && this.parentNode.nodeType === 1
+      ? (this.parentNode as FakeElement)
+      : null;
+  }
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild(): FakeNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get nextSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+  get previousSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+  }
+  appendChild<T extends FakeNode>(child: T): T {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore<T extends FakeNode>(child: T, before: FakeNode | null): T {
+    if (!before) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const idx = this.childNodes.indexOf(before);
+    child.parentNode = this;
+    if (idx < 0) this.childNodes.push(child);
+    else this.childNodes.splice(idx, 0, child);
+    return child;
+  }
+  removeChild<T extends FakeNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(event: Event): boolean {
+    Object.defineProperty(event, 'target', { configurable: true, value: this });
+    this.invokeListeners(event);
+    let cur = this.parentNode;
+    while (cur && event.bubbles && !event.cancelBubble) {
+      cur.invokeListeners(event);
+      cur = cur.parentNode;
+    }
+    return !event.defaultPrevented;
+  }
+  private invokeListeners(event: Event) {
+    Object.defineProperty(event, 'currentTarget', {
+      configurable: true,
+      value: this,
+    });
+    const set = this.listeners.get(event.type);
+    if (!set) return;
+    for (const fn of [...set]) {
+      if (typeof fn === 'function') fn.call(this, event);
+      else fn.handleEvent(event);
+    }
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+  set textContent(value: string) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    if (value) this.appendChild(this.ownerDocument.createTextNode(value));
+  }
+}
+
+class FakeText extends FakeNode {
+  private _data: string;
+  constructor(data: string, doc: FakeDocument) {
+    super(3, '#text', doc);
+    this._data = String(data);
+  }
+  get nodeValue() {
+    return this._data;
+  }
+  set nodeValue(v: string) {
+    this._data = String(v);
+  }
+  get data() {
+    return this._data;
+  }
+  set data(v: string) {
+    this._data = String(v);
+  }
+  override get textContent() {
+    return this._data;
+  }
+  override set textContent(v: string) {
+    this._data = String(v);
+  }
+}
+
+class FakeComment extends FakeNode {
+  data: string;
+  constructor(data: string, doc: FakeDocument) {
+    super(8, '#comment', doc);
+    this.data = String(data);
+  }
+  override get textContent() {
+    return '';
+  }
+}
+
+class FakeElement extends FakeNode {
+  readonly tagName: string;
+  readonly namespaceURI = 'http://www.w3.org/1999/xhtml';
+  readonly attributes = new Map<string, string>();
+  readonly style: Record<string, string> = {};
+  disabled = false;
+  value = '';
+
+  constructor(tag: string, doc: FakeDocument) {
+    super(1, tag.toUpperCase(), doc);
+    this.tagName = tag.toUpperCase();
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, String(value));
+    if (name === 'disabled') this.disabled = true;
+  }
+  getAttribute(name: string) {
+    return this.attributes.has(name)
+      ? (this.attributes.get(name) ?? null)
+      : null;
+  }
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+    if (name === 'disabled') this.disabled = false;
+  }
+  hasAttribute(name: string) {
+    return this.attributes.has(name);
+  }
+  get className() {
+    return this.getAttribute('class') ?? '';
+  }
+  set className(v: string) {
+    this.setAttribute('class', v);
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  blur() {
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+    }
+  }
+  click() {
+    if (this.disabled) return;
+    this.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+  }
+  querySelectorAll(tag: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const want = tag.toUpperCase();
+    const walk = (node: FakeNode) => {
+      for (const c of node.childNodes) {
+        if (c instanceof FakeElement) {
+          if (c.tagName === want) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class FakeIFrameElement extends FakeElement {}
+
+class FakeDocument extends FakeNode {
+  readonly documentElement: FakeElement;
+  readonly head: FakeElement;
+  readonly body: FakeElement;
+  activeElement: FakeElement | null;
+  visibilityState: DocumentVisibilityState = 'visible';
+  readonly defaultView = globalThis;
+
+  constructor() {
+    super(9, '#document', null);
+    this.documentElement = new FakeElement('html', this);
+    this.head = new FakeElement('head', this);
+    this.body = new FakeElement('body', this);
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+    this.appendChild(this.documentElement);
+    this.activeElement = this.body;
+  }
+  createElement(tag: string) {
+    return new FakeElement(tag, this);
+  }
+  createElementNS(_ns: string, tag: string) {
+    return new FakeElement(tag, this);
+  }
+  createTextNode(text: string) {
+    return new FakeText(text, this);
+  }
+  createComment(text: string) {
+    return new FakeComment(text, this);
+  }
+}
+
+function installDom(t: TestContext) {
+  const doc = new FakeDocument();
+  const winListeners = new Map<string, Set<EventListener>>();
+  const install = (name: string, value: unknown) => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, name, saved);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  };
+  install('IS_REACT_ACT_ENVIRONMENT', true);
+  install('document', doc);
+  install('window', globalThis);
+  install('HTMLElement', FakeElement);
+  install('HTMLIFrameElement', FakeIFrameElement);
+  install('Node', FakeNode);
+  install('Element', FakeElement);
+  install('Text', FakeText);
+  install('addEventListener', (type: string, fn: EventListener) => {
+    let set = winListeners.get(type);
+    if (!set) {
+      set = new Set();
+      winListeners.set(type, set);
+    }
+    set.add(fn);
+  });
+  install('removeEventListener', (type: string, fn: EventListener) => {
+    winListeners.get(type)?.delete(fn);
+  });
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  return { doc, container };
+}
+
+function findButton(container: FakeElement, label: string) {
+  return (
+    container
+      .querySelectorAll('button')
+      .find((b) => b.textContent.trim() === label) ?? null
+  );
+}
+
+let uiLoader:
   | Promise<{
       AccountPage: (props: {
         switching?: boolean;
         onSignedOut?: () => void;
-      }) => ReturnType<typeof createElement>;
+      }) => ReactNode;
+      LoginPage: () => ReactNode;
+      AccountSessionProvider: (props: {
+        enabled?: boolean;
+        api?: ReturnType<typeof createIdentityApi>;
+        lock?: <T>(op: () => Promise<T>) => Promise<T>;
+        sidStore?: SessionSidStore;
+        children?: ReactNode;
+      }) => ReactNode;
       AccountSessionScope: (props: {
         session: AccountSession;
-        children: ReturnType<typeof createElement>;
-      }) => ReturnType<typeof createElement>;
+        children?: ReactNode;
+      }) => ReactNode;
     }>
   | undefined;
 
 function loadUi() {
-  if (!uiModule) {
-    const jsxWrapperUrl = new URL(
-      './__tronee_jsx_runtime_wrapper__.mjs',
-      import.meta.url,
-    ).href;
-    const hook = registerHooks({
+  if (!uiLoader) {
+    registerHooks({
       resolve(specifier, context, nextResolve) {
         if (specifier.endsWith('.css')) {
-          return { url: 'data:text/javascript,', shortCircuit: true };
+          return {
+            shortCircuit: true,
+            url: new URL('./__tronee_empty_css__.mjs', import.meta.url).href,
+          };
         }
         if (
-          specifier === 'react/jsx-runtime' &&
-          context.parentURL?.endsWith('.tsx')
+          context.parentURL?.includes('/src/features/identity/') &&
+          specifier.startsWith('./') &&
+          !specifier.endsWith('.ts') &&
+          !specifier.endsWith('.tsx')
         ) {
-          return { url: jsxWrapperUrl, shortCircuit: true };
-        }
-        for (const ext of ['', '.tsx', '.ts']) {
-          try {
-            return nextResolve(specifier + ext, context);
-          } catch {
-            /* try next extension */
+          for (const ext of ['.tsx', '.ts']) {
+            try {
+              return nextResolve(specifier + ext, context);
+            } catch {
+              /* Try next extension. */
+            }
           }
         }
         return nextResolve(specifier, context);
       },
       load(url, context, nextLoad) {
-        if (url === jsxWrapperUrl) {
-          return {
-            format: 'module',
-            source: `
-              import { Fragment, jsx as baseJsx, jsxs as baseJsxs } from 'react/jsx-runtime';
-              function textOf(node) {
-                if (typeof node === 'string' || typeof node === 'number') return String(node);
-                if (Array.isArray(node)) return node.map(textOf).join('');
-                return '';
-              }
-              function capture(type, props) {
-                const map = globalThis['${capturedButtonsKey}'];
-                if (map && type === 'button' && props && typeof props.onClick === 'function') {
-                  const label = textOf(props.children).trim();
-                  if (label) map.set(label, props.onClick);
-                }
-              }
-              export { Fragment };
-              export function jsx(type, props, key) {
-                capture(type, props);
-                return baseJsx(type, props, key);
-              }
-              export function jsxs(type, props, key) {
-                capture(type, props);
-                return baseJsxs(type, props, key);
-              }
-            `,
-            shortCircuit: true,
-          };
+        if (url.endsWith('/__tronee_empty_css__.mjs')) {
+          return { shortCircuit: true, format: 'module', source: 'export {};' };
         }
         if (url.endsWith('.tsx')) {
-          const source = readFileSync(fileURLToPath(url), 'utf8');
+          const filename = fileURLToPath(url);
+          const source = readFileSync(filename, 'utf8');
           const out = ts.transpileModule(source, {
+            fileName: filename,
             compilerOptions: {
               module: ts.ModuleKind.ESNext,
-              jsx: ts.JsxEmit.ReactJSX,
               target: ts.ScriptTarget.ES2022,
+              jsx: ts.JsxEmit.ReactJSX,
             },
           });
           return {
+            shortCircuit: true,
             format: 'module',
             source: out.outputText,
-            shortCircuit: true,
           };
         }
         return nextLoad(url, context);
       },
     });
-    uiModule = Promise.all([
+    uiLoader = Promise.all([
       import('../../src/features/identity/AccountPages.tsx'),
       import('../../src/features/identity/AccountSession.tsx'),
-    ]).then(([pages, sessionUi]) => {
-      hook.deregister();
-      return {
-        AccountPage: pages.AccountPage as unknown as (props: {
-          switching?: boolean;
-          onSignedOut?: () => void;
-        }) => ReturnType<typeof createElement>,
-        AccountSessionScope:
-          sessionUi.AccountSessionScope as unknown as (props: {
-            session: AccountSession;
-            children: ReturnType<typeof createElement>;
-          }) => ReturnType<typeof createElement>,
-      };
-    });
+    ]).then(([pages, sessionUi]) => ({
+      AccountPage: pages.AccountPage as unknown as (props: {
+        switching?: boolean;
+        onSignedOut?: () => void;
+      }) => ReactNode,
+      LoginPage: pages.LoginPage as unknown as () => ReactNode,
+      AccountSessionProvider:
+        sessionUi.AccountSessionProvider as unknown as (props: {
+          enabled?: boolean;
+          api?: ReturnType<typeof createIdentityApi>;
+          lock?: <T>(op: () => Promise<T>) => Promise<T>;
+          sidStore?: SessionSidStore;
+          children?: ReactNode;
+        }) => ReactNode,
+      AccountSessionScope: sessionUi.AccountSessionScope as unknown as (props: {
+        session: AccountSession;
+        children?: ReactNode;
+      }) => ReactNode,
+    }));
   }
-  return uiModule;
+  return uiLoader;
 }
 
-async function renderAccountPage(
-  session: AccountSession,
-  props: { switching?: boolean; onSignedOut?: () => void } = {},
-) {
-  const { AccountPage, AccountSessionScope } = await loadUi();
-  const buttons: CapturedButtons = new Map();
-  (globalThis as GlobalWithButtons)[capturedButtonsKey] = buttons;
-  try {
-    const html = renderToStaticMarkup(
-      createElement(
-        MemoryRouter,
-        { initialEntries: ['/tai-khoan'] },
-        createElement(AccountSessionScope, {
-          session,
-          children: createElement(AccountPage, props),
-        }),
-      ),
-    );
-    return { html, buttons };
-  } finally {
-    delete (globalThis as GlobalWithButtons)[capturedButtonsKey];
-  }
-}
-
-async function waitForSnapshot(
-  session: AccountSession,
-  predicate: (snapshot: ReturnType<AccountSession['snapshot']>) => boolean,
-) {
-  if (predicate(session.snapshot())) return;
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      unsubscribe();
-      reject(
-        new Error(
-          `Timed out waiting for snapshot; current=${session.snapshot().kind}`,
-        ),
-      );
-    }, 2_000);
-    const unsubscribe = session.subscribe(() => {
-      if (predicate(session.snapshot())) {
-        clearTimeout(timer);
-        unsubscribe();
-        resolve();
-      }
-    });
+async function flushUi() {
+  await act(async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
   });
 }
 
 const credentials = {
-  email: 'synth-ui@example.invalid',
-  password: ['synthetic', 'session'].join('-'),
+  email: 'synth@example.invalid',
+  password: ['synthetic', 'account'].join('-'),
 };
-
+const profileA = {
+  id: 'synth-user-a',
+  email: 'synth-a@example.invalid',
+  displayName: 'Nguyễn Minh Thử',
+};
+const profileB = {
+  id: 'synth-user-b',
+  email: 'synth-b@example.invalid',
+  displayName: 'Trần Bảo An',
+};
 const workspaces = {
   allowedWorkspaces: ['tenant'],
   adminPermissions: [],
   requiresAdminMfa: false,
 };
 
-function access(sid: string, revision: string, sub = sid) {
-  const claims = Buffer.from(JSON.stringify({ sid, sub })).toString(
-    'base64url',
-  );
-  return {
-    accessToken: ['fixture', claims, revision].join('.'),
-    expiresAt: new Date(Date.now() + 60_000).toISOString(),
-  };
-}
+test('Finding 5 (mounted React): AccountSessionProvider enabled true -> false -> true keeps consumer subscribed so 401 hides profile', async (t) => {
+  const { container } = installDom(t);
+  const { AccountPage, AccountSessionProvider } = await loadUi();
+  let revoked = false;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/refresh') {
+      if (revoked) return new Response(null, { status: 401 });
+      return Response.json(access('sid-a', 't1', profileA.id));
+    }
+    if (revoked) return new Response(null, { status: 401 });
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspaces);
+    return new Response(null, { status: 401 });
+  });
+  const sidStore = createMemorySidStore();
 
-test('AccountPage hides profile in signing-out and logout-error, refuses unexpected 2xx without calling onSignedOut, and supports retry or resume', async () => {
-  const synthProfile = {
-    id: 'synth-user-1',
-    email: 'synth-ui@example.invalid',
-    displayName: 'Nguyễn Minh Thử',
-  };
-  let logoutMode: 'pending' | '200' | '202' | '503' | '204' = 'pending';
-  let resolvePendingLogout!: (response: Response) => void;
+  function Tree({ enabled }: { enabled: boolean }) {
+    return createElement(
+      AccountSessionProvider,
+      { enabled, api, lock: (op) => op(), sidStore },
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/tai-khoan'] },
+        createElement(
+          Routes,
+          null,
+          createElement(Route, {
+            path: '/tai-khoan',
+            element: createElement(AccountPage, {}),
+          }),
+          createElement(Route, {
+            path: '/dang-nhap',
+            element: createElement('p', null, 'LOGIN-ROUTE'),
+          }),
+        ),
+      ),
+    );
+  }
+
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      root.render(createElement(Tree, { enabled: true }));
+    });
+    await flushUi();
+    assert.ok(container.textContent.includes(profileA.displayName));
+    assert.ok(container.textContent.includes(profileA.email));
+
+    // Disable provider (enabled=false) without unmounting the consumer tree.
+    await act(async () => {
+      root.render(createElement(Tree, { enabled: false }));
+    });
+    await flushUi();
+
+    // Server revokes the session while provider is disabled.
+    revoked = true;
+
+    // Re-enable provider (enabled=true) on the SAME mounted React tree.
+    await act(async () => {
+      root.render(createElement(Tree, { enabled: true }));
+    });
+    await flushUi();
+
+    // Consumer MUST receive the 401 update and immediately hide profile A!
+    assert.equal(container.textContent.includes(profileA.displayName), false);
+    assert.equal(container.textContent.includes(profileA.email), false);
+    assert.ok(
+      container.textContent.includes('Phiên của bạn đã kết thúc') ||
+        container.textContent.includes('LOGIN-ROUTE'),
+    );
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+  }
+});
+
+test('Finding 6 (mounted React): logout disables/hides retry while HTTP is pending and calls onSignedOut and navigation strictly once per attempt', async (t) => {
+  const { container } = installDom(t);
+  const { AccountPage, AccountSessionScope } = await loadUi();
+
+  let resolveLogout!: (response: Response) => void;
+  let logoutCalls = 0;
+  let failFirst = true;
   const api = createIdentityApi(async (path) => {
     if (path === '/api/auth/login')
-      return Response.json(access('sid-ui-1', 't1', 'synth-user-1'));
-    if (path === '/api/auth/refresh')
-      return Response.json(access('sid-ui-1', 't2', 'synth-user-1'));
-    if (path === '/api/auth/me') return Response.json(synthProfile);
+      return Response.json(access('sid-a', 't1', profileA.id));
+    if (path === '/api/auth/me') return Response.json(profileA);
     if (path === '/api/auth/workspaces') return Response.json(workspaces);
     if (path === '/api/auth/logout') {
-      if (logoutMode === 'pending') {
-        return await new Promise<Response>((resolve) => {
-          resolvePendingLogout = resolve;
-        });
+      logoutCalls++;
+      if (failFirst) {
+        failFirst = false;
+        return new Response(null, { status: 503 });
       }
-      return new Response(null, { status: Number(logoutMode) });
+      return await new Promise<Response>((resolve) => {
+        resolveLogout = resolve;
+      });
     }
     return new Response(null, { status: 401 });
   });
 
-  const session = createAccountSession(api, (op) => op());
+  const session = createAccountSession(api, (op) => op(), undefined, {
+    sidStore: createMemorySidStore(),
+  });
+  await session.login(credentials);
+
+  let signedOutCalls = 0;
+  let homeMounts = 0;
+  function HomeMarker() {
+    homeMounts++;
+    return createElement('p', null, 'HOME-SIGNED-OUT');
+  }
+
+  const root = createRoot(container as unknown as HTMLElement);
   try {
-    await session.login(credentials);
-    assert.equal(session.snapshot().kind, 'active');
-
-    let signedOutCalls = 0;
-    const activeView = await renderAccountPage(session, {
-      onSignedOut: () => {
-        signedOutCalls++;
-      },
+    await act(async () => {
+      root.render(
+        createElement(
+          AccountSessionScope,
+          { session },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ['/tai-khoan'] },
+            createElement(
+              Routes,
+              null,
+              createElement(Route, {
+                path: '/tai-khoan',
+                element: createElement(AccountPage, {
+                  onSignedOut: () => {
+                    signedOutCalls++;
+                  },
+                }),
+              }),
+              createElement(Route, {
+                path: '/',
+                element: createElement(HomeMarker),
+              }),
+            ),
+          ),
+        ),
+      );
     });
-    assert.match(activeView.html, /Nguyễn Minh Thử/);
-    assert.match(activeView.html, /synth-ui@example\.invalid/);
+    await flushUi();
 
-    // Click "Đăng xuất" while API is pending -> signing-out hides profile.
-    const logoutBtn = activeView.buttons.get('Đăng xuất');
+    // First click "Đăng xuất" -> fails 503 -> logout-error with profile hidden.
+    const logoutBtn = findButton(container, 'Đăng xuất');
     assert.ok(logoutBtn);
-    logoutBtn();
-    await waitForSnapshot(session, (s) => s.kind === 'signing-out');
-
-    const signingOutView = await renderAccountPage(session);
-    assert.equal(signingOutView.html.includes(synthProfile.displayName), false);
-    assert.equal(signingOutView.html.includes(synthProfile.email), false);
-    assert.match(signingOutView.html, /Đang đăng xuất và thu hồi phiên/);
-    assert.ok(signingOutView.buttons.has('Thử lại thu hồi'));
-
-    // Server returns unexpected HTTP 200 (not 204/401) -> logout-error, onSignedOut NOT called!
-    resolvePendingLogout(new Response(null, { status: 200 }));
-    await waitForSnapshot(session, (s) => s.kind === 'logout-error');
-    assert.equal(signedOutCalls, 0);
-
-    const errorView = await renderAccountPage(session);
-    assert.equal(errorView.html.includes(synthProfile.displayName), false);
-    assert.equal(errorView.html.includes(synthProfile.email), false);
-    const retryBtn = errorView.buttons.get('Thử lại thu hồi');
-    const resumeBtn = errorView.buttons.get('Tiếp tục phiên');
-    assert.ok(retryBtn, 'logout-error UI must show retry button');
-    assert.ok(resumeBtn, 'logout-error UI must show explicit resume button');
-
-    // Retry with unexpected HTTP 202 also stays in logout-error and never completes.
-    logoutMode = '202';
-    retryBtn();
-    await waitForSnapshot(session, (s) => s.kind === 'signing-out');
-    await waitForSnapshot(session, (s) => s.kind === 'logout-error');
-    assert.equal(signedOutCalls, 0);
-
-    // Explicit "Tiếp tục phiên" button checks with server and restores active.
-    const errorView2 = await renderAccountPage(session);
-    errorView2.buttons.get('Tiếp tục phiên')!();
-    await waitForSnapshot(session, (s) => s.kind === 'active');
-
-    // Now click "Đăng xuất" with HTTP 204 -> completes and triggers onSignedOut.
-    logoutMode = '204';
-    const activeView2 = await renderAccountPage(session, {
-      onSignedOut: () => {
-        signedOutCalls++;
-      },
+    await act(async () => {
+      logoutBtn.click();
     });
-    activeView2.buttons.get('Đăng xuất')!();
-    await waitForSnapshot(session, (s) => s.kind === 'guest');
-    for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+    await flushUi();
+    assert.equal(session.snapshot().kind, 'logout-error');
+    assert.equal(container.textContent.includes(profileA.displayName), false);
+    assert.equal(signedOutCalls, 0);
+
+    // Click "Thử lại thu hồi" -> enters signing-out while HTTP 204 is in flight.
+    const retryBtn = findButton(container, 'Thử lại thu hồi');
+    assert.ok(retryBtn);
+    await act(async () => {
+      retryBtn.click();
+    });
+    await flushUi();
+    assert.equal(session.snapshot().kind, 'signing-out');
+
+    // While HTTP is pending, retry button must NOT be clickable (hidden/disabled).
+    const retryWhilePending = findButton(container, 'Thử lại thu hồi');
+    assert.equal(
+      retryWhilePending === null || retryWhilePending.disabled,
+      true,
+      'retry button must be hidden or disabled during signing-out',
+    );
+
+    // Even if session.logout() is invoked concurrently before 204 arrives,
+    // both share the same logout id and UI completes strictly ONCE!
+    await act(async () => {
+      const concurrentCall = session.logout();
+      resolveLogout(new Response(null, { status: 204 }));
+      await concurrentCall;
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+
+    assert.equal(logoutCalls, 2);
     assert.equal(signedOutCalls, 1);
+    assert.equal(homeMounts, 1);
+    assert.ok(container.textContent.includes('HOME-SIGNED-OUT'));
   } finally {
+    await act(async () => {
+      root.unmount();
+    });
     session.dispose();
   }
 });
 
-test('AccountPage hides old profile in expired state and resumes current server session via UI button', async () => {
-  const userA = {
-    id: 'user-a',
-    email: 'a@example.invalid',
-    displayName: 'Tài khoản A',
-  };
-  const userB = {
-    id: 'user-b',
-    email: 'b@example.invalid',
-    displayName: 'Tài khoản B',
-  };
-  let serverState: 'a' | 'revoked' | 'b' = 'a';
+test('Findings 2, 3 & 7 (mounted React): unexpected 2xx never completes, superseded retry moves to expired without revoking B, 401+503 shows error recovery, and empty cookie jar opens as guest', async (t) => {
+  const { container } = installDom(t);
+  const {
+    AccountPage,
+    LoginPage,
+    AccountSessionProvider,
+    AccountSessionScope,
+  } = await loadUi();
+
+  // 1. Finding 7: empty cookie jar opens in guest state (LoginPage shows no expired banner).
+  const emptyApi = createIdentityApi(async () =>
+    Response.json({ code: 'session_invalid' }, { status: 401 }),
+  );
+  const root1 = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      root1.render(
+        createElement(
+          AccountSessionProvider,
+          {
+            enabled: true,
+            api: emptyApi,
+            lock: (op) => op(),
+            sidStore: createMemorySidStore(),
+          },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ['/dang-nhap'] },
+            createElement(LoginPage),
+          ),
+        ),
+      );
+    });
+    await flushUi();
+    assert.equal(
+      container.textContent.includes('Tiếp tục với phiên hiện tại'),
+      false,
+    );
+    assert.equal(
+      container.textContent.includes('Phiên của bạn đã kết thúc'),
+      false,
+    );
+  } finally {
+    await act(async () => {
+      root1.unmount();
+    });
+  }
+
+  // 2. Unexpected 200/202, superseded retry -> expired -> UI resume B, and 401 + refresh 503 -> error.
+  const sharedStore = createMemorySidStore();
+  let logoutStatus: 200 | 202 = 200;
+  let serverUser: 'a' | 'b' = 'a';
+  let force401And503 = false;
+  let logoutHttpCount = 0;
+
   const api = createIdentityApi(async (path) => {
-    if (path === '/api/auth/login')
-      return Response.json(access('sid-a', 't1', 'user-a'));
-    if (path === '/api/auth/refresh') {
-      if (serverState === 'revoked')
-        return Response.json({ code: 'session_invalid' }, { status: 401 });
-      if (serverState === 'b')
-        return Response.json(access('sid-b', 't2', 'user-b'));
-      return Response.json(access('sid-a', 't1r', 'user-a'));
+    if (path === '/api/auth/login') {
+      return Response.json(
+        access(
+          serverUser === 'a' ? 'sid-a' : 'sid-b',
+          't1',
+          serverUser === 'a' ? profileA.id : profileB.id,
+        ),
+      );
     }
-    if (serverState === 'revoked') return new Response(null, { status: 401 });
-    if (path === '/api/auth/me')
-      return Response.json(serverState === 'b' ? userB : userA);
-    if (path === '/api/auth/workspaces') return Response.json(workspaces);
+    if (path === '/api/auth/refresh') {
+      if (force401And503) return new Response(null, { status: 503 });
+      return Response.json(
+        access(
+          serverUser === 'a' ? 'sid-a' : 'sid-b',
+          't2',
+          serverUser === 'a' ? profileA.id : profileB.id,
+        ),
+      );
+    }
+    if (path === '/api/auth/me') {
+      if (force401And503) return new Response(null, { status: 401 });
+      return Response.json(serverUser === 'a' ? profileA : profileB);
+    }
+    if (path === '/api/auth/workspaces') {
+      if (force401And503) throw new TypeError('network down');
+      return Response.json(workspaces);
+    }
+    if (path === '/api/auth/logout') {
+      logoutHttpCount++;
+      return new Response(null, { status: logoutStatus });
+    }
     return new Response(null, { status: 401 });
   });
 
-  const session = createAccountSession(api, (op) => op());
+  const sessionA = createAccountSession(api, (op) => op(), undefined, {
+    sidStore: sharedStore,
+  });
+  const sessionB = createAccountSession(api, (op) => op(), undefined, {
+    sidStore: sharedStore,
+  });
+  await sessionA.login(credentials);
+
+  let signedOutCalls = 0;
+  const root2 = createRoot(container as unknown as HTMLElement);
   try {
-    await session.login(credentials);
-    assert.equal(session.snapshot().kind, 'active');
+    await act(async () => {
+      root2.render(
+        createElement(
+          AccountSessionScope,
+          { session: sessionA },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ['/tai-khoan'] },
+            createElement(AccountPage, {
+              onSignedOut: () => {
+                signedOutCalls++;
+              },
+            }),
+          ),
+        ),
+      );
+    });
+    await flushUi();
+    assert.ok(container.textContent.includes(profileA.displayName));
 
-    // Session revoked on server -> recheck transitions to expired and hides profile A.
-    serverState = 'revoked';
-    await session.recheck();
-    assert.equal(session.snapshot().kind, 'expired');
+    // Unexpected 200 -> logout-error, profile hidden, onSignedOut = 0.
+    await act(async () => {
+      findButton(container, 'Đăng xuất')!.click();
+    });
+    await flushUi();
+    assert.equal(sessionA.snapshot().kind, 'logout-error');
+    assert.equal(container.textContent.includes(profileA.displayName), false);
+    assert.equal(signedOutCalls, 0);
+    assert.ok(findButton(container, 'Tiếp tục phiên'));
 
-    const expiredView = await renderAccountPage(session);
-    assert.equal(expiredView.html.includes(userA.displayName), false);
-    assert.equal(expiredView.html.includes(userA.email), false);
-    const continueBtn = expiredView.buttons.get('Tiếp tục với phiên hiện tại');
-    assert.ok(continueBtn, 'expired UI must render resume button');
+    // Unexpected 202 on retry -> still logout-error, onSignedOut = 0.
+    logoutStatus = 202;
+    await act(async () => {
+      findButton(container, 'Thử lại thu hồi')!.click();
+    });
+    await flushUi();
+    assert.equal(sessionA.snapshot().kind, 'logout-error');
+    assert.equal(signedOutCalls, 0);
+    const countBeforeSuperseded = logoutHttpCount;
 
-    // Server now has session B; clicking UI button restores B without mixing A.
-    serverState = 'b';
-    continueBtn();
-    await waitForSnapshot(session, (s) => s.kind === 'active');
+    // Sibling tab logs in as B -> sidStore switches to sid-b.
+    serverUser = 'b';
+    await sessionB.login(credentials);
 
-    const activeBView = await renderAccountPage(session);
-    assert.match(activeBView.html, /Tài khoản B/);
-    assert.match(activeBView.html, /b@example\.invalid/);
-    assert.equal(activeBView.html.includes(userA.displayName), false);
+    // Retry logout on A -> superseded: ZERO HTTP logout sent, transitions to expired,
+    // shows "Tiếp tục với phiên hiện tại" and "Đăng nhập lại", onSignedOut = 0!
+    await act(async () => {
+      findButton(container, 'Thử lại thu hồi')!.click();
+    });
+    await flushUi();
+    assert.equal(logoutHttpCount, countBeforeSuperseded);
+    assert.equal(signedOutCalls, 0);
+    assert.equal(sessionA.snapshot().kind, 'expired');
+    assert.equal(container.textContent.includes(profileA.displayName), false);
+    const continueBtn = findButton(container, 'Tiếp tục với phiên hiện tại');
+    assert.ok(continueBtn);
+
+    // Clicking "Tiếp tục với phiên hiện tại" loads account B cleanly.
+    await act(async () => {
+      continueBtn.click();
+    });
+    await flushUi();
+    assert.equal(sessionA.snapshot().kind, 'active');
+    assert.ok(container.textContent.includes(profileB.displayName));
+
+    // 401 + refresh 503 hides B immediately and shows error recovery ("Thử lại phiên").
+    force401And503 = true;
+    await act(async () => {
+      await sessionA.recheck();
+    });
+    await flushUi();
+    assert.equal(sessionA.snapshot().kind, 'error');
+    assert.equal(container.textContent.includes(profileB.displayName), false);
+    assert.ok(findButton(container, 'Thử lại phiên'));
   } finally {
-    session.dispose();
+    await act(async () => {
+      root2.unmount();
+    });
+    sessionA.dispose();
+    sessionB.dispose();
   }
 });

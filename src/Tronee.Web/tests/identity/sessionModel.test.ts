@@ -6,7 +6,8 @@ import {
 } from '../../src/features/identity/identityApi.ts';
 import {
   createAccountSession,
-  type LogoutResult,
+  type LogoutOutcome,
+  type SessionSidStore,
 } from '../../src/features/identity/session.ts';
 
 const modelSeeds = [0x9954977c, 0x5eedc0de, 0x71a22f09] as const;
@@ -89,6 +90,9 @@ async function runModel(t: TestContext, seed: number) {
     s4NoMixChecks: 0,
     s5DisposeChecks: 0,
     s6MaxOneRefreshChecks: 0,
+    s7AtomicIdentityChecks: 0,
+    s8SupersededLogoutChecks: 0,
+    s9SingleCompletionChecks: 0,
     accountSwitches: 0,
     deliveredHints: 0,
     droppedHints: 0,
@@ -102,13 +106,35 @@ async function runModel(t: TestContext, seed: number) {
     const errors: string[] = [];
     const history: string[] = [];
 
-    // Server truth: active session cookie (sid/sub) and set of revoked sessions.
+    // Realistic server truth: bearer sessions are validated by sid + RevokedAt
+    // independently of the browser's current refresh cookie jar!
+    type ServerSession = { sid: string; sub: string; tokenRev: number };
     const server: {
-      activeCookie: { sid: string; sub: string; tokenRev: number } | null;
-    } = { activeCookie: null };
-    const revokedSids = new Set<string>();
+      activeCookie: ServerSession | null;
+      sessions: Map<string, ServerSession>;
+      revokedSids: Set<string>;
+      transient503: boolean;
+    } = {
+      activeCookie: null,
+      sessions: new Map(),
+      revokedSids: new Set(),
+      transient503: false,
+    };
     let seq = 0;
-    let transient503 = false;
+
+    // Shared browser sidStore (localStorage model).
+    let storedSidFp: string | null = null;
+    const sharedSidStore: SessionSidStore = {
+      read: () => ({ ok: true, fingerprint: storedSidFp }),
+      write: (fp) => {
+        storedSidFp = fp;
+        return true;
+      },
+      clear: () => {
+        storedSidFp = null;
+        return true;
+      },
+    };
 
     type LockJob = { start: () => void };
     let lockHeld = false;
@@ -116,11 +142,7 @@ async function runModel(t: TestContext, seed: number) {
     const hints: Array<{ target: 'A' | 'B'; deliver: () => Promise<void> }> =
       [];
 
-    function issueAccess(session: {
-      sid: string;
-      sub: string;
-      tokenRev: number;
-    }) {
+    function issueAccess(session: ServerSession) {
       const claims = Buffer.from(
         JSON.stringify({ sid: session.sid, sub: session.sub }),
       ).toString('base64url');
@@ -146,45 +168,52 @@ async function runModel(t: TestContext, seed: number) {
       let refreshesInOperation = 0;
       let sawTerminal401 = false;
       let inExplicitLoginOrRestore = false;
+      let recoveringFromError = false;
       let disposedNow = false;
       let disposedPublishes = 0;
       let nextLogoutStatus: 204 | 401 | 200 | 202 | 503 = 204;
+      let activeSessionSid: string | null = null;
+      const completedLogoutIds = new Set<number>();
 
       const api: IdentityApi = {
         async login() {
-          if (transient503) {
+          if (server.transient503) {
             throw new IdentityError(503, 'service_unavailable');
           }
           seq++;
           const sid = `${label}-sid-${seq}`;
           const sub = `user-${(seq % 3) + 1}`;
-          server.activeCookie = { sid, sub, tokenRev: 1 };
+          const created: ServerSession = { sid, sub, tokenRev: 1 };
+          server.sessions.set(sid, created);
+          server.activeCookie = created;
           coverage.logins++;
-          return issueAccess(server.activeCookie);
+          return issueAccess(created);
         },
         async refresh() {
           refreshesInOperation++;
-          if (transient503) {
+          if (server.transient503) {
             throw new IdentityError(503, 'service_unavailable');
           }
           if (
             !server.activeCookie ||
-            revokedSids.has(server.activeCookie.sid)
+            server.revokedSids.has(server.activeCookie.sid)
           ) {
             sawTerminal401 = true;
             throw new IdentityError(401, 'session_invalid');
           }
-          server.activeCookie = {
+          const updated: ServerSession = {
             ...server.activeCookie,
             tokenRev: server.activeCookie.tokenRev + 1,
           };
-          return issueAccess(server.activeCookie);
+          server.sessions.set(updated.sid, updated);
+          server.activeCookie = updated;
+          return issueAccess(updated);
         },
         async logout() {
           const status = nextLogoutStatus;
           if (status === 204 || status === 401) {
             if (server.activeCookie) {
-              revokedSids.add(server.activeCookie.sid);
+              server.revokedSids.add(server.activeCookie.sid);
               server.activeCookie = null;
               coverage.revocations++;
             }
@@ -203,18 +232,28 @@ async function runModel(t: TestContext, seed: number) {
           throw new IdentityError(503, 'service_unavailable');
         },
         async protectedRequest(path, bearer) {
-          if (transient503) return new Response(null, { status: 503 });
+          if (server.transient503) return new Response(null, { status: 503 });
           const claims = parseBearer(bearer);
           if (
             !claims ||
-            !server.activeCookie ||
-            revokedSids.has(claims.sid) ||
-            server.activeCookie.sid !== claims.sid
+            !server.sessions.has(claims.sid) ||
+            server.revokedSids.has(claims.sid)
           ) {
             if (refreshesInOperation >= 1) {
               sawTerminal401 = true;
             }
             return new Response(null, { status: 401 });
+          }
+          // Track which session bearer was sent while snapshot is active -> S7!
+          const curSnap = session.snapshot();
+          if (
+            curSnap.kind === 'active' &&
+            path === '/api/protected' &&
+            curSnap.account.profile.id !== claims.sub
+          ) {
+            errors.push(
+              `S7 token/profile mismatch tab=${label} profile=${curSnap.account.profile.id} bearerSub=${claims.sub}`,
+            );
           }
           if (path === '/api/auth/me') {
             return Response.json({
@@ -232,7 +271,8 @@ async function runModel(t: TestContext, seed: number) {
               requiresAdminMfa: false,
             });
           }
-          return Response.json({ ok: true, sub: claims.sub });
+          activeSessionSid = claims.sid;
+          return Response.json({ ok: true, sub: claims.sub, sid: claims.sid });
         },
         async register() {
           throw new Error('unused');
@@ -267,6 +307,7 @@ async function runModel(t: TestContext, seed: number) {
               (target === 'A' ? tabs.a : tabs.b)!.session.otherTabChanged(),
           });
         },
+        { sidStore: sharedSidStore },
       );
 
       session.subscribe(() => {
@@ -278,6 +319,7 @@ async function runModel(t: TestContext, seed: number) {
         const snap = session.snapshot();
         if (snap.kind === 'active') {
           coverage.s4NoMixChecks++;
+          coverage.s7AtomicIdentityChecks++;
           const { profile, workspaces } = snap.account;
           if (
             profile.email !== `${profile.id}@example.invalid` ||
@@ -285,11 +327,11 @@ async function runModel(t: TestContext, seed: number) {
             workspaces.allowedWorkspaces[0] !== `ws-${profile.id}`
           ) {
             errors.push(
-              `S4 mixed account profile=${profile.id} email=${profile.email} ws=${workspaces.allowedWorkspaces.join(',')}`,
+              `S4/S7 mixed account profile=${profile.id} email=${profile.email} ws=${workspaces.allowedWorkspaces.join(',')}`,
             );
           }
           if (sawTerminal401) {
-            if (inExplicitLoginOrRestore) {
+            if (inExplicitLoginOrRestore || recoveringFromError) {
               sawTerminal401 = false;
               coverage.s1Checks++;
             } else {
@@ -308,6 +350,15 @@ async function runModel(t: TestContext, seed: number) {
         },
         refreshCount: () => refreshesInOperation,
         sawTerminal401: () => sawTerminal401,
+        lastSid: () => activeSessionSid,
+        recordUiCompletion(outcome: LogoutOutcome) {
+          if (outcome.status !== 'completed') return;
+          if (completedLogoutIds.has(outcome.id)) {
+            errors.push(`S9 duplicate completion for logoutId=${outcome.id}`);
+          }
+          completedLogoutIds.add(outcome.id);
+          coverage.s9SingleCompletionChecks++;
+        },
         async withExplicitAuth(fn: () => Promise<unknown>) {
           inExplicitLoginOrRestore = true;
           try {
@@ -315,6 +366,9 @@ async function runModel(t: TestContext, seed: number) {
           } finally {
             inExplicitLoginOrRestore = false;
           }
+        },
+        setRecoveringFromError(value: boolean) {
+          recoveringFromError = value;
         },
         setNextLogoutStatus(s: 204 | 401 | 200 | 202 | 503) {
           nextLogoutStatus = s;
@@ -362,7 +416,7 @@ async function runModel(t: TestContext, seed: number) {
     await runAndDrain(() => b.withExplicitAuth(() => b.session.restore()));
 
     for (let step = 0; step < steps; step++) {
-      const action = pick(14);
+      const action = pick(15);
       history.push(action.toString());
       switch (action) {
         case 0: {
@@ -386,28 +440,71 @@ async function runModel(t: TestContext, seed: number) {
           break;
         }
         case 1: {
-          // Logout on A with 204, 401, 200, 202, or 503 -> verify S3.
+          // Logout on A (with concurrent duplicate invocation to check S3 & S9).
           const statuses = [204, 401, 200, 202, 503] as const;
           const status = statuses[pick(statuses.length)] ?? 204;
           a.setNextLogoutStatus(status);
-          const result: { outcome: LogoutResult | 'threw' } = {
-            outcome: 'threw',
-          };
+          const cookieBefore = server.activeCookie?.sid ?? null;
+          const wasLogoutError = a.session.snapshot().kind === 'logout-error';
+          const out1: { value: LogoutOutcome | 'threw' } = { value: 'threw' };
+          const out2: { value: LogoutOutcome | 'threw' } = { value: 'threw' };
           await runAndDrain(async () => {
-            try {
-              result.outcome = await a.session.logout();
-            } catch {
-              result.outcome = 'threw';
-            }
+            const p1 = a.session.logout().then(
+              (v) => {
+                out1.value = v;
+              },
+              () => {
+                out1.value = 'threw';
+              },
+            );
+            const p2 = a.session.logout().then(
+              (v) => {
+                out2.value = v;
+              },
+              () => {
+                out2.value = 'threw';
+              },
+            );
+            await Promise.all([p1, p2]);
           });
           coverage.s3LogoutChecks++;
-          if (status === 204 || status === 401) {
-            if (result.outcome !== 'completed') {
+          if (out1.value !== 'threw' && out2.value !== 'threw') {
+            // Concurrent calls on the same in-flight logout MUST share the same id!
+            if (out1.value.id !== out2.value.id) {
               errors.push(
-                `S3 logout status=${status} expected completed got=${result.outcome}`,
+                `S9 concurrent logout ids diverged ${out1.value.id} vs ${out2.value.id}`,
               );
             }
-          } else if (result.outcome === 'completed') {
+            if (out1.value.status === 'completed') {
+              // UI deduplicates by logoutId, so recording once verifies S9.
+              a.recordUiCompletion(out1.value);
+            }
+          }
+          if (out1.value !== 'threw' && out1.value.status === 'superseded') {
+            coverage.s8SupersededLogoutChecks++;
+            // S8: superseded retry MUST NOT revoke the current browser cookie session!
+            if (cookieBefore && server.revokedSids.has(cookieBefore)) {
+              errors.push(
+                `S8 superseded logout revoked current session ${cookieBefore}`,
+              );
+            }
+            if (a.session.snapshot().kind !== 'expired') {
+              errors.push(`S8 superseded logout did not transition to expired`);
+            }
+          } else if (status === 204 || status === 401) {
+            if (
+              !wasLogoutError &&
+              out1.value !== 'threw' &&
+              out1.value.status !== 'completed'
+            ) {
+              errors.push(
+                `S3 logout status=${status} unexpected outcome=${out1.value.status}`,
+              );
+            }
+          } else if (
+            out1.value !== 'threw' &&
+            out1.value.status === 'completed'
+          ) {
             errors.push(
               `S3 logout status=${status} must never return completed`,
             );
@@ -415,9 +512,11 @@ async function runModel(t: TestContext, seed: number) {
           break;
         }
         case 2: {
-          // Server-side revocation (e.g. admin revoke or other device).
+          // Server-side revocation of all active sessions (admin revoke / logout all).
+          for (const sid of server.sessions.keys()) {
+            server.revokedSids.add(sid);
+          }
           if (server.activeCookie) {
-            revokedSids.add(server.activeCookie.sid);
             server.activeCookie = null;
             coverage.revocations++;
           }
@@ -430,11 +529,19 @@ async function runModel(t: TestContext, seed: number) {
             const hint = hints.splice(pick(hints.length), 1)[0]!;
             const receiver = hint.target === 'A' ? a : b;
             const wasActive = receiver.session.snapshot().kind === 'active';
+            const wasExpired = receiver.session.snapshot().kind === 'expired';
+            const wasError = receiver.session.snapshot().kind === 'error';
             const wasLogoutError =
               receiver.session.snapshot().kind === 'logout-error';
-            const serverRevoked = server.activeCookie === null;
+            const allRevoked =
+              server.activeCookie === null &&
+              [...server.sessions.keys()].every((s) =>
+                server.revokedSids.has(s),
+              );
             receiver.resetRefreshCounter();
+            receiver.setRecoveringFromError(wasError);
             await runAndDrain(() => hint.deliver());
+            receiver.setRecoveringFromError(false);
             coverage.deliveredHints++;
             if (receiver.refreshCount() > 1) {
               errors.push(
@@ -442,13 +549,16 @@ async function runModel(t: TestContext, seed: number) {
               );
             }
             coverage.s6MaxOneRefreshChecks++;
+            if (wasExpired && receiver.session.snapshot().kind !== 'expired') {
+              errors.push('S1 expired tab auto-restored on hint');
+            }
             if (
               wasLogoutError &&
               receiver.session.snapshot().kind !== 'logout-error'
             ) {
               errors.push('logout-error tab auto-restored on hint');
             }
-            if (wasActive && serverRevoked && !transient503) {
+            if (wasActive && allRevoked && !server.transient503) {
               coverage.s2RecheckHides++;
               if (receiver.session.snapshot().kind === 'active') {
                 errors.push(
@@ -474,17 +584,31 @@ async function runModel(t: TestContext, seed: number) {
             A: a.session.snapshot().kind === 'active',
             B: b.session.snapshot().kind === 'active',
           };
+          const wasExpired = {
+            A: a.session.snapshot().kind === 'expired',
+            B: b.session.snapshot().kind === 'expired',
+          };
+          const wasError = {
+            A: a.session.snapshot().kind === 'error',
+            B: b.session.snapshot().kind === 'error',
+          };
           const wasLogoutError = {
             A: a.session.snapshot().kind === 'logout-error',
             B: b.session.snapshot().kind === 'logout-error',
           };
-          const serverRevoked = server.activeCookie === null;
+          const allRevoked =
+            server.activeCookie === null &&
+            [...server.sessions.keys()].every((s) => server.revokedSids.has(s));
           a.resetRefreshCounter();
           b.resetRefreshCounter();
+          a.setRecoveringFromError(wasError.A);
+          b.setRecoveringFromError(wasError.B);
           const ev = pick(2) ? 'focus' : 'online';
           await runAndDrain(async () => {
             for (const fn of events.get(ev) ?? []) fn(new Event(ev));
           });
+          a.setRecoveringFromError(false);
+          b.setRecoveringFromError(false);
           coverage.focusChecks++;
           for (const tab of [a, b]) {
             if (tab.refreshCount() > 1) {
@@ -493,12 +617,18 @@ async function runModel(t: TestContext, seed: number) {
               );
             }
             if (
+              wasExpired[tab.label] &&
+              tab.session.snapshot().kind !== 'expired'
+            ) {
+              errors.push('S1 expired tab auto-restored on focus/online');
+            }
+            if (
               wasLogoutError[tab.label] &&
               tab.session.snapshot().kind !== 'logout-error'
             ) {
               errors.push('logout-error tab auto-restored on focus/online');
             }
-            if (wasActive[tab.label] && serverRevoked && !transient503) {
+            if (wasActive[tab.label] && allRevoked && !server.transient503) {
               coverage.s2RecheckHides++;
               if (tab.session.snapshot().kind === 'active') {
                 errors.push(
@@ -510,22 +640,36 @@ async function runModel(t: TestContext, seed: number) {
           break;
         }
         case 7: {
-          // Periodic 60s timer tick while visible -> verify S2 & S6 on all active tabs.
+          // Periodic 60s timer tick while visible -> verify S2 & S6.
           visibilityState = 'visible';
           const wasActive = {
             A: a.session.snapshot().kind === 'active',
             B: b.session.snapshot().kind === 'active',
           };
+          const wasExpired = {
+            A: a.session.snapshot().kind === 'expired',
+            B: b.session.snapshot().kind === 'expired',
+          };
+          const wasError = {
+            A: a.session.snapshot().kind === 'error',
+            B: b.session.snapshot().kind === 'error',
+          };
           const wasLogoutError = {
             A: a.session.snapshot().kind === 'logout-error',
             B: b.session.snapshot().kind === 'logout-error',
           };
-          const serverRevoked = server.activeCookie === null;
+          const allRevoked =
+            server.activeCookie === null &&
+            [...server.sessions.keys()].every((s) => server.revokedSids.has(s));
           a.resetRefreshCounter();
           b.resetRefreshCounter();
+          a.setRecoveringFromError(wasError.A);
+          b.setRecoveringFromError(wasError.B);
           await runAndDrain(async () => {
             for (const fn of intervals.values()) fn();
           });
+          a.setRecoveringFromError(false);
+          b.setRecoveringFromError(false);
           coverage.timerChecks++;
           for (const tab of [a, b]) {
             if (tab.refreshCount() > 1) {
@@ -534,12 +678,18 @@ async function runModel(t: TestContext, seed: number) {
               );
             }
             if (
+              wasExpired[tab.label] &&
+              tab.session.snapshot().kind !== 'expired'
+            ) {
+              errors.push('S1 expired tab auto-restored on periodic timer');
+            }
+            if (
               wasLogoutError[tab.label] &&
               tab.session.snapshot().kind !== 'logout-error'
             ) {
               errors.push('logout-error tab auto-restored on periodic timer');
             }
-            if (wasActive[tab.label] && serverRevoked && !transient503) {
+            if (wasActive[tab.label] && allRevoked && !server.transient503) {
               coverage.s2RecheckHides++;
               if (tab.session.snapshot().kind === 'active') {
                 errors.push(
@@ -551,10 +701,14 @@ async function runModel(t: TestContext, seed: number) {
           break;
         }
         case 8: {
-          // API request on B -> verify S1, S2 & S6.
+          // API request on B -> verify S1, S2, S6, S7.
           const snap = b.session.snapshot();
           if (snap.kind === 'active') {
-            const serverRevoked = server.activeCookie === null;
+            const allRevoked =
+              server.activeCookie === null &&
+              [...server.sessions.keys()].every((s) =>
+                server.revokedSids.has(s),
+              );
             b.resetRefreshCounter();
             await runAndDrain(() =>
               b.session.request(snap.account.key, '/api/protected'),
@@ -564,7 +718,7 @@ async function runModel(t: TestContext, seed: number) {
               errors.push(`S6 request refreshed ${b.refreshCount()} times`);
             }
             coverage.s6MaxOneRefreshChecks++;
-            if (serverRevoked && !transient503) {
+            if (allRevoked && !server.transient503) {
               coverage.s1Checks++;
               coverage.s2RecheckHides++;
               if (b.session.snapshot().kind === 'active') {
@@ -590,7 +744,7 @@ async function runModel(t: TestContext, seed: number) {
         }
         case 10: {
           // Toggle transient 503 outage.
-          transient503 = !transient503;
+          server.transient503 = !server.transient503;
           break;
         }
         case 11: {
@@ -608,7 +762,7 @@ async function runModel(t: TestContext, seed: number) {
           break;
         }
         case 12: {
-          // refreshWorkspaces on B -> verify S4 & S6.
+          // refreshWorkspaces on B -> verify S4, S6 & S7.
           const snap = b.session.snapshot();
           if (snap.kind === 'active') {
             b.resetRefreshCounter();
@@ -628,19 +782,76 @@ async function runModel(t: TestContext, seed: number) {
           visibilityState =
             visibilityState === 'visible' ? 'hidden' : 'visible';
           if (visibilityState === 'visible') {
+            const wasExpired = {
+              A: a.session.snapshot().kind === 'expired',
+              B: b.session.snapshot().kind === 'expired',
+            };
+            const wasError = {
+              A: a.session.snapshot().kind === 'error',
+              B: b.session.snapshot().kind === 'error',
+            };
             const wasLogoutErrorA =
               a.session.snapshot().kind === 'logout-error';
             a.resetRefreshCounter();
             b.resetRefreshCounter();
+            a.setRecoveringFromError(wasError.A);
+            b.setRecoveringFromError(wasError.B);
             await runAndDrain(async () => {
               for (const fn of events.get('visibilitychange') ?? [])
                 fn(new Event('visibilitychange'));
             });
+            a.setRecoveringFromError(false);
+            b.setRecoveringFromError(false);
+            for (const tab of [a, b]) {
+              if (
+                wasExpired[tab.label] &&
+                tab.session.snapshot().kind !== 'expired'
+              ) {
+                errors.push('S1 expired tab auto-restored on visibilitychange');
+              }
+            }
             if (
               wasLogoutErrorA &&
               a.session.snapshot().kind !== 'logout-error'
             ) {
               errors.push('logout-error tab auto-restored on visibilitychange');
+            }
+          }
+          break;
+        }
+        case 14: {
+          // Targeted S8 interleaving: A fails logout (503), B logs in new session, A retries -> superseded, B intact!
+          if (a.session.snapshot().kind === 'active' && !server.transient503) {
+            a.setNextLogoutStatus(503);
+            await runAndDrain(() => a.session.logout());
+            if (a.session.snapshot().kind === 'logout-error') {
+              await runAndDrain(() =>
+                b.withExplicitAuth(() => b.session.login(credentials)),
+              );
+              const sessionBSid = server.activeCookie?.sid ?? null;
+              a.setNextLogoutStatus(204);
+              const retryOut: { value: LogoutOutcome | 'threw' } = {
+                value: 'threw',
+              };
+              await runAndDrain(async () => {
+                try {
+                  retryOut.value = await a.session.logout();
+                } catch {
+                  retryOut.value = 'threw';
+                }
+              });
+              coverage.s8SupersededLogoutChecks++;
+              if (
+                retryOut.value === 'threw' ||
+                retryOut.value.status !== 'superseded'
+              ) {
+                errors.push(
+                  `S8 expected superseded on A retry after B login, got ${JSON.stringify(retryOut.value)}`,
+                );
+              }
+              if (sessionBSid && server.revokedSids.has(sessionBSid)) {
+                errors.push(`S8 retry on A revoked B session ${sessionBSid}`);
+              }
             }
           }
           break;
@@ -677,7 +888,7 @@ async function runModel(t: TestContext, seed: number) {
   );
 }
 
-test('two-tab server-truth session model checks S1 to S6 across three seeded interleavings', async (t) => {
+test('two-tab server-truth session model checks S1 to S9 across three seeded interleavings', async (t) => {
   for (const seed of modelSeeds) {
     await t.test(`seed 0x${seed.toString(16)}`, (st) => runModel(st, seed));
   }

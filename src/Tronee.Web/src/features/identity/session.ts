@@ -14,26 +14,111 @@ export type Account = {
   readonly workspaces: WorkspaceAccess;
 };
 export type Snapshot =
-  | { kind: 'loading' | 'guest' | 'expired' | 'signing-out' }
+  | { kind: 'loading' | 'checking' | 'guest' | 'expired' }
+  | { kind: 'signing-out'; logoutId: number }
   | { kind: 'error'; error: unknown }
-  | { kind: 'logout-error'; error: unknown }
+  | { kind: 'logout-error'; error: unknown; logoutId: number }
   | { kind: 'active'; account: Account };
 
-export type LogoutResult = 'completed' | 'failed';
+export type LogoutStatus = 'completed' | 'superseded' | 'failed';
+export type LogoutOutcome = {
+  readonly status: LogoutStatus;
+  readonly id: number;
+};
+
+export type SidReadResult =
+  | { readonly ok: true; readonly fingerprint: string | null }
+  | { readonly ok: false };
+
+export type SessionSidStore = {
+  read(): SidReadResult;
+  write(fingerprint: string): boolean;
+  clear(): boolean;
+};
 
 export const maxRecheckIntervalMs = 60_000;
+const sidStorageKey = 'tronee.session-sid.v1';
 
 const expired = () => new IdentityError(401, 'session_invalid');
 const pendingLogoutError = () =>
   new IdentityError(503, 'logout_revocation_pending');
+const storageUnavailable = () =>
+  new IdentityError(503, 'session_storage_unavailable');
+
+function fnv1a32(value: string, seed: number) {
+  let hash = seed >>> 0;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+export function sidFingerprint(sid: string) {
+  return (
+    'v1:' +
+    fnv1a32(`0:${sid}`, 0x811c9dc5) +
+    fnv1a32(`1:${sid}`, 0x9e3779b1) +
+    fnv1a32(`2:${sid}`, 0x85ebca77) +
+    fnv1a32(`3:${sid}`, 0xc2b2ae3d)
+  );
+}
+
+export function browserSessionSidStore(
+  storage?: Storage | null,
+): SessionSidStore {
+  function target(): Storage | null {
+    if (storage !== undefined) return storage;
+    try {
+      return globalThis.localStorage ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return {
+    read(): SidReadResult {
+      const store = target();
+      if (!store) return { ok: false };
+      try {
+        const value = store.getItem(sidStorageKey);
+        return {
+          ok: true,
+          fingerprint: typeof value === 'string' && value ? value : null,
+        };
+      } catch {
+        return { ok: false };
+      }
+    },
+    write(fingerprint: string): boolean {
+      const store = target();
+      if (!store) return false;
+      try {
+        store.setItem(sidStorageKey, fingerprint);
+        return store.getItem(sidStorageKey) === fingerprint;
+      } catch {
+        return false;
+      }
+    },
+    clear(): boolean {
+      const store = target();
+      if (!store) return false;
+      try {
+        store.removeItem(sidStorageKey);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
 
 function isAccessExpired(current: Access) {
   return !(Date.parse(current.expiresAt) > Date.now());
 }
 
 function tokenClaims(current: Access) {
-  // Read opaque sub/sid claims only to detect account switches client-side and
-  // avoid mixing profiles across accounts. The API validates every token.
+  // Read opaque sub/sid claims only to detect account switches and target
+  // session identity client-side. The API validates every token.
   try {
     const segment = current.accessToken.split('.')[1];
     if (!segment) return null;
@@ -48,6 +133,11 @@ function tokenClaims(current: Access) {
   } catch {
     return null;
   }
+}
+
+function accessSidFingerprint(current: Access | null) {
+  const sid = current ? tokenClaims(current)?.sid : null;
+  return sid ? sidFingerprint(sid) : null;
 }
 
 function sameSession(a: Access | null, b: Access | null) {
@@ -74,6 +164,83 @@ function isValidAccount(
   );
 }
 
+type AccountReadResult =
+  | {
+      readonly kind: 'ok';
+      readonly profile: Profile;
+      readonly workspaces: WorkspaceAccess;
+    }
+  | { readonly kind: 'unauthorized'; readonly error: IdentityError }
+  | { readonly kind: 'error'; readonly error: unknown };
+
+async function readAccountResponses(
+  api: IdentityApi,
+  accessToken: string,
+): Promise<AccountReadResult> {
+  const [profileSettled, workspacesSettled] = await Promise.allSettled([
+    api.protectedRequest('/api/auth/me', accessToken),
+    api.protectedRequest('/api/auth/workspaces', accessToken),
+  ]);
+
+  let unauthorizedError: IdentityError | null = null;
+  let otherError: unknown = null;
+
+  async function inspect<T>(
+    settled: PromiseSettledResult<Response>,
+  ): Promise<T | null> {
+    if (settled.status === 'rejected') {
+      const reason: unknown = settled.reason;
+      if (reason instanceof IdentityError && reason.status === 401) {
+        unauthorizedError ??= reason;
+      } else if (otherError === null) {
+        otherError = reason;
+      }
+      return null;
+    }
+    if (settled.value.status === 401) {
+      try {
+        await accountResponse<T>(settled.value);
+      } catch (error) {
+        unauthorizedError ??=
+          error instanceof IdentityError && error.status === 401
+            ? error
+            : expired();
+      }
+      return null;
+    }
+    try {
+      return await accountResponse<T>(settled.value);
+    } catch (error) {
+      if (error instanceof IdentityError && error.status === 401) {
+        unauthorizedError ??= error;
+      } else if (otherError === null) {
+        otherError = error;
+      }
+      return null;
+    }
+  }
+
+  const [profile, workspaces] = await Promise.all([
+    inspect<Profile>(profileSettled),
+    inspect<WorkspaceAccess>(workspacesSettled),
+  ]);
+
+  // Always prioritize 401 over network/5xx failures from the sibling request.
+  if (unauthorizedError) {
+    return { kind: 'unauthorized', error: unauthorizedError };
+  }
+  if (otherError !== null) {
+    return { kind: 'error', error: otherError };
+  }
+  if (!isValidAccount(profile, workspaces)) {
+    return {
+      kind: 'error',
+      error: new IdentityError(502, 'response_invalid'),
+    };
+  }
+  return { kind: 'ok', profile, workspaces: workspaces! };
+}
+
 async function revokeCookie(api: IdentityApi) {
   try {
     // Only 204 (enforced by api.logout) or 401 confirms server-side revocation.
@@ -83,28 +250,64 @@ async function revokeCookie(api: IdentityApi) {
   }
 }
 
+type ActiveBundle = {
+  readonly key: number;
+  readonly access: Access;
+  readonly account: Account;
+};
+
+type PendingLogout = {
+  readonly id: number;
+  readonly targetSidFp: string | null;
+};
+
 export function createAccountSession(
   api: IdentityApi,
   lock: SessionLock,
   notifyChange: () => void = () => {},
-  options?: { readonly recheckIntervalMs?: number },
+  options?: {
+    readonly recheckIntervalMs?: number;
+    readonly sidStore?: SessionSidStore;
+  },
 ) {
   const recheckIntervalMs = Math.min(
     maxRecheckIntervalMs,
     Math.max(1, options?.recheckIntervalMs ?? maxRecheckIntervalMs),
   );
+  const sidStore = options?.sidStore ?? browserSessionSidStore();
 
-  let access: Access | null = null;
+  // Atomic active identity bundle: token, key, profile, and workspaces only
+  // exist and change together inside commitActive().
+  let committed: ActiveBundle | null = null;
+  let everActive = false;
   let generation = 0;
   let lifecycle = 0;
+  let logoutSeq = 0;
+  let pendingLogout: PendingLogout | null = null;
   let snapshot: Snapshot = { kind: 'loading' };
   let bootstrap: Promise<void> | undefined;
   let checking: Promise<void> | undefined;
-  let renewal: Promise<Access> | undefined;
-  let inFlightLogout: Promise<LogoutResult> | undefined;
+  let renewal:
+    | {
+        readonly key: number;
+        readonly owner: number;
+        readonly promise: Promise<Access>;
+      }
+    | undefined;
+  let verifying:
+    | {
+        readonly key: number;
+        readonly owner: number;
+        readonly accessToken: string;
+        readonly promise: Promise<void>;
+      }
+    | undefined;
+  let inFlightLogout: Promise<LogoutOutcome> | undefined;
   let periodicTimer: ReturnType<typeof setInterval> | undefined;
   let connected = false;
   let disposed = false;
+  // Listeners belong to the store (React useSyncExternalStore), never cleared
+  // by disconnect/dispose so enabled true -> false -> true keeps consumers synced.
   const listeners = new Set<() => void>();
 
   function publish(value: Snapshot) {
@@ -122,15 +325,32 @@ export function createAccountSession(
 
   function invalidate() {
     generation++;
-    access = null;
+    committed = null;
     renewal = undefined;
+    verifying = undefined;
     bootstrap = undefined;
     checking = undefined;
   }
 
   function clear(kind: 'guest' | 'expired') {
+    if (kind === 'guest') everActive = false;
+    pendingLogout = null;
     invalidate();
     publish({ kind });
+  }
+
+  function enterChecking(key: number, owner: number) {
+    if (!isCurrent(key, owner)) return;
+    committed = null;
+    if (snapshot.kind !== 'checking') {
+      publish({ kind: 'checking' });
+    }
+  }
+
+  function failToError(key: number, owner: number, error: unknown) {
+    if (!isCurrent(key, owner)) return;
+    committed = null;
+    publish({ kind: 'error', error });
   }
 
   function stopPeriodicTimer() {
@@ -156,7 +376,12 @@ export function createAccountSession(
     lifecycle++;
     disposed = false;
     if (snapshot.kind === 'signing-out' && !inFlightLogout) {
-      publish({ kind: 'logout-error', error: pendingLogoutError() });
+      const id = pendingLogout?.id ?? snapshot.logoutId;
+      publish({
+        kind: 'logout-error',
+        error: pendingLogoutError(),
+        logoutId: id,
+      });
     }
     if (connected) return;
     connected = true;
@@ -181,7 +406,6 @@ export function createAccountSession(
     invalidate();
     inFlightLogout = undefined;
     stopPeriodicTimer();
-    listeners.clear();
     if (!connected) return;
     connected = false;
     globalThis.removeEventListener?.('focus', onFocusOrOnline);
@@ -192,91 +416,31 @@ export function createAccountSession(
     );
   }
 
-  async function refresh(
-    key: number,
-    owner: number,
-    previous: Access | null,
-    allowAccountSwitch: boolean,
-  ): Promise<Access> {
+  // Serializes refresh under mutex and records the refreshed sid fingerprint
+  // under the same mutex. Returns the new token locally without mutating committed.
+  async function refreshUnderLock(key: number, owner: number): Promise<Access> {
     requireCurrent(key, owner);
-    if (renewal) return renewal;
-    const pending = lock(async () => {
+    if (renewal && renewal.key === key && renewal.owner === owner) {
+      return renewal.promise;
+    }
+    const promise = lock(async () => {
       requireCurrent(key, owner);
       const next = await api.refresh();
+      const fp = accessSidFingerprint(next);
+      if (fp) sidStore.write(fp);
       requireCurrent(key, owner);
-      if (!allowAccountSwitch && previous && !sameSession(previous, next)) {
-        throw expired();
-      }
-      access = next;
       return next;
-    }).catch((error: unknown) => {
-      if (
-        isCurrent(key, owner) &&
-        error instanceof IdentityError &&
-        error.status === 401
-      ) {
-        clear('expired');
-      }
-      throw error;
     });
-    renewal = pending;
+    const entry = { key, owner, promise };
+    renewal = entry;
     const release = () => {
-      if (renewal === pending) renewal = undefined;
+      if (renewal === entry) renewal = undefined;
     };
-    void pending.then(release, release);
-    return pending;
+    void promise.then(release, release);
+    return promise;
   }
 
-  async function fetchAccountPair(
-    key: number,
-    owner: number,
-    initialToken: Access | null,
-    allowRefresh: boolean,
-    allowAccountSwitch: boolean,
-  ) {
-    let token = initialToken;
-    let canRefresh = allowRefresh;
-    if (!token || (canRefresh && isAccessExpired(token))) {
-      token = await refresh(key, owner, token, allowAccountSwitch);
-      canRefresh = false;
-    }
-    requireCurrent(key, owner);
-    let [profileResponse, workspacesResponse] = await Promise.all([
-      api.protectedRequest('/api/auth/me', token.accessToken),
-      api.protectedRequest('/api/auth/workspaces', token.accessToken),
-    ]);
-    requireCurrent(key, owner);
-    if (
-      (profileResponse.status === 401 || workspacesResponse.status === 401) &&
-      canRefresh
-    ) {
-      token =
-        access && access !== token
-          ? access
-          : await refresh(key, owner, token, allowAccountSwitch);
-      requireCurrent(key, owner);
-      [profileResponse, workspacesResponse] = await Promise.all([
-        api.protectedRequest('/api/auth/me', token.accessToken),
-        api.protectedRequest('/api/auth/workspaces', token.accessToken),
-      ]);
-      requireCurrent(key, owner);
-    }
-    if (profileResponse.status === 401)
-      throw await accountResponse<Profile>(profileResponse);
-    if (workspacesResponse.status === 401)
-      throw await accountResponse<WorkspaceAccess>(workspacesResponse);
-    const [profile, workspaces] = await Promise.all([
-      accountResponse<Profile>(profileResponse),
-      accountResponse<WorkspaceAccess>(workspacesResponse),
-    ]);
-    requireCurrent(key, owner);
-    if (!isValidAccount(profile, workspaces)) {
-      throw new IdentityError(502, 'response_invalid');
-    }
-    return { token, profile, workspaces };
-  }
-
-  function commitAccount(
+  function commitActive(
     key: number,
     owner: number,
     previousAccess: Access | null,
@@ -293,54 +457,142 @@ export function createAccountSession(
       generation++;
     }
     const nextKey = generation;
-    access = token;
-    if (
-      snapshot.kind !== 'active' ||
-      switched ||
-      JSON.stringify(snapshot.account.profile) !== JSON.stringify(profile) ||
-      JSON.stringify(snapshot.account.workspaces) !== JSON.stringify(workspaces)
-    ) {
-      publish({
-        kind: 'active',
-        account: { key: nextKey, profile, workspaces },
-      });
+    const prevAccount = snapshot.kind === 'active' ? snapshot.account : null;
+    const unchanged =
+      prevAccount !== null &&
+      !switched &&
+      prevAccount.key === nextKey &&
+      JSON.stringify(prevAccount.profile) === JSON.stringify(profile) &&
+      JSON.stringify(prevAccount.workspaces) === JSON.stringify(workspaces);
+    const nextAccount: Account = unchanged
+      ? prevAccount
+      : { key: nextKey, profile, workspaces };
+    committed = { key: nextKey, access: token, account: nextAccount };
+    everActive = true;
+    pendingLogout = null;
+    if (!unchanged) {
+      publish({ kind: 'active', account: nextAccount });
     }
+  }
+
+  async function verifyAndCommitToken(
+    key: number,
+    owner: number,
+    previousAccess: Access | null,
+    previousProfileId: string | null,
+    token: Access,
+  ): Promise<void> {
+    requireCurrent(key, owner);
+    if (
+      committed &&
+      committed.key === key &&
+      committed.access.accessToken === token.accessToken &&
+      snapshot.kind === 'active'
+    ) {
+      return;
+    }
+    if (
+      verifying &&
+      verifying.key === key &&
+      verifying.owner === owner &&
+      verifying.accessToken === token.accessToken
+    ) {
+      return verifying.promise;
+    }
+    const promise = (async () => {
+      const read = await readAccountResponses(api, token.accessToken);
+      requireCurrent(key, owner);
+      if (read.kind === 'unauthorized') {
+        clear('expired');
+        throw read.error;
+      }
+      if (read.kind === 'error') {
+        failToError(key, owner, read.error);
+        throw read.error;
+      }
+      commitActive(
+        key,
+        owner,
+        previousAccess,
+        previousProfileId,
+        token,
+        read.profile,
+        read.workspaces,
+      );
+    })();
+    const entry = { key, owner, accessToken: token.accessToken, promise };
+    verifying = entry;
+    const release = () => {
+      if (verifying === entry) verifying = undefined;
+    };
+    void promise.then(release, release);
+    return promise;
   }
 
   async function restore() {
     if (disposed) return;
     if (bootstrap) return bootstrap;
     const owner = lifecycle;
-    const hadAccess = access !== null;
-    const previousAccess = access;
-    const previousProfileId =
-      snapshot.kind === 'active' ? snapshot.account.profile.id : null;
-    const key = generation;
-    if (!hadAccess) publish({ kind: 'loading' });
+    const startBundle = committed;
+    const previousAccess = startBundle?.access ?? null;
+    const previousProfileId = startBundle?.account.profile.id ?? null;
+    let activeKey = generation;
+    if (!startBundle) {
+      committed = null;
+      publish({ kind: 'loading' });
+    }
     const pending = (async () => {
       try {
-        const { token, profile, workspaces } = await fetchAccountPair(
-          key,
-          owner,
-          previousAccess,
-          true,
-          true,
-        );
-        commitAccount(
-          key,
+        let token = previousAccess;
+        let canRefresh = true;
+        if (!token || isAccessExpired(token)) {
+          token = await refreshUnderLock(activeKey, owner);
+          canRefresh = false;
+        }
+        requireCurrent(activeKey, owner);
+        if (previousAccess && !sameSession(previousAccess, token)) {
+          generation++;
+          activeKey = generation;
+          enterChecking(activeKey, owner);
+        }
+        let read = await readAccountResponses(api, token.accessToken);
+        requireCurrent(activeKey, owner);
+        if (read.kind === 'unauthorized' && canRefresh) {
+          enterChecking(activeKey, owner);
+          token = await refreshUnderLock(activeKey, owner);
+          requireCurrent(activeKey, owner);
+          if (previousAccess && !sameSession(previousAccess, token)) {
+            generation++;
+            activeKey = generation;
+          }
+          read = await readAccountResponses(api, token.accessToken);
+          requireCurrent(activeKey, owner);
+        }
+        if (read.kind === 'unauthorized') {
+          clear(everActive ? 'expired' : 'guest');
+          return;
+        }
+        if (read.kind === 'error') {
+          if (snapshot.kind !== 'active') {
+            failToError(activeKey, owner, read.error);
+          }
+          return;
+        }
+        commitActive(
+          activeKey,
           owner,
           previousAccess,
           previousProfileId,
           token,
-          profile,
-          workspaces,
+          read.profile,
+          read.workspaces,
         );
       } catch (error) {
-        if (!isCurrent(key, owner)) return;
+        if (!isCurrent(activeKey, owner)) return;
         if (error instanceof IdentityError && error.status === 401) {
-          clear(hadAccess ? 'expired' : 'guest');
+          clear(everActive ? 'expired' : 'guest');
         } else if (snapshot.kind !== 'active') {
-          publish({ kind: 'error', error });
+          failToError(activeKey, owner, error);
         }
       }
     })();
@@ -352,36 +604,112 @@ export function createAccountSession(
   }
 
   async function recheck() {
-    if (disposed || snapshot.kind !== 'active') return;
+    if (disposed) return;
+    if (snapshot.kind === 'error') {
+      await restore();
+      return;
+    }
+    if (snapshot.kind !== 'active' || !committed) return;
     if (checking) return checking;
     const owner = lifecycle;
-    const key = generation;
-    const previousAccess = access;
-    const previousProfileId = snapshot.account.profile.id;
+    let activeKey = generation;
+    const startBundle = committed;
+    const previousAccess = startBundle.access;
+    const previousProfileId = startBundle.account.profile.id;
     const pending = (async () => {
       try {
-        const { token, profile, workspaces } = await fetchAccountPair(
-          key,
-          owner,
-          previousAccess,
-          true,
-          true,
+        if (isAccessExpired(previousAccess)) {
+          const next = await refreshUnderLock(activeKey, owner);
+          requireCurrent(activeKey, owner);
+          if (!sameSession(previousAccess, next)) {
+            generation++;
+            activeKey = generation;
+            enterChecking(activeKey, owner);
+          }
+          const read = await readAccountResponses(api, next.accessToken);
+          requireCurrent(activeKey, owner);
+          if (read.kind === 'unauthorized') {
+            clear('expired');
+            return;
+          }
+          if (read.kind === 'error') {
+            // If we already hid profile on session switch, move to error;
+            // otherwise keep current active state on transient 5xx/network.
+            if (snapshot.kind !== 'active') {
+              failToError(activeKey, owner, read.error);
+            }
+            return;
+          }
+          commitActive(
+            activeKey,
+            owner,
+            previousAccess,
+            previousProfileId,
+            next,
+            read.profile,
+            read.workspaces,
+          );
+          return;
+        }
+
+        const initial = await readAccountResponses(
+          api,
+          previousAccess.accessToken,
         );
-        commitAccount(
-          key,
+        requireCurrent(activeKey, owner);
+        if (initial.kind === 'ok') {
+          commitActive(
+            activeKey,
+            owner,
+            previousAccess,
+            previousProfileId,
+            previousAccess,
+            initial.profile,
+            initial.workspaces,
+          );
+          return;
+        }
+        if (initial.kind === 'error') {
+          // Transient 5xx/network without 401 keeps current active state.
+          return;
+        }
+
+        // Any 401 hides the profile immediately before attempting one refresh.
+        enterChecking(activeKey, owner);
+        const refreshed = await refreshUnderLock(activeKey, owner);
+        requireCurrent(activeKey, owner);
+        if (!sameSession(previousAccess, refreshed)) {
+          generation++;
+          activeKey = generation;
+        }
+        const retry = await readAccountResponses(api, refreshed.accessToken);
+        requireCurrent(activeKey, owner);
+        if (retry.kind === 'unauthorized') {
+          clear('expired');
+          return;
+        }
+        if (retry.kind === 'error') {
+          failToError(activeKey, owner, retry.error);
+          return;
+        }
+        commitActive(
+          activeKey,
           owner,
           previousAccess,
           previousProfileId,
-          token,
-          profile,
-          workspaces,
+          refreshed,
+          retry.profile,
+          retry.workspaces,
         );
       } catch (error) {
-        if (!isCurrent(key, owner)) return;
+        if (!isCurrent(activeKey, owner)) return;
         if (error instanceof IdentityError && error.status === 401) {
           clear('expired');
+        } else if (snapshot.kind !== 'active') {
+          // After hiding profile (e.g. 401 or session switch), refresh 5xx/network
+          // moves to error with retry instead of restoring active.
+          failToError(activeKey, owner, error);
         }
-        // Keep current active state on transient 5xx or network failures.
       }
     })();
     checking = pending;
@@ -395,33 +723,73 @@ export function createAccountSession(
     const owner = lifecycle;
     requireCurrent(key, owner);
     init?.signal?.throwIfAborted();
-    if (!access || snapshot.kind !== 'active') throw expired();
-    const previous = access;
-    let canRefresh = true;
-    let current = previous;
-    if (isAccessExpired(previous)) {
-      current = await refresh(key, owner, previous, false);
-      canRefresh = false;
+    const startBundle = committed;
+    if (!startBundle || startBundle.key !== key || snapshot.kind !== 'active') {
+      throw expired();
     }
-    requireCurrent(key, owner);
-    init?.signal?.throwIfAborted();
+    const previous = startBundle.access;
+    const previousProfileId = startBundle.account.profile.id;
+
+    if (isAccessExpired(previous)) {
+      enterChecking(key, owner);
+      let next: Access;
+      try {
+        next = await refreshUnderLock(key, owner);
+      } catch (error) {
+        if (isCurrent(key, owner)) {
+          if (error instanceof IdentityError && error.status === 401) {
+            clear('expired');
+          } else {
+            failToError(key, owner, error);
+          }
+        }
+        throw error;
+      }
+      requireCurrent(key, owner);
+      if (!sameSession(previous, next)) {
+        clear('expired');
+        throw expired();
+      }
+      init?.signal?.throwIfAborted();
+      const response = await api.protectedRequest(path, next.accessToken, init);
+      requireCurrent(key, owner);
+      if (response.status === 401) {
+        clear('expired');
+        throw expired();
+      }
+      await verifyAndCommitToken(key, owner, previous, previousProfileId, next);
+      return response;
+    }
+
     const response = await api.protectedRequest(
       path,
-      current.accessToken,
+      previous.accessToken,
       init,
     );
     requireCurrent(key, owner);
     if (response.status !== 401) return response;
-    if (!canRefresh) {
+
+    // Immediately hide profile on 401 before attempting one shared refresh.
+    enterChecking(key, owner);
+    init?.signal?.throwIfAborted();
+    let next: Access;
+    try {
+      next = await refreshUnderLock(key, owner);
+    } catch (error) {
+      if (isCurrent(key, owner)) {
+        if (error instanceof IdentityError && error.status === 401) {
+          clear('expired');
+        } else {
+          failToError(key, owner, error);
+        }
+      }
+      throw error;
+    }
+    requireCurrent(key, owner);
+    if (!sameSession(previous, next)) {
       clear('expired');
       throw expired();
     }
-    init?.signal?.throwIfAborted();
-    const next =
-      access && access !== current && sameSession(current, access)
-        ? access
-        : await refresh(key, owner, current, false);
-    requireCurrent(key, owner);
     init?.signal?.throwIfAborted();
     const retry = await api.protectedRequest(path, next.accessToken, init);
     requireCurrent(key, owner);
@@ -429,6 +797,7 @@ export function createAccountSession(
       clear('expired');
       throw expired();
     }
+    await verifyAndCommitToken(key, owner, previous, previousProfileId, next);
     return retry;
   }
 
@@ -436,54 +805,106 @@ export function createAccountSession(
     const owner = lifecycle;
     const issued = await lock(async () => {
       if (disposed || owner !== lifecycle) throw expired();
-      return api.login(input);
+      const result = await api.login(input);
+      const fp = accessSidFingerprint(result);
+      if (fp) sidStore.write(fp);
+      return result;
     });
     if (disposed || owner !== lifecycle) throw expired();
+    pendingLogout = null;
     invalidate();
     const key = generation;
-    access = issued;
     publish({ kind: 'loading' });
     notifyChange();
     try {
-      const { token, profile, workspaces } = await fetchAccountPair(
+      let token = issued;
+      let read = await readAccountResponses(api, token.accessToken);
+      requireCurrent(key, owner);
+      if (read.kind === 'unauthorized') {
+        enterChecking(key, owner);
+        token = await refreshUnderLock(key, owner);
+        requireCurrent(key, owner);
+        if (!sameSession(issued, token)) {
+          clear('expired');
+          throw expired();
+        }
+        read = await readAccountResponses(api, token.accessToken);
+        requireCurrent(key, owner);
+      }
+      if (read.kind === 'unauthorized') {
+        clear('expired');
+        throw read.error;
+      }
+      if (read.kind === 'error') {
+        failToError(key, owner, read.error);
+        throw read.error;
+      }
+      commitActive(
         key,
         owner,
         issued,
-        true,
-        false,
+        null,
+        token,
+        read.profile,
+        read.workspaces,
       );
-      commitAccount(key, owner, issued, null, token, profile, workspaces);
     } catch (error) {
       if (isCurrent(key, owner)) {
         if (error instanceof IdentityError && error.status === 401) {
           clear('expired');
         } else {
-          publish({ kind: 'error', error });
+          failToError(key, owner, error);
         }
       }
       throw error;
     }
   }
 
-  async function logout(): Promise<LogoutResult> {
-    if (disposed) return 'failed';
+  async function logout(): Promise<LogoutOutcome> {
+    if (disposed) {
+      return { status: 'failed', id: pendingLogout?.id ?? 0 };
+    }
     if (inFlightLogout) return inFlightLogout;
     const owner = lifecycle;
+    const target: PendingLogout =
+      pendingLogout &&
+      (snapshot.kind === 'logout-error' || snapshot.kind === 'signing-out')
+        ? pendingLogout
+        : {
+            id: ++logoutSeq,
+            targetSidFp: committed
+              ? accessSidFingerprint(committed.access)
+              : null,
+          };
+    pendingLogout = target;
     invalidate();
     const key = generation;
-    publish({ kind: 'signing-out' });
-    const pending: Promise<LogoutResult> = lock(
-      async (): Promise<LogoutResult> => {
-        if (!isCurrent(key, owner)) return 'failed';
+    publish({ kind: 'signing-out', logoutId: target.id });
+    const pending: Promise<LogoutOutcome> = lock(
+      async (): Promise<LogoutOutcome> => {
+        if (!isCurrent(key, owner)) {
+          return { status: 'failed', id: target.id };
+        }
+        const stored = sidStore.read();
+        if (!stored.ok || !target.targetSidFp) {
+          throw storageUnavailable();
+        }
+        if (stored.fingerprint !== target.targetSidFp) {
+          clear('expired');
+          return { status: 'superseded', id: target.id };
+        }
         await revokeCookie(api);
-        if (!isCurrent(key, owner)) return 'failed';
+        sidStore.clear();
+        if (!isCurrent(key, owner)) {
+          return { status: 'failed', id: target.id };
+        }
         clear('guest');
         notifyChange();
-        return 'completed';
+        return { status: 'completed', id: target.id };
       },
     ).catch((error: unknown) => {
       if (isCurrent(key, owner)) {
-        publish({ kind: 'logout-error', error });
+        publish({ kind: 'logout-error', error, logoutId: target.id });
       }
       throw error;
     });
@@ -502,23 +923,29 @@ export function createAccountSession(
 
   async function refreshWorkspaces(key: number) {
     const owner = lifecycle;
+    const startBundle = committed;
+    if (!startBundle || startBundle.key !== key || snapshot.kind !== 'active') {
+      throw expired();
+    }
     const data = await accountResponse<WorkspaceAccess>(
       await request(key, '/api/auth/workspaces'),
     );
     requireCurrent(key, owner);
     if (
+      !committed ||
+      committed.key !== key ||
       snapshot.kind !== 'active' ||
+      !sameSession(startBundle.access, committed.access) ||
       !Array.isArray(data?.allowedWorkspaces) ||
       !Array.isArray(data.adminPermissions) ||
       typeof data.requiresAdminMfa !== 'boolean'
     ) {
       return;
     }
-    if (JSON.stringify(data) !== JSON.stringify(snapshot.account.workspaces)) {
-      publish({
-        kind: 'active',
-        account: { ...snapshot.account, workspaces: data },
-      });
+    if (JSON.stringify(data) !== JSON.stringify(committed.account.workspaces)) {
+      const nextAccount: Account = { ...committed.account, workspaces: data };
+      committed = { ...committed, account: nextAccount };
+      publish({ kind: 'active', account: nextAccount });
     }
   }
 
