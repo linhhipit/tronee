@@ -20,8 +20,8 @@ credentials. Use the deployed configuration managed by the administrator.
 The [Phase 4 reference](../../infra/phase4/README.md) preserves checksummed
 blueprint files for review and recovery. The API joins its environment's data
 network and the application's internal bridge. Web joins only the application
-bridge. Nginx serves the Web build and proxies API health, Identity and inbox
-routes on the same origin. The application Compose files publish zero host ports.
+bridge. Nginx serves the Web build and proxies the API health routes and every
+`/api` path on the same origin. The application Compose files publish zero host ports.
 
 The administrator verifies preexisting data network names, `internal` isolation,
 IPv4 gateway mode `isolated`, IPv6 disabled, the correct service DNS aliases, and
@@ -68,7 +68,7 @@ flight. Preserve Docker socket, sudo, firewall and AppArmor restrictions.
 
 ## Client address for Identity rate limits
 
-On the Identity and inbox routes, Nginx replaces the incoming address and
+On every `/api` path, Nginx replaces the incoming address and
 scheme headers with its observed peer and local scheme. The API accepts a
 single forwarded hop from configured proxies only. With an empty allowlist
 the API ignores forwarded headers. Until an operator configures forwarding,

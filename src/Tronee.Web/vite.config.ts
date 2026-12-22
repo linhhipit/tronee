@@ -28,6 +28,9 @@ export default defineConfig(({ command, mode }) => {
     throw new Error('TRONEE_API_PROXY_TARGET must be an HTTP or HTTPS origin.');
   }
 
-  const proxy = { '^/health/live(?:\\?|$)': { target: url.origin } };
+  const proxy = {
+    '^/health/live(?:\\?|$)': { target: url.origin },
+    '^/api(?:[/?]|$)': { target: url.origin },
+  };
   return { plugins: [react()], server: { proxy }, preview: { proxy } };
 });

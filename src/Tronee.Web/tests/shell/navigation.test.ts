@@ -206,7 +206,7 @@ test('keeps Admin in its own realm and ignores mismatched destinations', () => {
     permissions: ['reconciliation', 'property-review', 'account', 'search'],
   };
   assert.deepEqual(buildShellNavigation(admin).items, [
-    { id: 'property-review', label: 'Duyệt khu trọ' },
+    { id: 'property-review', label: 'Duyệt tài sản' },
     { id: 'reconciliation', label: 'Đối soát' },
   ]);
   for (const workspace of ['public', 'tenant', 'landlord']) {
