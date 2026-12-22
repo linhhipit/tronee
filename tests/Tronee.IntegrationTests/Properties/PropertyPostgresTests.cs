@@ -1013,6 +1013,9 @@ public sealed class PropertyPostgresTests
             var occupiedRoomId = Guid.NewGuid();
             var maintenanceRoomId = Guid.NewGuid();
             var byOccupancyIncompleteId = Guid.NewGuid();
+            var byOccupancyReservedId = Guid.NewGuid();
+            var byOccupancyOccupiedId = Guid.NewGuid();
+            var byOccupancyMaintenanceId = Guid.NewGuid();
 
             await using (var scope = app.Services.CreateAsyncScope())
             {
@@ -1037,9 +1040,15 @@ public sealed class PropertyPostgresTests
                            ({reservedRoomId}, {propertyId}, 'U-RSV', 2, 22.00, 2, 'Fixed', 4000000.00, 'Reserved', {now}, {now}),
                            ({occupiedRoomId}, {propertyId}, 'U-OCC', 2, 24.00, 2, 'Fixed', 4500000.00, 'Occupied', {now}, {now}),
                            ({maintenanceRoomId}, {propertyId}, 'U-MNT', 3, 21.00, 2, 'Fixed', 3800000.00, 'Maintenance', {now}, {now}),
-                           ({byOccupancyIncompleteId}, {propertyId}, 'U-OCC-INC', 3, 25.00, 2, 'ByOccupancy', NULL, 'Available', {now}, {now});
+                           ({byOccupancyIncompleteId}, {propertyId}, 'U-OCC-INC', 3, 25.00, 2, 'ByOccupancy', NULL, 'Available', {now}, {now}),
+                           ({byOccupancyReservedId}, {propertyId}, 'U-OCC-RSV', 4, 25.00, 2, 'ByOccupancy', NULL, 'Reserved', {now}, {now}),
+                           ({byOccupancyOccupiedId}, {propertyId}, 'U-OCC-OCC', 4, 26.00, 2, 'ByOccupancy', NULL, 'Occupied', {now}, {now}),
+                           ({byOccupancyMaintenanceId}, {propertyId}, 'U-OCC-MNT', 4, 27.00, 2, 'ByOccupancy', NULL, 'Maintenance', {now}, {now});
                     INSERT INTO "RoomPriceTiers" ("RoomId", "OccupantCount", "MonthlyRent")
-                    VALUES ({byOccupancyIncompleteId}, 1, 3000000.00);
+                    VALUES ({byOccupancyIncompleteId}, 1, 3000000.00),
+                           ({byOccupancyReservedId}, 1, 3100000.00),
+                           ({byOccupancyOccupiedId}, 1, 3200000.00),
+                           ({byOccupancyMaintenanceId}, 1, 3300000.00);
                     """);
 
                 await db.Database.MigrateAsync();
@@ -1050,7 +1059,7 @@ public sealed class PropertyPostgresTests
                 var upgraded = await db.Set<RoomRow>().AsNoTracking()
                     .Where(row => row.RentalPropertyId == propertyId)
                     .ToDictionaryAsync(row => row.Id);
-                Assert.Equal(6, upgraded.Count);
+                Assert.Equal(9, upgraded.Count);
                 Assert.All(upgraded.Values, row => Assert.False(row.IsPublished));
                 Assert.Equal((RoomStatus.Available, false, (decimal?)null),
                     (upgraded[hiddenRoomId].Status, upgraded[hiddenRoomId].IsPublished, upgraded[hiddenRoomId].MonthlyRent));
@@ -1064,6 +1073,12 @@ public sealed class PropertyPostgresTests
                     (upgraded[maintenanceRoomId].Status, upgraded[maintenanceRoomId].IsPublished));
                 Assert.Equal((RoomStatus.Available, false),
                     (upgraded[byOccupancyIncompleteId].Status, upgraded[byOccupancyIncompleteId].IsPublished));
+                Assert.Equal((RoomStatus.Reserved, false),
+                    (upgraded[byOccupancyReservedId].Status, upgraded[byOccupancyReservedId].IsPublished));
+                Assert.Equal((RoomStatus.Occupied, false),
+                    (upgraded[byOccupancyOccupiedId].Status, upgraded[byOccupancyOccupiedId].IsPublished));
+                Assert.Equal((RoomStatus.Maintenance, false),
+                    (upgraded[byOccupancyMaintenanceId].Status, upgraded[byOccupancyMaintenanceId].IsPublished));
             }
 
             await app.StartAsync();
@@ -1154,13 +1169,8 @@ public sealed class PropertyPostgresTests
                 new { Published = true });
             await AssertProblemAsync(blockedByOcc, HttpStatusCode.Conflict, "room_price_required");
 
-            using var fixTiers = await AuthedPostAsync($"/api/properties/{propertyId}/rooms/{byOccupancyIncompleteId}/draft", new
+            using var fixTiers = await AuthedPostAsync($"/api/properties/{propertyId}/rooms/{byOccupancyIncompleteId}/pricing", new
             {
-                RoomNumber = "U-OCC-INC",
-                Floor = 3,
-                AreaM2 = 25m,
-                MaxOccupants = 2,
-                PricingMode = "ByOccupancy",
                 PriceTiers = new[]
                 {
                     new { OccupantCount = 1, MonthlyRent = 3_000_000m },
@@ -1172,6 +1182,48 @@ public sealed class PropertyPostgresTests
             using var publishByOcc = await AuthedPostAsync($"/api/properties/{propertyId}/rooms/{byOccupancyIncompleteId}/publication",
                 new { Published = true });
             Assert.Equal(HttpStatusCode.OK, publishByOcc.StatusCode);
+
+            // Legacy ByOccupancy rooms lacking tier 2 in Reserved, Occupied, and Maintenance:
+            // add cover, complete tiers via /pricing without touching Status/IsPublished, then publish and verify both public GETs.
+            var nonAvailableLegacy = new (Guid RoomId, RoomStatus ExpectedStatus, string Key)[]
+            {
+                (byOccupancyReservedId, RoomStatus.Reserved, "fixtures/upgrade/byocc-rsv-cover.jpg"),
+                (byOccupancyOccupiedId, RoomStatus.Occupied, "fixtures/upgrade/byocc-occ-cover.jpg"),
+                (byOccupancyMaintenanceId, RoomStatus.Maintenance, "fixtures/upgrade/byocc-mnt-cover.jpg")
+            };
+            foreach (var (roomId, expectedStatus, key) in nonAvailableLegacy)
+            {
+                var roomUpload = Guid.NewGuid();
+                verification.StagedMedia[roomUpload] = new(roomUpload, ownerId, propertyId, roomId,
+                    key, true, GalleryAssetPurpose.ListingImage, GalleryAssetStatus.Ready);
+                using var addedMedia = await AuthedPostAsync($"/api/properties/{propertyId}/rooms/{roomId}/media",
+                    new { UploadId = roomUpload });
+                Assert.Equal(HttpStatusCode.Created, addedMedia.StatusCode);
+
+                using var stillBlocked = await AuthedPostAsync($"/api/properties/{propertyId}/rooms/{roomId}/publication",
+                    new { Published = true });
+                await AssertProblemAsync(stillBlocked, HttpStatusCode.Conflict, "room_price_required");
+
+                using var updatedPricing = await AuthedPostAsync($"/api/properties/{propertyId}/rooms/{roomId}/pricing", new
+                {
+                    PriceTiers = new[]
+                    {
+                        new { OccupantCount = 1, MonthlyRent = 3_100_000m },
+                        new { OccupantCount = 2, MonthlyRent = 3_700_000m }
+                    }
+                });
+                Assert.Equal(HttpStatusCode.OK, updatedPricing.StatusCode);
+                var pricingBody = await updatedPricing.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(expectedStatus.ToString(), pricingBody.GetProperty("status").GetString());
+                Assert.False(pricingBody.GetProperty("isPublished").GetBoolean());
+
+                using var publishedLegacy = await AuthedPostAsync($"/api/properties/{propertyId}/rooms/{roomId}/publication",
+                    new { Published = true });
+                Assert.Equal(HttpStatusCode.OK, publishedLegacy.StatusCode);
+                var pubBody = await publishedLegacy.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(expectedStatus.ToString(), pubBody.GetProperty("status").GetString());
+                Assert.True(pubBody.GetProperty("isPublished").GetBoolean());
+            }
 
             var availUpload = Guid.NewGuid();
             verification.StagedMedia[availUpload] = new(availUpload, ownerId, propertyId, availableRoomId,
@@ -1187,9 +1239,23 @@ public sealed class PropertyPostgresTests
             using var finalPropRes = await client.GetAsync($"/api/public/properties/{propertyId}");
             Assert.Equal(HttpStatusCode.OK, finalPropRes.StatusCode);
             var finalProp = await finalPropRes.Content.ReadFromJsonAsync<JsonElement>();
-            var visibleRoomIds = finalProp.GetProperty("rooms").EnumerateArray()
-                .Select(item => item.GetProperty("id").GetGuid()).OrderBy(x => x).ToArray();
-            Assert.Equal(new[] { availableRoomId, byOccupancyIncompleteId }.OrderBy(x => x).ToArray(), visibleRoomIds);
+            var visibleRooms = finalProp.GetProperty("rooms").EnumerateArray()
+                .ToDictionary(item => item.GetProperty("id").GetGuid(), item => item.GetProperty("status").GetString());
+            Assert.Equal(5, visibleRooms.Count);
+            Assert.Equal("Available", visibleRooms[availableRoomId]);
+            Assert.Equal("Available", visibleRooms[byOccupancyIncompleteId]);
+            Assert.Equal("Reserved", visibleRooms[byOccupancyReservedId]);
+            Assert.Equal("Occupied", visibleRooms[byOccupancyOccupiedId]);
+            Assert.Equal("Maintenance", visibleRooms[byOccupancyMaintenanceId]);
+
+            foreach (var (roomId, expectedStatus, _) in nonAvailableLegacy)
+            {
+                using var legacyRoomRes = await client.GetAsync($"/api/public/properties/{propertyId}/rooms/{roomId}");
+                Assert.Equal(HttpStatusCode.OK, legacyRoomRes.StatusCode);
+                var legacyRoom = await legacyRoomRes.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(expectedStatus.ToString(), legacyRoom.GetProperty("status").GetString());
+                Assert.Equal(2, legacyRoom.GetProperty("priceTiers").GetArrayLength());
+            }
 
             using var finalRoomRes = await client.GetAsync($"/api/public/properties/{propertyId}/rooms/{byOccupancyIncompleteId}");
             Assert.Equal(HttpStatusCode.OK, finalRoomRes.StatusCode);
@@ -1201,6 +1267,120 @@ public sealed class PropertyPostgresTests
             await using var drop = new NpgsqlCommand($"""DROP SCHEMA "{schema}" CASCADE""", control);
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_RoomPricingUpdatesAtAnyOperationalStatusWithoutChangingCommitments()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var stranger = await fixture.AccountAsync(AuthRoles.Landlord);
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
+        var id = await fixture.SubmitAsync(owner.Token);
+        var address = $"/api/properties/{id}";
+        await fixture.EnableAdminAsync(admin.Id, id);
+        var app = (await fixture.ReadAsync(address, owner.Token)).GetProperty("property");
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"/api/admin/property-applications/{id}/decision",
+            admin.Token, Decision(app.GetProperty("evidenceId").GetGuid()))).StatusCode);
+        var (template, _) = await fixture.SeedSettingsAsync();
+        await fixture.SavePolicyAsync(address, owner.Token, template);
+        _ = await RegisterMediaAsync(fixture, $"{address}/media", owner.Token, fixture.StageListingImage(owner.Id, id, null));
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = true })).StatusCode);
+
+        using var fixedCreated = await fixture.SendAsync($"{address}/rooms", owner.Token, new
+        {
+            RoomNumber = "P-FIX",
+            Floor = 1,
+            AreaM2 = 20m,
+            MaxOccupants = 2,
+            PricingMode = "Fixed",
+            MonthlyRent = 3_500_000m
+        });
+        Assert.Equal(HttpStatusCode.Created, fixedCreated.StatusCode);
+        var fixedRoomId = (await fixedCreated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        _ = await RegisterMediaAsync(fixture, $"{address}/rooms/{fixedRoomId}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, id, fixedRoomId));
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/rooms/{fixedRoomId}/publication",
+            owner.Token, new { Published = true })).StatusCode);
+
+        using var occCreated = await fixture.SendAsync($"{address}/rooms", owner.Token, new
+        {
+            RoomNumber = "P-OCC",
+            Floor = 2,
+            AreaM2 = 24m,
+            MaxOccupants = 2,
+            PricingMode = "ByOccupancy",
+            PriceTiers = new[]
+            {
+                new { OccupantCount = 1, MonthlyRent = 3_000_000m },
+                new { OccupantCount = 2, MonthlyRent = 3_600_000m }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, occCreated.StatusCode);
+        var occRoomId = (await occCreated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        _ = await RegisterMediaAsync(fixture, $"{address}/rooms/{occRoomId}/media", owner.Token,
+            fixture.StageListingImage(owner.Id, id, occRoomId));
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/rooms/{occRoomId}/publication",
+            owner.Token, new { Published = true })).StatusCode);
+
+        // Stranger gets 404.
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"{address}/rooms/{fixedRoomId}/pricing",
+            stranger.Token, new { MonthlyRent = 4_200_000m })).StatusCode);
+
+        // Move fixedRoom to Occupied and occRoom to Reserved, keeping both published.
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == fixedRoomId)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RoomStatus.Occupied)));
+            Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == occRoomId)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RoomStatus.Reserved)));
+        }
+
+        // Published Fixed room rejects null rent (409 room_price_required) and invalid rent (400 room_invalid_price).
+        using var clearPublishedFixed = await fixture.SendAsync($"{address}/rooms/{fixedRoomId}/pricing", owner.Token,
+            new { MonthlyRent = (decimal?)null });
+        await AssertProblemAsync(clearPublishedFixed, HttpStatusCode.Conflict, "room_price_required");
+        using var invalidFixed = await fixture.SendAsync($"{address}/rooms/{fixedRoomId}/pricing", owner.Token,
+            new { MonthlyRent = 0m });
+        await AssertProblemAsync(invalidFixed, HttpStatusCode.BadRequest, "room_invalid_price");
+
+        // Published Fixed room accepts valid new rent while keeping Status=Occupied and IsPublished=true.
+        using var updatedFixed = await fixture.SendAsync($"{address}/rooms/{fixedRoomId}/pricing", owner.Token,
+            new { MonthlyRent = 4_100_000m });
+        Assert.Equal(HttpStatusCode.OK, updatedFixed.StatusCode);
+        var fixedBody = await updatedFixed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Occupied", fixedBody.GetProperty("status").GetString());
+        Assert.True(fixedBody.GetProperty("isPublished").GetBoolean());
+        Assert.Equal(4_100_000m, fixedBody.GetProperty("monthlyRent").GetDecimal());
+
+        // Published ByOccupancy room rejects incomplete tiers (409 room_price_required) and accepts complete tiers.
+        using var dropTierWhilePublic = await fixture.SendAsync($"{address}/rooms/{occRoomId}/pricing", owner.Token, new
+        {
+            PriceTiers = new[] { new { OccupantCount = 1, MonthlyRent = 3_100_000m } }
+        });
+        await AssertProblemAsync(dropTierWhilePublic, HttpStatusCode.Conflict, "room_price_required");
+
+        using var updatedOcc = await fixture.SendAsync($"{address}/rooms/{occRoomId}/pricing", owner.Token, new
+        {
+            PriceTiers = new[]
+            {
+                new { OccupantCount = 1, MonthlyRent = 3_200_000m },
+                new { OccupantCount = 2, MonthlyRent = 3_900_000m }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, updatedOcc.StatusCode);
+        var occBody = await updatedOcc.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Reserved", occBody.GetProperty("status").GetString());
+        Assert.True(occBody.GetProperty("isPublished").GetBoolean());
+
+        var publicFixed = await fixture.ReadPublicAsync($"/api/public/properties/{id}/rooms/{fixedRoomId}");
+        Assert.Equal(4_100_000m, publicFixed.GetProperty("monthlyRent").GetDecimal());
+        Assert.Equal("Occupied", publicFixed.GetProperty("status").GetString());
+
+        var publicOcc = await fixture.ReadPublicAsync($"/api/public/properties/{id}/rooms/{occRoomId}");
+        Assert.Equal("Reserved", publicOcc.GetProperty("status").GetString());
+        Assert.Equal(3_900_000m, publicOcc.GetProperty("priceTiers")[1].GetProperty("monthlyRent").GetDecimal());
     }
 
     [FixtureFact(OptIn)]
@@ -1279,14 +1459,26 @@ public sealed class PropertyPostgresTests
             }
         });
 
+        var hiddenByOccReserved = await CreateRoomAsync(new
+        {
+            RoomNumber = "D-HID-OCC-RSV",
+            Floor = 2,
+            AreaM2 = 24m,
+            MaxOccupants = 2,
+            PricingMode = "ByOccupancy",
+            PriceTiers = new[] { new { OccupantCount = 1, MonthlyRent = 3_000_000m } }
+        });
+
         await using (var scope = fixture.App.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
             Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == reservedRoom)
                 .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RoomStatus.Reserved)));
+            Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == hiddenByOccReserved)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RoomStatus.Reserved)));
         }
 
-        // Hide the Reserved room -> unrepresentable in legacy schema.
+        // Hide the Reserved room while parent property is Published -> unrepresentable in legacy schema.
         using var hideReserved = await fixture.SendAsync($"{address}/rooms/{reservedRoom}/publication",
             owner.Token, new { Published = false });
         Assert.Equal(HttpStatusCode.OK, hideReserved.StatusCode);
@@ -1300,7 +1492,7 @@ public sealed class PropertyPostgresTests
                 name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
 
             var error = await Assert.ThrowsAsync<PostgresException>(() => db.GetService<IMigrator>().MigrateAsync(listingMedia));
-            Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: 1 room row(s)", error.MessageText, StringComparison.Ordinal);
+            Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: 2 hidden room row(s)", error.MessageText, StringComparison.Ordinal);
 
             // Migration history, constraint, and all room rows must remain intact after rejected Down.
             var applied = await db.Database.GetAppliedMigrationsAsync();
@@ -1308,15 +1500,17 @@ public sealed class PropertyPostgresTests
             var intact = await db.Set<RoomRow>().AsNoTracking().Where(row => row.RentalPropertyId == id)
                 .ToDictionaryAsync(row => row.Id);
             Assert.Equal((RoomStatus.Reserved, false), (intact[reservedRoom].Status, intact[reservedRoom].IsPublished));
+            Assert.Equal((RoomStatus.Reserved, false), (intact[hiddenByOccReserved].Status, intact[hiddenByOccReserved].IsPublished));
             Assert.Equal((RoomStatus.Available, true), (intact[publishedAvailable].Status, intact[publishedAvailable].IsPublished));
             Assert.Equal((RoomStatus.Available, false), (intact[hiddenAvailableFixed].Status, intact[hiddenAvailableFixed].IsPublished));
             Assert.Equal((RoomStatus.Available, false), (intact[hiddenAvailableByOcc].Status, intact[hiddenAvailableByOcc].IsPublished));
         }
 
-        // Recovery path: re-publish the Reserved room so every row is representable in legacy schema.
-        using var republishReserved = await fixture.SendAsync($"{address}/rooms/{reservedRoom}/publication",
-            owner.Token, new { Published = true });
-        Assert.Equal(HttpStatusCode.OK, republishReserved.StatusCode);
+        // TL recovery path: hide parent property via API (Status='Hidden') while keeping hidden Reserved rooms
+        // (including an incomplete ByOccupancy room that cannot be published via Q04), then run Down -> Up.
+        using var hideParent = await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = false });
+        Assert.Equal(HttpStatusCode.OK, hideParent.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/public/properties/{id}")).StatusCode);
 
         await using (var scope = fixture.App.Services.CreateAsyncScope())
         {
@@ -1325,11 +1519,21 @@ public sealed class PropertyPostgresTests
                 name => name.EndsWith("_CreateListingMedia", StringComparison.Ordinal));
             await db.GetService<IMigrator>().MigrateAsync(listingMedia);
 
-            // Verify legacy Status values while at CreateListingMedia.
+            // Verify legacy Status values while at CreateListingMedia: parent is Hidden so nothing is public,
+            // and both Reserved rooms keep Status='Reserved' without losing operational status.
             var legacyStatuses = new Dictionary<Guid, string>();
+            string? legacyPropStatus = null;
             await db.Database.OpenConnectionAsync();
             try
             {
+                await using var propCmd = db.Database.GetDbConnection().CreateCommand();
+                propCmd.CommandText = """SELECT "Status" FROM "RentalProperties" WHERE "Id" = @id""";
+                var idParam = propCmd.CreateParameter();
+                idParam.ParameterName = "id";
+                idParam.Value = id;
+                propCmd.Parameters.Add(idParam);
+                legacyPropStatus = (string?)await propCmd.ExecuteScalarAsync();
+
                 await using var cmd = db.Database.GetDbConnection().CreateCommand();
                 cmd.CommandText = """SELECT "Id", "Status" FROM "Rooms" """;
                 await using var reader = await cmd.ExecuteReaderAsync();
@@ -1341,19 +1545,59 @@ public sealed class PropertyPostgresTests
                 await db.Database.CloseConnectionAsync();
             }
 
+            Assert.Equal("Hidden", legacyPropStatus);
             Assert.Equal("Available", legacyStatuses[publishedAvailable]);
             Assert.Equal("Reserved", legacyStatuses[reservedRoom]);
+            Assert.Equal("Reserved", legacyStatuses[hiddenByOccReserved]);
             Assert.Equal("Hidden", legacyStatuses[hiddenAvailableFixed]);
             Assert.Equal("Hidden", legacyStatuses[hiddenAvailableByOcc]);
 
-            // Up back to SeparateRoomPublicationFlag and assert exact round-trip of Status and IsPublished.
+            // Up back to SeparateRoomPublicationFlag: parent stays Hidden, all rooms become IsPublished=false
+            // fail-closed, and every operational Status is preserved.
+            await db.Database.MigrateAsync();
+
+            var propAfterHiddenRoundTrip = await db.Set<PropertyRow>().AsNoTracking().SingleAsync(row => row.Id == id);
+            Assert.Equal(PropertyStatus.Hidden, propAfterHiddenRoundTrip.Status);
+
+            var afterHiddenRoundTrip = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
+                .Where(row => row.RentalPropertyId == id)
+                .ToDictionaryAsync(row => row.Id);
+            Assert.Equal((RoomStatus.Available, false), (afterHiddenRoundTrip[publishedAvailable].Status, afterHiddenRoundTrip[publishedAvailable].IsPublished));
+            Assert.Equal((RoomStatus.Reserved, false), (afterHiddenRoundTrip[reservedRoom].Status, afterHiddenRoundTrip[reservedRoom].IsPublished));
+            Assert.Equal((RoomStatus.Reserved, false), (afterHiddenRoundTrip[hiddenByOccReserved].Status, afterHiddenRoundTrip[hiddenByOccReserved].IsPublished));
+            Assert.Equal((RoomStatus.Available, false), (afterHiddenRoundTrip[hiddenAvailableFixed].Status, afterHiddenRoundTrip[hiddenAvailableFixed].IsPublished));
+            Assert.Equal((RoomStatus.Available, false), (afterHiddenRoundTrip[hiddenAvailableByOcc].Status, afterHiddenRoundTrip[hiddenAvailableByOcc].IsPublished));
+            Assert.Equal(2, afterHiddenRoundTrip[hiddenAvailableByOcc].PriceTiers.Count);
+        }
+
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/public/properties/{id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync($"/api/public/properties/{id}/rooms/{reservedRoom}")).StatusCode);
+
+        // Also verify representable Published-property Down -> Up round-trip (removing the unrepresentable room first).
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            Assert.Equal(1, await db.Set<RoomRow>().Where(row => row.Id == hiddenByOccReserved)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.DeletedAt, DateTimeOffset.UtcNow)));
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/publication", owner.Token, new { Published = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/rooms/{publishedAvailable}/publication", owner.Token, new { Published = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"{address}/rooms/{reservedRoom}/publication", owner.Token, new { Published = true })).StatusCode);
+
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var listingMedia = Assert.Single(db.Database.GetMigrations(),
+                name => name.EndsWith("_CreateListingMedia", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(listingMedia);
             await db.Database.MigrateAsync();
 
             var propAfter = await db.Set<PropertyRow>().AsNoTracking().SingleAsync(row => row.Id == id);
             Assert.Equal(PropertyStatus.Published, propAfter.Status);
 
             var restored = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
-                .Where(row => row.RentalPropertyId == id)
+                .Where(row => row.RentalPropertyId == id && row.DeletedAt == null)
                 .ToDictionaryAsync(row => row.Id);
             Assert.Equal((RoomStatus.Available, true), (restored[publishedAvailable].Status, restored[publishedAvailable].IsPublished));
             Assert.Equal((RoomStatus.Reserved, true), (restored[reservedRoom].Status, restored[reservedRoom].IsPublished));
@@ -1510,25 +1754,18 @@ public sealed class PropertyPostgresTests
         Func<Task<HttpResponseMessage>> startFirst,
         Func<Task<HttpResponseMessage>> startSecond)
     {
-        var firstPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondReachedLock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstPaused = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstGalleryArmed = 1;
-        var forUpdateCount = 0;
 
         fixture.Interceptor.OnCommandExecuting = async (command, ct) =>
         {
-            if (command.CommandText.Contains("FOR UPDATE", StringComparison.Ordinal) &&
-                Interlocked.Increment(ref forUpdateCount) == 2)
-            {
-                secondReachedLock.TrySetResult();
-            }
-
             if (command.CommandText.Contains("\"ListingMedia\"", StringComparison.Ordinal) &&
                 command.CommandText.Contains("SELECT", StringComparison.OrdinalIgnoreCase) &&
                 Interlocked.Exchange(ref firstGalleryArmed, 0) == 1)
             {
-                firstPaused.TrySetResult();
+                var blockerPid = ((NpgsqlConnection)command.Connection!).ProcessID;
+                firstPaused.TrySetResult(blockerPid);
                 await releaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
             }
         };
@@ -1536,9 +1773,9 @@ public sealed class PropertyPostgresTests
         try
         {
             var firstTask = startFirst();
-            await firstPaused.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            var blockerPid = await firstPaused.Task.WaitAsync(TimeSpan.FromSeconds(15));
             var secondTask = startSecond();
-            await secondReachedLock.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await fixture.WaitForPostgresLockWaiterAsync(blockerPid);
             releaseFirst.TrySetResult();
             var first = await firstTask;
             var second = await secondTask;
@@ -1968,6 +2205,33 @@ public sealed class PropertyPostgresTests
             using var response = await SendAsync(path, bearer);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        public async Task WaitForPostgresLockWaiterAsync(int blockerPid)
+        {
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+            const string sql = """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_locks AS waiting
+                    INNER JOIN pg_stat_activity AS a ON a.pid = waiting.pid
+                    WHERE a.datname = current_database()
+                      AND a.usename = current_user
+                      AND NOT waiting.granted
+                      AND a.wait_event_type = 'Lock'
+                      AND @blockerPid = ANY(pg_blocking_pids(waiting.pid))
+                )
+                """;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                await using var command = new NpgsqlCommand(sql, control);
+                command.Parameters.AddWithValue("blockerPid", blockerPid);
+                if (await command.ExecuteScalarAsync() is true)
+                    return;
+                await Task.Delay(10);
+            }
+
+            throw new TimeoutException($"PostgreSQL did not report a backend waiting on lock held by PID {blockerPid}.");
         }
 
         public async Task<string[]> WorkspacesAsync(string bearer) =>
