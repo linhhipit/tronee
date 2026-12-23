@@ -28,6 +28,12 @@ public static class Program
             return;
         }
 
+        if (args is [CreateDemoContractTemplate.Command])
+        {
+            await CreateDemoContractTemplate.RunAsync(WebApplication.CreateBuilder([]).Configuration);
+            return;
+        }
+
         await CreateApplication(args).RunAsync();
     }
 
