@@ -91,7 +91,8 @@ h3 {
   margin: 0;
 }
 
-.shell > a {
+/* SessionCover wraps the pages of an account in .session-cover. */
+:is(.shell, .session-cover) > a {
   display: block;
   inline-size: fit-content;
 }
@@ -341,8 +342,8 @@ a:hover {
   outline: none;
 }
 
-.shell > p,
-.shell > h2 {
+:is(.shell, .session-cover) > p,
+:is(.shell, .session-cover) > h2 {
   margin-top: var(--space-4);
 }
 
