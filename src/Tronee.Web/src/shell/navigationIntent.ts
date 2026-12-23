@@ -4,6 +4,13 @@ const storageKey = 'tronee.navigation-intent.v1';
 const maxAge = 30 * 60 * 1000;
 const contractPrefix = '/hop-dong/';
 
+// Pages of an account that open again after sign-in, one pattern for each route.
+const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const accountPages = [
+  '/quan-tri/duyet-tai-san',
+  `/quan-tri/duyet-tai-san/${uuid}`,
+].map((pattern) => new RegExp(`^${pattern}$`, 'i'));
+
 type Intent = {
   readonly path: string;
   readonly createdAt: number;
@@ -14,8 +21,19 @@ type IntentState =
   | { readonly status: 'idle' | 'expired' }
   | { readonly status: 'pending'; readonly intent: Intent };
 
+export function accountPagePath(value: unknown): string | null {
+  // A pattern alone would let a trailing line break through.
+  return typeof value === 'string' &&
+    !/\s/.test(value) &&
+    accountPages.some((page) => page.test(value))
+    ? value
+    : null;
+}
+
 export function safeNavigationPath(value: unknown): string | null {
   if (value === '/thong-bao') return value;
+  const page = accountPagePath(value);
+  if (page) return page;
   if (typeof value !== 'string' || !value.startsWith(contractPrefix))
     return null;
   const id = contractIdFrom(value.slice(contractPrefix.length));
