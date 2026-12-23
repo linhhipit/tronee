@@ -179,7 +179,8 @@ export async function getReviewDocument(
 ): Promise<Blob> {
   const response = await request(
     `${applicationPath(propertyId)}/documents/${encodeURIComponent(documentId)}`,
-    { signal },
+    // A file of 10 MB still opens at about 1 Mbps.
+    { signal, timeoutMs: 120_000 },
   );
   if (!response.ok) throw await responseError(response);
   const type = response.headers.get('Content-Type')?.split(';')[0]?.trim();

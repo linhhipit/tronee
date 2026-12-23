@@ -48,13 +48,8 @@ export function ReviewAccess({
     );
   }
   if (state.kind === 'guest' || state.kind === 'expired') {
-    return (
-      <Navigate
-        to={`/dang-nhap?returnTo=${encodeURIComponent(returnTo)}`}
-        state={{ returnTo }}
-        replace
-      />
-    );
+    // The shell keeps the way back here.
+    return <Navigate to="/dang-nhap" replace />;
   }
   return (
     <section className="review-page">

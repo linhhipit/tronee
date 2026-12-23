@@ -30,9 +30,12 @@ const money = new Intl.NumberFormat('vi-VN');
 
 function Review({
   request,
+  canResolveException,
   propertyId,
 }: {
   readonly request: AccountRequest;
+  // The API lets only these Admins approve documents that need a manual check.
+  readonly canResolveException: boolean;
   readonly propertyId: string;
 }) {
   const [attempt, setAttempt] = useState(0);
@@ -42,7 +45,7 @@ function Review({
   const [loadError, setLoadError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
 
-  const [approve, setApprove] = useState<boolean | null>(null);
+  const [choice, setApprove] = useState<boolean | null>(null);
   const [authorityConfirmed, setAuthorityConfirmed] = useState(false);
   const [reason, setReason] = useState('');
   const [exceptionReason, setExceptionReason] = useState('');
@@ -51,8 +54,14 @@ function Review({
   const [notice, setNotice] = useState<{
     readonly text: string;
     readonly isError: boolean;
+    // Shown once the application below is the one read after the decision.
+    readonly reloaded?: string;
   } | null>(null);
   const inFlight = useRef(false);
+  const shownVersion = useRef<Pick<
+    ReviewApplication['property'],
+    'version' | 'evidenceId'
+  > | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const outcome = useRef<HTMLParagraphElement>(null);
 
@@ -62,6 +71,12 @@ function Review({
     getReviewApplication(request, propertyId, signal).then(
       (next) => {
         if (signal.aborted) return;
+        const { version, evidenceId } = next.property;
+        const before = shownVersion.current;
+        shownVersion.current = { version, evidenceId };
+        // The Admin confirmed other documents than the ones that came now.
+        if (before?.version !== version || before.evidenceId !== evidenceId)
+          setAuthorityConfirmed(false);
         setApplication(next);
         setLoadError(null);
         setLoading(false);
@@ -83,8 +98,6 @@ function Review({
 
   function reload() {
     setLoading(true);
-    // The Admin confirmed another version of the documents.
-    setAuthorityConfirmed(false);
     setAttempt((n) => n + 1);
   }
 
@@ -97,6 +110,10 @@ function Review({
       className="review-outcome"
     >
       {notice.text}
+      {notice.reloaded &&
+        (loading
+          ? ' Đang tải lại hồ sơ…'
+          : application && ` ${notice.reloaded}`)}
     </p>
   );
 
@@ -126,9 +143,18 @@ function Review({
   const manual =
     screening === 'RequiresManualReview' || screening === 'ManuallyCleared';
 
+  const onlyReject = manual && !canResolveException;
+  const approve = onlyReject && choice ? null : choice;
+  // What is on screen may be about to change, so nothing is decided on it.
+  const locked = loading || sending;
+
   function validate(): FieldErrors {
     return {
-      ...(approve === null && { choice: 'Chọn duyệt hoặc từ chối hồ sơ.' }),
+      ...(approve === null && {
+        choice: onlyReject
+          ? 'Chọn từ chối nếu hồ sơ không đạt.'
+          : 'Chọn duyệt hoặc từ chối hồ sơ.',
+      }),
       ...(approve &&
         !authorityConfirmed && {
           authority: 'Cần đối chiếu quyền cho thuê trước khi duyệt.',
@@ -180,9 +206,17 @@ function Review({
       if (isDecisionConflict(error)) {
         setNotice({
           isError: true,
-          text: 'Quyết định của bạn chưa được ghi vì hồ sơ vừa thay đổi hoặc đã có người xử lý. Dưới đây là bản mới nhất.',
+          text: 'Quyết định của bạn chưa được ghi vì hồ sơ vừa thay đổi hoặc đã có người xử lý.',
+          reloaded: 'Dưới đây là bản mới nhất.',
         });
         reload();
+      } else if (
+        error instanceof IdentityError &&
+        (error.status === 403 || error.status === 404)
+      ) {
+        // As for a refused read: private data leaves the screen.
+        setApplication(null);
+        setLoadError(error);
       } else if (
         error instanceof IdentityError &&
         (error.status < 500 || error.code === 'session_check_interrupted')
@@ -192,7 +226,8 @@ function Review({
         // A lost reply does not say whether the decision was recorded.
         setNotice({
           isError: true,
-          text: 'Chưa rõ quyết định đã được ghi hay chưa. Xem trạng thái hồ sơ bên dưới trước khi gửi lại.',
+          text: 'Chưa rõ quyết định đã được ghi hay chưa.',
+          reloaded: 'Xem trạng thái hồ sơ bên dưới trước khi gửi lại.',
         });
         reload();
       }
@@ -293,28 +328,39 @@ function Review({
           onSubmit={(event) => void submit(event)}
         >
           <h2 id="review-decision">Quyết định</h2>
+          {onlyReject && (
+            <p className="review-note">
+              Giấy tờ này cần đối chiếu thủ công. Tài khoản của bạn chưa có
+              quyền xác minh chủ trọ nên chỉ có thể từ chối. Để duyệt, hãy
+              chuyển cho Admin có quyền đó.
+            </p>
+          )}
           <fieldset
             aria-describedby={errors.choice ? 'review-choice-error' : undefined}
           >
             <legend>Kết luận về hồ sơ</legend>
+            {!onlyReject && (
+              <label className="review-option">
+                <input
+                  type="radio"
+                  name="choice"
+                  disabled={locked}
+                  checked={approve === true}
+                  onChange={() => setApprove(true)}
+                />
+                <span>
+                  Duyệt
+                  {first && (
+                    <small>Người nộp được cấp quyền Chủ trọ ngay sau đó.</small>
+                  )}
+                </span>
+              </label>
+            )}
             <label className="review-option">
               <input
                 type="radio"
                 name="choice"
-                checked={approve === true}
-                onChange={() => setApprove(true)}
-              />
-              <span>
-                Duyệt
-                {first && (
-                  <small>Người nộp được cấp quyền Chủ trọ ngay sau đó.</small>
-                )}
-              </span>
-            </label>
-            <label className="review-option">
-              <input
-                type="radio"
-                name="choice"
+                disabled={locked}
                 checked={approve === false}
                 onChange={() => setApprove(false)}
               />
@@ -336,6 +382,7 @@ function Review({
                 <input
                   type="checkbox"
                   name="authority"
+                  disabled={locked}
                   checked={authorityConfirmed}
                   aria-invalid={Boolean(errors.authority)}
                   aria-describedby={
@@ -359,6 +406,7 @@ function Review({
             Lý do
             <textarea
               name="reason"
+              readOnly={locked}
               rows={3}
               maxLength={maxReasonLength}
               value={reason}
@@ -382,6 +430,7 @@ function Review({
               Căn cứ chấp nhận ngoại lệ
               <textarea
                 name="exception"
+                readOnly={locked}
                 rows={3}
                 maxLength={maxReasonLength}
                 value={exceptionReason}
@@ -400,11 +449,7 @@ function Review({
           )}
 
           <p className="review-note">Không thể sửa quyết định sau khi gửi.</p>
-          <button
-            type="submit"
-            className="btn-primary"
-            aria-disabled={sending || loading}
-          >
+          <button type="submit" className="btn-primary" aria-disabled={locked}>
             {sending
               ? 'Đang gửi quyết định…'
               : approve === null
@@ -424,10 +469,13 @@ export function PropertyReviewPage({ mfaPath }: { readonly mfaPath?: string }) {
   const { propertyId = '' } = useParams();
   return (
     <ReviewAccess title="Hồ sơ tài sản" mfaPath={mfaPath}>
-      {({ session, profile }, request) => (
+      {({ session, profile, workspaces }, request) => (
         <Review
           key={`${session}:${profile.id}:${propertyId}`}
           request={request}
+          canResolveException={workspaces.adminPermissions.includes(
+            'landlord-verification',
+          )}
           propertyId={propertyId}
         />
       )}

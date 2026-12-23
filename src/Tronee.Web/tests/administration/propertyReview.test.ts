@@ -6,7 +6,15 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { createIdentityApi } from '../../src/features/identity/identityApi.ts';
 import { createAccountSession } from '../../src/features/identity/session.ts';
 import { loadTsx, type FakeElement } from '../identity/dom.ts';
-import { flushUi, installDom, nameOf, pick, press, write } from './support.ts';
+import {
+  fields,
+  flushUi,
+  installDom,
+  nameOf,
+  pick,
+  press,
+  write,
+} from './support.ts';
 
 loadTsx();
 
@@ -230,14 +238,11 @@ test('an account without the permission sees no application', async (t) => {
   assert.doesNotMatch(container.textContent, /Bình Minh/);
 });
 
-test('an ended session goes to sign-in and keeps the way back', async (t) => {
+test('an ended session goes to sign-in', async (t) => {
   const { container } = await open(t, `${queuePath}/${id}`, () =>
     Response.json({ code: 'property_sign_in_required' }, { status: 401 }),
   );
-  assert.equal(
-    container.textContent,
-    `AT /dang-nhap?returnTo=${encodeURIComponent(`${queuePath}/${id}`)}`,
-  );
+  assert.equal(container.textContent, 'AT /dang-nhap');
 });
 
 test('approval needs every confirmation, is sent once and shows the server result', async (t) => {
@@ -435,3 +440,96 @@ test('without an MFA page the step is described, not linked', async (t) => {
   assert.equal(container.querySelectorAll('a').length, 0);
   assert.match(container.textContent, /hai lớp chưa khả dụng/);
 });
+
+test('nothing can be confirmed or sent while a newer version is loading', async (t) => {
+  const versions: number[] = [];
+  let answer!: (response: Response) => void;
+  let reads = 0;
+  const { container } = await open(t, `${queuePath}/${id}`, (path, init) => {
+    if (path === `${api}/decision`) {
+      versions.push(JSON.parse(String(init?.body)).expectedVersion);
+      return conflict('property_stale_application');
+    }
+    if (++reads === 1) return Response.json(application);
+    return new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  });
+  await fillApproval(container);
+  await press(container, 'Duyệt hồ sơ');
+  assert.equal(reads, 2);
+  const during = container.textContent;
+
+  const [box] = fields(container, 'authority') as (FakeElement & {
+    checked?: boolean;
+  })[];
+  assert.ok(box);
+  // Clears the box and sets it again, as an Admin would.
+  for (const checked of [false, true])
+    if (!box.disabled)
+      await act(async () => {
+        box.checked = checked;
+        box.click();
+      });
+  await act(async () =>
+    answer(
+      Response.json({
+        ...application,
+        property: { ...property, version: 4, evidenceId: 'evidence-2' },
+      }),
+    ),
+  );
+  await flushUi();
+  const after = container.textContent;
+  await press(container, 'Duyệt hồ sơ');
+  assert.deepEqual(versions, [3]);
+  assert.doesNotMatch(during, /bản mới nhất/);
+  assert.match(during, /Đang tải lại hồ sơ/);
+  assert.match(after, /Dưới đây là bản mới nhất/);
+  assert.match(container.textContent, /Cần đối chiếu quyền cho thuê/);
+});
+
+test('an Admin who cannot approve a manual check is told so and can only reject', async (t) => {
+  const sent: { approve: boolean }[] = [];
+  const { container } = await open(
+    t,
+    `${queuePath}/${id}`,
+    (path, init) => {
+      if (path === `${api}/decision`) {
+        sent.push(JSON.parse(String(init?.body)));
+        return Response.json({ ...property, status: 'Rejected', version: 4 });
+      }
+      return Response.json({
+        ...application,
+        property: { ...property, submission: 'AdditionalProperty' },
+        screening: 'RequiresManualReview',
+      });
+    },
+    { ...granted, adminPermissions: ['property-review'] },
+  );
+  assert.match(container.textContent, /chưa có quyền xác minh chủ trọ/);
+  assert.equal(fields(container, 'choice').length, 1);
+  assert.equal(fields(container, 'exception').length, 0);
+  await pick(container, 'choice', 0);
+  await write(container, 'reason', 'Ảnh mờ');
+  await press(container, 'Từ chối hồ sơ');
+  assert.deepEqual(
+    sent.map(({ approve }) => approve),
+    [false],
+  );
+});
+
+for (const status of [403, 404]) {
+  test(`a decision refused with ${status} takes the application off the screen`, async (t) => {
+    const { container } = await open(t, `${queuePath}/${id}`, (path) =>
+      path === `${api}/decision`
+        ? Response.json({ code: 'property_not_found' }, { status })
+        : Response.json(application),
+    );
+    await fillApproval(container);
+    await press(container, 'Duyệt hồ sơ');
+    assert.doesNotMatch(container.textContent, /Bình Minh|Lê Lợi|Giấy chứng/);
+    assert.match(container.textContent, /quyền/);
+    assert.equal(container.querySelectorAll('form').length, 0);
+  });
+}
