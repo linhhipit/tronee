@@ -5,6 +5,7 @@ using Npgsql;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
+using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Infrastructure;
 using Tronee.Api.Infrastructure.Composition;
 using Tronee.Api.Infrastructure.MigrationRunner;
@@ -17,6 +18,12 @@ public static class Program
         if (args is ["--migrate-database"])
         {
             await ApplyMigrations.RunAsync(WebApplication.CreateBuilder([]).Configuration);
+            return;
+        }
+
+        if (args is [ImportAdministrativeUnits.Command, var manifestPath])
+        {
+            await ImportAdministrativeUnits.RunAsync(WebApplication.CreateBuilder([]).Configuration, manifestPath);
             return;
         }
 
