@@ -14,31 +14,61 @@ export function createAccountRequest(
 ): AccountRequest {
   function currentKey() {
     const state = session.snapshot();
-    return state.kind === 'active' && state.account.session === sessionId
+    return session.isOpen(sessionId) && state.kind === 'active'
       ? state.account.key
       : null;
   }
 
-  return async function request(path, init) {
-    const key = currentKey();
-    if (key === null) throw new IdentityError(401, 'session_invalid');
+  // The page that asked is gone, but the session is not. Finish its check, which
+  // reuses a refresh that is still on the way.
+  function resumeCheck() {
+    const state = session.snapshot();
+    if (
+      session.isOpen(sessionId) &&
+      state.kind === 'error' &&
+      state.error instanceof IdentityError &&
+      state.error.code === 'session_check_interrupted'
+    ) {
+      void session.restore();
+    }
+  }
+
+  async function send(key: number, path: string, init?: RequestInit) {
     try {
       return await session.request(key, path, init);
     } catch (error) {
-      // A read that a renewal overtook is safe to send once more. A write is not:
-      // the caller decides after it has looked at the record again.
-      const method = (init?.method ?? 'GET').toUpperCase();
-      const next = currentKey();
-      if (
-        (method !== 'GET' && method !== 'HEAD') ||
-        next === null ||
-        next === key ||
-        init?.signal?.aborted ||
-        !(error instanceof IdentityError && error.code === 'session_invalid')
-      ) {
+      if (init?.signal?.aborted) resumeCheck();
+      throw error;
+    }
+  }
+
+  return async function request(path, init) {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const key = currentKey();
+    // A write is never held back or sent twice: the caller decides after it has
+    // looked at the record again.
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (key !== null) return send(key, path, init);
+      throw session.isOpen(sessionId)
+        ? new IdentityError(503, 'session_check_interrupted')
+        : new IdentityError(401, 'session_invalid');
+    }
+
+    // A read waits while its session is being checked. One that a renewal, new
+    // rights or a failed check overtook is sent once more.
+    const first = key ?? (await session.whenActive(sessionId, init?.signal));
+    try {
+      return await send(first, path, init);
+    } catch (error) {
+      const overtaken =
+        currentKey() === null ||
+        (currentKey() !== first &&
+          error instanceof IdentityError &&
+          error.code === 'session_invalid');
+      if (init?.signal?.aborted || !overtaken || !session.isOpen(sessionId))
         throw error;
-      }
-      return session.request(next, path, init);
+      const next = await session.whenActive(sessionId, init?.signal);
+      return send(next, path, init);
     }
   };
 }
