@@ -273,6 +273,7 @@ export function createAccountSession(
   let snapshot: Snapshot = { kind: 'loading' };
   // Counts the sessions that have ended. Only recheckOpen advances it.
   let boundary = 0;
+  // The newest token that the server issued to this tab, committed or not.
   let lastAccess: Access | null = null;
   // Tokens that the server answered with 401. A refresh in the same second can
   // return the same string again, and it must never be sent again (D57-164).
@@ -321,11 +322,11 @@ export function createAccountSession(
   // when the 401 of another request arrives while the account is being read.
   async function readAccount(
     { accessToken }: Access,
-    onUnauthorized?: () => void,
+    onUnauthorized?: (sentBoundary: number) => void,
   ): Promise<AccountReadResult> {
+    const sentBoundary = boundary;
     if (!rejectedTokens.has(accessToken)) {
       const reading = new AbortController();
-      const sentBoundary = boundary;
       const checkAgain = () => {
         if (boundary !== sentBoundary) reading.abort();
       };
@@ -336,7 +337,7 @@ export function createAccountSession(
         reading.signal,
         () => {
           rejectToken(accessToken);
-          onUnauthorized?.();
+          onUnauthorized?.(sentBoundary);
         },
       );
       openResponses.delete(checkAgain);
@@ -344,7 +345,7 @@ export function createAccountSession(
       reading.abort();
       if (read.kind !== 'ok' || !rejectedTokens.has(accessToken)) return read;
     }
-    onUnauthorized?.();
+    onUnauthorized?.(sentBoundary);
     return { kind: 'unauthorized', error: expired() };
   }
 
@@ -497,6 +498,7 @@ export function createAccountSession(
       requireTurn();
       // Another account. The screen changes only when a check or the user asks.
       if (lastAccess && !sameSession(lastAccess, next)) recheckOpen(true);
+      lastAccess = next;
       return next;
     });
     return current.refresh;
@@ -522,7 +524,6 @@ export function createAccountSession(
 
     // Every new committed bundle advances generation atomically with token, key,
     // profile, and workspaces so stale-generation responses are always rejected.
-    lastAccess = token;
     const nextGen = bumpGeneration();
     const nextAccount: Account = { key: nextGen, profile, workspaces };
     committed = { key: nextGen, access: token, account: nextAccount };
@@ -542,9 +543,7 @@ export function createAccountSession(
     const hide = () => {
       gen = enterChecking(gen, owner) ?? gen;
     };
-    const end = () => {
-      if (isCurrent(gen, owner)) clear(everActive ? 'expired' : 'guest');
-    };
+    const signedOut = () => (everActive ? 'expired' : 'guest');
     try {
       if (previous && !needsRenewal(previous)) {
         const read = await readAccount(previous, hide);
@@ -559,14 +558,17 @@ export function createAccountSession(
       const next = await refreshOnce(gen, owner);
       requireCurrent(gen, owner);
       if (previous && !sameSession(previous, next)) hide();
-      const read = await readAccount(next, end);
+      const read = await readAccount(next, (sentBoundary) =>
+        endRejected(next, sentBoundary, signedOut()),
+      );
       requireCurrent(gen, owner);
       if (read.kind !== 'ok') throw read.error;
       commitActive(gen, owner, next, read.profile, read.workspaces);
     } catch (error) {
       if (!isCurrent(gen, owner)) return;
-      if (error instanceof IdentityError && error.status === 401) end();
-      else if (snapshot.kind !== 'active') failToError(gen, owner, error);
+      if (error instanceof IdentityError && error.status === 401) {
+        clear(signedOut());
+      } else if (snapshot.kind !== 'active') failToError(gen, owner, error);
     }
   }
 
@@ -665,10 +667,11 @@ export function createAccountSession(
   function verifySlot(slot: RequestRecovery, token: Access) {
     const { checkingGen, owner } = slot;
     slot.verification ??= (async () => {
-      const read = await readAccount(token);
+      const read = await readAccount(token, (sentBoundary) =>
+        endRejected(token, sentBoundary),
+      );
       if (!isCurrent(checkingGen, owner)) return;
-      if (read.kind === 'unauthorized') clear('expired');
-      else if (read.kind === 'error') {
+      if (read.kind !== 'ok') {
         failToError(checkingGen, owner, read.error);
       } else {
         commitActive(checkingGen, owner, token, read.profile, read.workspaces);
@@ -735,15 +738,16 @@ export function createAccountSession(
     return response;
   }
 
-  // Ends the session on screen if it still uses a token that the server rejected.
-  function endRejected(token: Access, owner: number) {
-    if (
-      !disposed &&
-      owner === lifecycle &&
-      committed?.access.accessToken === token.accessToken
-    ) {
-      clear('expired');
-    }
+  // The server answered 401 to a token that needs no renewal, so its session is over,
+  // whatever is on screen and whoever still waits. A 401 says nothing about the
+  // session of today if that one has ended since, or has a newer token.
+  function endRejected(
+    { accessToken }: Access,
+    sentBoundary: number,
+    kind: 'guest' | 'expired' = 'expired',
+  ) {
+    if (boundary !== sentBoundary) return;
+    if (lastAccess?.accessToken === accessToken) clear(kind);
   }
 
   // Waits for `step`, but never longer than the session of the request lasts.
@@ -799,7 +803,7 @@ export function createAccountSession(
       isCurrent(key, owner),
     );
     if (owned.unauthorized) {
-      endRejected(access, owner);
+      endRejected(access, sentBoundary);
       throw expired();
     }
     return owned.deliver();
@@ -829,8 +833,7 @@ export function createAccountSession(
         owned = own(response, sentBoundary, init, () => isSlotCurrent(slot));
       }
       if (!owned || owned.unauthorized) {
-        if (isSlotCurrent(slot)) clear('expired');
-        else endRejected(next, owner);
+        endRejected(next, sentBoundary);
         throw expired();
       }
       // Verification updates the snapshot only. It never replaces the response.
@@ -955,6 +958,7 @@ export function createAccountSession(
     });
     if (disposed || owner !== lifecycle) throw expired();
     pendingLogout = null;
+    lastAccess = issued;
     let gen = bumpGeneration(true);
     publish({ kind: 'loading' });
     notifyChange();
@@ -969,7 +973,10 @@ export function createAccountSession(
           token = await refreshOnce(gen, owner);
           requireCurrent(gen, owner);
           if (!sameSession(issued, token)) throw expired();
-          read = await readAccount(token);
+          const renewed = token;
+          read = await readAccount(renewed, (sentBoundary) =>
+            endRejected(renewed, sentBoundary),
+          );
           requireCurrent(gen, owner);
         }
         if (read.kind !== 'ok') throw read.error;
