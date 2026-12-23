@@ -104,6 +104,37 @@ class WebNginxSmokeUnitTests(unittest.TestCase):
         )
         self.assertEqual(SMOKE.parse_raw_http(stdout).status, 413)
 
+    def test_send_raw_tcp_does_not_wait_for_a_client_that_stays_attached_to_stdin(self):
+        # `docker exec -i` keeps running after nc exits until its own stdin reaches EOF.
+        def attached(answer):
+            return [sys.executable, "-c", (
+                "import sys\n"
+                "sys.stdin.buffer.read(4)\n"
+                f"sys.stdout.buffer.write({answer!r})\n"
+                "sys.stdout.buffer.flush()\n"
+                "sys.stdin.buffer.read()\n"
+            )]
+
+        for answer in (
+            b"HTTP/1.1 413 Too Large\r\nContent-Length: 3\r\n\r\n413",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+        ):
+            for payload in (b"ping", b"X" * (2 * 1024 * 1024)):
+                stdout, _ = SMOKE.send_raw_tcp(
+                    "unit", "unit", 8080, payload, timeout=10, command=attached(answer))
+                self.assertEqual(stdout, answer)
+
+        # half_close ends the same client through EOF and keeps everything it printed.
+        stdout, _ = SMOKE.send_raw_tcp(
+            "unit", "unit", 443, b"ping", timeout=10, command=attached(b"alert"), half_close=True)
+        self.assertEqual(stdout, b"alert")
+
+        # A truncated response is never accepted; the error shows what did arrive.
+        with self.assertRaisesRegex(TimeoutError, "Content-Length: 9"):
+            SMOKE.send_raw_tcp(
+                "unit", "unit", 8080, b"ping", timeout=1,
+                command=attached(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort"))
+
     def test_tls_client_hello_produces_valid_sni_parsed_by_openssl(self):
         target = "forbidden.example.invalid"
         hello = SMOKE.tls_client_hello(target)

@@ -120,6 +120,18 @@ def parse_raw_http(raw):
     return Response(status, content_type, body)
 
 
+def http_response_complete(raw):
+    """Tell whether raw holds one whole response, so a caller need not wait for EOF."""
+    head, separator, body = raw.partition(b"\r\n\r\n")
+    if not separator:
+        return False
+    head = head.lower()
+    if re.search(rb"\r\ntransfer-encoding:[^\r]*chunked", head):
+        return body.endswith(b"0\r\n\r\n")
+    length = re.search(rb"\r\ncontent-length:[ \t]*(\d+)", head)
+    return length is not None and len(body) >= int(length.group(1))
+
+
 def tls_client_hello(server_name):
     """Build a minimal RFC 5246 TLS 1.2 ClientHello record carrying the given SNI."""
     host = server_name.encode("ascii")
@@ -139,8 +151,14 @@ def tls_client_hello(server_name):
     return b"\x16\x03\x01" + len(handshake).to_bytes(2, "big") + handshake
 
 
-def send_raw_tcp(container, server, port, payload, *, timeout=30, command=None):
-    """Send raw bytes over nc while keeping stdin open until the server closes the socket."""
+def send_raw_tcp(container, server, port, payload, *, timeout=30, command=None, half_close=False):
+    """Send raw bytes over nc and return what the server answers.
+
+    `docker exec -i` can stay attached after nc exits for as long as its stdin is open, so
+    EOF alone cannot end an exchange that keeps stdin open. By default stdin stays open and
+    reading stops at a whole HTTP response. With half_close, stdin closes after the payload
+    and reading stops only when the server closes the socket.
+    """
     cmd = command or ["docker", "exec", "-i", container, "nc", server, str(port)]
     proc = subprocess.Popen(
         cmd,
@@ -167,15 +185,22 @@ def send_raw_tcp(container, server, port, payload, *, timeout=30, command=None):
                 proc.stdin.write(view[offset:offset + chunk_size])
             if not timed_out.is_set() and proc.poll() is None:
                 proc.stdin.flush()
+            # An HTTP exchange keeps stdin open: BusyBox nc would otherwise half-close
+            # the socket early and Nginx could log HTTP 499 instead of answering.
+            if half_close:
+                proc.stdin.close()
         except (BrokenPipeError, OSError, ValueError):
             pass
-        # Keep proc.stdin open until stdout reaches EOF so BusyBox nc does not
-        # half-close the TCP socket early and trigger Nginx HTTP 499.
 
     writer = threading.Thread(target=feed, daemon=True)
     writer.start()
+    received = bytearray()
     try:
-        stdout = proc.stdout.read()
+        while chunk := proc.stdout.read1(65536):
+            received += chunk
+            if not half_close and http_response_complete(bytes(received)):
+                proc.kill()
+                break
         stderr = proc.stderr.read()
     finally:
         timer.cancel()
@@ -191,8 +216,11 @@ def send_raw_tcp(container, server, port, payload, *, timeout=30, command=None):
             proc.kill()
             proc.wait(timeout=5)
     if timed_out.is_set():
-        raise TimeoutError(f"TCP exchange to {server}:{port} timed out after {timeout}s")
-    return stdout, stderr
+        raise TimeoutError(
+            f"TCP exchange to {server}:{port} timed out after {timeout}s "
+            f"with {len(received)} bytes received: {bytes(received[:80])!r}"
+        )
+    return bytes(received), stderr
 
 
 def post_sized(container, path, byte_count, *, server="127.0.0.1", host=dev_host, headers=()):
@@ -611,7 +639,9 @@ def check_r2_egress_runtime(smoke, client, r2_egress):
         raise AssertionError(f"Expected {expected_marker!r} in {r2_egress} logs")
 
     def check_foreign_sni():
-        stdout, _ = send_raw_tcp(client, r2_egress, 443, tls_client_hello(r2_forbidden_sni), timeout=10)
+        stdout, _ = send_raw_tcp(
+            client, r2_egress, 443, tls_client_hello(r2_forbidden_sni), timeout=10, half_close=True,
+        )
         if stdout:
             raise AssertionError(f"Expected empty response on rejected SNI, got {len(stdout)} bytes")
         assert_logged(f'status=502 sni="{r2_forbidden_sni}"')
@@ -620,7 +650,7 @@ def check_r2_egress_runtime(smoke, client, r2_egress):
         stdout, _ = send_raw_tcp(
             client, r2_egress, 443,
             b"GET / HTTP/1.1\r\nHost: example.invalid\r\nConnection: close\r\n\r\n",
-            timeout=10,
+            timeout=10, half_close=True,
         )
         if stdout:
             raise AssertionError(f"Expected empty response on non-TLS traffic, got {len(stdout)} bytes")
