@@ -21,6 +21,7 @@ def sample_env():
         "TRONEE_DEV_MAIL_INGRESS_SUBNET": "172.30.22.0/28",
         "TRONEE_DEV_R2_EGRESS_SUBNET": "172.30.23.0/28",
         "TRONEE_DEV_TUNNEL_EGRESS_SUBNET": "172.30.24.0/28",
+        "TRONEE_DEV_R2_API_SUBNET": "172.30.25.0/28",
         "TRONEE_R2_ENDPOINT_HOST": "0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
         "TRONEE_CLOUDFLARED_TOKEN_FILE": "/etc/tronee-apps/development/cloudflared/tunnel.token",
         "TRONEE_DEV_INGRESS_CONFIG_DIR": "/etc/tronee-apps/development/trusted-ingress",
@@ -284,6 +285,13 @@ class StaticNginxAndForwardingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "128m"):
             validator.verify_merged_dev_apps(merged)
 
+        merged["services"]["web"]["tmpfs"] = [
+            "/tmp:rw,nosuid,nodev,noexec,size=64m",
+            "/var/cache/nginx:rw,nosuid,nodev,noexec,size=128m",
+        ]
+        with self.assertRaisesRegex(ValueError, "nginx user"):
+            validator.verify_merged_dev_apps(merged)
+
         merged = validator.merge_compose_files([
             APP_DIR / "compose.yaml",
             APP_DIR / "compose.dev.yaml",
@@ -358,9 +366,9 @@ class RuntimeParametersValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "R2 endpoint"):
             validator.validate_overlay_env(env)
 
-    def test_rejects_overlap_for_each_of_the_five_subnets(self):
+    def test_rejects_overlap_for_each_of_the_six_subnets(self):
         names = [name for name in sample_env() if name.endswith("_SUBNET")]
-        self.assertEqual(len(names), 5)
+        self.assertEqual(len(names), 6)
         for name in names:
             with self.assertRaisesRegex(ValueError, name):
                 validator.validate_overlay_env(sample_env(), existing_subnets=[sample_env()[name]])

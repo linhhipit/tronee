@@ -42,6 +42,7 @@ REQUIRED_R2_AND_KYC_KEYS = (
     "Kyc__Mode",
 )
 ALLOWED_EDGE_ENV_KEYS = frozenset({
+    "TRONEE_DEV_R2_API_SUBNET",
     "TRONEE_DEV_R2_EGRESS_SUBNET",
     "TRONEE_DEV_TUNNEL_EGRESS_SUBNET",
     "TRONEE_DEV_MAIL_INGRESS_SUBNET",
@@ -179,6 +180,7 @@ def verify_merged_dev_apps(merged, *, expected_nginx_image=PINNED_NGINX_IMAGE):
     for net_name, var_name in (
         ("application", "TRONEE_DEV_APP_SUBNET"),
         ("cloudflare_ingress", "TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET"),
+        ("r2_api", "TRONEE_DEV_R2_API_SUBNET"),
         ("r2_egress", "TRONEE_DEV_R2_EGRESS_SUBNET"),
     ):
         ipam_cfg = ((networks[net_name].get("ipam") or {}).get("config")) or []
@@ -228,6 +230,8 @@ def verify_merged_dev_apps(merged, *, expected_nginx_image=PINNED_NGINX_IMAGE):
     size_match = TMPFS_SIZE_MB.search(web_tmpfs["/var/cache/nginx"])
     require(size_match is not None and int(size_match.group(1)) >= 128,
             "web /var/cache/nginx tmpfs must be at least 128m (8 concurrent 11m uploads + headroom)")
+    require({"uid=101", "gid=101", "mode=0700"} <= set(web_tmpfs["/var/cache/nginx"].split(",")),
+            "web /var/cache/nginx tmpfs must belong to the nginx user (uid=101,gid=101,mode=0700)")
     web_volumes = web.get("volumes") or []
     require(len(web_volumes) == 2,
             "web DEV Cloudflare overlay must mount trusted-ingress directory and dev-upload-temp.conf")
@@ -609,7 +613,8 @@ def validate_overlay_env(env, *, existing_subnets=()):
         "TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET", env.get("TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET"),
     )
     subnets = {"TRONEE_DEV_APP_SUBNET": app_subnet, "TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET": cf_subnet}
-    for name in ("TRONEE_DEV_R2_EGRESS_SUBNET", "TRONEE_DEV_TUNNEL_EGRESS_SUBNET", "TRONEE_DEV_MAIL_INGRESS_SUBNET"):
+    for name in ("TRONEE_DEV_R2_API_SUBNET", "TRONEE_DEV_R2_EGRESS_SUBNET",
+                 "TRONEE_DEV_TUNNEL_EGRESS_SUBNET", "TRONEE_DEV_MAIL_INGRESS_SUBNET"):
         subnets[name] = _parse_private_subnet(name, env.get(name))
     names = list(subnets)
     for index, name in enumerate(names):

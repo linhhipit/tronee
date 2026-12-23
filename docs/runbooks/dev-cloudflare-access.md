@@ -107,7 +107,9 @@ Thực hiện theo đúng thứ tự dưới đây (xem thêm bản tóm tắt n
    # Đối chiếu thêm dải subnet của VPC trên GCP Console/CLI (không trùng với mạng nội bộ VPS và các cầu Docker)
    ```
 
-   Ví dụ minh hoạ cấu trúc biến (**chỉ là ví dụ minh hoạ, chưa phải giá trị đã duyệt**): `TRONEE_DEV_APP_SUBNET` dùng một dải `/28` RFC1918 (ví dụ `172.30.20.0/28`, chọn `TRONEE_DEV_WEB_IP` là `.10`), và `TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET` dùng một dải `/28` khác không chồng lấn (ví dụ `172.30.21.0/28`, chọn `TRONEE_DEV_CLOUDFLARED_IP` là `.10`). Ba dải còn lại, ví dụ: ingress trang xem thư `172.30.22.0/28`, đường ra R2 `172.30.23.0/28`, đường ra tunnel `172.30.24.0/28`. Cả năm không được trùng nhau hay trùng dải đang có. Docker cấp địa chỉ động từ đầu dải; nếu `up` báo địa chỉ cố định đã bị dùng, dừng tunnel rồi `down` và `up` lại theo mục 5.3. Tránh chọn địa chỉ `.0` (network), `.1` (gateway Docker) và địa chỉ broadcast.
+   Trình kiểm tra `validate_dev_cloudflare.py` cần Python 3 và PyYAML trên máy chủ (`python3 -c 'import yaml'`; thiếu thì cài gói `python3-yaml`).
+
+   Ví dụ minh hoạ cấu trúc biến (**chỉ là ví dụ minh hoạ, chưa phải giá trị đã duyệt**): `TRONEE_DEV_APP_SUBNET` dùng một dải `/28` RFC1918 (ví dụ `172.30.20.0/28`, chọn `TRONEE_DEV_WEB_IP` là `.10`), và `TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET` dùng một dải `/28` khác không chồng lấn (ví dụ `172.30.21.0/28`, chọn `TRONEE_DEV_CLOUDFLARED_IP` là `.10`). Bốn dải còn lại, ví dụ: ingress trang xem thư `172.30.22.0/28`, đường ra R2 `172.30.23.0/28`, đường ra tunnel `172.30.24.0/28`, mạng nội bộ từ API tới `r2-egress` `172.30.25.0/28`. Cả sáu không được trùng nhau hay trùng dải đang có. Docker cấp địa chỉ động từ đầu dải; nếu `up` báo địa chỉ cố định đã bị dùng, dừng tunnel rồi `down` và `up` lại theo mục 5.3. Tránh chọn địa chỉ `.0` (network), `.1` (gateway Docker) và địa chỉ broadcast.
 
 2. **Lưu các biến không nhạy cảm của overlay vào tệp root quản lý `/etc/tronee-apps/development/edge.env` (mode `0600`, `root:root`):** Tệp này **chỉ** chứa tham số hạ tầng không bí mật (gồm cả biến tên miền `TRONEE_DEV_HOSTNAME`, tuyệt đối không ghi Tunnel token, khoá R2 hay mật khẩu DB/Redis vào đây). Hai image `cloudflared` và `r2-egress` đã ghim digest sẵn trong Compose nên không cần biến image trong `edge.env`:
 
@@ -122,6 +124,7 @@ Thực hiện theo đúng thứ tự dưới đây (xem thêm bản tóm tắt n
    TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET=<approved-cloudflare-ingress-subnet-cidr>
    TRONEE_DEV_CLOUDFLARED_IP=<approved-cloudflared-fixed-ip>
    TRONEE_DEV_MAIL_INGRESS_SUBNET=<approved-mail-ingress-subnet-cidr>
+   TRONEE_DEV_R2_API_SUBNET=<approved-api-to-r2-egress-subnet-cidr>
    TRONEE_DEV_R2_EGRESS_SUBNET=<approved-r2-egress-subnet-cidr>
    TRONEE_DEV_TUNNEL_EGRESS_SUBNET=<approved-tunnel-egress-subnet-cidr>
    TRONEE_R2_ENDPOINT_HOST=<r2-account-id>.r2.cloudflarestorage.com

@@ -314,6 +314,7 @@ def compose_cloudflare_web_config(image, directory):
         "TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET": "172.30.21.0/28",
         "TRONEE_DEV_CLOUDFLARED_IP": "172.30.21.10",
         "TRONEE_R2_ENDPOINT_HOST": r2_smoke_host,
+        "TRONEE_DEV_R2_API_SUBNET": "172.30.25.0/28",
         "TRONEE_DEV_R2_EGRESS_SUBNET": "172.30.23.0/28",
         "TRONEE_DEV_KEYRING_DIR": str(directory / "keyring"),
         "TRONEE_DEV_INGRESS_CONFIG_DIR": str(directory / "trusted-ingress"),
@@ -753,10 +754,10 @@ def run_smoke(smoke, directory, head, base):
     cf_mounts = []
     for volume in cf_web_cfg["volumes"]:
         cf_mounts += bind(volume["source"], volume["target"])
-    cf_web = smoke.start(
-        "cloudflare", cf_mounts,
-        extra_options=("--tmpfs", "/var/cache/nginx:rw,nosuid,nodev,noexec,size=128m"),
-    )
+    # Mount the upload tmpfs exactly as Compose declares it, so its owner and mode are tested too.
+    upload_tmpfs = next(str(entry) for entry in cf_web_cfg["tmpfs"]
+                        if str(entry).startswith("/var/cache/nginx:"))
+    cf_web = smoke.start("cloudflare", cf_mounts, extra_options=("--tmpfs", upload_tmpfs))
     wait_for_http(cf_web)
     check_cloudflare_forwarding_and_limits(
         smoke, untrusted_client=stub, trusted_client=plain_web, web=cf_web,

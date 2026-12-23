@@ -33,7 +33,9 @@ services:
 
   web:
     tmpfs:
-      - /var/cache/nginx:rw,nosuid,nodev,noexec,size=128m
+      # Without uid and mode the mount keeps the root-owned 0755 of the image directory,
+      # and the nginx user (101) cannot create its upload directory.
+      - /var/cache/nginx:rw,nosuid,nodev,noexec,size=128m,uid=101,gid=101,mode=0700
     volumes:
       - type: bind
         source: ${TRONEE_DEV_INGRESS_CONFIG_DIR:?supply the approved Development trusted-ingress Nginx directory}
@@ -119,6 +121,10 @@ networks:
     enable_ipv6: false
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      driver: default
+      config:
+        - subnet: ${TRONEE_DEV_R2_API_SUBNET:?supply an unused IPv4 CIDR for the API to R2 egress internal network}
 
   r2_egress:
     internal: false
