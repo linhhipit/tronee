@@ -201,6 +201,8 @@ RUN
 
 Trước khi ghi biên nhận, script đọc tệp `cloudflared.conf` từ trong container Web. Web không đọc được thì `STOP`, vì khi đó Nginx bỏ qua IP thật của người dùng mà không báo lỗi. Mong đợi: các dòng `healthy`, `Replaced receipt: ...`, `Deployed ... in N s`, `OK deploy`. Thời gian ngừng dự kiến một đến ba phút, chưa đo trên máy thật. Nếu `STOP`, chạy ngay mục 6.1.
 
+Riêng lỗi `Web cannot read the trusted ingress file` thì 6.1 cũng dừng ở đúng bước này, vì bản cũ dùng chung tệp đó. Khi ấy chạy lại khối 3.3 với `--replace` ở cuối lệnh để đặt lại chủ và quyền, rồi chạy lại 3.6. Vẫn lỗi thì ngắt Tunnel nếu đang bật (6.3) và báo TL.
+
 ### 3.7. Nhập địa giới và kiểm tải tệp qua Nginx
 
 ```bash
@@ -321,6 +323,7 @@ Script tự chọn đích và in ra trước khi làm:
 - `revision` đã có biên nhận: về bản đứng ngay trước nó. Deploy lại cùng một bản không làm đổi đích này.
 - `revision` lỗi trước khi có biên nhận: chạy lại bản tốt gần nhất, tức bản trong `current`.
 - Không có bản trước: `STOP`.
+- Cơ sở dữ liệu thiếu migration mà bản đích cần: `STOP`, DEV chưa đổi gì. Trường hợp này chỉ xảy ra sau khi khôi phục một bản sao lưu quá cũ, xem 6.2.
 
 Mong đợi: `Rolling back to <sha>`, `Deployed ...`, `OK rollback`. Chạy lại khối này không lùi thêm. Muốn lùi thêm một đợt, đặt lại `revision` trong `next.env` thành bản đang chạy rồi chạy lại. Nếu dòng `Tunnel stopped` hiện ra, bật lại bằng khối 3.8.
 
@@ -336,6 +339,14 @@ Chỉ khi chính overlay mạng gây lỗi ở đợt 1, thêm `--without-overla
 
 Chỉ chạy khi PO đã duyệt. Khối hỏi đường dẫn đầy đủ của bản sao lưu trong `/var/backups/tronee-dev`; bản đó phải có bảng.
 
+`before-wave-N` được chụp trước migration của đợt N, nên nó mang dữ liệu và schema của đợt N-1. Chọn theo bản muốn chạy sau khi khôi phục:
+
+| Muốn chạy | Bản sao lưu | Khởi động lại |
+| --- | --- | --- |
+| Đợt 1 | `after-wave-1` hoặc `before-wave-2` | Khối 6.1, khi đang ở đợt 2 |
+| Đợt 2 | `before-wave-3` | Khối 6.1, khi đang ở đợt 3 |
+| Vẫn bản `revision` hiện tại | Bản bất kỳ có bảng, không mới hơn bản này | Khối thứ hai bên dưới |
+
 ```bash
 sudo bash <<'RUN'
 set -euo pipefail
@@ -349,18 +360,14 @@ RUN
 2. Script cấp cho role runtime đúng quyền đã ghi trong `grants.json` của bản sao lưu, rồi kiểm lại từng bảng. Chỉ khi khớp hoàn toàn mới đổi tên hai cơ sở dữ liệu trong một giao dịch.
 3. Dữ liệu bị thay được giữ ở `tronee_before_<giờ>`. Không tự xoá. Script sao lưu lần nữa (`after-restore`) để bước `migrate` dùng được.
 
-Mong đợi: `Database restored...`, `Backup: ...-after-restore`, `OK restore-db`. API và Web vẫn đang dừng. Chọn một cách để chạy lại:
-
-| Muốn chạy | Làm |
-| --- | --- |
-| Bản của đợt trước, khớp với bản sao lưu `after-wave-N` hoặc `before-wave-N` của đợt đó | Khối 6.1 |
-| Vẫn bản `revision` hiện tại | Khối dưới đây |
+Mong đợi: `Database restored...`, `Backup: ...-after-restore`, `OK restore-db`. API và Web vẫn đang dừng. Chạy 6.1 để về đợt trước, hoặc khối dưới đây để giữ bản `revision` hiện tại. Khối này sao lưu trước, nên dùng được cả khi `restore-db` dừng giữa chừng.
 
 ```bash
 sudo bash <<'RUN'
 set -euo pipefail
 . /var/lib/tronee-dev-release/next.env
 update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" backup before-restart
 python3 -B "$update" migrate "$manifest" "$revision"
 python3 -B "$update" check-db
 python3 -B "$update" deploy "$manifest" "$revision"

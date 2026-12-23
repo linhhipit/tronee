@@ -139,8 +139,8 @@ class DevUpdateTests(unittest.TestCase):
 
     def test_record_keeps_the_previous_receipt(self):
         dev.RELEASES.mkdir()
-        dev.record(release(OLD), "web-1", "api-1")
-        dev.record(release(NEW), "web-2", "api-2")
+        dev.record(release(OLD), "web-1", "api-1", ["m"])
+        dev.record(release(NEW), "web-2", "api-2", ["m"])
         self.assertEqual(json.loads((dev.RELEASES / "current/manifest.json").read_text()), release(NEW))
         self.assertEqual(json.loads((dev.RELEASES / "current/receipt.json").read_text())["previous_revision"], OLD)
         (kept,) = dev.RELEASES.glob(f"previous-{OLD[:12]}-*")
@@ -190,14 +190,14 @@ class DevUpdateTests(unittest.TestCase):
     def test_rollback_skips_a_repeated_release(self):
         dev.RELEASES.mkdir()
         for revision in (OLD, NEW, NEW):
-            dev.record(release(revision), "web", "api")
+            dev.record(release(revision), "web", "api", ["m"])
         self.assertEqual(dev.read_receipt(dev.rollback_target(NEW)), (OLD, None))
         self.assertEqual(len(list(dev.RELEASES.glob("repeated-*"))), 1)
 
     def test_rollback_after_a_failed_deploy_uses_the_current_receipt(self):
         dev.RELEASES.mkdir()
-        dev.record(release(OLD), "web", "api")
-        dev.record(release(NEW), "web", "api")
+        dev.record(release(OLD), "web", "api", ["m"])
+        dev.record(release(NEW), "web", "api", ["m"])
         self.assertEqual(dev.rollback_target(LATER), dev.RELEASES / "current")
 
     def test_rollback_walks_back_and_never_returns_to_the_release_that_left(self):
@@ -209,6 +209,30 @@ class DevUpdateTests(unittest.TestCase):
             self.assertEqual(dev.read_receipt(dev.RELEASES / "current")[0], expected)
         self.assertEqual(self.deploy("172.30.20.0/28", phase=("rollback", OLD), revision=OLD)[0], 1)
 
+    def test_rollback_stops_when_the_database_is_older_than_the_target(self):
+        for revision, applied in ((OLD, ["m1"]), (NEW, ["m1", "m2"]), (LATER, ["m1", "m2", "m3"])):
+            self.assertEqual(self.deploy("172.30.20.0/28", revision=revision, applied=applied)[0], 0)
+        # before-wave-2 was restored: it has the schema of the first release only.
+        code, calls = self.deploy("172.30.20.0/28", phase=("rollback", LATER), revision=NEW, applied=["m1"])
+        self.assertEqual((code, calls), (1, []))
+        self.assertEqual(dev.read_receipt(dev.RELEASES / "current")[0], LATER)
+        # before-wave-3, or a database that is newer than the target, is fine.
+        for applied in (["m1", "m2"], ["m1", "m2", "m3"]):
+            self.assertEqual(self.deploy("172.30.20.0/28", phase=("rollback", LATER), revision=NEW, applied=applied)[0], 0)
+            # The receipt keeps what the release needs, not what the database happens to have.
+            self.assertEqual(dev.receipt_migrations(dev.RELEASES / "current"), ["m1", "m2"])
+
+    def test_rollback_accepts_the_first_development_receipt_without_migrations(self):
+        current = dev.RELEASES / "current"
+        current.mkdir(parents=True)
+        (current / "manifest.json").write_text(json.dumps(release(OLD)))
+        (current / "receipt.json").write_text("{}")
+        self.assertEqual(self.deploy("172.30.20.0/28", phase=("rollback", NEW), revision=OLD, applied=[])[0], 0)
+
+    def test_deploy_requires_the_checkout_and_schema_of_the_release(self):
+        for options in ({"head": OLD}, {"expected": ["m", "next"]}):
+            self.assertEqual(self.deploy("172.30.20.0/28", **options), (1, []))
+
     def test_deploy_stops_before_the_receipt_when_web_cannot_read_the_trusted_ingress_file(self):
         for seen in (dev.Stop("Permission denied"), b"another file"):
             code, calls = self.deploy("172.30.20.0/28", ingress=seen)
@@ -218,7 +242,8 @@ class DevUpdateTests(unittest.TestCase):
         code, _ = self.deploy("172.30.20.0/28", "--without-overlay", "--recreate-network", ingress=dev.Stop("not used"))
         self.assertEqual(code, 0)
 
-    def deploy(self, subnet, *arguments, up=None, revision=NEW, ingress=b"trusted", phase=None):
+    def deploy(self, subnet, *arguments, up=None, revision=NEW, ingress=b"trusted", phase=None,
+               applied=("m",), expected=None, head=None):
         self.private("edge.env", samples.sample_env())
         dev.RELEASES.mkdir(exist_ok=True)
         (self.config / "trusted-ingress").mkdir(exist_ok=True)
@@ -232,14 +257,14 @@ class DevUpdateTests(unittest.TestCase):
                 raise up
 
         with patch.object(dev, "load_release", return_value=release(revision)), patch.object(dev, "check_images"), \
-                patch.object(dev, "check_disk"), patch.object(dev, "history", return_value=["m"]), \
-                patch.object(dev, "expected_migrations", return_value=["m"]), \
+                patch.object(dev, "check_disk"), patch.object(dev, "history", return_value=list(applied)), \
+                patch.object(dev, "expected_migrations", return_value=expected or list(applied)), \
                 patch.object(dev, "apps_compose", side_effect=compose), \
                 patch.object(dev, "tunnel_compose", side_effect=lambda *a, **_: calls.append(("tunnel", a))), \
                 patch.object(dev, "container", return_value=web), \
                 patch.object(dev, "docker", side_effect=[ingress]), \
                 patch.object(dev, "network", return_value={"IPAM": {"Config": [{"Subnet": subnet}]}}), \
-                patch.object(dev, "run", side_effect=lambda command, **_: (NEW if "rev-parse" in command else "ok").encode()), \
+                patch.object(dev, "run", side_effect=lambda command, **_: ((head or revision) if "rev-parse" in command else "ok").encode()), \
                 patch.object(dev.socket, "gethostname", return_value="tronee-dev"):
             return dev.main([*(phase or ("deploy", "manifest", revision)), *arguments]), calls
 

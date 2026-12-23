@@ -508,6 +508,11 @@ def read_receipt(directory):
     return release["revision"], json.loads((directory / "receipt.json").read_text()).get("previous_revision")
 
 
+def receipt_migrations(directory):
+    """The migrations a recorded release needs. The first Development receipt has none: 90c3ee93 reads no table."""
+    return json.loads((directory / "receipt.json").read_text()).get("migrations", [])
+
+
 def rollback_target(revision):
     """Return the receipt to go back to when `revision` is the release that must leave."""
     current = RELEASES / "current"
@@ -520,7 +525,7 @@ def rollback_target(revision):
     return max(kept, key=lambda path: path.name)
 
 
-def record(release, web, api, previous=...):
+def record(release, web, api, migrations, previous=...):
     """Publish the verified receipt and keep the replaced one next to it."""
     current = RELEASES / "current"
     staged = RELEASES / f".next-{stamp()}"
@@ -531,7 +536,7 @@ def record(release, web, api, previous=...):
     if previous is ...:
         previous = before if repeated else replaced
     receipt = {"operator": os.environ.get("SUDO_USER", "root"), "release": release, "previous_revision": previous,
-               "containers": {"api": api, "web": web}, "verified_at_utc": stamp()}
+               "migrations": migrations, "containers": {"api": api, "web": web}, "verified_at_utc": stamp()}
     write_private(staged / "manifest.json", (json.dumps(release, sort_keys=True) + "\n").encode())
     write_private(staged / "receipt.json", (json.dumps(receipt, sort_keys=True) + "\n").encode())
     if current.exists():
@@ -754,19 +759,28 @@ def phase_rollback(args):
     args.manifest = target / "manifest.json"
     args.revision, previous = read_receipt(target)
     args.recreate_network = True
+    needed = receipt_migrations(target)
+    missing = sorted(set(needed) - set(history()))
+    require(not missing, f"The database lacks migrations that {args.revision[:12]} needs: {', '.join(missing)}. "
+            "Nothing was changed. Restore a backup taken while that release was running")
     say(f"Rolling back to {args.revision}")
-    phase_deploy(args, previous=previous)
+    deploy(args, needed, previous)
 
 
-def phase_deploy(args, previous=...):
+def phase_deploy(args):
+    check_checkout(args.revision)
+    migrations = expected_migrations()
+    require(history() == migrations, "Run the migrate phase before deploying this release")
+    deploy(args, migrations)
+
+
+def deploy(args, migrations, previous=...):
     release = load_release(args.manifest, args.revision)
     check_disk()
     check_images(release)
     overlay = not args.without_overlay
     if overlay:
         edge.validate_edge_env_file(CONFIG / "edge.env")
-        if args.revision == run(["/usr/bin/git", "-C", ROOT, "rev-parse", "HEAD"]).decode().strip():
-            require(history() == expected_migrations(), "Run the migrate phase before deploying this release")
     services = ["r2-egress", "api", "web"] if overlay else ["api", "web"]
     apps_compose(release, "config", "--quiet", overlay=overlay)
     if overlay:
@@ -796,7 +810,7 @@ def phase_deploy(args, previous=...):
         check_trusted_ingress(web["Id"])
     say(run(["/usr/bin/bash", ROOT / "infra/delivery/verify-running.sh", args.manifest, args.revision],
             env=compose_environment(release), timeout=120, label="Release verification").decode().strip())
-    record(release, web["Id"], api["Id"], previous)
+    record(release, web["Id"], api["Id"], migrations, previous)
     say(f"Deployed {args.revision[:12]} in {time.monotonic() - started:.0f}s")
 
 
