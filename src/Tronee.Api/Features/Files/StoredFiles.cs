@@ -1,0 +1,235 @@
+using System.Globalization;
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Files.Domain;
+using Tronee.Api.Features.Property;
+using Tronee.Api.Infrastructure;
+
+namespace Tronee.Api.Features.Files;
+
+/// <summary>The two configured buckets. Empty when object storage is off.</summary>
+internal sealed record FileBuckets(S3ObjectStore? Public, S3ObjectStore? Private, string? PublicBaseUrl,
+    TimeSpan RequestBudget)
+{
+    public static FileBuckets Create(ObjectStorageSettings? settings, ObjectStorageTransport transport, TimeProvider clock) =>
+        settings is null
+            ? new(null, null, null, transport.RequestBudget)
+            : new(new(settings.Endpoint, settings.Public, transport, clock),
+                new(settings.Endpoint, settings.Private, transport, clock), settings.PublicBaseUrl, transport.RequestBudget);
+}
+
+/// <summary>Who may use a staged upload and for what. PropertyId is null for a first application.</summary>
+internal sealed record UploadScope(Guid OwnerId, GalleryAssetPurpose Purpose, Guid? PropertyId, Guid? RoomId);
+
+internal sealed record StagedUpload(Guid UploadId, DateTimeOffset ExpiresAt);
+
+/// <summary>
+/// Staged files stay in the private bucket under a temporary prefix with a lifecycle rule. Using an upload copies it to
+/// a permanent key derived from its ID, so a retry finds the same object and the database can reject a second use.
+/// </summary>
+internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeProvider clock,
+    ILogger<StoredFiles> logger)
+    : IListingMediaStorage, IPrivatePropertyStorage, IDisposable
+{
+    public const int MaximumBytes = 10 * 1024 * 1024;
+    public const string StagedPrefix = "staged/";
+    public const string EvidencePrefix = "evidence/";
+    public const string ListingPrefix = "listing/";
+    // The bucket lifecycle rule removes staged objects after two days, always later than this limit.
+    public static readonly TimeSpan StagedLifetime = TimeSpan.FromHours(24);
+
+    private static readonly TimeSpan RemovalTimeout = TimeSpan.FromSeconds(8);
+    private CancellationTokenSource? budget;
+
+    private S3ObjectStore PrivateBucket => buckets.Private ?? throw new ObjectStorageException("is not configured");
+    private S3ObjectStore PublicBucket => buckets.Public ?? throw new ObjectStorageException("is not configured");
+
+    public async Task<StagedUpload> StageAsync(UploadScope scope, FileFormat format, ReadOnlyMemory<byte> content,
+        CancellationToken token)
+    {
+        var uploadId = Guid.NewGuid();
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(clock.GetUtcNow().ToUnixTimeMilliseconds());
+        await PrivateBucket.PutAsync(Key(StagedPrefix, uploadId), content, FileFormats.ContentType(format),
+            new Dictionary<string, string>
+            {
+                [S3ObjectStore.MetadataHeader("owner")] = Text(scope.OwnerId),
+                [S3ObjectStore.MetadataHeader("purpose")] = scope.Purpose.ToString(),
+                [S3ObjectStore.MetadataHeader("property")] = Text(scope.PropertyId),
+                [S3ObjectStore.MetadataHeader("room")] = Text(scope.RoomId),
+                [S3ObjectStore.MetadataHeader("uploaded")] = now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
+            }, token);
+        return new(uploadId, now + StagedLifetime);
+    }
+
+    public Task<StagedListingMedia?> ResolveUploadAsync(Guid ownerId, Guid propertyId, Guid? roomId, Guid uploadId,
+        CancellationToken token) =>
+        WithinBudgetAsync(limited => AttachImageAsync(ownerId, propertyId, roomId, uploadId, limited), token);
+
+    public Task<PrivatePropertyObject?> ResolveAsync(Guid ownerId, Guid propertyId, Guid uploadId, CancellationToken token) =>
+        WithinBudgetAsync(limited => AttachEvidenceAsync(ownerId, propertyId, uploadId, limited), token);
+
+    public void Dispose() => budget?.Dispose();
+
+    private async Task<T> WithinBudgetAsync<T>(Func<CancellationToken, Task<T>> use, CancellationToken token)
+    {
+        // This service is scoped, so every document of one submission shares the same time limit.
+        budget ??= new(buckets.RequestBudget);
+        using var limited = CancellationTokenSource.CreateLinkedTokenSource(token, budget.Token);
+        try
+        {
+            limited.Token.ThrowIfCancellationRequested();
+            return await use(limited.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new ObjectStorageException("exceeded the time limit of the request");
+        }
+    }
+
+    private async Task<StagedListingMedia?> AttachImageAsync(Guid ownerId, Guid propertyId, Guid? roomId, Guid uploadId,
+        CancellationToken token)
+    {
+        if (!await TryLockAsync(uploadId, token))
+            return null;
+
+        using var staged = await PrivateBucket.GetAsync(Key(StagedPrefix, uploadId), token);
+        if (staged is null ||
+            CheckStaged(staged.Info, new(ownerId, GalleryAssetPurpose.ListingImage, propertyId, roomId)) is not { } check ||
+            check.Format == FileFormat.Pdf)
+            return null;
+
+        // An image that is already attached keeps its object. The caller's unique index reports the duplicate.
+        var key = Key(ListingPrefix, uploadId);
+        if (!await db.Set<ListingMediaRow>().AnyAsync(row => row.ObjectKey == key, token))
+        {
+            var content = await ReadAllAsync(staged, token);
+            await PublicBucket.PutAsync(key, content, FileFormats.ContentType(check.Format),
+                new Dictionary<string, string> { ["cache-control"] = "public, max-age=300" }, token);
+        }
+
+        return new(uploadId, ownerId, propertyId, roomId, key, IsOrdinaryImage: true, GalleryAssetPurpose.ListingImage,
+            GalleryAssetStatus.Ready);
+    }
+
+    public Task<string?> TryGetPublicUrlAsync(string objectKey, CancellationToken token) =>
+        Task.FromResult(IsKey(objectKey, ListingPrefix) ? $"{buckets.PublicBaseUrl}/{objectKey}" : null);
+
+    public async Task RemoveUnusedAsync(string objectKey)
+    {
+        if (!IsKey(objectKey, ListingPrefix))
+            return;
+
+        var uploadId = Guid.ParseExact(objectKey[ListingPrefix.Length..], "N");
+        using var deadline = new CancellationTokenSource(RemovalTimeout);
+        try
+        {
+            // The lock keeps a concurrent registration of the same upload from losing its object.
+            await using var transaction = await db.Database.BeginTransactionAsync(deadline.Token);
+            if (!await TryLockAsync(uploadId, deadline.Token))
+                logger.LogWarning("Listing image {UploadId} was not removed from storage: the upload is in use", uploadId);
+            else if (!await db.Set<ListingMediaRow>().AnyAsync(row => row.ObjectKey == objectKey, deadline.Token))
+                await PublicBucket.DeleteAsync(objectKey, deadline.Token);
+        }
+        catch (Exception error)
+        {
+            // Only storage messages are known to be free of keys and addresses.
+            logger.LogWarning("Listing image {UploadId} was not removed from storage: {Reason}", uploadId,
+                error is ObjectStorageException ? error.Message : error.GetType().Name);
+        }
+    }
+
+    private async Task<PrivatePropertyObject?> AttachEvidenceAsync(Guid ownerId, Guid propertyId, Guid uploadId,
+        CancellationToken token)
+    {
+        if (!await TryLockAsync(uploadId, token))
+            return null;
+
+        // The first application gets its property ID during submission, after its documents were uploaded without one.
+        // Such an upload can only join a property that is being created now, or the one it already belongs to.
+        var key = Key(EvidencePrefix, uploadId);
+        var usedBy = await db.Set<PropertyEvidenceRow>().Where(row => row.Documents.Any(document => document.ObjectKey == key))
+            .Select(row => (Guid?)row.RentalPropertyId).FirstOrDefaultAsync(token);
+        if (usedBy is not null && usedBy != propertyId)
+            return null;
+        var acceptsUnbound = usedBy == propertyId || !await db.Set<PropertyRow>().AnyAsync(row => row.Id == propertyId, token);
+
+        var stagedKey = Key(StagedPrefix, uploadId);
+        var staged = await PrivateBucket.HeadAsync(stagedKey, token);
+        if (staged is null)
+            return null;
+        var check = CheckStaged(staged, new(ownerId, GalleryAssetPurpose.PropertyEvidence, propertyId, null)) ??
+            (acceptsUnbound ? CheckStaged(staged, new(ownerId, GalleryAssetPurpose.PropertyEvidence, null, null)) : null);
+        if (check is null)
+            return null;
+
+        // Evidence that was already submitted is never written again.
+        if (usedBy is null)
+            await PrivateBucket.CopyAsync(stagedKey, key, token);
+        return new(key, check.Value.UploadedAt);
+    }
+
+    /// <summary>Opens submitted evidence. The caller authorizes access to the document record first.</summary>
+    public async Task<StoredObject?> OpenEvidenceAsync(string objectKey, CancellationToken token)
+    {
+        if (!IsKey(objectKey, EvidencePrefix))
+            return null;
+
+        var file = await PrivateBucket.GetAsync(objectKey, token);
+        if (file is null || file.Info.Length is >= 1 and <= MaximumBytes)
+            return file;
+
+        file.Dispose();
+        throw new ObjectStorageException("returned an unexpected length");
+    }
+
+    private (FileFormat Format, DateTimeOffset UploadedAt)? CheckStaged(StoredObjectInfo staged, UploadScope expected)
+    {
+        var data = staged.Metadata;
+        if (data.GetValueOrDefault("owner") != Text(expected.OwnerId) ||
+            data.GetValueOrDefault("purpose") != expected.Purpose.ToString() ||
+            data.GetValueOrDefault("property") != Text(expected.PropertyId) ||
+            data.GetValueOrDefault("room") != Text(expected.RoomId) ||
+            staged.Length is < 1 or > MaximumBytes ||
+            FileFormats.FromContentType(staged.ContentType) is not { } format ||
+            !long.TryParse(data.GetValueOrDefault("uploaded"), NumberStyles.None, CultureInfo.InvariantCulture, out var uploaded))
+            return null;
+
+        var age = clock.GetUtcNow().ToUnixTimeMilliseconds() - uploaded;
+        return age >= 0 && age < StagedLifetime.TotalMilliseconds
+            ? (format, DateTimeOffset.FromUnixTimeMilliseconds(uploaded))
+            : null;
+    }
+
+    private async Task<byte[]> ReadAllAsync(StoredObject file, CancellationToken token)
+    {
+        var content = new byte[file.Info.Length];
+        using var deadline = PrivateBucket.Deadline(token);
+        try
+        {
+            await file.Content.ReadExactlyAsync(content, deadline.Token);
+            return content;
+        }
+        catch (Exception error) when (S3ObjectStore.IsTransportFailure(error, token))
+        {
+            throw new ObjectStorageException("did not return the complete file");
+        }
+    }
+
+    // Callers hold a transaction. It releases the lock when it ends, after the record that uses the upload is saved.
+    private async Task<bool> TryLockAsync(Guid uploadId, CancellationToken token)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Using an upload requires an open transaction.");
+
+        var name = $"file-upload:{uploadId:N}";
+        return await db.Database.SqlQuery<bool>(
+            $"""SELECT pg_try_advisory_xact_lock(hashtextextended({name}, 0)) AS "Value" """).SingleAsync(token);
+    }
+
+    private static string Key(string prefix, Guid uploadId) => $"{prefix}{uploadId:N}";
+
+    private static bool IsKey(string? key, string prefix) =>
+        key is not null && key.StartsWith(prefix, StringComparison.Ordinal) &&
+        Guid.TryParseExact(key[prefix.Length..], "N", out var id) && key == Key(prefix, id);
+
+    private static string Text(Guid? id) => id?.ToString("N") ?? "none";
+}

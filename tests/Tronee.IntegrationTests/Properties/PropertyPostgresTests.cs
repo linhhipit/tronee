@@ -14,14 +14,17 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Files.Domain;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
 using Tronee.Api.Infrastructure;
+using Tronee.IntegrationTests.Files;
 
 namespace Tronee.IntegrationTests.Properties;
 
@@ -2075,6 +2078,7 @@ public sealed partial class PropertyPostgresTests
         public WebApplication App { get; } = app;
         public VerificationFake Verification { get; } = verification;
         public BarrierCommandInterceptor Interceptor { get; } = interceptor;
+        public ConcurrentQueue<string> Logs { get; private init; } = new();
         public async Task BlockReviewWritesAsync(bool block)
         {
             // Fail the decision save after the real publisher has staged the inbox and email rows.
@@ -2102,7 +2106,7 @@ public sealed partial class PropertyPostgresTests
             }
         }
 
-        public static async Task<PropertyFixture> StartAsync()
+        public static async Task<PropertyFixture> StartAsync(FakeS3Server? s3 = null)
         {
             var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres") ??
                 throw new InvalidOperationException("Cần PostgreSQL Testing cô lập.");
@@ -2120,12 +2124,33 @@ public sealed partial class PropertyPostgresTests
                 var isolated = new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema };
                 var verification = new VerificationFake();
                 var interceptor = new BarrierCommandInterceptor();
-                app = ApiTests.CreateApp(overrides: new()
+                var logs = new ConcurrentQueue<string>();
+                var settings = new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:Postgres"] = isolated.ConnectionString,
                     ["Identity:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
-                }, configure: builder =>
+                };
+                if (s3 is not null)
                 {
+                    settings["ObjectStorage:Endpoint"] = $"https://{FakeS3Server.Host}";
+                    settings["ObjectStorage:Public:BaseUrl"] = "https://images.example.invalid";
+                    foreach (var (name, bucket) in new[] { ("Public", FakeS3Server.PublicBucket), ("Private", FakeS3Server.PrivateBucket) })
+                    {
+                        settings[$"ObjectStorage:{name}:Bucket"] = bucket;
+                        settings[$"ObjectStorage:{name}:AccessKeyId"] = FakeS3Server.Credentials[bucket].Id;
+                        settings[$"ObjectStorage:{name}:SecretAccessKey"] = FakeS3Server.Credentials[bucket].Secret;
+                    }
+                }
+                app = ApiTests.CreateApp(overrides: settings, configure: builder =>
+                {
+                    if (s3 is not null)
+                    {
+                        builder.Services.AddSingleton(new ObjectStorageTransport(s3.CreateHandler())
+                        {
+                            Timeout = TimeSpan.FromSeconds(5),
+                            RequestBudget = TimeSpan.FromSeconds(3)
+                        });
+                    }
                     builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
                     builder.Services.AddSingleton<TimeProvider>(new FixedClock());
                     builder.Services.AddSingleton<IPrivatePropertyStorage>(verification);
@@ -2133,6 +2158,7 @@ public sealed partial class PropertyPostgresTests
                     builder.Services.AddSingleton<IListingMediaStorage>(verification);
                     builder.Services.AddDbContext<TroneeDbContext>(options => options.AddInterceptors(interceptor));
                 });
+                app.Services.GetRequiredService<ILoggerFactory>().AddProvider(new LogCapture(logs));
                 await using (var scope = app.Services.CreateAsyncScope())
                 {
                     var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
@@ -2145,7 +2171,7 @@ public sealed partial class PropertyPostgresTests
                     await db.SaveChangesAsync();
                 }
                 await app.StartAsync();
-                return new(control, schema, app, app.GetTestClient(), verification, interceptor);
+                return new(control, schema, app, app.GetTestClient(), verification, interceptor) { Logs = logs };
             }
             catch
             {

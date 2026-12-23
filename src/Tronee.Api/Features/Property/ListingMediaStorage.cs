@@ -18,6 +18,9 @@ internal interface IListingMediaStorage
     Task<StagedListingMedia?> ResolveUploadAsync(Guid ownerId, Guid propertyId, Guid? roomId, Guid uploadId,
         CancellationToken token);
     Task<string?> TryGetPublicUrlAsync(string objectKey, CancellationToken token);
+    // Called after the gallery row deletion is committed, so the public copy does not outlive it. The implementation sets
+    // its own time limit and logs a copy that it could not remove, because the caller has nothing left to undo.
+    Task RemoveUnusedAsync(string objectKey) => Task.CompletedTask;
 }
 
 internal sealed class UnavailableListingMediaStorage : IListingMediaStorage

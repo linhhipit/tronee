@@ -62,6 +62,17 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         if (input.MonthlyRent is not null && (type.RentalMode != "WholeProperty" || !PropertySubmission.IsRent(input.MonthlyRent)))
             return PropertyEndpoints.Invalid("property_invalid_rent", "Vui lòng kiểm tra giá thuê nguyên căn.");
 
+        // Report a repeated first application before its documents, which already belong to the saved one. This is the
+        // condition of IX_RentalPropertyApplications_FirstOwner, which still decides between parallel requests.
+        var submissionType = actor.Role == PropertyActorRole.Landlord ? PropertyReviewSubmission.AdditionalProperty
+            : PropertyReviewSubmission.FirstProperty;
+        if (existing is null && submissionType == PropertyReviewSubmission.FirstProperty &&
+            await db.Set<PropertyApplicationRow>().AnyAsync(row =>
+                row.OwnerUserId == actor.UserId && row.Submission == PropertyReviewSubmission.FirstProperty, token))
+        {
+            return FirstApplicationExists();
+        }
+
         var property = existing ?? new PropertyRow { Id = Guid.NewGuid(), OwnerUserId = actor.UserId, CreatedAt = now };
         var evidence = new PropertyEvidenceRow
         {
@@ -109,8 +120,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             {
                 RentalPropertyId = property.Id,
                 OwnerUserId = actor.UserId,
-                Submission = actor.Role == PropertyActorRole.Landlord ? PropertyReviewSubmission.AdditionalProperty
-                    : PropertyReviewSubmission.FirstProperty
+                Submission = submissionType
             };
             db.Add(property);
         }
@@ -139,7 +149,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         catch (DbUpdateException error) when (error.InnerException is PostgresException
         { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_RentalPropertyApplications_FirstOwner" })
         {
-            return PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");
+            return FirstApplicationExists();
         }
 
         return existing is null ? Results.Created($"/api/properties/{property.Id}", Project(property)) : Results.Ok(Project(property));
@@ -250,21 +260,49 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
 
     public async Task<IResult> GetForReviewAsync(ClaimsPrincipal user, Guid id, CancellationToken token)
     {
+        var (application, error) = await LoadForReviewAsync(user, id, token);
+        if (application is null)
+            return error!;
+
+        logger.LogInformation("Property application {PropertyId} opened for review by {AdminId}", id, PropertyEndpoints.ActorId(user));
+        return Describe(application.Property, application.Evidence, application.Check);
+    }
+
+    /// <summary>Finds a document of the evidence under review with the same access rules as the application itself.</summary>
+    internal async Task<(PropertyDocumentRow? Document, IResult? Error)> FindReviewDocumentAsync(ClaimsPrincipal user, Guid id,
+        Guid documentId, CancellationToken token)
+    {
+        var (application, error) = await LoadForReviewAsync(user, id, token);
+        return (application?.Evidence.Documents.SingleOrDefault(document => document.Id == documentId), error);
+    }
+
+    /// <summary>Finds any document that the owner submitted for this property, including replaced evidence.</summary>
+    internal async Task<PropertyDocumentRow?> FindOwnedDocumentAsync(PropertyActor actor, Guid id, Guid documentId,
+        CancellationToken token) =>
+        await FindOwnedAsync(actor, id, forUpdate: false, token) is null
+            ? null
+            : await db.Set<PropertyEvidenceRow>().AsNoTracking().Where(row => row.RentalPropertyId == id)
+                .SelectMany(row => row.Documents).SingleOrDefaultAsync(document => document.Id == documentId, token);
+
+    private async Task<(ReviewableApplication? Application, IResult? Error)> LoadForReviewAsync(ClaimsPrincipal user, Guid id,
+        CancellationToken token)
+    {
         if (!await CanReviewAsync(user, id))
-            return PropertyEndpoints.NotFound();
+            return (null, PropertyEndpoints.NotFound());
         var property = await db.Set<PropertyRow>().AsNoTracking().Include(row => row.Application)
             .SingleOrDefaultAsync(row => row.Id == id && row.DeletedAt == null, token);
         if (property is null || property.Application.Submission == PropertyReviewSubmission.FirstProperty &&
             !await CanVerifyLandlordAsync(user))
-            return PropertyEndpoints.NotFound();
+            return (null, PropertyEndpoints.NotFound());
         var evidence = await LoadEvidenceAsync(property, token);
         var check = await GetScreeningAsync(evidence, token);
         if (property.Status == PropertyStatus.Pending && !PropertyReviewPolicy.IsQueuedForReview(check))
-            return ReviewError(PropertyReviewOutcome.EvidenceNotReady);
+            return (null, ReviewError(PropertyReviewOutcome.EvidenceNotReady));
 
-        logger.LogInformation("Property application {PropertyId} opened for review by {AdminId}", id, PropertyEndpoints.ActorId(user));
-        return Describe(property, evidence, check);
+        return (new(property, evidence, check), null);
     }
+
+    private sealed record ReviewableApplication(PropertyRow Property, PropertyEvidenceRow Evidence, PropertyEvidenceCheck Check);
 
     public async Task<IResult> ReviewAsync(ClaimsPrincipal user, Guid id, ReviewPropertyRequest input, CancellationToken token)
     {
@@ -374,6 +412,9 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         return check == PropertyEvidenceCheck.Checked && evidence.Documents.Any(document => document.DocumentType == "OtherOwnershipEvidence")
             ? PropertyEvidenceCheck.RequiresManualReview : check;
     }
+
+    private static IResult FirstApplicationExists() =>
+        PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");
 
     private static IResult ReviewError(PropertyReviewOutcome outcome) => outcome switch
     {
