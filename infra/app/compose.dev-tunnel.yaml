@@ -1,0 +1,59 @@
+name: tronee-dev-tunnel
+
+services:
+  cloudflared:
+    platform: linux/amd64
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    image: docker.io/cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    user: "65532:65532"
+    # Public resolvers keep DNS working when the host firewall blocks 169.254.0.0/16,
+    # which also holds the GCP resolver. Docker DNS still resolves "web".
+    dns: [1.1.1.1, 1.0.0.1]
+    command:
+      - tunnel
+      - --no-autoupdate
+      # HTTP/2 uses TCP 7844, so the tunnel does not depend on outbound UDP.
+      - --protocol
+      - http2
+      - --metrics
+      - 127.0.0.1:20241
+      - run
+      - --token-file
+      - /run/secrets/cloudflared_tunnel_token
+    secrets:
+      - cloudflared_tunnel_token
+    networks:
+      cloudflare_ingress:
+        ipv4_address: ${TRONEE_DEV_CLOUDFLARED_IP:?supply the fixed Development cloudflared IPv4 address}
+      cloudflare_egress: {}
+    stop_grace_period: 30s
+
+networks:
+  cloudflare_ingress:
+    external: true
+    name: tronee-dev_cloudflare_ingress
+
+  cloudflare_egress:
+    internal: false
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: tronee-cf-eg
+    ipam:
+      driver: default
+      config:
+        - subnet: ${TRONEE_DEV_TUNNEL_EGRESS_SUBNET:?supply an unused IPv4 CIDR for the tunnel egress network}
+
+secrets:
+  cloudflared_tunnel_token:
+    file: ${TRONEE_CLOUDFLARED_TOKEN_FILE:?supply the root-managed cloudflared token file path}

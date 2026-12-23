@@ -18,10 +18,23 @@ Product Owner approval.
 Each Phase 4 project owns PostgreSQL, Redis, Mailpit, and its own volumes and
 credentials. Use the deployed configuration managed by the administrator.
 The [Phase 4 reference](../../infra/phase4/README.md) preserves checksummed
-blueprint files for review and recovery. The API joins its environment's data
+blueprint files for review and recovery. In the base configuration, the API joins its environment's data
 network and the application's internal bridge. Web joins only the application
 bridge. Nginx serves the Web build and proxies the API health routes and every
 `/api` path on the same origin. The application Compose files publish zero host ports.
+
+The optional Development overlay adds four networks. None changes the
+application or data network membership of PostgreSQL, Redis or Mailpit.
+
+| Network | Members | Purpose |
+| --- | --- | --- |
+| `r2_api`, internal | API, `r2-egress` | The API's only route to object storage (D57-172). It has no general Internet route. |
+| `r2_egress`, outbound | `r2-egress` | Forwards TLS for the one approved R2 hostname. PostgreSQL and Redis stay without egress. |
+| `tronee-dev_cloudflare_ingress`, internal | Web, `cloudflared` | Tunnel ingress reaches only Web. `cloudflared` joins neither the application nor the data network (D57-175). |
+| `mail_ingress`, internal, optional | `mail-viewer`, `cloudflared` | Separate ingress for the read-only mail page. Only `mail-viewer` also joins the data network (D57-176). |
+
+`cloudflared` runs in its own project, `tronee-dev-tunnel`, with a separate
+outbound network. See the [Development HTTPS runbook](dev-cloudflare-access.md).
 
 The administrator verifies preexisting data network names, `internal` isolation,
 IPv4 gateway mode `isolated`, IPv6 disabled, the correct service DNS aliases, and
@@ -95,7 +108,10 @@ peers. Verify how Web receives the effective scheme if TLS terminates at the
 ingress. Keep the API allowlist scoped to its immediate Web peer and the hop
 limit at one. The stock Web configuration forwards the ingress address and
 the Web connection's scheme in this topology. Run the quota checks over the
-approved ingress path before enabling per-client forwarding there.
+approved ingress path before enabling per-client forwarding there. For the
+approved Development Cloudflare Tunnel, Cloudflare Access, fixed IPAM and R2
+egress overlay (`infra/app/compose.dev-cloudflare.yaml`), follow
+[Development HTTPS, Cloudflare Access, IPAM và đường ra R2](dev-cloudflare-access.md).
 
 ## Optional Android App Links on Development
 
@@ -236,6 +252,27 @@ In the locked shell, set `approved_manifest` and `revision` to the approved
 values and run the block below. The subshell stops on failure and leaves the
 administrator in the locked shell to handle the outcome.
 
+> [!IMPORTANT]
+> **When the Development Cloudflare/IPAM/R2 overlay is active**
+> (`/etc/tronee-apps/development/edge.env` is present or `r2-egress` is running
+> in `tronee-dev-apps`), apply updates **only** through this update procedure
+> (`infra/delivery/first-dev.py` remains unchanged for the initial base rollout
+> and refuses to run when containers already exist). **Every** Development
+> update and application rollback MUST load `/etc/tronee-apps/development/edge.env`
+> and append `-f infra/app/compose.dev-cloudflare.yaml` (and
+> `-f infra/app/compose.dev-app-links.yaml` if App Links is also active) to
+> `dev=(...)`, then bring up `r2-egress api web` and re-verify that Web's IP on
+> `tronee-dev-apps_application` matches `TRONEE_DEV_WEB_IP`. Because
+> `cloudflared` runs in the separate Compose project `tronee-dev-tunnel`
+> (`infra/app/compose.dev-tunnel.yaml`), updating `tronee-dev-apps` does **not**
+> stop or recreate the tunnel. Running the 3-file base block alone while the
+> overlay is active would recreate `web` and `api` without
+> `tronee-dev_cloudflare_ingress`, `r2_api`, or Web's fixed IP, breaking
+> Cloudflare Tunnel access, R2 egress and `ForwardedHeaders__KnownProxies__0`.
+> `infra/delivery/verify-running.sh` continues to run unmodified while the
+> overlay is active. See
+> [Development HTTPS, Cloudflare Access, IPAM và đường ra R2](dev-cloudflare-access.md).
+
 ```bash
 (
     set +x
@@ -249,12 +286,30 @@ administrator in the locked shell to handle the outcome.
         -f infra/app/compose.yaml
         -f infra/app/compose.dev.yaml
         -f /etc/tronee-apps/development/apps-tls.yaml)
+    services=(api web)
+    if [ -f /etc/tronee-apps/development/edge.env ]; then
+        set -a
+        # shellcheck disable=SC1091
+        . /etc/tronee-apps/development/edge.env
+        set +a
+        dev+=(-f infra/app/compose.dev-cloudflare.yaml)
+        services=(r2-egress api web)
+    fi
     "${dev[@]}" config --quiet
-    "${dev[@]}" pull api web
-    "${dev[@]}" up --detach --wait --wait-timeout 120 --no-build --pull never api web
+    "${dev[@]}" pull "${services[@]}"
+    "${dev[@]}" up --detach --wait --wait-timeout 120 --no-build --pull never "${services[@]}"
+    if [ -f /etc/tronee-apps/development/edge.env ]; then
+        web_ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "tronee-dev-apps_application").IPAddress}}' \
+            "$("${dev[@]}" ps -q web)")
+        test "$web_ip" = "$TRONEE_DEV_WEB_IP"
+    fi
     bash infra/delivery/verify-running.sh "$approved_manifest" "$revision"
 )
 ```
+
+Keep the exact active Compose file list (including
+`infra/app/compose.dev-cloudflare.yaml` whenever the overlay is enabled) in the
+same order for quiet validation, updates, application rollbacks and verification.
 
 The verifier matches each running image's registry digest and OCI revision
 label, checks both Compose health states and requires the read-only CA bind
