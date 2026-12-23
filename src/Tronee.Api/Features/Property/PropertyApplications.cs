@@ -62,6 +62,17 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         if (input.MonthlyRent is not null && (type.RentalMode != "WholeProperty" || !PropertySubmission.IsRent(input.MonthlyRent)))
             return PropertyEndpoints.Invalid("property_invalid_rent", "Vui lòng kiểm tra giá thuê nguyên căn.");
 
+        // Report a repeated first application before its documents, which already belong to the saved one. This is the
+        // condition of IX_RentalPropertyApplications_FirstOwner, which still decides between parallel requests.
+        var submissionType = actor.Role == PropertyActorRole.Landlord ? PropertyReviewSubmission.AdditionalProperty
+            : PropertyReviewSubmission.FirstProperty;
+        if (existing is null && submissionType == PropertyReviewSubmission.FirstProperty &&
+            await db.Set<PropertyApplicationRow>().AnyAsync(row =>
+                row.OwnerUserId == actor.UserId && row.Submission == PropertyReviewSubmission.FirstProperty, token))
+        {
+            return FirstApplicationExists();
+        }
+
         var property = existing ?? new PropertyRow { Id = Guid.NewGuid(), OwnerUserId = actor.UserId, CreatedAt = now };
         var evidence = new PropertyEvidenceRow
         {
@@ -109,8 +120,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             {
                 RentalPropertyId = property.Id,
                 OwnerUserId = actor.UserId,
-                Submission = actor.Role == PropertyActorRole.Landlord ? PropertyReviewSubmission.AdditionalProperty
-                    : PropertyReviewSubmission.FirstProperty
+                Submission = submissionType
             };
             db.Add(property);
         }
@@ -139,7 +149,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         catch (DbUpdateException error) when (error.InnerException is PostgresException
         { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_RentalPropertyApplications_FirstOwner" })
         {
-            return PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");
+            return FirstApplicationExists();
         }
 
         return existing is null ? Results.Created($"/api/properties/{property.Id}", Project(property)) : Results.Ok(Project(property));
@@ -402,6 +412,9 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         return check == PropertyEvidenceCheck.Checked && evidence.Documents.Any(document => document.DocumentType == "OtherOwnershipEvidence")
             ? PropertyEvidenceCheck.RequiresManualReview : check;
     }
+
+    private static IResult FirstApplicationExists() =>
+        PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");
 
     private static IResult ReviewError(PropertyReviewOutcome outcome) => outcome switch
     {

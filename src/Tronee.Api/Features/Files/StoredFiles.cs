@@ -26,7 +26,8 @@ internal sealed record StagedUpload(Guid UploadId, DateTimeOffset ExpiresAt);
 /// Staged files stay in the private bucket under a temporary prefix with a lifecycle rule. Using an upload copies it to
 /// a permanent key derived from its ID, so a retry finds the same object and the database can reject a second use.
 /// </summary>
-internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeProvider clock)
+internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeProvider clock,
+    ILogger<StoredFiles> logger)
     : IListingMediaStorage, IPrivatePropertyStorage, IDisposable
 {
     public const int MaximumBytes = 10 * 1024 * 1024;
@@ -36,6 +37,7 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
     // The bucket lifecycle rule removes staged objects after two days, always later than this limit.
     public static readonly TimeSpan StagedLifetime = TimeSpan.FromHours(24);
 
+    private static readonly TimeSpan RemovalTimeout = TimeSpan.FromSeconds(8);
     private CancellationTokenSource? budget;
 
     private S3ObjectStore PrivateBucket => buckets.Private ?? throw new ObjectStorageException("is not configured");
@@ -101,7 +103,7 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
         {
             var content = await ReadAllAsync(staged, token);
             await PublicBucket.PutAsync(key, content, FileFormats.ContentType(check.Format),
-                new Dictionary<string, string> { ["cache-control"] = "public, max-age=3600" }, token);
+                new Dictionary<string, string> { ["cache-control"] = "public, max-age=300" }, token);
         }
 
         return new(uploadId, ownerId, propertyId, roomId, key, IsOrdinaryImage: true, GalleryAssetPurpose.ListingImage,
@@ -111,16 +113,28 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
     public Task<string?> TryGetPublicUrlAsync(string objectKey, CancellationToken token) =>
         Task.FromResult(IsKey(objectKey, ListingPrefix) ? $"{buckets.PublicBaseUrl}/{objectKey}" : null);
 
-    public async Task RemoveUnusedAsync(string objectKey, CancellationToken token)
+    public async Task RemoveUnusedAsync(string objectKey)
     {
         if (!IsKey(objectKey, ListingPrefix))
             return;
 
-        // The lock keeps a concurrent registration of the same upload from losing its object.
-        await using var transaction = await db.Database.BeginTransactionAsync(token);
-        if (await TryLockAsync(Guid.ParseExact(objectKey[ListingPrefix.Length..], "N"), token) &&
-            !await db.Set<ListingMediaRow>().AnyAsync(row => row.ObjectKey == objectKey, token))
-            await PublicBucket.DeleteAsync(objectKey, token);
+        var uploadId = Guid.ParseExact(objectKey[ListingPrefix.Length..], "N");
+        using var deadline = new CancellationTokenSource(RemovalTimeout);
+        try
+        {
+            // The lock keeps a concurrent registration of the same upload from losing its object.
+            await using var transaction = await db.Database.BeginTransactionAsync(deadline.Token);
+            if (!await TryLockAsync(uploadId, deadline.Token))
+                logger.LogWarning("Listing image {UploadId} was not removed from storage: the upload is in use", uploadId);
+            else if (!await db.Set<ListingMediaRow>().AnyAsync(row => row.ObjectKey == objectKey, deadline.Token))
+                await PublicBucket.DeleteAsync(objectKey, deadline.Token);
+        }
+        catch (Exception error)
+        {
+            // Only storage messages are known to be free of keys and addresses.
+            logger.LogWarning("Listing image {UploadId} was not removed from storage: {Reason}", uploadId,
+                error is ObjectStorageException ? error.Message : error.GetType().Name);
+        }
     }
 
     private async Task<PrivatePropertyObject?> AttachEvidenceAsync(Guid ownerId, Guid propertyId, Guid uploadId,
