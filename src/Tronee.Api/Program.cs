@@ -22,9 +22,9 @@ public static class Program
             return;
         }
 
-        if (args is [ImportAdministrativeUnits.Command, var manifestPath])
+        if (args is [ImportAdministrativeUnits.Command, ..])
         {
-            await ImportAdministrativeUnits.RunAsync(WebApplication.CreateBuilder([]).Configuration, manifestPath);
+            await ImportAdministrativeUnits.RunAsync(WebApplication.CreateBuilder([]).Configuration, args[1..]);
             return;
         }
 
