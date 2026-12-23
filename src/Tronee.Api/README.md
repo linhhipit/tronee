@@ -22,7 +22,12 @@ Use the environment variables below with the standard ASP.NET Core configuration
 | `ConnectionStrings__Postgres` | Required Npgsql connection string. Provide `Host`, `Database` and `Username` explicitly. The default `SSL Mode=VerifyFull` verifies the CA and server name. Provide a CA with `Root Certificate` when needed. Set `SSL Mode=Disable` explicitly for an approved isolated transport without TLS. |
 | `ConnectionStrings__Redis` | Required StackExchange.Redis configuration with at least one endpoint. Use the environment-specific ACL user and password. Use `ssl=true` and a certificate-matching name on a TLS listener. Use `ssl=false` explicitly for an approved isolated transport without TLS. |
 | `Cors__AllowedOrigins__0` | Optional first exact browser origin, such as `http://localhost:5173`. Increment the index for additional origins. Omission leaves cross-origin access disabled. |
-| `Smtp__Host` and `Smtp__Port` | Optional Mailpit listener configuration. The default port is `1025` when a host is supplied. SMTP connectivity is verified by the infrastructure fixture. |
+| `Email__Mode` | Leave unset to keep email delivery off, so queued email waits in the outbox. `Smtp` starts the email worker in any environment. Any other value stops startup. |
+| `Email__From` | Required with `Email__Mode=Smtp`. One ASCII address without a display name. Recipients see the name Tronee. |
+| `Notifications__WebOrigin` | Required with `Email__Mode=Smtp`. HTTPS origin of the Web app, used for links in email. Loopback HTTP is accepted for local work. |
+| `Smtp__Host` and `Smtp__Port` | SMTP server. The host is required with `Email__Mode=Smtp`. The default port is `1025`, `587` with `StartTls` and `465` with `ImplicitTls`. |
+| `Smtp__Security` | Required with `Email__Mode=Smtp`. `StartTls` requires the upgrade and never continues in clear text. `ImplicitTls` encrypts from the first byte. Both verify the server certificate and its revocation status. Use `None` only for an isolated listener such as Mailpit. |
+| `Smtp__Username` and `Smtp__Password` | Optional SMTP credentials. Set both, together with `StartTls` or `ImplicitTls`. |
 
 PostgreSQL uses 2-second connection and command timeouts. Redis has a shared reconnecting multiplexer with a 2-second connect timeout, 1.5-second command timeouts, and fail-fast behavior while disconnected. The readiness service runs both dependency checks concurrently with a 3-second timeout per check. The host allows 15 seconds for shutdown. Use the ingress configuration for HTTPS termination.
 
