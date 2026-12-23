@@ -220,6 +220,8 @@ async function revokeSessionOnServer(
 
 type ActiveBundle = {
   readonly key: number;
+  // The boundary of its session. The bundle is of no use once that has moved on.
+  readonly boundary: number;
   readonly access: Access;
   readonly account: Account;
 };
@@ -302,6 +304,17 @@ export function createAccountSession(
 
   function isCurrent(gen: number, owner: number) {
     return !disposed && owner === lifecycle && gen === generation;
+  }
+
+  // The bundle on screen, if its session still lasts. A refresh can end the session
+  // while the mutex still delays the check that takes the bundle off the screen.
+  function liveBundle(key: number, owner: number) {
+    return isCurrent(key, owner) &&
+      snapshot.kind === 'active' &&
+      committed?.key === key &&
+      committed.boundary === boundary
+      ? committed
+      : null;
   }
 
   function needsRenewal(access: Access) {
@@ -526,7 +539,12 @@ export function createAccountSession(
     // profile, and workspaces so stale-generation responses are always rejected.
     const nextGen = bumpGeneration();
     const nextAccount: Account = { key: nextGen, profile, workspaces };
-    committed = { key: nextGen, access: token, account: nextAccount };
+    committed = {
+      key: nextGen,
+      boundary,
+      access: token,
+      account: nextAccount,
+    };
     everActive = true;
     pendingLogout = null;
     publish({ kind: 'active', account: nextAccount });
@@ -620,11 +638,15 @@ export function createAccountSession(
     // the profile again only after "Tiếp tục với phiên hiện tại" or a login.
   }
 
+  // Every recovery starts here, so a request of an ended session cannot take the
+  // turn from the check of the next one.
   function joinOrStartRecovery(
     sendGen: number,
+    sentBoundary: number,
     owner: number,
     previousAccess: Access,
   ): RequestRecovery {
+    if (boundary !== sentBoundary) throw expired();
     if (
       recovery &&
       recovery.fromGen === sendGen &&
@@ -792,7 +814,7 @@ export function createAccountSession(
     // Only the profile or workspaces changed, so the session still needs a renewal.
     if (needsRenewal(access)) {
       return recoverAndRetryRequest(
-        joinOrStartRecovery(key, owner, access),
+        joinOrStartRecovery(key, sentBoundary, owner, access),
         sentBoundary,
         path,
         init,
@@ -910,23 +932,36 @@ export function createAccountSession(
     return { unauthorized, until, deliver, drop };
   }
 
+  // The way out for every request, whichever way it was sent. A read that fails after
+  // its session ended reports the session, unless the caller aborted it. A write
+  // keeps a network error: the server may or may not have done it.
   async function request(
     key: number,
     path: string,
     init?: RequestInit,
   ): Promise<Response> {
-    const owner = lifecycle;
-    requireCurrent(key, owner);
-    init?.signal?.throwIfAborted();
-    const startBundle = committed;
-    if (!startBundle || startBundle.key !== key || snapshot.kind !== 'active') {
-      throw expired();
-    }
-    const previous = startBundle.access;
     const sentBoundary = boundary;
+    try {
+      return await requestOnce(key, path, init);
+    } catch (error) {
+      const ended = isRead(init) && boundary !== sentBoundary;
+      throw ended && !init?.signal?.aborted ? expired() : error;
+    }
+  }
+
+  async function requestOnce(
+    key: number,
+    path: string,
+    init?: RequestInit,
+  ): Promise<Response> {
+    const owner = lifecycle;
+    const bundle = liveBundle(key, owner);
+    if (!bundle) throw expired();
+    init?.signal?.throwIfAborted();
+    const { access: previous, boundary: sentBoundary } = bundle;
     const recover = () =>
       recoverAndRetryRequest(
-        joinOrStartRecovery(key, owner, previous),
+        joinOrStartRecovery(key, sentBoundary, owner, previous),
         sentBoundary,
         path,
         init,
@@ -1060,26 +1095,20 @@ export function createAccountSession(
 
   async function refreshWorkspaces(key: number) {
     const owner = lifecycle;
-    const startBundle = committed;
-    if (!startBundle || startBundle.key !== key || snapshot.kind !== 'active') {
-      throw expired();
-    }
     const response = await request(key, '/api/auth/workspaces');
     const data = await accountResponse<WorkspaceAccess>(response);
     // Reject any response whose send generation no longer matches the current
     // committed bundle (including same-session role/permission updates).
+    const bundle = liveBundle(key, owner);
     if (
-      !isCurrent(key, owner) ||
-      !committed ||
-      committed.key !== key ||
-      snapshot.kind !== 'active' ||
+      !bundle ||
       !Array.isArray(data?.allowedWorkspaces) ||
       !Array.isArray(data.adminPermissions) ||
       typeof data.requiresAdminMfa !== 'boolean'
     ) {
       return;
     }
-    commitActive(key, owner, committed.access, committed.account.profile, data);
+    commitActive(key, owner, bundle.access, bundle.account.profile, data);
   }
 
   return {

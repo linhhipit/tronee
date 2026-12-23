@@ -52,7 +52,12 @@ async function flushTurns() {
 // Only Date is fake. A slow runner cannot expire a token before the test does.
 function installClock(t: TestContext) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  return { expireTokens: () => t.mock.timers.tick(tokenLifetimeMs + 1) };
+  const start = Date.now();
+  return {
+    expireTokens: () => t.mock.timers.tick(tokenLifetimeMs + 1),
+    // The user or the system sets the clock back.
+    rewind: () => t.mock.timers.setTime(start),
+  };
 }
 
 // Waits for a step of the fixture instead of a fixed number of turns.
@@ -2202,6 +2207,7 @@ async function holdRequest(
     // Answers by path and token, for example '/api/auth/me t2'.
     answers: {} as Record<string, Promise<Response>>,
     answered: [] as string[],
+    sent: [] as string[],
   };
   const bodies: Array<{ path: string; status: number; dropped: boolean }> = [];
   const sent: string[] = [];
@@ -2250,6 +2256,7 @@ async function holdRequest(
     }
     if (url === '/api/auth/logout') return new Response(null, { status: 204 });
     const token = bearerToken(init)!;
+    server.sent.push(`${url} ${token}`);
     const answer = server.answers[`${url} ${token}`];
     if (answer) {
       server.answered.push(`${url} ${token}`);
@@ -2369,6 +2376,7 @@ async function holdRequest(
     outcome,
     endSession,
     sendHeaders: () => headers.resolve(),
+    failHeaders: (error: unknown) => headers.reject(error),
     verify: () => verification.resolve(null),
     finish: () => {
       target.enqueue(new TextEncoder().encode('{"id":1}'));
@@ -2606,9 +2614,11 @@ const refreshStates = ['active', 'checking', 'error', 'loading'] as const;
 async function holdRefresh(
   t: TestContext,
   state: (typeof refreshStates)[number],
+  before: (held: Awaited<ReturnType<typeof holdRequest>>) => void = () => {},
 ) {
   const clock = installClock(t);
   const held = await holdRequest('first', 'body', {});
+  before(held);
   const { session, server } = held;
   const refresh = deferred<Response>();
   const lock = deferred<void>();
@@ -2630,7 +2640,7 @@ async function holdRefresh(
   }
   await flushTurns();
   assert.equal(session.snapshot().kind, state);
-  return { ...held, refresh, releaseLock: () => lock.resolve() };
+  return { ...held, clock, refresh, releaseLock: () => lock.resolve() };
 }
 
 test('the result of a refresh ends the last session, whatever is on screen', async (t) => {
@@ -2756,27 +2766,90 @@ test('a refresh that a login replaced does not touch the new session', async (t)
   }
 });
 
-test('a write started before the mutex is released is never sent for the old session', async (t) => {
-  const held = await holdRefresh(t, 'active');
-  held.server.cookie = 'sid-b';
-  held.refresh.resolve(Response.json(access('sid-b', 'b1', 'user-2')));
-  await flushTurns();
-  // The old account is still on screen here.
-  const outcome = held.session
-    .request(activeKey(held.session), '/api/more', { method: 'POST' })
-    .then(
-      () => null,
-      (error: IdentityError) => error,
+test('the old session is of no use while the mutex delays the check of the new one', async (t) => {
+  const codeOf = (request: Promise<unknown>) =>
+    request.then(
+      () => 'delivered',
+      (error: IdentityError) => error.code,
     );
-  await flushTurns();
-  held.releaseLock();
-  const error = await settledNow(outcome, 'write before the release');
-  assert.equal(error?.code, 'session_invalid');
-  assert.equal(
-    held.bodies.some(({ path }) => path === '/api/more'),
-    false,
-  );
-  held.session.dispose();
+  for (const how of [
+    'new request',
+    'new request, clock set back',
+    'workspaces, clock set back',
+    'late 401',
+    'late 401, clock set back',
+  ] as const) {
+    for (const method of ['GET', 'POST'] as const) {
+      if (how.startsWith('workspaces') && method === 'POST') continue;
+      await t.test(`${how} ${method}`, async (st) => {
+        const late = deferred<Response>();
+        let outcome: Promise<string> | undefined;
+        const held = await holdRefresh(st, 'active', ({ session, server }) => {
+          if (!how.startsWith('late')) return;
+          server.answers['/api/more t1'] = late.promise;
+          const key = activeKey(session);
+          outcome = codeOf(session.request(key, '/api/more', { method }));
+        });
+        const { session, server, clock } = held;
+        const shown: string[] = [];
+        session.subscribe(() => shown.push(session.snapshot().kind));
+        server.cookie = 'sid-b';
+        held.refresh.resolve(Response.json(access('sid-b', 'b1', 'user-2')));
+        await flushTurns();
+        // The old account is still on screen here.
+        assert.equal(session.snapshot().kind, 'active');
+        const sent = server.sent.length;
+        if (how.endsWith('back')) clock.rewind();
+        const key = activeKey(session);
+        if (how.startsWith('late')) late.resolve(held.open('/api/more', 401));
+        else if (how.startsWith('new')) {
+          outcome = codeOf(session.request(key, '/api/more', { method }));
+        } else outcome = codeOf(session.refreshWorkspaces(key));
+        // The mutex is still held.
+        assert.equal(await settledNow(outcome!, how), 'session_invalid');
+        assert.deepEqual(shown, []);
+        held.releaseLock();
+        await flushTurns();
+        assert.deepEqual(shown, ['checking', 'active']);
+        const after = session.snapshot();
+        assert.ok(after.kind === 'active');
+        assert.equal(after.account.profile.id, profileB.id);
+        assert.deepEqual(server.sent.slice(sent), [
+          '/api/auth/me b1',
+          '/api/auth/workspaces b1',
+        ]);
+        session.dispose();
+      });
+    }
+  }
+});
+
+test('a request that fails before its headers reports the end of its session only for a read', async (t) => {
+  for (const stage of stages) {
+    for (const [name, method, ended, aborted, code] of [
+      ['read', 'GET', true, false, 'session_invalid'],
+      ['read, session lasts', 'GET', false, false, 'offline'],
+      ['read, aborted by the caller', 'GET', true, true, 'aborted'],
+      ['write', 'POST', true, false, 'offline'],
+      ['write, session lasts', 'POST', false, false, 'offline'],
+    ] as const) {
+      await t.test(`${stage}, ${name}`, async () => {
+        const caller = new AbortController();
+        const held = await holdRequest(stage, 'headers', {
+          method,
+          status: 200,
+          signal: caller.signal,
+        });
+        if (ended) await held.endSession('logout');
+        const reason = new Error('aborted');
+        if (aborted) caller.abort(reason);
+        held.failHeaders(aborted ? reason : new TypeError('offline'));
+        const { error } = await settledNow(held.outcome, name);
+        assert.equal(error?.code ?? error?.message, code);
+        held.session.dispose();
+      });
+    }
+  }
 });
 
 test('a late 401 of an ended session does not wait for the new one', async () => {

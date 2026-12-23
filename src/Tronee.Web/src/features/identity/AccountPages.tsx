@@ -52,24 +52,31 @@ export function logoutErrorMessage(error: unknown) {
   return `Chưa đăng xuất xong vì máy chủ chưa xác nhận thu hồi phiên. ${accountErrorMessage(error)}`;
 }
 
+// An error belongs to the visit that started the action. A later visit does not show
+// it, whether it arrives late or was already on screen. See usePageGuard.
 function useAccountAction() {
+  const location = useLocation();
   const running = useRef(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const [failure, setFailure] = useState<{
+    error: unknown;
+    location: typeof location;
+  } | null>(null);
   async function run(action: () => Promise<void>) {
     if (running.current) return;
     running.current = true;
     setPending(true);
-    setError(null);
+    setFailure(null);
     try {
       await action();
-    } catch (failure) {
-      setError(failure);
+    } catch (error) {
+      setFailure({ error, location });
     } finally {
       running.current = false;
       setPending(false);
     }
   }
+  const error = failure?.location === location ? failure.error : null;
   return { pending, error, run };
 }
 
