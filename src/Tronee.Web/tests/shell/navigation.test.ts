@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildShellNavigation } from '../../src/shell/navigation.ts';
+import {
+  buildShellNavigation,
+  sessionFromAccess,
+} from '../../src/shell/navigation.ts';
 import type { ShellSession } from '../../src/shell/navigation.ts';
 
 test('lists the public destinations in IA order with sign-in intent', () => {
@@ -354,3 +357,41 @@ for (const kind of ['admin', 'customer'] as const) {
     assert.equal(buildShellNavigation(session([]), 'admin').state, 'forbidden');
   });
 }
+
+test('projects the rights of the API and lists only what a feature serves', () => {
+  const paths = { notifications: '/thong-bao', account: '/tai-khoan' };
+  const session = sessionFromAccess(
+    { allowedWorkspaces: ['tenant', 'landlord'], adminPermissions: [] },
+    paths,
+  );
+  for (const workspace of ['tenant', 'landlord'] as const) {
+    const navigation = buildShellNavigation(session, workspace);
+    assert.equal(navigation.workspace, workspace);
+    assert.deepEqual(navigation.items.map(({ id }) => id).sort(), [
+      'account',
+      'notifications',
+    ]);
+  }
+
+  const tenantOnly = sessionFromAccess(
+    { allowedWorkspaces: ['tenant'], adminPermissions: [] },
+    paths,
+  );
+  assert.equal(buildShellNavigation(tenantOnly, 'landlord').state, 'forbidden');
+});
+
+test('an account without a customer workspace gets only the admin workspace', () => {
+  const session = sessionFromAccess(
+    { allowedWorkspaces: ['admin'], adminPermissions: ['catalog'] },
+    {},
+  );
+  const navigation = buildShellNavigation(session);
+  assert.equal(navigation.workspace, 'admin');
+  assert.deepEqual(navigation.items, [{ id: 'catalog', label: 'Danh mục' }]);
+  assert.equal(
+    buildShellNavigation(
+      sessionFromAccess({ allowedWorkspaces: [], adminPermissions: [] }, {}),
+    ).state,
+    'empty',
+  );
+});

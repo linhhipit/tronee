@@ -1,3 +1,8 @@
+import type { RouteObject } from 'react-router';
+
+export const signInPath = '/dang-nhap';
+export const switchAccountPath = '/doi-tai-khoan';
+
 export type ShellWorkspace = 'public' | 'landlord' | 'tenant' | 'admin';
 
 type CustomerWorkspace = 'landlord' | 'tenant';
@@ -69,8 +74,20 @@ const menu = {
   ],
 } as const;
 
+export type DestinationId = (typeof menu)[ShellWorkspace][number]['id'];
+
+// A feature names the menu items that it serves and the path of each. An item
+// without a path stays out of the menu.
+export type DestinationPaths = Readonly<Partial<Record<DestinationId, string>>>;
+
+// What a feature adds to the Web app. src/routing/features.tsx lists them all.
+export type ShellFeature = {
+  readonly routes: readonly RouteObject[];
+  readonly paths: DestinationPaths;
+};
+
 export type ShellNavigationItem = {
-  readonly id: (typeof menu)[ShellWorkspace][number]['id'];
+  readonly id: DestinationId;
   readonly label: string;
   readonly requiresSignIn?: true;
 };
@@ -174,4 +191,26 @@ export function buildShellNavigation(
     .map((item) => ({ ...item }));
   const state = items.length === 0 ? 'empty' : 'ready';
   return { state, workspace, workspaces, items };
+}
+
+// Projects the rights that the API reports for this account onto the menu.
+export function sessionFromAccess(
+  access: {
+    readonly allowedWorkspaces: readonly string[];
+    readonly adminPermissions: readonly string[];
+  },
+  paths: DestinationPaths,
+): Exclude<ShellSession, { kind: 'guest' | 'unknown' }> {
+  const capabilities = access.allowedWorkspaces
+    .filter((workspace) => workspace === 'tenant' || workspace === 'landlord')
+    .map((workspace) => workspace.toUpperCase());
+  if (capabilities.length === 0)
+    return { kind: 'admin', permissions: access.adminPermissions };
+  const served = Object.keys(paths);
+  return {
+    kind: 'customer',
+    capabilities,
+    adminPermissions: access.adminPermissions,
+    destinations: { tenant: served, landlord: served },
+  };
 }
