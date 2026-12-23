@@ -123,7 +123,7 @@ public sealed class NotificationEmailWorkerTests
     {
         internal List<NotificationEmailJob> Sent { get; } = [];
 
-        public Task<NotificationEmailSendOutcome> SendAsync(string address, NotificationEmailJob job,
+        public Task<NotificationEmailSendOutcome> SendAsync(string address, NotificationEmailJob job, Guid messageId,
             CancellationToken cancellationToken)
         {
             Assert.Equal("recipient@example.test", address);

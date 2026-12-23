@@ -35,7 +35,7 @@ internal sealed class NotificationEmailHost(IServiceScopeFactory services, TimeP
 internal sealed class RedactedEmailSender(NotificationEmailContentFactory content, ILogger<RedactedEmailSender> logger)
     : INotificationEmailSender, IVerificationEmailSender
 {
-    public Task<NotificationEmailSendOutcome> SendAsync(string verifiedAddress, NotificationEmailJob job,
+    public Task<NotificationEmailSendOutcome> SendAsync(string verifiedAddress, NotificationEmailJob job, Guid messageId,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
