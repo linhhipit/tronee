@@ -25,7 +25,7 @@ using Tronee.Api.Infrastructure;
 
 namespace Tronee.IntegrationTests.Properties;
 
-public sealed class PropertyPostgresTests
+public sealed partial class PropertyPostgresTests
 {
     private const string OptIn = "TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE";
 

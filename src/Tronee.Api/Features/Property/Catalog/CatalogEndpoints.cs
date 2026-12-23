@@ -1,0 +1,50 @@
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Identity;
+using Tronee.Api.Infrastructure;
+
+namespace Tronee.Api.Features.Property.Catalog;
+
+internal sealed record CatalogUnit(string Code, string Name);
+
+internal sealed record CatalogPropertyType(string Code, string Name, string RentalMode);
+
+internal static class CatalogEndpoints
+{
+    private const string CacheControl = "public, max-age=3600";
+
+    public static void MapCatalogEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var catalog = endpoints.MapGroup("/api/catalog").WithTags("Catalog").AllowAnonymous();
+        catalog.MapGet("/provinces", async (HttpContext http, [FromServices] TroneeDbContext db, CancellationToken token) =>
+            Cached(http, await db.Set<ProvinceRow>().Where(row => row.IsActive).OrderBy(row => row.Code)
+                .Select(row => new CatalogUnit(row.Code, row.Name)).ToArrayAsync(token)))
+            .Produces<CatalogUnit[]>();
+        catalog.MapGet("/provinces/{provinceCode}/wards", ListWardsAsync)
+            .Produces<CatalogUnit[]>().ProducesProblem(404);
+        catalog.MapGet("/property-types", async (HttpContext http, [FromServices] TroneeDbContext db, CancellationToken token) =>
+            Cached(http, await db.Set<PropertyTypeRow>().Where(row => row.IsActive).OrderBy(row => row.Code)
+                .Select(row => new CatalogPropertyType(row.Code, row.Name, row.RentalMode)).ToArrayAsync(token)))
+            .Produces<CatalogPropertyType[]>();
+    }
+
+    private static async Task<IResult> ListWardsAsync(string provinceCode, HttpContext http, [FromServices] TroneeDbContext db,
+        CancellationToken token)
+    {
+        if (!await db.Set<ProvinceRow>().AnyAsync(row => row.Code == provinceCode && row.IsActive, token))
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            return IdentityEndpoints.Problem(404, "catalog_province_not_found", "Không tìm thấy tỉnh, thành phố.");
+        }
+
+        return Cached(http, await db.Set<WardRow>().Where(row => row.ProvinceCode == provinceCode && row.IsActive)
+            .OrderBy(row => row.Code).Select(row => new CatalogUnit(row.Code, row.Name)).ToArrayAsync(token));
+    }
+
+    private static IResult Cached<T>(HttpContext http, T[] rows)
+    {
+        // An empty catalog means the import has not run yet. Clients must see the first import at once.
+        http.Response.Headers.CacheControl = rows.Length > 0 ? CacheControl : "no-store";
+        return Results.Ok(rows);
+    }
+}

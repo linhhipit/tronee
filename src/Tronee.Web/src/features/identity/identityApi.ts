@@ -29,8 +29,23 @@ export class IdentityError extends Error {
   }
 }
 
+// Ends a download that nobody will read. The connection is free at once.
+function dropBody(response: Response) {
+  void response.body?.cancel().catch(() => {});
+}
+
+function hasJson(response: Response) {
+  const type = response.headers.get('Content-Type')?.toLowerCase() ?? '';
+  return /^application\/(?:[^;\s]+\+)?json\b/.test(type);
+}
+
 export async function responseError(response: Response) {
-  const body: unknown = await response.json().catch(() => null);
+  // Only a JSON problem has a code. An error page of a proxy says nothing more.
+  const readable = hasJson(response);
+  if (!readable) dropBody(response);
+  const body: unknown = readable
+    ? await response.json().catch(() => null)
+    : null;
   const code =
     body &&
     typeof body === 'object' &&
@@ -54,6 +69,7 @@ export async function accountResponse<T>(response: Response): Promise<T> {
       ?.toLowerCase()
       .includes('application/json')
   ) {
+    dropBody(response);
     throw new IdentityError(502, 'response_invalid');
   }
   return response.json() as Promise<T>;
@@ -67,6 +83,7 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
     options: {
       bearer?: string | undefined;
       onUnauthorized?: (() => void) | undefined;
+      unauthorizedCode?: string;
     } = {},
   ) {
     const headers = new Headers({ 'X-Tronee-Session': '1' });
@@ -84,9 +101,17 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
       signal: AbortSignal.timeout(15_000),
     });
     if (response.status === 401) options.onUnauthorized?.();
+    if (response.status === 401 && options.unauthorizedCode) {
+      // The status decides. These calls hold the session mutex, so another tab
+      // must not wait for a body that adds nothing.
+      dropBody(response);
+      throw new IdentityError(401, options.unauthorizedCode);
+    }
     if (!response.ok) throw await responseError(response);
-    if (status !== undefined && response.status !== status)
+    if (status !== undefined && response.status !== status) {
+      dropBody(response);
       throw new IdentityError(502, 'response_invalid');
+    }
     return response;
   }
 
@@ -131,11 +156,23 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
     resend: (email: string) => write('resend-verification', 202, { email }),
     verify: (token: string) => write('verify-email', 204, { token }),
     login: async (input: Credentials) =>
-      readAccess(await write('login', 200, input)),
+      readAccess(
+        await write('login', 200, input, {
+          unauthorizedCode: 'credentials_invalid',
+        }),
+      ),
     refresh: async (onUnauthorized?: () => void) =>
-      readAccess(await write('refresh', 200, undefined, { onUnauthorized })),
+      readAccess(
+        await write('refresh', 200, undefined, {
+          onUnauthorized,
+          unauthorizedCode: 'session_invalid',
+        }),
+      ),
     logout: (sessionId?: string, bearer?: string) =>
-      write('logout', 204, sessionId ? { sessionId } : undefined, { bearer }),
+      write('logout', 204, sessionId ? { sessionId } : undefined, {
+        bearer,
+        unauthorizedCode: 'session_invalid',
+      }),
     protectedRequest,
   };
 }
