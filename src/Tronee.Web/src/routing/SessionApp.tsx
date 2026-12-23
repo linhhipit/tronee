@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { App, router } from '../App';
 import { SessionRecovery } from '../features/identity/AccountPages';
 import { createAccountRequest } from '../features/identity/accountRequest';
@@ -20,7 +20,17 @@ import { featurePaths } from './features';
 
 function ConnectedApp() {
   const { session, state } = useAccountSession();
-  const account = state.kind === 'active' ? state.account : null;
+  const active = state.kind === 'active' ? state.account : null;
+  // The pages of an account stay mounted while the same session is being checked.
+  // They go as soon as it has ended.
+  const [last, setLast] = useState(active);
+  const checking =
+    state.kind === 'loading' ||
+    state.kind === 'checking' ||
+    state.kind === 'error';
+  const kept = checking && last && session.isOpen(last.session) ? last : null;
+  const account = active ?? kept;
+  if (last !== account) setLast(account);
   const sessionId = account?.session;
   const accountId = account?.profile.id;
   const displayName = account?.profile.displayName;

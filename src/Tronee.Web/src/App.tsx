@@ -26,6 +26,8 @@ function Layout() {
   const notice = navigation.items.find((item) => item.id === 'notifications');
   // WorkspaceNavigation lists the admin items next to the workspace choice.
   const items = navigation.workspace === 'admin' ? [] : navigation.items;
+  // An admin signs out there too, also without any permission.
+  const hasAccountItem = items.some(({ id }) => id === 'account');
   useEffect(() => {
     const heading = document.querySelector('main h1');
     document.title = formatPageTitle(pathname, heading?.textContent);
@@ -57,6 +59,9 @@ function Layout() {
                 {label}
               </NavLink>
             ) : null,
+          )}
+          {client && paths.account && !hasAccountItem && (
+            <NavLink to={paths.account}>Tài khoản</NavLink>
           )}
           <WorkspaceNavigation />
         </nav>
