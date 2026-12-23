@@ -11,7 +11,7 @@ internal sealed record RegisterListingMediaRequest(Guid UploadId, string? MediaT
 internal sealed record ListingMediaView(Guid Id, string MediaType, bool IsCover, string? Url);
 
 internal sealed class PropertyListingMedia(TroneeDbContext db, PropertyApplications applications,
-    IListingMediaStorage storage)
+    IListingMediaStorage storage, ILogger<PropertyListingMedia> logger)
 {
     public async Task<IResult> ListPropertyMediaAsync(PropertyActor actor, Guid propertyId, CancellationToken token)
     {
@@ -74,6 +74,7 @@ internal sealed class PropertyListingMedia(TroneeDbContext db, PropertyApplicati
             return PropertyEndpoints.NotFound();
 
         var existing = await LoadPropertyGalleryAsync(propertyId, asNoTracking: false, token);
+        var objectKey = existing.SingleOrDefault(item => item.Id == mediaId)?.ObjectKey;
         if (await ApplyMediaDeletionAsync(existing, mediaId, property.Status == PropertyStatus.Published,
                 "Không thể xóa ảnh bìa cuối cùng khi tài sản đang công khai. Vui lòng ẩn tài sản hoặc thêm ảnh khác trước.",
                 token) is { } error)
@@ -82,6 +83,7 @@ internal sealed class PropertyListingMedia(TroneeDbContext db, PropertyApplicati
         }
 
         await transaction.CommitAsync(token);
+        await RemoveUnusedObjectAsync(objectKey, token);
         return Results.Ok(await ProjectGalleryAsync(existing, token));
     }
 
@@ -147,6 +149,7 @@ internal sealed class PropertyListingMedia(TroneeDbContext db, PropertyApplicati
             return PropertyEndpoints.NotFound();
 
         var existing = await LoadRoomGalleryAsync(roomId, asNoTracking: false, token);
+        var objectKey = existing.SingleOrDefault(item => item.Id == mediaId)?.ObjectKey;
         if (await ApplyMediaDeletionAsync(existing, mediaId, room.IsPublished,
                 "Không thể xóa ảnh bìa cuối cùng khi phòng đang hiển thị công khai. Vui lòng ẩn phòng hoặc thêm ảnh khác trước.",
                 token) is { } error)
@@ -155,6 +158,7 @@ internal sealed class PropertyListingMedia(TroneeDbContext db, PropertyApplicati
         }
 
         await transaction.CommitAsync(token);
+        await RemoveUnusedObjectAsync(objectKey, token);
         return Results.Ok(await ProjectGalleryAsync(existing, token));
     }
 
@@ -292,7 +296,21 @@ internal sealed class PropertyListingMedia(TroneeDbContext db, PropertyApplicati
         return null;
     }
 
-    private async Task<RoomRow?> FindOwnedRoomAsync(PropertyActor actor, Guid propertyId, Guid roomId,
+    // The deletion is already committed. A storage failure must not report it as failed.
+    private async Task RemoveUnusedObjectAsync(string? objectKey, CancellationToken token)
+    {
+        try
+        {
+            if (objectKey is not null)
+                await storage.RemoveUnusedAsync(objectKey, token);
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            logger.LogWarning("A deleted listing image was not removed from storage: {ExceptionType}", error.GetType().Name);
+        }
+    }
+
+    internal async Task<RoomRow?> FindOwnedRoomAsync(PropertyActor actor, Guid propertyId, Guid roomId,
         bool forUpdate, CancellationToken token)
     {
         var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate, token);

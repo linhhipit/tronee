@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property.Domain;
 
@@ -23,7 +24,7 @@ internal static class PropertyEndpoints
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var owners = endpoints.MapGroup("/api/properties").WithTags("Property").RequireAuthorization(IdentityPolicies.Tenant);
-        owners.AddEndpointFilter(NoStore);
+        owners.AddEndpointFilter(NoStore).AddEndpointFilter(FileEndpoints.ReportStorageFailure);
         owners.MapGet("", (int? offset, ClaimsPrincipal user, PropertyApplications apps, CancellationToken token) =>
             Page(offset, page => apps.ListOwnedAsync(Actor(user), page, token)));
         owners.MapPost("", (SubmitPropertyRequest input, ClaimsPrincipal user, PropertyApplications apps, CancellationToken token) =>
@@ -106,7 +107,7 @@ internal static class PropertyEndpoints
 
     internal static Guid ActorId(ClaimsPrincipal user) => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    private static PropertyActor Actor(ClaimsPrincipal user) => new(ActorId(user),
+    internal static PropertyActor Actor(ClaimsPrincipal user) => new(ActorId(user),
         user.HasClaim(IdentityAccess.CapabilityClaim, AuthRoles.Landlord) ? PropertyActorRole.Landlord : PropertyActorRole.Tenant);
 
     internal static IResult NotFound() => IdentityEndpoints.Problem(404, "property_not_found", "Không tìm thấy tài sản hoặc hồ sơ.");
@@ -124,6 +125,7 @@ internal static class PropertyEndpoints
     };
 
     internal static bool OwnsPath(PathString path) => path.StartsWithSegments("/api/properties") ||
+        path.StartsWithSegments("/api/files") ||
         path.StartsWithSegments("/api/admin/property-applications") ||
         path.StartsWithSegments("/api/public/properties");
 
@@ -131,7 +133,7 @@ internal static class PropertyEndpoints
         offset is < 0 ? Task.FromResult(Invalid("property_invalid_offset", "Vị trí bắt đầu danh sách không hợp lệ."))
             : read(offset ?? 0);
 
-    private static ValueTask<object?> NoStore(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    internal static ValueTask<object?> NoStore(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         context.HttpContext.Response.Headers.CacheControl = "no-store";
         return next(context);
