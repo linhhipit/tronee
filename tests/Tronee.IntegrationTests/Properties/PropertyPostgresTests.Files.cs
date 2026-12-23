@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -265,6 +266,7 @@ public sealed partial class PropertyPostgresTests
         var stored = s3.Objects[$"{FakeS3Server.PublicBucket}/{key}"];
         Assert.Equal(CleanPng, stored.Content);
         Assert.Equal("image/png", stored.ContentType);
+        Assert.Equal("public, max-age=300", stored.CacheControl);
         Assert.Empty(stored.Metadata);
         var item = Assert.Single((await fixture.ReadAsync(gallery, owner.Token)).GetProperty("items").EnumerateArray());
         Assert.Equal($"https://images.example.invalid/{key}", item.GetProperty("url").GetString());
@@ -285,6 +287,115 @@ public sealed partial class PropertyPostgresTests
         Assert.Equal([$"{FakeS3Server.PublicBucket}/{StoredFiles.ListingPrefix}{roomImage:N}"], s3.Keys(FakeS3Server.PublicBucket, ""));
         Assert.Empty(s3.Rejections);
         AssertNoSecretsLogged(fixture, s3);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Files_ImageRemovalFinishesAfterTheCallerLeavesAndReportsEveryFailure()
+    {
+        await using var s3 = await FakeS3Server.StartAsync();
+        await using var fixture = await PropertyFixture.StartAsync(s3);
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var id = await fixture.SubmitAsync(owner.Token,
+            WithDocuments(UploadId(await UploadAsync(fixture, DocumentUploads, owner.Token, Pdf))));
+        await ApproveAsync(fixture, id);
+        using var created = await fixture.SendAsync($"/api/properties/{id}/rooms", owner.Token,
+            new { RoomNumber = "A1", Floor = 1, AreaM2 = 20, MaxOccupants = 2, PricingMode = "Fixed", MonthlyRent = 3_000_000 });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var room = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        foreach (var (gallery, query) in new[]
+        {
+            ($"/api/properties/{id}/media", $"?propertyId={id}"),
+            ($"/api/properties/{id}/rooms/{room}/media", $"?propertyId={id}&roomId={room}")
+        })
+        {
+            var upload = UploadId(await UploadAsync(fixture, ImageUploads + query, owner.Token, CleanPng));
+            var stored = $"{FakeS3Server.PublicBucket}/{StoredFiles.ListingPrefix}{upload:N}";
+
+            // Leave while storage is still working. The fake drops the deletion if the API gives up its request.
+            var media = await RegisterMediaAsync(fixture, gallery, owner.Token, upload);
+            var deleting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var answered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            s3.Intercept = async request =>
+            {
+                if (request.Method != "DELETE")
+                    return null;
+                deleting.SetResult();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), request.HttpContext.RequestAborted);
+                    answered.SetResult(true);
+                    return null;
+                }
+                catch (OperationCanceledException)
+                {
+                    answered.SetResult(false);
+                    return 500;
+                }
+            };
+            using (var client = fixture.App.GetTestClient())
+            using (var leave = new CancellationTokenSource())
+            using (var request = new HttpRequestMessage(HttpMethod.Delete, $"{gallery}/{media}"))
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", owner.Token);
+                var response = client.SendAsync(request, leave.Token);
+                await deleting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await leave.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => response);
+            }
+            Assert.True(await answered.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            for (var attempt = 0; s3.Objects.ContainsKey(stored) && attempt < 100; attempt++)
+                await Task.Delay(50);
+            Assert.False(s3.Objects.ContainsKey(stored));
+            Assert.DoesNotContain(fixture.Logs, line => line.Contains("was not removed", StringComparison.Ordinal) &&
+                line.Contains(upload.ToString(), StringComparison.Ordinal));
+
+            // An error and a stalled storage call keep the committed deletion and name the upload in the log.
+            foreach (var (respond, reason) in new (Func<HttpRequest, Task<int?>>, string)[]
+            {
+                (_ => Task.FromResult<int?>(500), "returned status 500"),
+                (async request =>
+                {
+                    await Task.Delay(Timeout.Infinite, request.HttpContext.RequestAborted);
+                    return null;
+                }, "timed out")
+            })
+            {
+                media = await RegisterMediaAsync(fixture, gallery, owner.Token, upload);
+                s3.Intercept = request => request.Method == "DELETE" ? respond(request) : Task.FromResult<int?>(null);
+                using (var deleted = await fixture.SendAsync($"{gallery}/{media}", owner.Token, method: HttpMethod.Delete))
+                    Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
+                Assert.True(s3.Objects.ContainsKey(stored));
+                Assert.Single(fixture.Logs, line => line.Contains(upload.ToString(), StringComparison.Ordinal) &&
+                    line.Contains("was not removed", StringComparison.Ordinal) && line.Contains(reason, StringComparison.Ordinal));
+                s3.Intercept = null;
+            }
+        }
+        AssertNoSecretsLogged(fixture, s3);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Files_RepeatedFirstApplicationReportsTheExistingOne()
+    {
+        await using var s3 = await FakeS3Server.StartAsync();
+        await using var fixture = await PropertyFixture.StartAsync(s3);
+        var owner = await fixture.AccountAsync(AuthRoles.Tenant);
+        var upload = UploadId(await UploadAsync(fixture, DocumentUploads, owner.Token, Pdf));
+        var id = await fixture.SubmitAsync(owner.Token, WithDocuments(upload));
+
+        // The applicant lost the response and sends the same request again.
+        var before = s3.Requests.Count;
+        using (var repeated = await fixture.SendAsync("/api/properties", owner.Token, WithDocuments(upload)))
+            await AssertProblemAsync(repeated, HttpStatusCode.Conflict, "property_first_application_exists");
+        Assert.Equal(before, s3.Requests.Count);
+
+        // The same person can still resubmit the application, and add a property after it is approved.
+        await RejectAsync(fixture, id);
+        using (var resubmitted = await fixture.SendAsync($"/api/properties/{id}/resubmit", owner.Token, WithDocuments(upload, version: 2)))
+            Assert.Equal(HttpStatusCode.OK, resubmitted.StatusCode);
+        await ApproveAsync(fixture, id, version: 3);
+        await fixture.SubmitAsync(owner.Token,
+            WithDocuments(UploadId(await UploadAsync(fixture, DocumentUploads, owner.Token, Pdf))));
     }
 
     [FixtureFact(OptIn)]
@@ -357,17 +468,18 @@ public sealed partial class PropertyPostgresTests
             Assert.DoesNotContain(secret, log, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task ApproveAsync(PropertyFixture fixture, Guid id) => await DecideAsync(fixture, id, approve: true);
+    private static async Task ApproveAsync(PropertyFixture fixture, Guid id, long version = 1) =>
+        await DecideAsync(fixture, id, approve: true, version);
     private static async Task RejectAsync(PropertyFixture fixture, Guid id) => await DecideAsync(fixture, id, approve: false);
 
-    private static async Task DecideAsync(PropertyFixture fixture, Guid id, bool approve)
+    private static async Task DecideAsync(PropertyFixture fixture, Guid id, bool approve, long version = 1)
     {
         var admin = await fixture.AccountAsync(AuthRoles.Admin);
         await fixture.EnableAdminAsync(admin.Id, id);
         var property = (await fixture.ReadAsync($"/api/admin/property-applications/{id}", admin.Token)).GetProperty("property");
         using var response = await fixture.SendAsync($"/api/admin/property-applications/{id}/decision", admin.Token, new
         {
-            ExpectedVersion = 1,
+            ExpectedVersion = version,
             EvidenceId = property.GetProperty("evidenceId").GetGuid(),
             Approve = approve,
             Reason = "Kết quả kiểm thử tổng hợp.",
