@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import {
   act,
   createElement,
@@ -23,7 +23,7 @@ import {
   createAccountSession,
   type AccountSession,
 } from '../../src/features/identity/session.ts';
-import { FakeElement, findButton, installDom, loadTsx } from './dom.ts';
+import { findButton, installDom, loadTsx } from './dom.ts';
 
 function access(sid: string, token: string, sub = 'user-1') {
   const claims = Buffer.from(JSON.stringify({ sid, sub })).toString(
