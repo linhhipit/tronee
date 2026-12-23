@@ -1,0 +1,72 @@
+.access-flow,
+.access-form,
+.access-secret {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.access-flow {
+  max-inline-size: 28rem;
+  margin-inline: auto;
+}
+
+.access-flow > p,
+.access-secret p {
+  color: var(--color-text-muted);
+}
+
+.access-flow [role='alert'] {
+  color: var(--color-text);
+  font-weight: var(--fw-semibold);
+}
+
+.access-secret {
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-card);
+}
+
+.access-secret h2 {
+  margin: 0;
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+}
+
+.access-secret p {
+  margin: 0;
+}
+
+.access-secret code {
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.access-form label {
+  display: grid;
+  gap: var(--space-1);
+  font-weight: var(--fw-semibold);
+}
+
+.access-form input {
+  min-inline-size: 0;
+  inline-size: 100%;
+  min-block-size: 44px;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-md);
+  background: var(--color-card);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--fs-h3);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.15em;
+}
+
+.access-flow button {
+  justify-self: start;
+}

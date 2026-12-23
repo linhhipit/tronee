@@ -1,4 +1,6 @@
 import type { RouteObject } from 'react-router';
+import { AdminMfaPage } from '../features/access/AdminMfaPage';
+import { adminMfaPath } from '../features/access/adminMfaApi';
 import {
   AccountPage,
   LoginPage,
@@ -34,8 +36,18 @@ const accountFeature: ShellFeature = {
   paths: { 'sign-in': signInPath, account: '/tai-khoan' },
 };
 
+const accessFeature: ShellFeature = {
+  routes: [],
+  accountRoutes: [{ path: adminMfaPath, element: <AdminMfaPage /> }],
+  paths: {},
+};
+
 // Add a feature here. Its routes and menu items need no other change.
-const features: readonly ShellFeature[] = [noticeFeature, accountFeature];
+const features: readonly ShellFeature[] = [
+  noticeFeature,
+  accountFeature,
+  accessFeature,
+];
 
 export const featureRoutes: RouteObject[] = [
   ...features.flatMap(({ routes }) => routes),
