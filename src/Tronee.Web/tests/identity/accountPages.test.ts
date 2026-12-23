@@ -19,7 +19,10 @@ import {
   Routes,
 } from 'react-router';
 import ts from 'typescript';
-import { createIdentityApi } from '../../src/features/identity/identityApi.ts';
+import {
+  createIdentityApi,
+  IdentityError,
+} from '../../src/features/identity/identityApi.ts';
 import {
   createAccountSession,
   type AccountSession,
@@ -1361,5 +1364,41 @@ test('mounted React: an error stays with the visit that caused it', async (t) =>
         });
       }
     }
+  }
+});
+
+test('an interrupted session check is not shown as a lost connection', async (t) => {
+  const { container } = installDom(t);
+  const { LoginPage, AccountSessionScope } = await loadUi();
+  const state = {
+    kind: 'error',
+    error: new IdentityError(503, 'session_check_interrupted'),
+  };
+  const session = {
+    subscribe: () => () => {},
+    snapshot: () => state,
+  } as unknown as AccountSession;
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      root.render(
+        createElement(
+          AccountSessionScope,
+          { session },
+          createElement(MemoryRouter, null, createElement(LoginPage)),
+        ),
+      );
+    });
+    assert.ok(
+      container.textContent.includes(
+        'Việc kiểm tra phiên bị gián đoạn. Hãy thử lại.',
+      ),
+    );
+    assert.equal(container.textContent.includes('Chưa thể kết nối'), false);
+    assert.ok(findButton(container, 'Thử lại phiên'));
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
   }
 });
