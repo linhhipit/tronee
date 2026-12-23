@@ -2195,6 +2195,10 @@ async function holdRequest(
     offline: false,
     accountsDown: false,
     refreshBodyHangs: false,
+    // Held steps, for the tests that end a session at a chosen point.
+    refresh: null as Promise<Response> | null,
+    accounts: null as Promise<void> | null,
+    lockRelease: null as Promise<void> | null,
   };
   const bodies: Array<{ path: string; status: number; dropped: boolean }> = [];
   const sent: string[] = [];
@@ -2227,6 +2231,7 @@ async function holdRequest(
     const url = String(path);
     if (url === '/api/auth/login' || url === '/api/auth/refresh') {
       if (server.offline) throw new TypeError('offline');
+      if (url === '/api/auth/refresh' && server.refresh) return server.refresh;
       if (url === '/api/auth/login') server.cookie = 'sid-b';
       if (!server.cookie)
         return server.refreshBodyHangs
@@ -2262,6 +2267,7 @@ async function holdRequest(
         await other.promise;
       return open(url, 401, init);
     }
+    if (url === '/api/more') return open(url, 201, init);
     if (url === '/api/renew' && token !== 't1') return Response.json({});
     if (server.revoked.has(bearerSid(init)!) || url === '/api/renew')
       return open(url, 401, init);
@@ -2276,6 +2282,7 @@ async function holdRequest(
       if (answer) return open(url, 401, init);
     }
     if (server.accountsDown) throw new TypeError('offline');
+    await server.accounts;
     if (bearerSid(init) === 'sid-a')
       return Response.json(
         url === '/api/auth/me' ? profileA : server.workspaces,
@@ -2283,7 +2290,13 @@ async function holdRequest(
     return Response.json(url === '/api/auth/me' ? profileB : workspacesB);
   });
 
-  const session = createAccountSession(api, (op) => op());
+  const session = createAccountSession(api, async (op) => {
+    try {
+      return await op();
+    } finally {
+      await server.lockRelease;
+    }
+  });
   await session.login(credentials);
   const received: Response[] = [];
   const startOther = () =>
@@ -2342,6 +2355,7 @@ async function holdRequest(
   return {
     session,
     server,
+    open,
     bodies,
     received,
     outcome,
@@ -2576,4 +2590,234 @@ test('rejected tokens are forgotten after their lifetime, whatever the wall cloc
     monotonic += 200_000;
   }
   session.dispose();
+});
+
+const refreshStates = ['active', 'checking', 'error', 'loading'] as const;
+
+// An open 201 of session A, and a refresh in flight while the screen shows `state`.
+async function holdRefresh(
+  t: TestContext,
+  state: (typeof refreshStates)[number],
+) {
+  const clock = installClock(t);
+  const held = await holdRequest('first', 'body', {});
+  const { session, server } = held;
+  const refresh = deferred<Response>();
+  const lock = deferred<void>();
+  server.refresh = refresh.promise;
+  server.lockRelease = lock.promise;
+  if (state === 'active') {
+    clock.expireTokens();
+    void session.recheck();
+  } else {
+    const caller = new AbortController();
+    void session
+      .request(activeKey(session), '/api/other', { signal: caller.signal })
+      .catch(() => {});
+    await flushTurns();
+    if (state !== 'checking') caller.abort();
+    await flushTurns();
+    // The retry after the error joins the refresh that its last caller left.
+    if (state === 'loading') void session.restore();
+  }
+  await flushTurns();
+  assert.equal(session.snapshot().kind, state);
+  return { ...held, refresh, releaseLock: () => lock.resolve() };
+}
+
+test('the result of a refresh ends the last session, whatever is on screen', async (t) => {
+  for (const state of refreshStates) {
+    for (const result of ['401', 'other account'] as const) {
+      await t.test(`${state}, ${result}`, async (st) => {
+        const held = await holdRefresh(st, state);
+        const { session, server, refresh } = held;
+        const shown: string[] = [];
+        session.subscribe(() => shown.push(session.snapshot().kind));
+        server.cookie = 'sid-b';
+        // Neither the body of the 401 nor the mutex settles before the check.
+        refresh.resolve(
+          result === '401'
+            ? held.open('/api/auth/refresh', 401)
+            : Response.json(access('sid-b', 'b1', 'user-2')),
+        );
+        const { error } = await settledNow(held.outcome, state);
+        assert.equal(error?.code, 'write_completed_session_changed');
+        assert.deepEqual(held.received, []);
+        await flushTurns();
+        const target = held.bodies.find(({ path }) => path === '/api/data');
+        assert.equal(target?.dropped, true);
+        if (result === '401') assert.deepEqual(shown, ['expired']);
+        held.releaseLock();
+        await flushTurns();
+        assert.deepEqual(
+          shown,
+          result === '401'
+            ? ['expired']
+            : {
+                active: ['checking', 'active'],
+                checking: ['expired'],
+                // The new account waits until the user or a check asks for it.
+                error: [],
+                loading: ['active'],
+              }[state],
+        );
+        if (state === 'error' && result === 'other account') {
+          server.refresh = null;
+          await session.restore();
+          const after = session.snapshot();
+          assert.ok(after.kind === 'active');
+          assert.equal(after.account.profile.id, profileB.id);
+        }
+        session.dispose();
+      });
+    }
+  }
+});
+
+test('a refresh that fails for a moment keeps the result of an open write', async (t) => {
+  for (const state of refreshStates) {
+    for (const result of ['offline', '503'] as const) {
+      await t.test(`${state}, ${result}`, async (st) => {
+        const held = await holdRefresh(st, state);
+        if (result === '503') {
+          held.refresh.resolve(new Response(null, { status: 503 }));
+        } else held.refresh.reject(new TypeError('offline'));
+        held.releaseLock();
+        await flushTurns();
+        assert.equal(
+          held.session.snapshot().kind,
+          state === 'active' ? 'active' : 'error',
+        );
+        assert.deepEqual(held.received, []);
+        held.finish();
+        const { value, error } = await settledNow(held.outcome, state);
+        assert.equal(error, null);
+        assert.deepEqual(value, { id: 1 });
+        assert.deepEqual(
+          held.received.map((response: Response) => response.status),
+          [201],
+        );
+        held.session.dispose();
+      });
+    }
+  }
+});
+
+test('a refresh 401 without a session to end leaves a guest', async () => {
+  const api = createIdentityApi(
+    async () => new Response(null, { status: 401 }),
+  );
+  const first = createAccountSession(api, (op) => op());
+  const shown: string[] = [];
+  first.subscribe(() => shown.push(first.snapshot().kind));
+  await first.restore();
+  assert.deepEqual(shown, ['loading', 'guest']);
+  first.dispose();
+
+  const { session, server, outcome } = await holdRequest('first', 'body', {});
+  await session.logout();
+  await settledNow(outcome, 'logout');
+  const guest = session.snapshot();
+  assert.equal(guest.kind, 'guest');
+  server.cookie = null;
+  await session.recheck();
+  assert.equal(session.snapshot(), guest);
+  session.dispose();
+});
+
+test('a refresh that a login replaced does not touch the new session', async (t) => {
+  for (const result of ['401', 'other account'] as const) {
+    await t.test(result, async (st) => {
+      const held = await holdRefresh(st, 'error');
+      const { session, server, refresh } = held;
+      server.lockRelease = null;
+      await session.login(credentials);
+      await settledNow(held.outcome, 'login');
+      const current = session.snapshot();
+      assert.equal(current.kind, 'active');
+      refresh.resolve(
+        result === '401'
+          ? new Response(null, { status: 401 })
+          : Response.json(access('sid-c', 'c1', 'user-3')),
+      );
+      held.releaseLock();
+      await flushTurns();
+      assert.equal(session.snapshot(), current);
+      session.dispose();
+    });
+  }
+});
+
+test('a write started before the mutex is released is never sent for the old session', async (t) => {
+  const held = await holdRefresh(t, 'active');
+  held.server.cookie = 'sid-b';
+  held.refresh.resolve(Response.json(access('sid-b', 'b1', 'user-2')));
+  await flushTurns();
+  // The old account is still on screen here.
+  const outcome = held.session
+    .request(activeKey(held.session), '/api/more', { method: 'POST' })
+    .then(
+      () => null,
+      (error: IdentityError) => error,
+    );
+  await flushTurns();
+  held.releaseLock();
+  const error = await settledNow(outcome, 'write before the release');
+  assert.equal(error?.code, 'session_invalid');
+  assert.equal(
+    held.bodies.some(({ path }) => path === '/api/more'),
+    false,
+  );
+  held.session.dispose();
+});
+
+test('a late 401 of an ended session does not wait for the new one', async () => {
+  const held = await holdRequest('first', 'headers', { status: 401 });
+  const accounts = deferred<void>();
+  held.server.accounts = accounts.promise;
+  void held.session.login(credentials);
+  await flushTurns();
+  assert.equal(held.session.snapshot().kind, 'loading');
+  held.sendHeaders();
+  const { error } = await settledNow(held.outcome, 'late 401');
+  assert.equal(error?.code, 'session_invalid');
+  assert.equal(held.session.snapshot().kind, 'loading');
+  accounts.resolve();
+  await flushTurns();
+  assert.equal(held.session.snapshot().kind, 'active');
+  held.session.dispose();
+});
+
+test('a request that waits for a refresh ends with its session', async (t) => {
+  for (const waiting of ['late', 'recovery'] as const) {
+    for (const how of ['logout', 'login', 'dispose'] as const) {
+      await t.test(`${waiting}, ${how}`, async (st) => {
+        const clock = installClock(st);
+        const held = await holdRequest('first', 'headers', { status: 401 });
+        const { session, server } = held;
+        if (waiting === 'late') {
+          // A renewal replaces the token, then the next one stays in flight.
+          clock.expireTokens();
+          await session.recheck();
+          clock.expireTokens();
+        }
+        const refresh = deferred<Response>();
+        server.refresh = refresh.promise;
+        if (waiting === 'late') void session.recheck();
+        await flushTurns();
+        held.sendHeaders();
+        await flushTurns();
+        assert.equal(
+          session.snapshot().kind,
+          waiting === 'late' ? 'active' : 'checking',
+        );
+        await held.endSession(how);
+        const { error } = await settledNow(held.outcome, how);
+        assert.equal(error?.code, 'session_invalid');
+        refresh.resolve(new Response(null, { status: 401 }));
+        await flushTurns();
+        session.dispose();
+      });
+    }
+  }
 });

@@ -271,15 +271,15 @@ export function createAccountSession(
   let logoutSeq = 0;
   let pendingLogout: PendingLogout | null = null;
   let snapshot: Snapshot = { kind: 'loading' };
-  // Counts the sessions that have ended. Only bumpGeneration advances it.
+  // Counts the sessions that have ended. Only recheckOpen advances it.
   let boundary = 0;
   let lastAccess: Access | null = null;
   // Tokens that the server answered with 401. A refresh in the same second can
   // return the same string again, and it must never be sent again (D57-164).
   // The value is the time of the rejection on the monotonic clock.
   const rejectedTokens = new Map<string, number>();
-  // One entry per response that is still open. Each checks its session again after
-  // every generation change, so nobody waits for a body that cannot be used.
+  // One entry per response that is still open, and per request that waits for a
+  // running check. Each checks its session again after every change.
   const openResponses = new Set<() => void>();
   // Either a flow (restore, recheck, guest check, login) or a request recovery
   // owns the current turn. Later signals join the owner.
@@ -352,37 +352,34 @@ export function createAccountSession(
     if (!isCurrent(gen, owner)) throw expired();
   }
 
+  function recheckOpen(sessionEnded: boolean) {
+    if (sessionEnded) boundary++;
+    // Waits for the current step to finish, so the checks see its final state.
+    queueMicrotask(() => {
+      for (const checkAgain of openResponses) checkAgain();
+    });
+  }
+
   // Every state change comes through here and says whether it ends the session.
   // Logout, login, another account, a confirmed expiry and dispose end it. A renewal,
   // new rights, 'checking' and a temporary error do not: a write still reports fully.
   function bumpGeneration(sessionEnded = false) {
-    if (sessionEnded) boundary++;
     generation++;
     committed = null;
     flow = undefined;
     recovery = undefined;
     turn = undefined;
-    // Waits for the current step to finish, so the checks see its final state.
-    queueMicrotask(() => {
-      for (const checkAgain of openResponses) checkAgain();
-    });
+    recheckOpen(sessionEnded);
     return generation;
   }
 
-  function enterChecking(
-    expectedGen: number,
-    owner: number,
-    sessionEnded = false,
-  ): number | null {
+  function enterChecking(expectedGen: number, owner: number): number | null {
     if (!isCurrent(expectedGen, owner)) return null;
     // Hiding the profile does not end the turn or change its owner.
     const kept = { flow, turn };
-    const nextGen = bumpGeneration(sessionEnded);
+    const nextGen = bumpGeneration();
     ({ flow, turn } = kept);
-    // A check that began without an account keeps showing 'loading'.
-    if (!sessionEnded || snapshot.kind !== 'loading') {
-      publish({ kind: 'checking' });
-    }
+    publish({ kind: 'checking' });
     return nextGen;
   }
 
@@ -481,20 +478,25 @@ export function createAccountSession(
   }
 
   // Refreshes once per turn under the mutex without changing the committed account.
+  // While the turn lasts, the result decides at once whether the last session has
+  // ended, whatever is on screen and whoever still waits. A temporary error does not.
   async function refreshOnce(gen: number, owner: number): Promise<Access> {
     requireCurrent(gen, owner);
     const current = (turn ??= {});
+    const isTurn = () => !disposed && owner === lifecycle && turn === current;
     const requireTurn = () => {
-      if (disposed || owner !== lifecycle || turn !== current) throw expired();
+      if (!isTurn()) throw expired();
     };
     current.refresh ??= lock(async () => {
       requireTurn();
       const next = await api.refresh(() => {
-        // End the session on the 401 status, before the body or mutex settles.
-        if (turn !== current) return;
-        if (['active', 'checking'].includes(snapshot.kind)) clear('expired');
+        // On the 401 status, before the body or mutex settles. A tab that never
+        // had a session, or signed out, has none to end and stays a guest.
+        if (isTurn() && everActive) clear('expired');
       });
       requireTurn();
+      // Another account. The screen changes only when a check or the user asks.
+      if (lastAccess && !sameSession(lastAccess, next)) recheckOpen(true);
       return next;
     });
     return current.refresh;
@@ -537,8 +539,8 @@ export function createAccountSession(
     previous: Access | null,
   ) {
     let gen = startGen;
-    const hide = (sessionEnded = false) => {
-      gen = enterChecking(gen, owner, sessionEnded) ?? gen;
+    const hide = () => {
+      gen = enterChecking(gen, owner) ?? gen;
     };
     const end = () => {
       if (isCurrent(gen, owner)) clear(everActive ? 'expired' : 'guest');
@@ -556,8 +558,7 @@ export function createAccountSession(
       }
       const next = await refreshOnce(gen, owner);
       requireCurrent(gen, owner);
-      // Also after an error, when no account is on screen to compare with.
-      if (lastAccess && !sameSession(lastAccess, next)) hide(true);
+      if (previous && !sameSession(previous, next)) hide();
       const read = await readAccount(next, end);
       requireCurrent(gen, owner);
       if (read.kind !== 'ok') throw read.error;
@@ -745,6 +746,26 @@ export function createAccountSession(
     }
   }
 
+  // Waits for `step`, but never longer than the session of the request lasts.
+  async function untilSessionEnds<T>(
+    step: Promise<T>,
+    sentBoundary: number,
+    signal?: AbortSignal | null,
+  ): Promise<T> {
+    const ending = new AbortController();
+    const checkAgain = () => {
+      if (boundary !== sentBoundary) ending.abort(expired());
+    };
+    checkAgain();
+    openResponses.add(checkAgain);
+    const stop = signal
+      ? AbortSignal.any([signal, ending.signal])
+      : ending.signal;
+    return abortable(step, stop).finally(() =>
+      openResponses.delete(checkAgain),
+    );
+  }
+
   // Handles a 401 for a request whose generation has passed. The request is sent
   // at most once more, and never with the token that was just rejected.
   async function retryLate(
@@ -758,7 +779,7 @@ export function createAccountSession(
       committed?.access.accessToken === rejected.accessToken;
     if (!stillUsed()) {
       const running = flow?.settled ?? recovery?.settled;
-      if (running) await abortable(running, init?.signal);
+      if (running) await untilSessionEnds(running, sentBoundary, init?.signal);
     }
     if (boundary !== sentBoundary) throw expired();
     if (snapshot.kind === 'error') throw snapshot.error;
@@ -795,7 +816,11 @@ export function createAccountSession(
     let owned: ReturnType<typeof own> | undefined;
     let verified = Promise.resolve();
     try {
-      const next = await abortable(slot.refreshPromise, signal);
+      const next = await untilSessionEnds(
+        slot.refreshPromise,
+        sentBoundary,
+        signal,
+      );
       if (!isSlotCurrent(slot)) throw expired();
       if (!sameSession(previousAccess, next)) throw expired();
       // The renewal may return the token that was just rejected. Stop there.
@@ -852,7 +877,7 @@ export function createAccountSession(
     const checkAgain = () => {
       // A read from a superseded generation never reaches the caller. A write only
       // loses its data when the session ends, and then reports that it completed.
-      if (read ? isReadCurrent() : boundary === sentBoundary) return;
+      if (boundary === sentBoundary && (!read || isReadCurrent())) return;
       ending.abort(!read && response.ok ? writeOutlivedSession() : expired());
     };
     // An abort by the caller does not hide the outcome of a write.
