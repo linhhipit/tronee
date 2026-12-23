@@ -109,6 +109,8 @@ async function mountPage(
         sessionVerified: server.verified,
       });
     if (path === '/api/auth/admin-mfa/enrollment') {
+      if (server.status === 'Active')
+        return problem(409, 'admin_mfa_already_active');
       server.begun++;
       server.status = 'Pending';
       return Response.json({ secret, otpauthUri: 'otpauth://totp/x' });
@@ -243,6 +245,15 @@ test('the key and the typed code survive a check and a renewal of the session', 
   await page.submit();
   assert.equal(page.server.begun, 1);
   assert.deepEqual(page.server.codes, ['confirm 123456']);
+});
+
+test('MFA that another tab activated can be loaded after the refusal', async (t) => {
+  const page = await mountPage(t, 'NotEnrolled', { path: adminMfaPath });
+  page.server.status = 'Active';
+  await page.click('Tạo khóa thiết lập');
+  assert.match(page.text(), /Trạng thái xác thực vừa thay đổi/);
+  await page.click('Tải lại trạng thái');
+  assert.match(page.text(), /Nhập mã xác thực/);
 });
 
 test('the key is dropped when the session ends', async (t) => {

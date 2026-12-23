@@ -73,6 +73,7 @@ export async function openApp<Container extends View>(
     // Without an account, the app starts for a guest.
     signedIn?: boolean;
     workspaces: object;
+    role?: string;
     answer(path: string, init?: RequestInit): Response | Promise<Response>;
   },
 ) {
@@ -134,6 +135,7 @@ export async function openApp<Container extends View>(
         id: server.user,
         email: 'synth@example.invalid',
         displayName: 'Nguyễn Minh Thử',
+        role: options.role,
       });
     if (to === '/api/auth/workspaces') return Response.json(options.workspaces);
     if (to.startsWith('/api/notifications'))
