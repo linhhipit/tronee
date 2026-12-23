@@ -477,7 +477,7 @@ type Gate =
 function ProtectedNoticePage({ contract }: { contract: boolean }) {
   const { client, auth, navigation, intent } = useWebShell();
   // While the session is being checked, it is not known yet whether to sign in.
-  const mustSignIn = !auth?.recovery || auth.ended === true;
+  const mustSignIn = !client && (!auth?.recovery || auth.ended === true);
   const { pathname, search, hash } = useLocation();
   const [gate, setGate] = useState<Gate>({ status: 'loading' });
 
@@ -510,7 +510,8 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
         return;
       }
       setGate({ status: 'ready', retained, path });
-      if (retained && !contract) intent.clear();
+      // ContractPage clears it after it has read the contract.
+      if (retained && !(contract && client.contract)) intent.clear();
     });
     return () => {
       active = false;

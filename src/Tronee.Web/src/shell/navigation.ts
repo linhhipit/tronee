@@ -83,6 +83,9 @@ export type DestinationPaths = Readonly<Partial<Record<DestinationId, string>>>;
 // What a feature adds to the Web app. src/routing/features.tsx lists them all.
 export type ShellFeature = {
   readonly routes: readonly RouteObject[];
+  // Pages with data of the account. They are hidden, but stay mounted, while the
+  // session is being checked.
+  readonly accountRoutes?: readonly RouteObject[];
   readonly paths: DestinationPaths;
 };
 

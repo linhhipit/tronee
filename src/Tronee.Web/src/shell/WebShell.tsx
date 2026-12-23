@@ -3,12 +3,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import {
   buildShellNavigation,
   signInPath,
@@ -61,7 +62,8 @@ export type ShellAuthentication = {
   signIn(): void;
   switchAccount(): void;
   // Shown in place of protected content while no account can be on screen:
-  // the session is being checked, has ended, or could not be checked.
+  // the session is being checked, has ended, or could not be checked. With a
+  // client, the same session is being checked and SessionCover hides its pages.
   readonly recovery?: ReactNode;
   // The session is over, so the page has to be opened again after signing in.
   readonly ended?: boolean;
@@ -234,6 +236,34 @@ export function useWebShell() {
   const value = useContext(Shell);
   if (!value) throw new Error('Missing Web shell provider.');
   return value;
+}
+
+// Hides the pages of an account while its session is being checked. They stay
+// mounted, so their requests, input and focus survive a token renewal.
+export function SessionCover() {
+  const { client, auth } = useWebShell();
+  const recovery = client ? auth?.recovery : null;
+  const covered = Boolean(recovery);
+  const focused = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!covered) return;
+    focused.current = document.activeElement as HTMLElement | null;
+    return () => {
+      const { activeElement } = document;
+      // The browser moves the focus off a hidden element. Give it back.
+      if (!activeElement || activeElement === document.body)
+        focused.current?.focus();
+      focused.current = null;
+    };
+  }, [covered]);
+  return (
+    <>
+      {recovery}
+      <div hidden={covered}>
+        <Outlet />
+      </div>
+    </>
+  );
 }
 
 export function WorkspaceNavigation() {
