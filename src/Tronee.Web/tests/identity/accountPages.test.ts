@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { act, createElement, type ReactNode } from 'react';
+import {
+  act,
+  createElement,
+  Fragment,
+  StrictMode,
+  type ReactNode,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   createMemoryRouter,
@@ -326,6 +332,7 @@ let uiLoader:
       }) => ReactNode;
       LoginPage: () => ReactNode;
       RegisterPage: () => ReactNode;
+      VerifyEmailPage: () => ReactNode;
       AccountSessionProvider: (props: {
         enabled?: boolean;
         api?: ReturnType<typeof createIdentityApi>;
@@ -399,6 +406,7 @@ function loadUi() {
       }) => ReactNode,
       LoginPage: pages.LoginPage as unknown as () => ReactNode,
       RegisterPage: pages.RegisterPage as unknown as () => ReactNode,
+      VerifyEmailPage: pages.VerifyEmailPage as unknown as () => ReactNode,
       AccountSessionProvider:
         sessionUi.AccountSessionProvider as unknown as (props: {
           enabled?: boolean;
@@ -1010,6 +1018,348 @@ test('mounted React: a page the user has left does not navigate when its action 
         root.unmount();
       });
       session.dispose();
+    }
+  }
+});
+
+test('mounted React: an action from an earlier visit to the same path does not navigate', async (t) => {
+  const { container } = installDom(t);
+  const { AccountPage, LoginPage, RegisterPage, AccountSessionScope } =
+    await loadUi();
+  const savedFormData = globalThis.FormData;
+  t.after(() => {
+    globalThis.FormData = savedFormData;
+  });
+  globalThis.FormData = class {
+    get(name: string) {
+      return name === 'email' ? credentials.email : credentials.password;
+    }
+  } as unknown as typeof FormData;
+  const pages = {
+    login: [LoginPage, '/dang-nhap', '/'],
+    register: [RegisterPage, '/dang-ky', '/xac-minh-email'],
+    logout: [AccountPage, '/tai-khoan', '/'],
+  } as const;
+  // stay: the page is still the same visit. again: a new location on the same
+  // path. back: a new location, then back to the first history entry.
+  for (const action of ['login', 'register', 'logout'] as const) {
+    for (const move of ['stay', 'again', 'back'] as const)
+      for (const strict of [false, true]) {
+        const label = `${action} ${move}${strict ? ' StrictMode' : ''}`;
+        await t.test(label, async () => {
+          const [page, start, target] = pages[action];
+          const gate = deferred<Response>();
+          let hold = false;
+          let signedOutCalls = 0;
+          const api = createIdentityApi(async (path) => {
+            if (hold && path === `/api/auth/${action}`)
+              return await gate.promise;
+            if (path === '/api/auth/login')
+              return Response.json(access('sid-a', 't1', profileA.id));
+            if (path === '/api/auth/me') return Response.json(profileA);
+            if (path === '/api/auth/workspaces')
+              return Response.json(workspaces);
+            return new Response(null, { status: 401 });
+          });
+          const session = createAccountSession(api, (op) => op());
+          if (action === 'logout') await session.login(credentials);
+          else await session.restore();
+          hold = true;
+          // An active account makes the login page redirect by itself. Keep the
+          // snapshot as guest, so only the callback can leave the page.
+          const shown: AccountSession =
+            action === 'login'
+              ? {
+                  ...session,
+                  login: async () => {
+                    await gate.promise;
+                  },
+                }
+              : session;
+          const router = createMemoryRouter(
+            [
+              {
+                path: start,
+                element: createElement(
+                  page as (props: { onSignedOut?: () => void }) => ReactNode,
+                  { onSignedOut: () => signedOutCalls++ },
+                ),
+              },
+              { path: '*', element: createElement('p', null, 'OTHER-PAGE') },
+            ],
+            { initialEntries: [start] },
+          );
+          const root = createRoot(container as unknown as HTMLElement);
+          try {
+            await act(async () => {
+              root.render(
+                createElement(
+                  strict ? StrictMode : Fragment,
+                  null,
+                  createElement(
+                    AccountSessionScope,
+                    { session: shown },
+                    createElement(RouterProvider, { router }),
+                  ),
+                ),
+              );
+            });
+            await flushUi();
+            await act(async () => {
+              if (action === 'logout')
+                findButton(container, 'Đăng xuất')!.click();
+              else {
+                const form = container.querySelectorAll('form')[0]!;
+                Object.assign(form, { querySelector: () => null });
+                form.dispatchEvent(
+                  new Event('submit', { bubbles: true, cancelable: true }),
+                );
+              }
+            });
+            await flushUi();
+            if (move !== 'stay') {
+              await act(async () => {
+                await router.navigate(start, { state: { visit: 2 } });
+              });
+            }
+            if (move === 'back') {
+              await act(async () => {
+                await router.navigate(-1);
+              });
+            }
+            const visits: string[] = [];
+            let { key } = router.state.location;
+            const unsubscribe = router.subscribe(({ location }) => {
+              if (location.key === key) return;
+              key = location.key;
+              visits.push(location.pathname);
+            });
+            await act(async () => {
+              gate.resolve(
+                new Response(null, { status: action === 'logout' ? 204 : 202 }),
+              );
+            });
+            await flushUi();
+            unsubscribe();
+            if (move === 'stay') assert.deepEqual(visits, [target], label);
+            // A guest on the account page is sent to login by the page itself.
+            // StrictMode runs the mount effect of <Navigate> twice.
+            else if (action === 'logout')
+              assert.deepEqual(
+                visits,
+                strict ? ['/dang-nhap', '/dang-nhap'] : ['/dang-nhap'],
+                label,
+              );
+            else assert.deepEqual(visits, [], label);
+            assert.equal(
+              signedOutCalls,
+              action === 'logout' && move === 'stay' ? 1 : 0,
+              label,
+            );
+            assert.equal(
+              Boolean(router.state.location.state?.signedOut),
+              action === 'logout' && move === 'stay',
+              label,
+            );
+          } finally {
+            await act(async () => {
+              root.unmount();
+            });
+            session.dispose();
+          }
+        });
+      }
+  }
+});
+
+test('mounted React: a login that settles on a new visit still leaves the login page once', async (t) => {
+  const { container } = installDom(t);
+  const { LoginPage, AccountSessionScope } = await loadUi();
+  const savedFormData = globalThis.FormData;
+  t.after(() => {
+    globalThis.FormData = savedFormData;
+  });
+  globalThis.FormData = class {
+    get(name: string) {
+      return name === 'email' ? credentials.email : credentials.password;
+    }
+  } as unknown as typeof FormData;
+  const gate = deferred<Response>();
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return await gate.promise;
+    if (path === '/api/auth/me') return Response.json(profileA);
+    if (path === '/api/auth/workspaces') return Response.json(workspaces);
+    return new Response(null, { status: 401 });
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.restore();
+  const router = createMemoryRouter(
+    [
+      { path: '/dang-nhap', element: createElement(LoginPage) },
+      { path: '*', element: createElement('p', null, 'OTHER-PAGE') },
+    ],
+    { initialEntries: ['/dang-nhap'] },
+  );
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      root.render(
+        createElement(
+          AccountSessionScope,
+          { session },
+          createElement(RouterProvider, { router }),
+        ),
+      );
+    });
+    await act(async () => {
+      const form = container.querySelectorAll('form')[0]!;
+      Object.assign(form, { querySelector: () => null });
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () => {
+      await router.navigate('/dang-nhap');
+    });
+    const visits: string[] = [];
+    let { key } = router.state.location;
+    router.subscribe(({ location }) => {
+      if (location.key === key) return;
+      key = location.key;
+      visits.push(location.pathname);
+    });
+    await act(async () => {
+      gate.resolve(Response.json(access('sid-a', 't1', profileA.id)));
+    });
+    await flushUi();
+    assert.equal(session.snapshot().kind, 'active');
+    assert.deepEqual(visits, ['/']);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    session.dispose();
+  }
+});
+
+test('mounted React: an error stays with the visit that caused it', async (t) => {
+  const { container } = installDom(t);
+  const { LoginPage, RegisterPage, VerifyEmailPage, AccountSessionScope } =
+    await loadUi();
+  const savedFormData = globalThis.FormData;
+  t.after(() => {
+    globalThis.FormData = savedFormData;
+  });
+  globalThis.FormData = class {
+    get(name: string) {
+      return name === 'email' ? credentials.email : credentials.password;
+    }
+  } as unknown as typeof FormData;
+  // The verification page looks for a token in the address.
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { hash: '', pathname: '/trang' },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'location'));
+  const pages = {
+    login: [LoginPage, 0],
+    register: [RegisterPage, 0],
+    'verify-email': [VerifyEmailPage, 0],
+    'resend-verification': [VerifyEmailPage, 1],
+  } as const;
+  const start = '/trang';
+  for (const action of Object.keys(pages) as (keyof typeof pages)[]) {
+    // late: the error arrives on the new visit. shown: it was on screen before.
+    for (const when of ['late', 'shown'] as const) {
+      for (const move of ['stay', 'again', 'back'] as const) {
+        const label = `${action} ${when} ${move}`;
+        await t.test(label, async () => {
+          const [page, index] = pages[action];
+          const answers: ReturnType<typeof deferred<Response>>[] = [];
+          const api = createIdentityApi(async (path) => {
+            if (path !== `/api/auth/${action}`)
+              return new Response(null, { status: 401 });
+            const answer = deferred<Response>();
+            answers.push(answer);
+            return await answer.promise;
+          });
+          const session = createAccountSession(api, (op) => op());
+          await session.restore();
+          const router = createMemoryRouter(
+            [{ path: start, element: createElement(page) }],
+            { initialEntries: [start] },
+          );
+          const root = createRoot(container as unknown as HTMLElement);
+          const submit = async () => {
+            await act(async () => {
+              const form = container.querySelectorAll('form')[index]!;
+              Object.assign(form, { querySelector: () => null });
+              form.dispatchEvent(
+                new Event('submit', { bubbles: true, cancelable: true }),
+              );
+            });
+            await flushUi();
+          };
+          const fail = async () => {
+            await act(async () => {
+              answers.at(-1)!.resolve(new Response(null, { status: 503 }));
+            });
+            await flushUi();
+          };
+          const alerts = () =>
+            container
+              .querySelectorAll('p')
+              .filter((p) => p.getAttribute('role') === 'alert')
+              .map((p) => p.textContent);
+          const message = [
+            'Chưa thể kết nối với Tronee. Hãy kiểm tra kết nối rồi thử lại.',
+          ];
+          try {
+            await act(async () => {
+              root.render(
+                createElement(
+                  AccountSessionScope,
+                  { session },
+                  createElement(RouterProvider, { router }),
+                ),
+              );
+            });
+            await flushUi();
+            await submit();
+            assert.equal(answers.length, 1);
+            if (when === 'shown') {
+              await fail();
+              assert.deepEqual(alerts(), message);
+            }
+            if (move !== 'stay')
+              await act(async () => {
+                await router.navigate(start, { state: { visit: 2 } });
+              });
+            if (move === 'back')
+              await act(async () => {
+                await router.navigate(-1);
+              });
+            if (when === 'late') {
+              // The first action still runs, so a second submit does nothing.
+              await submit();
+              assert.equal(answers.length, 1);
+              await fail();
+            }
+            assert.deepEqual(alerts(), move === 'stay' ? message : []);
+            // The visit on screen can act again, and shows its own error.
+            await submit();
+            assert.equal(answers.length, 2);
+            assert.deepEqual(alerts(), []);
+            await fail();
+            assert.deepEqual(alerts(), message);
+          } finally {
+            await act(async () => {
+              root.unmount();
+            });
+            session.dispose();
+          }
+        });
+      }
     }
   }
 });

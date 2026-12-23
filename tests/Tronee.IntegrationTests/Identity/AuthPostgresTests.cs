@@ -502,6 +502,126 @@ public sealed class AuthPostgresTests
         }
     }
 
+    [FixtureFact(OptIn)]
+    public Task RefreshBeforeTargetedLogoutLeavesNoUsableToken() => RaceRefreshWithLogoutAsync(refreshFirst: true, targeted: true);
+
+    [FixtureFact(OptIn)]
+    public Task RefreshBeforeEmptyBodyLogoutLeavesNoUsableToken() => RaceRefreshWithLogoutAsync(refreshFirst: true, targeted: false);
+
+    [FixtureFact(OptIn)]
+    public Task TargetedLogoutBeforeRefreshIssuesNoToken() => RaceRefreshWithLogoutAsync(refreshFirst: false, targeted: true);
+
+    [FixtureFact(OptIn)]
+    public Task EmptyBodyLogoutBeforeRefreshIssuesNoToken() => RaceRefreshWithLogoutAsync(refreshFirst: false, targeted: false);
+
+    // Both requests queue on the session row before either can decide. PostgreSQL serves the row in queue
+    // order, so the request that waits first wins. Web logout names its session, Mobile sends an empty body.
+    private static async Task RaceRefreshWithLogoutAsync(bool refreshFirst, bool targeted)
+    {
+        // The API stops a statement after two seconds. Keep that limit out of the time both requests queue here.
+        await using var fixture = await IdentityFixture.StartAsync(configure: builder =>
+            builder.Services.ConfigureDbContext<TroneeDbContext>(options =>
+                options.UseNpgsql(database => database.CommandTimeout(60))));
+        const string email = "logout-race@example.invalid";
+        const string passphrase = "synthetic logout race passphrase";
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var now = DateTimeOffset.UtcNow;
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            db.Set<AuthUser>().Add(new AuthUser
+            {
+                Id = Guid.NewGuid(),
+                Email = email,
+                NormalizedEmail = email.ToUpperInvariant(),
+                DisplayName = "Fixture Logout Race",
+                PasswordHash = scope.ServiceProvider.GetRequiredService<IdentityPasswords>().Hash(passphrase),
+                Role = AuthRoles.Tenant,
+                CreatedAt = now,
+                VerifiedAt = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var original = await fixture.LoginAsync(email, passphrase);
+        var sessionId = ReadSidClaim(original.Access);
+
+        Task<HttpResponseMessage> refreshing;
+        Task<HttpResponseMessage> loggingOut;
+        await using (var blocker = await fixture.ConnectAsync())
+        await using (var transaction = await blocker.BeginTransactionAsync())
+        {
+            await using (var hold = new NpgsqlCommand(
+                "SELECT 1 FROM \"AuthSessions\" WHERE \"Id\" = @id FOR UPDATE", blocker, transaction))
+            {
+                hold.Parameters.AddWithValue("id", sessionId);
+                Assert.Equal(1, await hold.ExecuteScalarAsync());
+            }
+
+            if (refreshFirst)
+            {
+                refreshing = RefreshAsync();
+                var first = Assert.Single(await fixture.WaitForLockWaitersAsync(blocker.ProcessID, 1));
+                loggingOut = LogoutAsync();
+                Assert.Contains(first, await fixture.WaitForLockWaitersAsync(blocker.ProcessID, 2));
+            }
+            else
+            {
+                loggingOut = LogoutAsync();
+                var first = Assert.Single(await fixture.WaitForLockWaitersAsync(blocker.ProcessID, 1));
+                refreshing = RefreshAsync();
+                Assert.Contains(first, await fixture.WaitForLockWaitersAsync(blocker.ProcessID, 2));
+            }
+
+            Assert.False(refreshing.IsCompleted);
+            Assert.False(loggingOut.IsCompleted);
+            await transaction.CommitAsync();
+        }
+
+        using var refresh = await refreshing.WaitAsync(TimeSpan.FromSeconds(30));
+        using var logout = await loggingOut.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        await AssertUnusableAsync(original);
+        if (refreshFirst)
+        {
+            // The refresh had already succeeded, but logout revoked the session that owns its new tokens.
+            var issued = await IdentityFixture.ReadSessionAsync(refresh);
+            Assert.NotEqual(original.Cookie, issued.Cookie);
+            Assert.Equal(sessionId, ReadSidClaim(issued.Access));
+            await AssertUnusableAsync(issued);
+        }
+        else
+        {
+            await AuthEndpointsTests.AssertProblemAsync(refresh, HttpStatusCode.Unauthorized, "session_invalid");
+        }
+
+        await using var finalScope = fixture.App.Services.CreateAsyncScope();
+        var finalDb = finalScope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        Assert.NotNull((await finalDb.Set<AuthSession>().AsNoTracking().SingleAsync()).RevokedAt);
+        Assert.Equal(refreshFirst ? 2 : 1, await finalDb.Set<RefreshCredential>().CountAsync());
+        Assert.Equal(refreshFirst ? 1 : 0, await finalDb.Set<RefreshCredential>().CountAsync(item => item.UsedAt != null));
+
+        Task<HttpResponseMessage> RefreshAsync() => fixture.PostAsync("refresh", cookie: original.Cookie);
+
+        Task<HttpResponseMessage> LogoutAsync() => targeted
+            ? fixture.PostAsync("logout", new { sessionId = sessionId.ToString() }, original.Cookie, original.Access)
+            : fixture.PostAsync("logout", cookie: original.Cookie);
+
+        async Task AssertUnusableAsync((string Access, string Cookie) tokens)
+        {
+            // Read the revocation first: reusing a spent cookie would revoke the session by itself.
+            await using (var scope = fixture.App.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+                Assert.NotNull((await db.Set<AuthSession>().AsNoTracking().SingleAsync()).RevokedAt);
+            }
+
+            using var profile = await fixture.GetAsync("/api/auth/me", tokens.Access);
+            Assert.Equal(HttpStatusCode.Unauthorized, profile.StatusCode);
+            using var renewed = await fixture.PostAsync("refresh", cookie: tokens.Cookie);
+            await AuthEndpointsTests.AssertProblemAsync(renewed, HttpStatusCode.Unauthorized, "session_invalid");
+        }
+    }
+
     private static Guid ReadSidClaim(string jwt)
     {
         var payload = jwt.Split('.')[1].Replace('-', '+').Replace('_', '/');
@@ -593,6 +713,61 @@ public sealed class AuthPostgresTests
 
                 await DropAsync(control, schema, schemaCreated);
                 throw;
+            }
+        }
+
+        // A connection outside the API, on the same schema.
+        public async Task<NpgsqlConnection> ConnectAsync()
+        {
+            var settings = new NpgsqlConnectionStringBuilder(
+                Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres"))
+            {
+                SearchPath = schema
+            };
+            var connection = new NpgsqlConnection(settings.ConnectionString);
+            try
+            {
+                await connection.OpenAsync();
+                return connection;
+            }
+            catch
+            {
+                await connection.DisposeAsync();
+                throw;
+            }
+        }
+
+        // Returns the backends that wait for the blocker, or for another backend that waits for it.
+        public async Task<int[]> WaitForLockWaitersAsync(int blockerPid, int expected)
+        {
+            const string sql = """
+                WITH waiting AS MATERIALIZED (
+                    SELECT a.pid, pg_blocking_pids(a.pid) AS blockers
+                    FROM pg_stat_activity AS a
+                    WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
+                      AND EXISTS (SELECT 1 FROM pg_locks AS l WHERE l.pid = a.pid AND NOT l.granted)
+                )
+                SELECT coalesce(array_agg(w.pid), '{}') FROM waiting AS w
+                WHERE @blocker = ANY(w.blockers) OR EXISTS (
+                    SELECT 1 FROM waiting AS ahead WHERE @blocker = ANY(ahead.blockers) AND ahead.pid = ANY(w.blockers))
+                """;
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
+            while (true)
+            {
+                await using var command = new NpgsqlCommand(sql, control);
+                command.Parameters.AddWithValue("blocker", blockerPid);
+                var waiters = (int[])(await command.ExecuteScalarAsync())!;
+                if (waiters.Length == expected)
+                {
+                    return waiters;
+                }
+
+                if (DateTimeOffset.UtcNow > deadline)
+                {
+                    throw new TimeoutException($"Expected {expected} requests waiting for the session row, saw {waiters.Length}.");
+                }
+
+                await Task.Delay(10);
             }
         }
 
