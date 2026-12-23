@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 
@@ -33,7 +34,16 @@ client_forwarded_headers = (
     ("X-Forwarded-For", "203.0.113.23, 203.0.113.24"),
     ("X-Forwarded-Host", "fixture.example.invalid"),
     ("X-Forwarded-Proto", "https"),
+    ("CF-Connecting-IP", "198.51.100.77"),
 )
+upload_smoke_path = "/api/files/uploads/smoke-fixture"
+one_mb_plus_one = 1024 * 1024 + 1
+two_mb = 2 * 1024 * 1024
+ten_mb = 10 * 1024 * 1024
+eleven_mb_plus_one = 11 * 1024 * 1024 + 1
+r2_smoke_host = "0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+r2_forbidden_sni = "forbidden.example.invalid"
+mail_host = "mail-dev.example.invalid"
 DAL = [{
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
@@ -71,6 +81,134 @@ def parse_wget(result):
     return Response(status, content_type[1].strip().lower() if content_type else "", result.stdout)
 
 
+def parse_raw_http(raw):
+    if not raw or b"\r\n\r\n" not in raw:
+        raise AssertionError("Expected a complete HTTP/1.x response")
+    head_bytes, body = raw.split(b"\r\n\r\n", 1)
+    head = head_bytes.decode("iso-8859-1", errors="replace")
+    lines = head.split("\r\n")
+    status_match = re.match(r"^HTTP/1\.[01]\s+(\d{3})\b", lines[0])
+    if not status_match:
+        raise AssertionError(f"Invalid HTTP status line: {lines[0]!r}")
+    status = int(status_match.group(1))
+    content_type = ""
+    chunked = False
+    for line in lines[1:]:
+        if ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        lowered = name.strip().lower()
+        if lowered == "content-type":
+            content_type = value.split(";", 1)[0].strip().lower()
+        elif lowered == "transfer-encoding" and "chunked" in value.lower():
+            chunked = True
+    if chunked:
+        decoded = bytearray()
+        cursor = 0
+        while True:
+            end = body.find(b"\r\n", cursor)
+            if end == -1:
+                raise AssertionError("Malformed chunked HTTP body")
+            size_token = body[cursor:end].split(b";", 1)[0].strip()
+            size = int(size_token, 16)
+            cursor = end + 2
+            if size == 0:
+                break
+            decoded.extend(body[cursor:cursor + size])
+            cursor += size + 2
+        body = bytes(decoded)
+    return Response(status, content_type, body)
+
+
+def tls_client_hello(server_name):
+    """Build a minimal RFC 5246 TLS 1.2 ClientHello record carrying the given SNI."""
+    host = server_name.encode("ascii")
+    sni_entry = b"\x00" + len(host).to_bytes(2, "big") + host
+    sni_list = len(sni_entry).to_bytes(2, "big") + sni_entry
+    sni_ext = b"\x00\x00" + len(sni_list).to_bytes(2, "big") + sni_list
+    extensions = len(sni_ext).to_bytes(2, "big") + sni_ext
+    body = (
+        b"\x03\x03"
+        + (b"\x00" * 32)
+        + b"\x00"
+        + b"\x00\x02\x00\x9c"
+        + b"\x01\x00"
+        + extensions
+    )
+    handshake = b"\x01" + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + len(handshake).to_bytes(2, "big") + handshake
+
+
+def send_raw_tcp(container, server, port, payload, *, timeout=30, command=None):
+    """Send raw bytes over nc while keeping stdin open until the server closes the socket."""
+    cmd = command or ["docker", "exec", "-i", container, "nc", server, str(port)]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    timed_out = threading.Event()
+
+    def on_timeout():
+        timed_out.set()
+        proc.kill()
+
+    timer = threading.Timer(timeout, on_timeout)
+    timer.start()
+
+    def feed():
+        try:
+            view = memoryview(payload)
+            chunk_size = 65536
+            for offset in range(0, len(view), chunk_size):
+                if timed_out.is_set() or proc.poll() is not None:
+                    break
+                proc.stdin.write(view[offset:offset + chunk_size])
+            if not timed_out.is_set() and proc.poll() is None:
+                proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+        # Keep proc.stdin open until stdout reaches EOF so BusyBox nc does not
+        # half-close the TCP socket early and trigger Nginx HTTP 499.
+
+    writer = threading.Thread(target=feed, daemon=True)
+    writer.start()
+    try:
+        stdout = proc.stdout.read()
+        stderr = proc.stderr.read()
+    finally:
+        timer.cancel()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        writer.join(timeout=2)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    if timed_out.is_set():
+        raise TimeoutError(f"TCP exchange to {server}:{port} timed out after {timeout}s")
+    return stdout, stderr
+
+
+def post_sized(container, path, byte_count, *, server="127.0.0.1", host=dev_host, headers=()):
+    header_lines = [
+        f"POST {path} HTTP/1.1",
+        f"Host: {host}",
+        f"Content-Length: {byte_count}",
+        "Content-Type: application/octet-stream",
+        "Connection: close",
+        *(f"{name}: {value}" for name, value in headers),
+    ]
+    payload = ("\r\n".join(header_lines) + "\r\n\r\n").encode("ascii") + (b"0" * byte_count)
+    stdout, _ = send_raw_tcp(container, server, 8080, payload, timeout=30)
+    return parse_raw_http(stdout)
+
+
 def request(container, path, host=dev_host, *, server="127.0.0.1", headers=(), method="GET"):
     options = ["--header", f"Host: {host}"]
     for name, value in headers:
@@ -99,6 +237,19 @@ def wait_for_http(container, path="/"):
     raise RuntimeError(f"Nginx failed to serve {path} in {container}")
 
 
+def wait_for_tcp(container, port):
+    for _ in range(24):
+        result = subprocess.run(
+            ["docker", "exec", container, "nc", "-z", "127.0.0.1", str(port)],
+            capture_output=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"TCP port {port} did not open in {container}")
+
+
 def bind(source, destination):
     return ["--mount", f"type=bind,src={source},dst={destination},readonly"]
 
@@ -117,6 +268,82 @@ def compose_web_mounts(image, directory, override):
     result = run("docker", "compose", *files, "config", "--format", "json",
                  env=environment, capture_output=True)
     return json.loads(result.stdout)["services"]["web"].get("volumes", [])
+
+
+def compose_cloudflare_web_config(image, directory):
+    files = [
+        "-f", "infra/app/compose.yaml",
+        "-f", "infra/app/compose.dev.yaml",
+        "-f", "infra/app/compose.dev-cloudflare.yaml",
+    ]
+    environment = {
+        **os.environ,
+        "TRONEE_WEB_IMAGE": image,
+        "TRONEE_API_IMAGE": image,
+        "TRONEE_API_ENV_FILE": str(directory / "api.env"),
+        "TRONEE_DEV_APP_SUBNET": "172.30.20.0/28",
+        "TRONEE_DEV_WEB_IP": "172.30.20.10",
+        "TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET": "172.30.21.0/28",
+        "TRONEE_DEV_CLOUDFLARED_IP": "172.30.21.10",
+        "TRONEE_R2_ENDPOINT_HOST": r2_smoke_host,
+        "TRONEE_DEV_R2_EGRESS_SUBNET": "172.30.23.0/28",
+        "TRONEE_DEV_KEYRING_DIR": str(directory / "keyring"),
+        "TRONEE_DEV_INGRESS_CONFIG_DIR": str(directory / "trusted-ingress"),
+        "TRONEE_DEV_R2_EGRESS_ALLOWLIST_FILE": str(directory / "r2-allowlist.conf"),
+    }
+    result = run("docker", "compose", *files, "config", "--format", "json",
+                 env=environment, capture_output=True)
+    web = json.loads(result.stdout)["services"]["web"]
+    volumes = web.get("volumes", [])
+    if len(volumes) != 2:
+        raise AssertionError("Expected two read-only Web mounts from compose.dev-cloudflare.yaml")
+    targets = set()
+    for volume in volumes:
+        if volume.get("type") != "bind" or not volume.get("read_only"):
+            raise AssertionError("Expected read-only bind mounts from compose.dev-cloudflare.yaml")
+        targets.add(volume.get("target"))
+    if targets != {
+        "/run/tronee/dev-ingress/nginx/trusted-ingress",
+        "/run/tronee/dev-ingress/nginx/upload-temp/client-temp.conf",
+    }:
+        raise AssertionError(f"Unexpected DEV Cloudflare Web mount targets: {sorted(targets)}")
+    tmpfs_entries = web.get("tmpfs", [])
+    mount_points = [str(entry).split(":", 1)[0] for entry in tmpfs_entries]
+    if len(mount_points) != len(set(mount_points)):
+        raise AssertionError("Duplicate Web tmpfs mount points in compose.dev-cloudflare.yaml")
+    upload_tmpfs = [str(entry) for entry in tmpfs_entries if str(entry).startswith("/var/cache/nginx:")]
+    size_match = re.search(r"(?:^|,)size=(\d+)m(?:,|$)", upload_tmpfs[0]) if upload_tmpfs else None
+    if not size_match or int(size_match.group(1)) < 128:
+        raise AssertionError("Expected >= 128m /var/cache/nginx tmpfs for concurrent uploads")
+    return web
+
+
+def check_tunnel_compose(directory):
+    """Let Compose itself parse the separate tunnel project, with and without the mail viewer."""
+    environment = {
+        **os.environ,
+        "TRONEE_DEV_CLOUDFLARED_IP": "172.30.21.10",
+        "TRONEE_DEV_MAIL_INGRESS_SUBNET": "172.30.22.0/28",
+        "TRONEE_DEV_TUNNEL_EGRESS_SUBNET": "172.30.24.0/28",
+        "TRONEE_CLOUDFLARED_TOKEN_FILE": str(directory / "cf.token"),
+    }
+    tunnel = ["-f", "infra/app/compose.dev-tunnel.yaml"]
+    ingress = {"cloudflare_ingress", "cloudflare_egress"}
+    for files, expected in (
+        (tunnel, {"cloudflared": ingress}),
+        (
+            [*tunnel, "-f", "infra/app/compose.dev-mail-viewer.yaml"],
+            {"cloudflared": ingress | {"mail_ingress"}, "mail-viewer": {"mail_ingress", "data"}},
+        ),
+    ):
+        result = run("docker", "compose", *files, "config", "--format", "json",
+                     env=environment, capture_output=True)
+        services = json.loads(result.stdout)["services"]
+        actual = {name: set(service["networks"]) for name, service in services.items()}
+        if actual != expected:
+            raise AssertionError(f"Unexpected tunnel services or networks: {actual}")
+        if any(service.get("ports") for service in services.values()):
+            raise AssertionError("Tunnel services must not publish ports")
 
 
 def write_fixture(path, data):
@@ -141,11 +368,14 @@ def stub_configuration():
     routes.append(f"location ~ ^/api(?:/|$) {{ return 200 '{echo}'; }}")
     return (
         "pid /tmp/nginx.pid; events {} http {\n"
+        "client_max_body_size 12m;\n"
         "client_body_temp_path /tmp/client; proxy_temp_path /tmp/proxy;\n"
         "fastcgi_temp_path /tmp/fastcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi;\n"
         "server { listen 8080; default_type application/json;\n"
         + "\n".join(routes)
-        + "\nlocation / { return 404; } } }\n"
+        + "\nlocation / { return 404; } }\n"
+        # Stands in for Mailpit behind the read-only mail viewer.
+        f"server {{ listen 8025; default_type application/json; location / {{ return 200 '{echo}'; }} }} }}\n"
     ).encode()
 
 
@@ -173,9 +403,9 @@ class Smoke:
         print(f"PASS {label}", flush=True)
         return value
 
-    def start(self, suffix, mounts, alias=None):
+    def start(self, suffix, mounts, alias=None, extra_options=()):
         name = f"{self.name}-{suffix}"
-        options = self.runtime + mounts
+        options = self.runtime + list(extra_options) + mounts
         if alias:
             options += ["--network-alias", alias]
         self.verify(f"{suffix} nginx -t", lambda: run(
@@ -235,12 +465,17 @@ def compare_with_base(smoke, label, container, baseline, skip=()):
             )
 
 
-def check_api_forwarding(smoke, client, web):
+def container_ip(smoke, container):
     response = run("docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}",
-                   client, capture_output=True)
-    client_ip = json.loads(response.stdout)[smoke.name]["IPAddress"]
-    if not client_ip or client_ip.startswith("127."):
+                   container, capture_output=True)
+    address = json.loads(response.stdout)[smoke.name]["IPAddress"]
+    if not address or address.startswith("127."):
         raise AssertionError("API smoke client needs its internal bridge address")
+    return address
+
+
+def check_api_forwarding(smoke, client, web):
+    client_ip = container_ip(smoke, client)
     for method, path in api_requests:
         def check():
             result = expect(request(client, path, server=web, headers=client_forwarded_headers,
@@ -253,6 +488,176 @@ def check_api_forwarding(smoke, client, web):
                 raise AssertionError("upstream route, method, or forwarded header differs")
 
         smoke.verify(f"{web} API forwarding {method} {path}", check)
+
+
+def check_cloudflare_forwarding_and_limits(
+    smoke, *, untrusted_client, trusted_client, web, upload_path=upload_smoke_path,
+):
+    untrusted_ip = container_ip(smoke, untrusted_client)
+    trusted_ip = container_ip(smoke, trusted_client)
+    if untrusted_ip == trusted_ip:
+        raise AssertionError("Trusted and untrusted smoke clients must have distinct IPs")
+
+    def expect_upstream(response, expected):
+        expect(response, 200, "application/json")
+        actual = json.loads(response.body)
+        if actual != expected:
+            raise AssertionError(f"Expected upstream {expected}, got {actual}")
+
+    smoke.verify(
+        f"{web} ignores spoofed Cloudflare headers from untrusted peer",
+        lambda: expect_upstream(
+            request(
+                untrusted_client, "/api/auth/refresh", server=web, method="POST",
+                headers=(*client_forwarded_headers, ("CF-Connecting-IP", "198.51.100.11")),
+            ),
+            {
+                "method": "POST", "uri": "/api/auth/refresh", "forwarded": "",
+                "for": untrusted_ip, "host": "", "proto": "http",
+            },
+        ),
+    )
+
+    for label, client_ip_value in (("client 1", "198.51.100.11"), ("client 2", "198.51.100.12")):
+        smoke.verify(
+            f"{web} trusts real IP and https from cloudflared peer ({label})",
+            lambda ip_val=client_ip_value: expect_upstream(
+                request(
+                    trusted_client, "/api/auth/refresh", server=web, method="POST",
+                    headers=(
+                        ("Forwarded", "for=203.0.113.99"),
+                        ("X-Forwarded-For", "203.0.113.99"),
+                        ("X-Forwarded-Host", "spoof.example.invalid"),
+                        ("X-Forwarded-Proto", "https"),
+                        ("CF-Connecting-IP", ip_val),
+                    ),
+                ),
+                {
+                    "method": "POST", "uri": "/api/auth/refresh", "forwarded": "",
+                    "for": ip_val, "host": "", "proto": "https",
+                },
+            ),
+        )
+
+    smoke.verify(
+        f"{web} rejects malformed CF-Connecting-IP and non-https scheme from trusted peer",
+        lambda: expect_upstream(
+            request(
+                trusted_client, "/api/auth/refresh", server=web, method="POST",
+                headers=(
+                    ("CF-Connecting-IP", "198.51.100.11, 203.0.113.99"),
+                    ("X-Forwarded-Proto", "http"),
+                ),
+            ),
+            {
+                "method": "POST", "uri": "/api/auth/refresh", "forwarded": "",
+                "for": trusted_ip, "host": "", "proto": "http",
+            },
+        ),
+    )
+
+    smoke.verify(
+        f"{web} rejects non-POST on upload prefix",
+        lambda: expect(request(trusted_client, upload_path, server=web, method="GET"), 403),
+    )
+
+    smoke.verify(
+        f"{web} enforces 1m body limit on standard /api route",
+        lambda: expect(post_sized(trusted_client, "/api/properties", one_mb_plus_one, server=web), 413),
+    )
+
+    smoke.verify(
+        f"{web} allows 2m POST on upload prefix with trusted headers",
+        lambda: expect_upstream(
+            post_sized(
+                trusted_client, upload_path, two_mb, server=web,
+                headers=(("CF-Connecting-IP", "198.51.100.11"), ("X-Forwarded-Proto", "https")),
+            ),
+            {
+                "method": "POST", "uri": upload_path, "forwarded": "",
+                "for": "198.51.100.11", "host": "", "proto": "https",
+            },
+        ),
+    )
+
+    smoke.verify(
+        f"{web} allows exact 10m POST on upload prefix with trusted headers",
+        lambda: expect_upstream(
+            post_sized(
+                trusted_client, upload_path, ten_mb, server=web,
+                headers=(("CF-Connecting-IP", "198.51.100.12"), ("X-Forwarded-Proto", "https")),
+            ),
+            {
+                "method": "POST", "uri": upload_path, "forwarded": "",
+                "for": "198.51.100.12", "host": "", "proto": "https",
+            },
+        ),
+    )
+
+    smoke.verify(
+        f"{web} enforces 11m body limit on upload prefix",
+        lambda: expect(post_sized(trusted_client, upload_path, eleven_mb_plus_one, server=web), 413),
+    )
+
+
+def check_r2_egress_runtime(smoke, client, r2_egress):
+    def assert_logged(expected_marker):
+        for _ in range(10):
+            logs = run("docker", "logs", r2_egress, capture_output=True)
+            combined = (logs.stdout + logs.stderr).decode("utf-8", errors="replace")
+            if expected_marker in combined:
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"Expected {expected_marker!r} in {r2_egress} logs")
+
+    def check_foreign_sni():
+        stdout, _ = send_raw_tcp(client, r2_egress, 443, tls_client_hello(r2_forbidden_sni), timeout=10)
+        if stdout:
+            raise AssertionError(f"Expected empty response on rejected SNI, got {len(stdout)} bytes")
+        assert_logged(f'status=502 sni="{r2_forbidden_sni}"')
+
+    def check_plaintext():
+        stdout, _ = send_raw_tcp(
+            client, r2_egress, 443,
+            b"GET / HTTP/1.1\r\nHost: example.invalid\r\nConnection: close\r\n\r\n",
+            timeout=10,
+        )
+        if stdout:
+            raise AssertionError(f"Expected empty response on non-TLS traffic, got {len(stdout)} bytes")
+        assert_logged('status=502 sni=""')
+
+    smoke.verify(f"{r2_egress} closes foreign SNI {r2_forbidden_sni}", check_foreign_sni)
+    smoke.verify(f"{r2_egress} closes non-TLS connection without SNI", check_plaintext)
+
+
+def raw_request(container, server, method, path, headers=()):
+    lines = [f"{method} {path} HTTP/1.1", f"Host: {mail_host}", "Connection: close", "Content-Length: 0",
+             *(f"{name}: {value}" for name, value in headers)]
+    stdout, _ = send_raw_tcp(container, server, 8080, ("\r\n".join(lines) + "\r\n\r\n").encode("ascii"),
+                             timeout=10)
+    return parse_raw_http(stdout)
+
+
+def check_mail_viewer(smoke, client, viewer):
+    def check_status(method, path, status, headers=()):
+        smoke.verify(
+            f"{viewer} {method} {path} {dict(headers).get('Origin', '')} returns {status}",
+            lambda: expect(raw_request(client, viewer, method, path, headers), status),
+        )
+
+    for path in ("/", "/api/v1/messages", "/api/v1/message/fixture"):
+        check_status("GET", path, 200)
+    for method, path in (
+        ("POST", "/api/v1/send"), ("GET", "/api/v1/send"), ("GET", "/api/v1//send"),
+        ("POST", "/api/v1/message/fixture/release"), ("DELETE", "/api/v1/messages"),
+        ("PUT", "/api/v1/messages"), ("PUT", "/api/v1/chaos"),
+        ("GET", "/proxy?url=http://postgres:5432"), ("GET", "/%70roxy"),
+        ("GET", "/api/v1/message/fixture/link-check"),
+        ("POST", "/api/events"), ("GET", "/api/events"),
+    ):
+        check_status(method, path, 403)
+    check_status("GET", "/api/events", 403, (("Origin", "https://other.example.invalid"),))
+    check_status("GET", "/api/events", 200, (("Origin", f"https://{mail_host}"),))
 
 
 def run_smoke(smoke, directory, head, base):
@@ -283,7 +688,8 @@ def run_smoke(smoke, directory, head, base):
     if len(overlay) != 3:
         raise AssertionError("Expected three Web mounts from the DEV overlay")
 
-    stub = smoke.start("stub", bind(stub_conf, "/etc/nginx/nginx.conf"), alias="api")
+    stub = smoke.start("stub", bind(stub_conf, "/etc/nginx/nginx.conf"), alias="api",
+                       extra_options=("--network-alias", "mailpit"))
     wait_for_http(stub, "/health/live")
     baseline_web = smoke.start("base", bind(baseline_conf, "/etc/nginx/nginx.conf"))
     wait_for_http(baseline_web)
@@ -303,6 +709,46 @@ def run_smoke(smoke, directory, head, base):
     asset.unlink()
     smoke.verify("overlay returns 404 when the DAL file is missing",
                  lambda: expect(request(overlay_web, asset_links_path), 404))
+
+    smoke.verify(
+        "plain web enforces 1m body limit on standard /api route",
+        lambda: expect(post_sized(stub, "/api/properties", one_mb_plus_one, server=plain_web), 413),
+    )
+
+    plain_ip = container_ip(smoke, plain_web)
+    write_fixture(directory / "trusted-ingress" / "cloudflared.conf", f"{plain_ip} 1;\n".encode())
+    write_fixture(directory / "cf.token", b"synthetic-placeholder\n")
+    write_fixture(directory / "r2-allowlist.conf", f"{r2_smoke_host} {r2_smoke_host}:443;\n".encode())
+    cf_web_cfg = compose_cloudflare_web_config(smoke.image, directory)
+    cf_mounts = []
+    for volume in cf_web_cfg["volumes"]:
+        cf_mounts += bind(volume["source"], volume["target"])
+    cf_web = smoke.start(
+        "cloudflare", cf_mounts,
+        extra_options=("--tmpfs", "/var/cache/nginx:rw,nosuid,nodev,noexec,size=128m"),
+    )
+    wait_for_http(cf_web)
+    check_cloudflare_forwarding_and_limits(
+        smoke, untrusted_client=stub, trusted_client=plain_web, web=cf_web,
+    )
+
+    r2_mounts = (
+        bind(Path("infra/app/r2-egress.nginx.conf").resolve(), "/etc/nginx/nginx.conf")
+        + bind(directory / "r2-allowlist.conf", "/run/tronee/r2-egress/allowlist.conf")
+    )
+    r2_egress = smoke.start(
+        "r2-egress", r2_mounts, alias="r2-egress",
+        extra_options=("--sysctl", "net.ipv4.ip_unprivileged_port_start=443"),
+    )
+    wait_for_tcp(r2_egress, 443)
+    check_r2_egress_runtime(smoke, stub, r2_egress)
+
+    smoke.verify("tunnel Compose project is valid", lambda: check_tunnel_compose(directory))
+    viewer = smoke.start(
+        "mail-viewer", bind(Path("infra/app/mail-viewer.nginx.conf").resolve(), "/etc/nginx/nginx.conf"),
+    )
+    wait_for_tcp(viewer, 8080)
+    check_mail_viewer(smoke, stub, viewer)
 
 
 def main():
