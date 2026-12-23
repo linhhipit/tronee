@@ -39,6 +39,7 @@ DATA_PROJECT, APPS, TUNNEL = "tronee-dev", "tronee-dev-apps", "tronee-dev-tunnel
 DATA_NETWORK, APP_NETWORK = "tronee-dev_private", "tronee-dev-apps_application"
 ADMIN, MIGRATOR, RUNTIME = "tronee_bootstrap", "tronee_dev_migrator", "tronee_dev_app"
 DATABASE = "tronee"
+trusted_ingress_mount = "/run/tronee/dev-ingress/nginx/trusted-ingress"
 UNITS, HISTORY = "Features/Property/Catalog/administrative-units.manifest.json", "__EFMigrationsHistory"
 PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
 USER_KEYS = {"username", "user name", "user id", "userid", "uid", "user"}
@@ -118,6 +119,14 @@ def private_directory(path):
     info = path.lstat()
     require(path.is_dir() and not path.is_symlink() and info.st_uid == OWNER and not info.st_mode & 0o077,
             f"{path} must be a private root-owned directory (0700)")
+
+
+def owned_directory(path, uid, gid, mode):
+    """Create or repair a directory that a container user reads. mkdir alone would apply the umask."""
+    path.mkdir(mode=0o700, exist_ok=True)
+    require(path.is_dir() and not path.is_symlink(), f"{path} must be a directory")
+    os.chown(path, uid, gid)
+    path.chmod(mode)
 
 
 def read_env(path):
@@ -281,8 +290,20 @@ def migrator_connection(runtime_connection, password):
     return ";".join([*kept, f"Username={MIGRATOR}", f"Password={password}", "Application Name=tronee-dev-migrate"])
 
 
-def apply_grants(database=DATABASE):
-    grants = runtime_grants()
+def actual_grants(database=DATABASE):
+    """Every table except the migration history, with the privileges the runtime role really has."""
+    values = ", ".join(f"('{privilege}')" for privilege in PRIVILEGES)
+    rows = sql(f"""SELECT c.relname || '|' || p.name FROM pg_class c CROSS JOIN (VALUES {values}) p(name)
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+        AND has_table_privilege('{RUNTIME}', c.oid, p.name);""", database=database).split()
+    grants = {table: set() for table in tables(database) - {HISTORY}}
+    for row in rows:
+        table, privilege = row.split("|")
+        grants.setdefault(table, set()).add(privilege)
+    return grants
+
+
+def apply_grants(grants, database=DATABASE):
     actual = tables(database) - {HISTORY}
     require(actual == set(grants),
             f"Tables without a reviewed grant: {sorted(actual - set(grants))}; "
@@ -290,24 +311,15 @@ def apply_grants(database=DATABASE):
     statements = [f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {RUNTIME};",
                   f"GRANT USAGE ON SCHEMA public TO {RUNTIME};"]
     statements += [f'GRANT {", ".join(sorted(privileges))} ON TABLE "{table}" TO {RUNTIME};'
-                   for table, privileges in sorted(grants.items())]
+                   for table, privileges in sorted(grants.items()) if privileges]
     sql("BEGIN;\n" + "\n".join(statements) + "\nCOMMIT;", role=MIGRATOR, database=database)
-    check_grants(database)
+    check_grants(grants, database)
 
 
-def check_grants(database=DATABASE):
-    grants = runtime_grants()
-    values = ", ".join(f"('{privilege}')" for privilege in PRIVILEGES)
-    rows = sql(f"""SELECT c.relname || '|' || p.name FROM pg_class c CROSS JOIN (VALUES {values}) p(name)
-        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-        AND has_table_privilege('{RUNTIME}', c.oid, p.name);""", database=database).split()
-    actual = {}
-    for row in rows:
-        table, privilege = row.split("|")
-        actual.setdefault(table, set()).add(privilege)
-    require(actual == grants and tables(database) - {HISTORY} == set(grants),
-            f"Runtime privileges differ from the reviewed list: "
-            f"{sorted(t for t in tables(database) - {HISTORY} | grants.keys() if actual.get(t, set()) != grants.get(t))}")
+def check_grants(grants, database=DATABASE):
+    actual = actual_grants(database)
+    require(actual == grants, "Runtime privileges differ from the expected list: "
+            f"{sorted(t for t in actual.keys() | grants.keys() if actual.get(t) != grants.get(t))}")
     require(sql(f"""SELECT has_schema_privilege('{RUNTIME}', 'public', 'USAGE')
         AND NOT has_schema_privilege('{RUNTIME}', 'public', 'CREATE')
         AND NOT has_database_privilege('{RUNTIME}', current_database(), 'CREATE')
@@ -354,6 +366,8 @@ def backup(label):
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", label), "Label: lowercase letters, digits and hyphens")
     check_disk()
     private_directory(BACKUPS)
+    while list(BACKUPS.glob(f"{stamp()}-*")):
+        time.sleep(0.2)  # Names sort by time, so two backups must not share a second.
     target = BACKUPS / f"{stamp()}-{label}"
     partial = target.with_name(target.name + ".partial")
     partial.mkdir(mode=0o700)
@@ -364,6 +378,8 @@ def backup(label):
         "database.contents": pg_restore("--list", data=dump),
         "schema.sql": schema_dump(role),
         "roles.sql": pg("pg_dumpall", "--roles-only", "--no-role-passwords"),
+        "grants.json": json.dumps({table: sorted(privileges) for table, privileges in actual_grants().items()},
+                                  indent=2, sort_keys=True).encode(),
         "counts.json": json.dumps({"rows": dump_counts(dump), "migrations": history()}, indent=2).encode(),
     }
     running = {}
@@ -403,15 +419,27 @@ def check_backup(directory):
         require("/" not in name and hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest,
                 f"Backup checksum mismatch: {name}")
         names.add(name)
-    require({"database.dump", "schema.sql", "counts.json", "api.env"} <= names, "Backup is incomplete")
+    missing = {"database.dump", "schema.sql", "counts.json", "grants.json", "api.env"} - names
+    require(not missing, f"Backup is incomplete, missing {sorted(missing)}")
     return json.loads((directory / "counts.json").read_text())
+
+
+def saved_grants(directory, counts):
+    """The runtime grants of the backed-up release. This checkout can belong to another release."""
+    grants = {table: set(names) for table, names in json.loads((Path(directory) / "grants.json").read_text()).items()}
+    require(counts["migrations"], "This backup has no tables, so there is nothing to restore")
+    require(set(grants) == set(counts["rows"]) - {HISTORY}, "grants.json and the dump list different tables")
+    unsafe = sorted(table for table, names in grants.items() if names - {"SELECT", "INSERT", "UPDATE", "DELETE"})
+    require(not unsafe and any(grants.values()), f"grants.json has no grants or unexpected privileges: {unsafe}")
+    return grants
 
 
 def restore_into(directory, prefix):
     """Restore a backup into a new database and prove it equals the source."""
     counts = check_backup(directory)
-    require(counts["migrations"], "This backup has no tables, so there is nothing to restore")
+    grants = saved_grants(directory, counts)
     check_role(MIGRATOR)
+    check_role(RUNTIME)
     database = f"tronee_{prefix}_{stamp().lower()}"
     sql(f"CREATE DATABASE {database} OWNER {ADMIN} TEMPLATE template0;", database="postgres")
     prepare_database(database)
@@ -424,11 +452,9 @@ def restore_into(directory, prefix):
             f"{database}: schema differs")
     actual = dump_counts(pg("pg_dump", "--format=custom", role=MIGRATOR, database=database))
     require(actual == counts["rows"], f"{database}: row counts differ")
-    if set(runtime_grants()) == tables(database) - {HISTORY}:
-        apply_grants(database)
-    else:
-        say(f"{database}: tables differ from this checkout, runtime grants not applied")
-    say(f"Restored {sum(actual.values())} rows in {len(actual)} tables into {database}; schema, history and counts match")
+    apply_grants(grants, database)
+    say(f"Restored {sum(actual.values())} rows in {len(actual)} tables into {database}; "
+        "schema, history, counts and runtime grants match")
     return database
 
 
@@ -477,20 +503,43 @@ def network(name):
     return json.loads(docker("network", "inspect", name))[0] if name in names else None
 
 
-def record(release, web, api):
-    """Publish the verified receipt and keep the previous one next to it."""
+def read_receipt(directory):
+    release = json.loads((directory / "manifest.json").read_text())
+    return release["revision"], json.loads((directory / "receipt.json").read_text()).get("previous_revision")
+
+
+def rollback_target(revision):
+    """Return the receipt to go back to when `revision` is the release that must leave."""
+    current = RELEASES / "current"
+    running, previous = read_receipt(current)
+    if running != revision:
+        return current  # The deployment stopped before its receipt, so current is the last good release.
+    require(previous and previous != running, f"No release was recorded before {running[:12]}")
+    kept = [path for path in RELEASES.glob("previous-*") if read_receipt(path)[0] == previous]
+    require(kept, f"The receipt of {previous[:12]} is missing")
+    return max(kept, key=lambda path: path.name)
+
+
+def record(release, web, api, previous=...):
+    """Publish the verified receipt and keep the replaced one next to it."""
     current = RELEASES / "current"
     staged = RELEASES / f".next-{stamp()}"
     staged.mkdir(mode=0o700)
-    previous = json.loads((current / "manifest.json").read_text())["revision"] if current.exists() else None
+    replaced, before = read_receipt(current) if current.exists() else (None, None)
+    # Repeating a release keeps its predecessor, so rollback never points at the release itself.
+    repeated = replaced == release["revision"]
+    if previous is ...:
+        previous = before if repeated else replaced
     receipt = {"operator": os.environ.get("SUDO_USER", "root"), "release": release, "previous_revision": previous,
                "containers": {"api": api, "web": web}, "verified_at_utc": stamp()}
     write_private(staged / "manifest.json", (json.dumps(release, sort_keys=True) + "\n").encode())
     write_private(staged / "receipt.json", (json.dumps(receipt, sort_keys=True) + "\n").encode())
     if current.exists():
-        kept = RELEASES / f"previous-{previous[:12]}-{stamp()}"
+        while list(RELEASES.glob(f"*-{stamp()}")):
+            time.sleep(0.2)
+        kept = RELEASES / f"{'repeated' if repeated else 'previous'}-{replaced[:12]}-{stamp()}"
         current.rename(kept)
-        say(f"Previous receipt: {kept}")
+        say(f"Replaced receipt: {kept}")
     staged.rename(current)
     sync(RELEASES)
 
@@ -560,15 +609,12 @@ def phase_edge(args):
     require(re.fullmatch(r"[1-9]\d*", uid), f"API image user is not a numeric non-root UID: {uid}")
 
     ingress = CONFIG / "trusted-ingress"
-    ingress.mkdir(mode=0o750, exist_ok=True)
-    os.chown(ingress, OWNER, 101)
+    owned_directory(ingress, OWNER, 101, 0o750)
     write_private(ingress / "cloudflared.conf", edge.render_trusted_ingress(args.cloudflared_ip).encode(),
                   mode=0o440, group=101)
     write_private(CONFIG / "r2-egress-allowlist.conf",
                   edge.render_r2_allowlist(values["TRONEE_R2_ENDPOINT_HOST"]).encode(), mode=0o440, group=101)
-    keyring = CONFIG / "keyring"
-    keyring.mkdir(mode=0o700, exist_ok=True)
-    os.chown(keyring, int(uid), int(uid))
+    owned_directory(CONFIG / "keyring", int(uid), int(uid), 0o700)
     write_private(path, "".join(f"{key}={value}\n" for key, value in values.items()).encode())
     say(f"Wrote {path}, trusted ingress, R2 allowlist and key ring directory (UID {uid})")
 
@@ -691,7 +737,7 @@ def phase_migrate(args):
             "The latest backup was taken at another schema version")
     run_operator(release, "--migrate-database")
     require(history() == expected, "Migration history does not match this release")
-    apply_grants()
+    apply_grants(runtime_grants())
     say(f"Migrations: {len(applied)} -> {len(expected)}. Runtime grants match {len(runtime_grants())} tables")
 
 
@@ -699,11 +745,20 @@ def phase_check_db(_args):
     check_role(MIGRATOR)
     check_role(RUNTIME)
     require(history() == expected_migrations(), "Migration history does not match this checkout")
-    check_grants()
+    check_grants(runtime_grants())
     say(f"Database: {len(history())} migrations, grants exact for {len(runtime_grants())} tables, roles least-privilege")
 
 
-def phase_deploy(args):
+def phase_rollback(args):
+    target = rollback_target(args.revision)
+    args.manifest = target / "manifest.json"
+    args.revision, previous = read_receipt(target)
+    args.recreate_network = True
+    say(f"Rolling back to {args.revision}")
+    phase_deploy(args, previous=previous)
+
+
+def phase_deploy(args, previous=...):
     release = load_release(args.manifest, args.revision)
     check_disk()
     check_images(release)
@@ -732,15 +787,25 @@ def phase_deploy(args):
             say("Tunnel stopped. Start it again with the tunnel phase")
         apps_compose(release, "down", "--remove-orphans", overlay=(CONFIG / "edge.env").exists())
         require(network(DATA_NETWORK), f"{DATA_NETWORK} disappeared")
+    # Nginx reads its mounted files only at start, so an unchanged release must restart too.
     apps_compose(release, "up", "--detach", "--wait", "--wait-timeout", "150", "--no-build", "--pull", "never",
-                 "--remove-orphans", *services, overlay=overlay, timeout=240)
+                 "--force-recreate", "--remove-orphans", *services, overlay=overlay, timeout=240)
     web, api = container(APPS, "web"), container(APPS, "api")
     if overlay:
         require(web["NetworkSettings"]["Networks"][APP_NETWORK]["IPAddress"] == wanted_ip(), "Web has the wrong fixed IP")
+        check_trusted_ingress(web["Id"])
     say(run(["/usr/bin/bash", ROOT / "infra/delivery/verify-running.sh", args.manifest, args.revision],
             env=compose_environment(release), timeout=120, label="Release verification").decode().strip())
-    record(release, web["Id"], api["Id"])
+    record(release, web["Id"], api["Id"], previous)
     say(f"Deployed {args.revision[:12]} in {time.monotonic() - started:.0f}s")
+
+
+def check_trusted_ingress(web):
+    """Nginx skips an unreadable wildcard include without an error, so read the file as the Web user."""
+    path = f"{trusted_ingress_mount}/cloudflared.conf"
+    mounted = docker("exec", web, "cat", path, label="Web cannot read the trusted ingress file")
+    require(mounted == (CONFIG / "trusted-ingress/cloudflared.conf").read_bytes(),
+            f"Web sees another trusted ingress file at {path}")
 
 
 def wanted_ip():
@@ -757,8 +822,7 @@ def phase_tunnel(args):
     if not token.exists() or args.new_token:
         value = getpass.getpass("Tunnel token (hidden): ").strip()
         require(re.fullmatch(r"[A-Za-z0-9+/_=-]{80,}", value), "This does not look like a tunnel token")
-        token.parent.mkdir(mode=0o750, exist_ok=True)
-        os.chown(token.parent, OWNER, 65532)
+        owned_directory(token.parent, OWNER, 65532, 0o750)
         write_private(token, value.encode() + b"\n", mode=0o440, group=65532)
     web = container(APPS, "web")
     require(web["State"].get("Health", {}).get("Status") == "healthy"
@@ -796,6 +860,7 @@ def phase_restore_db(args):
     require(args.confirm == DATABASE, f"Add --confirm {DATABASE} after the PO approves this restore")
     check_disk()
     counts = check_backup(args.backup)
+    saved_grants(args.backup, counts)
     for service in ("web", "api"):
         info = container(APPS, service, required=False)
         if info and info["State"]["Status"] == "running":
@@ -818,7 +883,9 @@ COMMIT;""", database="postgres")
                 raise
             time.sleep(1)
     require(history() == counts["migrations"], "Restored database has the wrong migration history")
-    say(f"Database restored. The replaced data is kept in {kept}. Deploy the matching release now")
+    say(f"Database restored. The replaced data is kept in {kept}")
+    backup("after-restore")
+    say("API and Web are still stopped. Start the matching release now")
 
 
 def parser():
@@ -858,8 +925,11 @@ def parser():
     command = phase("import-units", phase_import_units, release=True, text="Load provinces and wards")
     command.add_argument("--allow-existing-properties", action="store_true")
     phase("check-db", phase_check_db, text="Check history, grants and roles")
-    command = phase("deploy", phase_deploy, release=True, text="Start or roll back the applications")
+    command = phase("deploy", phase_deploy, release=True, text="Start the applications of a release")
     command.add_argument("--recreate-network", action="store_true")
+    command.add_argument("--without-overlay", action="store_true")
+    command = phase("rollback", phase_rollback, text="Go back to the release before REVISION, database unchanged")
+    command.add_argument("revision", help="The release that must leave")
     command.add_argument("--without-overlay", action="store_true")
     command = phase("tunnel", phase_tunnel, text="Start or stop cloudflared and the mail page")
     command.add_argument("--stop", action="store_true")

@@ -2,10 +2,12 @@
 
 import base64
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,7 +21,7 @@ spec.loader.exec_module(dev)
 
 CONNECTION = ("Host=postgres;Port=5432;Database=tronee;Username=tronee_dev_app;Password=<synthetic>;"
               "SSL Mode=VerifyFull;Root Certificate=/run/tronee/dev-ca.crt;Application Name=tronee-dev-apps")
-OLD, NEW = "a" * 40, "b" * 40
+OLD, NEW, LATER = "a" * 40, "b" * 40, "c" * 40
 
 
 def release(revision):
@@ -38,6 +40,7 @@ class DevUpdateTests(unittest.TestCase):
         for name, value in {
             "CONFIG": self.config, "RELEASES": self.root / "releases", "BACKUPS": self.root / "backups",
             "LOCK": self.root / "lock", "OWNER": os.getuid(), "say": self.output.append,
+            "stamp": map("20270101T{:06d}Z".format, itertools.count()).__next__,
         }.items():
             patcher = patch.object(dev, name, value)
             patcher.start()
@@ -143,9 +146,83 @@ class DevUpdateTests(unittest.TestCase):
         (kept,) = dev.RELEASES.glob(f"previous-{OLD[:12]}-*")
         self.assertEqual(json.loads((kept / "manifest.json").read_text()), release(OLD))
 
-    def deploy(self, subnet, *arguments, up=None, revision=NEW):
+    def test_edge_repairs_directory_modes_under_a_strict_umask(self):
+        owners = {}
+        values = samples.sample_env()
+        arguments = ["edge", "manifest", NEW, "--hostname", values["TRONEE_DEV_HOSTNAME"],
+                     "--r2-host", values["TRONEE_R2_ENDPOINT_HOST"]]
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+
+        def run_edge(*extra):
+            with patch.object(dev, "load_release", return_value=release(NEW)), \
+                    patch.object(dev, "docker", side_effect=lambda *a, **_: b"" if a[0] == "network"
+                                 else b'[{"Config": {"User": "1654"}}]'), \
+                    patch.object(dev, "run", return_value=b"default via 192.0.2.1 dev eth0\n"), \
+                    patch.object(dev.os, "chown", side_effect=lambda path, *ids: owners.update({Path(path).name: ids})), \
+                    patch.object(dev.os, "fchown"), \
+                    patch.object(dev.socket, "gethostname", return_value="tronee-dev"):
+                return dev.main([*arguments, *extra])
+
+        def mode(name):
+            return stat.S_IMODE((self.config / name).stat().st_mode)
+
+        for extra in ((), ("--replace",)):  # New directories, then existing ones with the broken mode.
+            owners.clear()
+            self.assertEqual(run_edge(*extra), 0)
+            self.assertEqual((mode("trusted-ingress"), mode("keyring")), (0o750, 0o700))
+            self.assertEqual(owners, {"trusted-ingress": (dev.OWNER, 101), "keyring": (1654, 1654)})
+            self.assertEqual((mode("trusted-ingress/cloudflared.conf"), mode("r2-egress-allowlist.conf"),
+                              mode("edge.env")), (0o440, 0o440, 0o600))
+            (self.config / "trusted-ingress").chmod(0o700)
+
+    def test_tunnel_token_directory_is_repaired_under_a_strict_umask(self):
+        (self.config / "cloudflared").mkdir(mode=0o700)
+        with patch.object(dev.getpass, "getpass", return_value="x" * 100), patch.object(dev.os, "chown") as chown, \
+                patch.object(dev.os, "fchown"), patch.object(dev, "container", side_effect=dev.Stop("stop here")), \
+                patch.object(dev.socket, "gethostname", return_value="tronee-dev"):
+            self.addCleanup(os.umask, os.umask(0o077))
+            self.assertEqual(dev.main(["tunnel"]), 1)
+        chown.assert_called_once_with(self.config / "cloudflared", dev.OWNER, 65532)
+        self.assertEqual(stat.S_IMODE((self.config / "cloudflared").stat().st_mode), 0o750)
+        self.assertEqual(stat.S_IMODE((self.config / "cloudflared/tunnel.token").stat().st_mode), 0o440)
+
+    def test_rollback_skips_a_repeated_release(self):
+        dev.RELEASES.mkdir()
+        for revision in (OLD, NEW, NEW):
+            dev.record(release(revision), "web", "api")
+        self.assertEqual(dev.read_receipt(dev.rollback_target(NEW)), (OLD, None))
+        self.assertEqual(len(list(dev.RELEASES.glob("repeated-*"))), 1)
+
+    def test_rollback_after_a_failed_deploy_uses_the_current_receipt(self):
+        dev.RELEASES.mkdir()
+        dev.record(release(OLD), "web", "api")
+        dev.record(release(NEW), "web", "api")
+        self.assertEqual(dev.rollback_target(LATER), dev.RELEASES / "current")
+
+    def test_rollback_walks_back_and_never_returns_to_the_release_that_left(self):
+        self.assertEqual(self.deploy("172.30.20.0/28", revision=OLD)[0], 0)
+        for revision in (NEW, LATER):
+            self.assertEqual(self.deploy("172.30.20.0/28", revision=revision)[0], 0)
+        for leaving, expected in ((LATER, NEW), (LATER, NEW), (NEW, OLD)):  # The second call repeats a rollback.
+            self.assertEqual(self.deploy("172.30.20.0/28", phase=("rollback", leaving), revision=expected)[0], 0)
+            self.assertEqual(dev.read_receipt(dev.RELEASES / "current")[0], expected)
+        self.assertEqual(self.deploy("172.30.20.0/28", phase=("rollback", OLD), revision=OLD)[0], 1)
+
+    def test_deploy_stops_before_the_receipt_when_web_cannot_read_the_trusted_ingress_file(self):
+        for seen in (dev.Stop("Permission denied"), b"another file"):
+            code, calls = self.deploy("172.30.20.0/28", ingress=seen)
+            self.assertEqual((code, calls[-1][0]), (1, "up"))
+            self.assertIn("--force-recreate", calls[-1][2])
+            self.assertFalse((dev.RELEASES / "current").exists())
+        code, _ = self.deploy("172.30.20.0/28", "--without-overlay", "--recreate-network", ingress=dev.Stop("not used"))
+        self.assertEqual(code, 0)
+
+    def deploy(self, subnet, *arguments, up=None, revision=NEW, ingress=b"trusted", phase=None):
         self.private("edge.env", samples.sample_env())
         dev.RELEASES.mkdir(exist_ok=True)
+        (self.config / "trusted-ingress").mkdir(exist_ok=True)
+        (self.config / "trusted-ingress/cloudflared.conf").write_bytes(b"trusted")
         calls = []
         web = {"Id": "w", "NetworkSettings": {"Networks": {dev.APP_NETWORK: {"IPAddress": "172.30.20.10"}}}}
 
@@ -160,10 +237,11 @@ class DevUpdateTests(unittest.TestCase):
                 patch.object(dev, "apps_compose", side_effect=compose), \
                 patch.object(dev, "tunnel_compose", side_effect=lambda *a, **_: calls.append(("tunnel", a))), \
                 patch.object(dev, "container", return_value=web), \
+                patch.object(dev, "docker", side_effect=[ingress]), \
                 patch.object(dev, "network", return_value={"IPAM": {"Config": [{"Subnet": subnet}]}}), \
                 patch.object(dev, "run", side_effect=lambda command, **_: (NEW if "rev-parse" in command else "ok").encode()), \
                 patch.object(dev.socket, "gethostname", return_value="tronee-dev"):
-            return dev.main(["deploy", "manifest", revision, *arguments]), calls
+            return dev.main([*(phase or ("deploy", "manifest", revision)), *arguments]), calls
 
     def test_deploy_recreates_the_network_only_with_consent_and_stops_the_tunnel_first(self):
         code, calls = self.deploy("172.20.0.0/16")
@@ -190,13 +268,28 @@ class DevUpdateTests(unittest.TestCase):
         backup = dev.BACKUPS / "20270101T000000Z-example"
         backup.mkdir(parents=True)
         lines = []
-        for name in ("database.dump", "schema.sql", "counts.json", "api.env"):
+        for name in ("database.dump", "schema.sql", "counts.json", "grants.json", "api.env"):
             (backup / name).write_text('{"rows": {}, "migrations": []}')
             lines.append(f"{dev.hashlib.sha256((backup / name).read_bytes()).hexdigest()}  {name}\n")
         (backup / "SHA256SUMS").write_text("".join(lines))
         self.assertEqual(dev.check_backup(backup)["migrations"], [])
         (backup / "database.dump").write_text("changed")
         with self.assertRaisesRegex(dev.Stop, "checksum mismatch"):
+            dev.check_backup(backup)
+
+    def test_restore_rejects_missing_or_unsafe_grants(self):
+        backup = dev.BACKUPS / "20270101T000000Z-example"
+        backup.mkdir(parents=True)
+        counts = {"rows": {"Rooms": 1, dev.HISTORY: 1}, "migrations": ["m"]}
+        for bad in ({}, {"Rooms": []}, {"Rooms": ["TRUNCATE"]}, {"Rooms": ["SELECT"], "Other": ["SELECT"]}):
+            (backup / "grants.json").write_text(json.dumps(bad))
+            with self.assertRaises(dev.Stop, msg=bad):
+                dev.saved_grants(backup, counts)
+        (backup / "grants.json").write_text('{"Rooms": ["SELECT", "INSERT"]}')
+        self.assertEqual(dev.saved_grants(backup, counts), {"Rooms": {"SELECT", "INSERT"}})
+        (backup / "grants.json").unlink()
+        (backup / "SHA256SUMS").write_text("")
+        with self.assertRaisesRegex(dev.Stop, "grants.json"):
             dev.check_backup(backup)
 
 

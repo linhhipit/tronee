@@ -124,7 +124,7 @@ RUN
 
 Mong đợi: `Backup: /var/backups/tronee-dev/<giờ>-before-wave-1` và `OK backup`. Bản này có 0 migration vì DEV chưa có bảng, nên chưa khôi phục thử được.
 
-Thư mục sao lưu gồm bản dump, schema, số dòng từng bảng, định nghĩa role (không có mật khẩu), key ring, `api.env`, `edge.env`, `migrator.env`, biên nhận và `SHA256SUMS`. Thư mục chứa bí mật, chỉ root đọc được. Nó nằm cùng ổ đĩa với DEV, nên mất máy là mất cả bản sao.
+Thư mục sao lưu gồm bản dump, schema, số dòng và quyền runtime của từng bảng, định nghĩa role (không có mật khẩu), key ring, `api.env`, `edge.env`, `migrator.env`, biên nhận và `SHA256SUMS`. Thư mục chứa bí mật, chỉ root đọc được. Nó nằm cùng ổ đĩa với DEV, nên mất máy là mất cả bản sao.
 
 ### 3.2. Tạo role migration
 
@@ -199,7 +199,7 @@ python3 -B "$source/infra/delivery/dev-update.py" deploy "$manifest" "$revision"
 RUN
 ```
 
-Mong đợi: các dòng `healthy`, `Previous receipt: ...`, `Deployed ... in N s`, `OK deploy`. Thời gian ngừng dự kiến một đến ba phút, chưa đo trên máy thật. Nếu `STOP`, chạy ngay mục 6.1.
+Trước khi ghi biên nhận, script đọc tệp `cloudflared.conf` từ trong container Web. Web không đọc được thì `STOP`, vì khi đó Nginx bỏ qua IP thật của người dùng mà không báo lỗi. Mong đợi: các dòng `healthy`, `Replaced receipt: ...`, `Deployed ... in N s`, `OK deploy`. Thời gian ngừng dự kiến một đến ba phút, chưa đo trên máy thật. Nếu `STOP`, chạy ngay mục 6.1.
 
 ### 3.7. Nhập địa giới và kiểm tải tệp qua Nginx
 
@@ -251,7 +251,7 @@ python3 -B "$source/infra/delivery/dev-update.py" rehearse "$latest"
 RUN
 ```
 
-Script khôi phục vào cơ sở dữ liệu tạm `tronee_restore_<giờ>`, so lịch sử migration, schema và số dòng từng bảng, cấp thử quyền rồi xoá cơ sở dữ liệu tạm đó. Cơ sở dữ liệu đang dùng chỉ được đọc. Mong đợi: `schema, history and counts match` và `OK rehearse`.
+Script khôi phục vào cơ sở dữ liệu tạm `tronee_restore_<giờ>`, so lịch sử migration, schema và số dòng từng bảng, cấp và kiểm quyền theo `grants.json`, rồi xoá cơ sở dữ liệu tạm đó. Cơ sở dữ liệu đang dùng chỉ được đọc. Mong đợi: `schema, history, counts and runtime grants match` và `OK rehearse`.
 
 Nếu lỗi, cơ sở dữ liệu tạm được giữ lại để TL xem. Không bắt đầu đợt 2.
 
@@ -307,24 +307,22 @@ Luôn thử (a) trước. (b) làm mất mọi dữ liệu phát sinh sau bản 
 
 ### 6.1. (a) Quay về image trước
 
-Khối này lấy biên nhận gần nhất của bản trước.
+Khối này đưa DEV rời khỏi bản `revision` trong `next.env`.
 
 ```bash
 sudo bash <<'RUN'
-set -euo pipefail
 . /var/lib/tronee-dev-release/next.env
-running=$(jq -er .revision /var/lib/tronee-dev-release/current/manifest.json)
-if [ "$running" = "$revision" ]; then
-    previous=$(ls -td /var/lib/tronee-dev-release/previous-* | head -1)
-else
-    previous=/var/lib/tronee-dev-release/current
-fi
-cp "$previous/manifest.json" /var/lib/tronee-dev-release/rollback.json
-target=$(jq -er .revision /var/lib/tronee-dev-release/rollback.json)
-echo "Quay về $target"
-python3 -B "$source/infra/delivery/dev-update.py" deploy /var/lib/tronee-dev-release/rollback.json "$target" --recreate-network
+python3 -B "$source/infra/delivery/dev-update.py" rollback "$revision"
 RUN
 ```
+
+Script tự chọn đích và in ra trước khi làm:
+
+- `revision` đã có biên nhận: về bản đứng ngay trước nó. Deploy lại cùng một bản không làm đổi đích này.
+- `revision` lỗi trước khi có biên nhận: chạy lại bản tốt gần nhất, tức bản trong `current`.
+- Không có bản trước: `STOP`.
+
+Mong đợi: `Rolling back to <sha>`, `Deployed ...`, `OK rollback`. Chạy lại khối này không lùi thêm. Muốn lùi thêm một đợt, đặt lại `revision` trong `next.env` thành bản đang chạy rồi chạy lại. Nếu dòng `Tunnel stopped` hiện ra, bật lại bằng khối 3.8.
 
 Không đổi cơ sở dữ liệu và `api.env`. Vì sao an toàn:
 
@@ -332,7 +330,7 @@ Không đổi cơ sở dữ liệu và `api.env`. Vì sao an toàn:
 - **Về bản đợt 1 hoặc đợt 2:** migration giữa các đợt chỉ thêm, theo quy tắc của TL. Bản cũ không biết cột và bảng mới nhưng vẫn ghi được. Tệp cần giữ: key ring và `Identity__SigningKey`, để phiên đăng nhập và thư chờ gửi còn dùng được.
 - Khi quay về, giữ Tunnel nếu Access vẫn đúng. Với `90c3ee93`, mọi người dùng chung một hạn mức theo IP vì Nginx cũ không đọc IP từ Cloudflare; bản này chưa có đăng nhập nên không ảnh hưởng.
 
-Chỉ khi chính overlay mạng gây lỗi ở đợt 1, thêm `--without-overlay` vào cuối lệnh `deploy`. Tunnel sẽ bị dừng. Chỉ dùng với `90c3ee93`: các bản có Identity cần key ring do overlay gắn.
+Chỉ khi chính overlay mạng gây lỗi ở đợt 1, thêm `--without-overlay` vào cuối lệnh `rollback`. Tunnel sẽ bị dừng. Chỉ dùng với `90c3ee93`: các bản có Identity cần key ring do overlay gắn.
 
 ### 6.2. (b) Khôi phục cơ sở dữ liệu
 
@@ -347,10 +345,29 @@ python3 -B "$source/infra/delivery/dev-update.py" restore-db "$backup" --confirm
 RUN
 ```
 
-1. Script dừng API và Web, sao lưu trạng thái hiện tại, khôi phục vào cơ sở dữ liệu mới và so sánh. Chỉ khi khớp hoàn toàn mới đổi tên hai cơ sở dữ liệu trong một giao dịch.
-2. Dữ liệu bị thay được giữ ở `tronee_before_<giờ>`. Không tự xoá.
-3. Sau `OK restore-db`, đưa lên bản phát hành khớp với bản sao lưu: chạy 6.1, hoặc 3.6 không kèm `--recreate-network` nếu giữ bản hiện tại. Bản sao lưu cũ hơn bản đang giữ thì chạy `migrate` trước.
-4. Nếu `STOP` trước bước đổi tên, dữ liệu cũ còn nguyên. Khởi động lại bằng 6.1 hoặc 3.6.
+1. Script dừng API và Web, sao lưu trạng thái hiện tại (`before-restore`), khôi phục vào cơ sở dữ liệu mới và so sánh.
+2. Script cấp cho role runtime đúng quyền đã ghi trong `grants.json` của bản sao lưu, rồi kiểm lại từng bảng. Chỉ khi khớp hoàn toàn mới đổi tên hai cơ sở dữ liệu trong một giao dịch.
+3. Dữ liệu bị thay được giữ ở `tronee_before_<giờ>`. Không tự xoá. Script sao lưu lần nữa (`after-restore`) để bước `migrate` dùng được.
+
+Mong đợi: `Database restored...`, `Backup: ...-after-restore`, `OK restore-db`. API và Web vẫn đang dừng. Chọn một cách để chạy lại:
+
+| Muốn chạy | Làm |
+| --- | --- |
+| Bản của đợt trước, khớp với bản sao lưu `after-wave-N` hoặc `before-wave-N` của đợt đó | Khối 6.1 |
+| Vẫn bản `revision` hiện tại | Khối dưới đây |
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" migrate "$manifest" "$revision"
+python3 -B "$update" check-db
+python3 -B "$update" deploy "$manifest" "$revision"
+RUN
+```
+
+Nếu `STOP` trước dòng `Database restored`, dữ liệu cũ còn nguyên nhưng API và Web có thể đã dừng. Chạy khối ngay trên để bật lại bản hiện tại. Nếu `STOP` sau dòng đó, cơ sở dữ liệu đã thay xong: báo TL trước khi làm tiếp.
 
 Key ring chỉ thêm khoá, không bỏ, nên thư mục hiện tại dùng được với mọi bản sao lưu cũ. Chỉ giải nén `keyring.tar` khi thư mục `/etc/tronee-apps/development/keyring` bị mất.
 
