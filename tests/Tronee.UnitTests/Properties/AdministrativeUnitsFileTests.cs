@@ -85,4 +85,15 @@ public sealed class AdministrativeUnitsFileTests : IDisposable
 
         return Path.Combine(root!.FullName, "src/Tronee.Api/Features/Property/Catalog/administrative-units.manifest.json");
     }
+
+    [Theory]
+    [InlineData]
+    [InlineData("")]
+    [InlineData("one.json", "two.json")]
+    public void ImportNeedsExactlyOneManifestPath(params string[] arguments)
+    {
+        var error = Assert.Throws<InvalidDataException>(() => ImportAdministrativeUnits.ManifestPath(arguments));
+        Assert.Equal("Usage: --import-administrative-units MANIFEST_PATH", error.Message);
+        Assert.Equal("one.json", ImportAdministrativeUnits.ManifestPath(["one.json"]));
+    }
 }
