@@ -1,0 +1,21 @@
+{
+  "dataFile": "administrative-units.json",
+  "sha256": "5f4aa0b825cd6edaada50e11007e7bbdf6ab0cd62bb42464eb8664d3be1a00b8",
+  "provinceCount": 34,
+  "wardCount": 3321,
+  "source": "https://github.com/thanglequoc/vietnamese-provinces-database",
+  "sourceCommit": "8b78ba5118715e1fa81769286724db79346abf52",
+  "sourceFileSha256": "1ddf7ef51dae6c6f54f06ef8334f6ee28098e8fcb8ce88b3fe874c6ae4a60378",
+  "version": "v5.2.0",
+  "latestDecree": "388/NQ-UBTVQH16",
+  "generatedAt": "2026-09-20T13:13:17Z",
+  "retrievedOn": "2026-12-23",
+  "changes": [
+    "Postal codes removed.",
+    "First letter of each name set to upper case.",
+    "Entries sorted by code."
+  ],
+  "limitations": "Community dataset compiled from official statistics. Not checked against the original legal documents.",
+  "license": "MIT",
+  "licenseText": "MIT License\n\nCopyright (c) 2021 Thang Le Quoc\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+}

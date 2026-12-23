@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Identity;
+using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Features.Property.Domain;
 
 namespace Tronee.Api.Features.Property;
@@ -22,6 +23,8 @@ internal static class PropertyEndpoints
 
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapCatalogEndpoints();
+
         var owners = endpoints.MapGroup("/api/properties").WithTags("Property").RequireAuthorization(IdentityPolicies.Tenant);
         owners.AddEndpointFilter(NoStore);
         owners.MapGet("", (int? offset, ClaimsPrincipal user, PropertyApplications apps, CancellationToken token) =>
