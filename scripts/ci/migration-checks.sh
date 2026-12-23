@@ -8,7 +8,7 @@ migration_catalog_sql() {
 DO $$
 DECLARE
     expected_tables text[] := ARRAY[
-        'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
+        'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ContractTemplates', 'ExternalLogins',
         'ListingMedia', 'Notifications', 'OutboxMessages', 'RefreshCredentials', 'RentalProperties',
         'RentalPropertyApplications', 'RentalPropertyEvidence', 'RentalPropertyLegalDocuments',
@@ -28,14 +28,18 @@ BEGIN
             '20261221155322_CreateNotifications',
             '20261221155522_CreatePropertyFoundation',
             '20261221204013_CreateListingMedia',
-            '20261222000400_SeparateRoomPublicationFlag'
+            '20261222000400_SeparateRoomPublicationFlag',
+            '20261223140808_AddAdminMfaAndAudit'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
 
     SELECT string_agg(want.name, ', ') INTO missing
     FROM (VALUES
+        ('AdminAuditEvents', 'CK_AdminAuditEvents_Values', 'c'),
+        ('AdminAuditEvents', 'FK_AdminAuditEvents_AuthUsers_ActorUserId', 'f'),
         ('AdminMfaEnrollments', 'CK_AdminMfaEnrollments_ActiveCredential', 'c'),
+        ('AdminMfaEnrollments', 'CK_AdminMfaEnrollments_Attempts', 'c'),
         ('AdminMfaEnrollments', 'CK_AdminMfaEnrollments_Status', 'c'),
         ('AdminMfaEnrollments', 'FK_AdminMfaEnrollments_AuthUsers_AdminUserId', 'f'),
         ('AdminPermissionGrants', 'CK_AdminPermissionGrants_Scope', 'c'),
@@ -117,8 +121,11 @@ BEGIN
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'AuthSessions' AND column_name = 'AdminMfaVerifiedAt'
           AND data_type = 'timestamp with time zone' AND is_nullable = 'YES'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_trigger WHERE tgrelid = 'public."AdminAuditEvents"'::regclass
+          AND tgname = 'TR_AdminAuditEvents_AppendOnly' AND tgenabled = 'O'
     ) THEN
-        RAISE EXCEPTION 'Missing expected indexes or nullable session MFA field';
+        RAISE EXCEPTION 'Missing expected indexes, audit trigger or nullable session MFA field';
     END IF;
 END;
 $$;
@@ -162,7 +169,10 @@ BEGIN
         'CREATE TABLE public.runtime_ddl_probe (id integer)',
         'ALTER TABLE "AuthUsers" ADD COLUMN runtime_ddl_probe integer',
         'DROP TABLE "RefreshCredentials"',
-        'SELECT * FROM "__EFMigrationsHistory"'
+        'SELECT * FROM "__EFMigrationsHistory"',
+        'UPDATE "AdminAuditEvents" SET "Reason" = ''changed''',
+        'DELETE FROM "AdminAuditEvents"',
+        'TRUNCATE "AdminAuditEvents"'
     ] LOOP
         BEGIN
             EXECUTE operation;
