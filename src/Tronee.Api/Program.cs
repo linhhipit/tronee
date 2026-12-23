@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Infrastructure;
@@ -74,6 +75,7 @@ public static class Program
         builder.Services.AddOpenApi();
         builder.AddIdentityApi();
         builder.Services.AddNotificationRuntime(builder.Environment, builder.Configuration);
+        builder.AddObjectStorage();
         builder.AddPropertyApi();
 
         var app = builder.Build();
@@ -135,6 +137,7 @@ public static class Program
         app.MapIdentityEndpoints();
         app.MapNotificationEndpoints();
         app.MapPropertyEndpoints();
+        app.MapFileEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
         {
             app.MapOpenApi();
