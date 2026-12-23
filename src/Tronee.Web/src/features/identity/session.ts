@@ -9,7 +9,10 @@ import type { SessionLock } from './sessionLock.ts';
 
 type Access = Awaited<ReturnType<IdentityApi['refresh']>>;
 export type Account = {
+  // Changes with every new token, profile or right.
   readonly key: number;
+  // Stays the same until this session ends in this tab.
+  readonly session: number;
   readonly profile: Profile;
   readonly workspaces: WorkspaceAccess;
 };
@@ -570,7 +573,12 @@ export function createAccountSession(
     // Every new committed bundle advances generation atomically with token, key,
     // profile, and workspaces so stale-generation responses are always rejected.
     const nextGen = bumpGeneration();
-    const nextAccount: Account = { key: nextGen, profile, workspaces };
+    const nextAccount: Account = {
+      key: nextGen,
+      session: boundary,
+      profile,
+      workspaces,
+    };
     committed = {
       key: nextGen,
       boundary,
