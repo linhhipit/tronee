@@ -104,6 +104,8 @@ export function landlordApprovalAction(
 }
 
 export const unclassifiedDestinationNotice = 'Đích chưa mở được';
+export const unsupportedDestinationNotice =
+  'Chưa mở được nội dung này trên Web.';
 
 export type NoticeRowActions = {
   readonly switchToLandlord: string | null;
@@ -114,6 +116,7 @@ export type NoticeRowActions = {
 export function noticeRowActions(
   notice: NoticeSummary,
   allowedWorkspaces: readonly AccountWorkspace[],
+  canOpen = true,
 ): NoticeRowActions {
   if (notice.workspace === null) {
     return {
@@ -123,10 +126,11 @@ export function noticeRowActions(
     };
   }
   const switchToLandlord = landlordApprovalAction(notice, allowedWorkspaces);
+  const hasResult = notice.context !== 'landlord-approved';
   return {
     switchToLandlord,
-    openResult: notice.context !== 'landlord-approved',
-    blockedNote: null,
+    openResult: hasResult && canOpen,
+    blockedNote: hasResult && !canOpen ? unsupportedDestinationNotice : null,
   };
 }
 

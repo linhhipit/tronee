@@ -332,6 +332,11 @@ test('AUTH-04 / D57-146 shows only switch-to-landlord on tenant onboarding appro
     openResult: true,
     blockedNote: null,
   });
+  assert.deepEqual(noticeRowActions(tenant, ['tenant'], false), {
+    switchToLandlord: null,
+    openResult: false,
+    blockedNote: 'Chưa mở được nội dung này trên Web.',
+  });
 
   const switched: Array<readonly [string, boolean]> = [];
   const markReadCalls: string[] = [];

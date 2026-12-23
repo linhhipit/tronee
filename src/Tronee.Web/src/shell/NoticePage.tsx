@@ -27,6 +27,7 @@ import type { AccountWorkspace } from './workspacePreference';
 import { resumeNavigationIntent, safeNavigationPath } from './navigationIntent';
 import {
   SafeHomeLink,
+  shellScope,
   useWebShell,
   type ContractRead,
   type NoticeClient,
@@ -39,7 +40,8 @@ function AuthenticationPrompt({
 }: {
   switchAccount?: boolean;
 }) {
-  const { auth } = useWebShell();
+  const { client, auth } = useWebShell();
+  if (!client && auth?.recovery) return auth.recovery;
   return (
     <>
       <p role="status" aria-label="Trạng thái xác thực">
@@ -113,7 +115,7 @@ function Inbox({
   useEffect(() => () => current.current?.abort(), [client]);
 
   async function open(id: string) {
-    if (!state.scope || !items) return;
+    if (!state.scope || !items || !client.contract) return;
     pendingNoticeRef.current = null;
     current.current?.abort();
     setRefreshFailed(false);
@@ -243,7 +245,11 @@ function Inbox({
       ) : (
         <ul className="notices" aria-busy={state.view.status === 'checking'}>
           {center.items.map((item) => {
-            const actions = noticeRowActions(item, allowedCustomers);
+            const actions = noticeRowActions(
+              item,
+              allowedCustomers,
+              Boolean(client.contract),
+            );
             const openLabel = item.title.trim() || noticeContextLabel(item);
             return (
               <li key={item.id}>
@@ -323,11 +329,13 @@ type ContractView =
 
 function ContractPage({
   client,
+  readContract,
   id,
   workspace,
   retained,
 }: {
   client: NoticeClient;
+  readContract: NonNullable<NoticeClient['contract']>;
   id: string;
   workspace: string | null;
   retained: boolean;
@@ -349,8 +357,7 @@ function ContractPage({
     const controller = new AbortController();
     const { signal } = controller;
     const setResult = (view: ContractView) => setResponse({ client, id, view });
-    client
-      .contract(id, signal)
+    readContract(id, signal)
       .catch(() => ({ kind: 'failed' }) as const)
       .then((record) => {
         if (signal.aborted) return;
@@ -394,6 +401,7 @@ function ContractPage({
     return () => controller.abort();
   }, [
     client,
+    readContract,
     id,
     path,
     workspace,
@@ -467,7 +475,9 @@ type Gate =
     };
 
 function ProtectedNoticePage({ contract }: { contract: boolean }) {
-  const { client, navigation, intent } = useWebShell();
+  const { client, auth, navigation, intent } = useWebShell();
+  // While the session is being checked, it is not known yet whether to sign in.
+  const mustSignIn = !client && (!auth?.recovery || auth.ended === true);
   const { pathname, search, hash } = useLocation();
   const [gate, setGate] = useState<Gate>({ status: 'loading' });
 
@@ -486,7 +496,7 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
         return;
       }
       if (!client) {
-        intent.remember(path);
+        if (mustSignIn) intent.remember(path);
         setGate({ status: 'sign-in' });
         return;
       }
@@ -500,12 +510,13 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
         return;
       }
       setGate({ status: 'ready', retained, path });
-      if (retained && !contract) intent.clear();
+      // ContractPage clears it after it has read the contract.
+      if (retained && !(contract && client.contract)) intent.clear();
     });
     return () => {
       active = false;
     };
-  }, [client, contract, hash, intent, pathname, search]);
+  }, [client, contract, hash, intent, mustSignIn, pathname, search]);
 
   const workspace = navigation.workspace;
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -562,10 +573,15 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
         <p role="status" aria-label="Trạng thái tải trang">
           {noticeNavigationLabel(gate.status)}
         </p>
-      ) : client && id ? (
+      ) : client && id && !client.contract ? (
+        <p role="status" aria-label="Trạng thái hợp đồng">
+          Xem hợp đồng trên Web chưa khả dụng. Hợp đồng của bạn không thay đổi.
+        </p>
+      ) : client?.contract && id ? (
         <ContractPage
           key={workspaceKey}
           client={client}
+          readContract={client.contract}
           id={id}
           workspace={workspace}
           retained={gate.retained}
@@ -587,5 +603,8 @@ function ProtectedNoticePage({ contract }: { contract: boolean }) {
 
 export function NoticePage({ contract }: { contract: boolean }) {
   const { key } = useLocation();
-  return <ProtectedNoticePage key={key} contract={contract} />;
+  const { client } = useWebShell();
+  return (
+    <ProtectedNoticePage key={key + shellScope(client)} contract={contract} />
+  );
 }

@@ -31,6 +31,8 @@ export function accountErrorMessage(error: unknown) {
         return 'Mã xác minh không hợp lệ hoặc đã hết hạn. Hãy yêu cầu gửi lại thư.';
       case 'session_lock_unavailable':
         return 'Chưa thể đồng bộ phiên giữa các tab. Hãy cho phép trình duyệt lưu dữ liệu trang rồi thử lại.';
+      case 'session_check_interrupted':
+        return 'Việc kiểm tra phiên bị gián đoạn. Hãy thử lại.';
       case 'logout_session_unverified':
         return 'Không thể xác định phiên cần đăng xuất. Hãy thử lại hoặc đăng nhập lại.';
       case 'session_superseded':

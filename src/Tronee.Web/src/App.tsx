@@ -7,13 +7,14 @@ import {
   RouterProvider,
   useLocation,
 } from 'react-router';
-import { WelcomePage } from './features/foundation/WelcomePage';
-import { NoticeRoutes } from './routing/NoticeRoutes';
+import { featurePaths, featureRoutes } from './routing/features';
+import { HomePage } from './routing/HomePage';
 import { brandHomeAriaLabel, formatPageTitle } from './shell/pageTitle';
 import {
   ResumeNavigation,
   WebShellProvider,
   WorkspaceNavigation,
+  shellScope,
   useWebShell,
   type NoticeClient,
   type ShellAuthentication,
@@ -21,8 +22,12 @@ import {
 
 function Layout() {
   const { key, pathname } = useLocation();
-  const { navigation } = useWebShell();
+  const { client, navigation, paths } = useWebShell();
   const notice = navigation.items.find((item) => item.id === 'notifications');
+  // WorkspaceNavigation lists the admin items next to the workspace choice.
+  const items = navigation.workspace === 'admin' ? [] : navigation.items;
+  // An admin signs out there too, also without any permission.
+  const hasAccountItem = items.some(({ id }) => id === 'account');
   useEffect(() => {
     const heading = document.querySelector('main h1');
     document.title = formatPageTitle(pathname, heading?.textContent);
@@ -48,18 +53,28 @@ function Layout() {
           {navigation.workspace !== 'admin' && (
             <NavLink to="/thong-bao">{notice?.label ?? 'Thông báo'}</NavLink>
           )}
+          {items.map(({ id, label }) =>
+            paths[id] && id !== 'notifications' ? (
+              <NavLink key={id} to={paths[id]}>
+                {label}
+              </NavLink>
+            ) : null,
+          )}
+          {client && paths.account && !hasAccountItem && (
+            <NavLink to={paths.account}>Tài khoản</NavLink>
+          )}
           <WorkspaceNavigation />
         </nav>
       </header>
       <main className="shell" tabIndex={-1}>
-        <ResumeNavigation />
+        <ResumeNavigation key={shellScope(client)} />
         <Outlet />
       </main>
     </>
   );
 }
 
-const router = createBrowserRouter([
+export const router = createBrowserRouter([
   {
     path: '/',
     element: <Layout />,
@@ -70,9 +85,8 @@ const router = createBrowserRouter([
       </main>
     ),
     children: [
-      { index: true, element: <WelcomePage /> },
-      { path: 'thong-bao', element: <NoticeRoutes contract={false} /> },
-      { path: 'hop-dong/:id', element: <NoticeRoutes contract /> },
+      { index: true, element: <HomePage /> },
+      ...featureRoutes,
       {
         path: '*',
         element: (
@@ -94,7 +108,7 @@ export function App({
   auth?: ShellAuthentication;
 }) {
   return (
-    <WebShellProvider client={client} auth={auth}>
+    <WebShellProvider client={client} auth={auth} paths={featurePaths}>
       <RouterProvider router={router} />
     </WebShellProvider>
   );

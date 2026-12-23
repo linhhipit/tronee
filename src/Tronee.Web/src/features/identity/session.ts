@@ -9,7 +9,10 @@ import type { SessionLock } from './sessionLock.ts';
 
 type Access = Awaited<ReturnType<IdentityApi['refresh']>>;
 export type Account = {
+  // Changes with every new token, profile or right.
   readonly key: number;
+  // Stays the same until this session ends in this tab.
+  readonly session: number;
   readonly profile: Profile;
   readonly workspaces: WorkspaceAccess;
 };
@@ -570,7 +573,12 @@ export function createAccountSession(
     // Every new committed bundle advances generation atomically with token, key,
     // profile, and workspaces so stale-generation responses are always rejected.
     const nextGen = bumpGeneration();
-    const nextAccount: Account = { key: nextGen, profile, workspaces };
+    const nextAccount: Account = {
+      key: nextGen,
+      session: boundary,
+      profile,
+      workspaces,
+    };
     committed = {
       key: nextGen,
       boundary,
@@ -1018,6 +1026,30 @@ export function createAccountSession(
     return owned.deliver();
   }
 
+  // Whether the session of an account (Account.session) still lasts in this tab.
+  function isOpen(sessionId: number) {
+    return !disposed && boundary === sessionId;
+  }
+
+  // Waits while the same session is being checked, and gives its current key.
+  // Rejects as soon as that session has ended.
+  async function whenActive(sessionId: number, signal?: AbortSignal | null) {
+    let checkAgain = () => {};
+    const active = new Promise<number>((resolve) => {
+      checkAgain = () => {
+        if (isOpen(sessionId) && snapshot.kind === 'active')
+          resolve(snapshot.account.key);
+      };
+    });
+    checkAgain();
+    openResponses.add(checkAgain);
+    try {
+      return await untilSessionEnds(active, sessionId, signal);
+    } finally {
+      openResponses.delete(checkAgain);
+    }
+  }
+
   async function login(input: Parameters<IdentityApi['login']>[0]) {
     const owner = lifecycle;
     const issued = await lock(async () => {
@@ -1163,6 +1195,8 @@ export function createAccountSession(
       };
     },
     snapshot: () => snapshot,
+    isOpen,
+    whenActive,
     otherTabChanged,
     refreshWorkspaces,
   };

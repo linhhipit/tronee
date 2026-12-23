@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { checkLiveness } from './healthApi';
 import type { HealthResult } from './healthApi';
 
@@ -12,7 +12,7 @@ const healthMessages: Record<HealthState, string> = {
   timeout: 'API phản hồi quá chậm. Vui lòng thử lại.',
 };
 
-export function WelcomePage() {
+export function WelcomePage({ children }: { children?: ReactNode }) {
   const [health, setHealth] = useState<HealthState>('idle');
 
   async function handleCheck() {
@@ -26,6 +26,7 @@ export function WelcomePage() {
     <>
       <h1>Tronee</h1>
       <p className="intro">Chào mừng bạn đến với Tronee.</p>
+      {children}
 
       <section className="health" aria-labelledby="health-title">
         <h2 id="health-title">Kết nối API</h2>

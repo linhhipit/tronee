@@ -3,14 +3,17 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import {
   buildShellNavigation,
+  signInPath,
+  type DestinationPaths,
   type ShellNavigation,
   type ShellSession,
 } from './navigation';
@@ -43,25 +46,34 @@ export type ContractRead =
 
 // The session owner rotates sessionKey on every login, including A → A.
 // Use fresh recipient-authorized inbox reads and resource-authorized contract reads.
+// Without contract(), the contract screen says that it is not available yet.
 export type NoticeClient = {
   readonly sessionKey: string;
   readonly accountId: string;
+  readonly displayName?: string;
   readonly session?: Exclude<ShellSession, { kind: 'guest' }>;
   readonly workspace?: CustomerWorkspace;
   inbox(signal: AbortSignal): Promise<readonly AccountNotice[]>;
-  contract(id: string, signal: AbortSignal): Promise<ContractRead>;
-  markRead(id: string, signal: AbortSignal): Promise<void>;
+  contract?(id: string, signal: AbortSignal): Promise<ContractRead>;
+  markRead?(id: string, signal: AbortSignal): Promise<void>;
 };
 
 export type ShellAuthentication = {
   signIn(): void;
   switchAccount(): void;
+  // Shown in place of protected content while no account can be on screen:
+  // the session is being checked, has ended, or could not be checked. With a
+  // client, the same session is being checked and SessionCover hides its pages.
+  readonly recovery?: ReactNode;
+  // The session is over, so the page has to be opened again after signing in.
+  readonly ended?: boolean;
 };
 
 type ShellContext = {
   readonly client: NoticeClient | null;
   readonly auth: ShellAuthentication | undefined;
   readonly navigation: ShellNavigation;
+  readonly paths: DestinationPaths;
   readonly intent: NavigationIntentStore;
   readonly pendingNoticeRef: { current: PendingNotice | null };
   readonly noticeReadRevision: number;
@@ -81,8 +93,11 @@ function browserStorage(
   }
 }
 
-function sessionProjection(client: NoticeClient | null): ShellSession {
-  if (!client) return { kind: 'guest' };
+function sessionProjection(
+  client: NoticeClient | null,
+  unsettled: boolean,
+): ShellSession {
+  if (!client) return { kind: unsettled ? 'unknown' : 'guest' };
   if (client.session) return client.session;
   return {
     kind: 'customer',
@@ -94,24 +109,41 @@ function sessionProjection(client: NoticeClient | null): ShellSession {
   };
 }
 
-function SessionScope({
+// Changes with the account and with every login. Pages use it as a key.
+export function shellScope(client: NoticeClient | null) {
+  return JSON.stringify([client?.accountId, client?.sessionKey]);
+}
+
+export function WebShellProvider({
   client,
   auth,
-  intent,
+  paths = {},
   children,
 }: {
   client: NoticeClient | null;
   auth: ShellAuthentication | undefined;
-  intent: NavigationIntentStore;
+  paths?: DestinationPaths;
   children: ReactNode;
 }) {
-  const projection = useMemo(() => sessionProjection(client), [client]);
+  const [intent] = useState(() =>
+    createNavigationIntentStore(browserStorage('sessionStorage')),
+  );
+  const unsettled = Boolean(auth?.recovery) && !auth?.ended;
+  const projection = useMemo(
+    () => sessionProjection(client, unsettled),
+    [client, unsettled],
+  );
   const [storage] = useState(() =>
     createWorkspaceStorage(browserStorage('localStorage')),
   );
-  const [active, setActive] = useState(() =>
-    client ? resolveWorkspace(projection, client.accountId, storage) : null,
-  );
+  // Each session starts from the stored choice of its account. The pages below
+  // stay mounted: a sign-in or sign-out page still has to finish its own step.
+  const scope = shellScope(client);
+  const [choice, setChoice] = useState<{
+    readonly scope: string;
+    readonly workspace: AccountWorkspace | null;
+  }>({ scope, workspace: null });
+  const active = choice.scope === scope ? choice.workspace : null;
   const pendingNoticeRef = useRef<PendingNotice | null>(null);
   const [noticeReadRevision, setNoticeReadRevision] = useState(0);
   const readsRef = useRef(new Map<string, AbortController>());
@@ -124,7 +156,9 @@ function SessionScope({
         active ?? undefined,
       )
     : null;
-  if (active !== selected && projection.kind !== 'unknown') setActive(selected);
+  // Without an account, the last choice waits for the check of the same session.
+  if (client && (choice.scope !== scope || active !== selected))
+    setChoice({ scope, workspace: selected });
   const navigation = selected
     ? buildShellNavigation(projection, selected)
     : fallback;
@@ -139,10 +173,17 @@ function SessionScope({
         selectWorkspace(projection, client.accountId, storage, workspace);
         pendingNoticeRef.current = null;
       }
-      setActive(workspace);
+      setChoice({ scope, workspace });
       return true;
     },
-    [client, projection, storage],
+    [client, projection, scope, storage, setChoice],
+  );
+
+  useEffect(
+    () => () => {
+      pendingNoticeRef.current = null;
+    },
+    [scope],
   );
 
   useEffect(() => {
@@ -156,7 +197,7 @@ function SessionScope({
   const markOpenedRead = useCallback(
     async (noticeId: string) => {
       const reads = readsRef.current;
-      if (!client || reads.has(noticeId)) return;
+      if (!client?.markRead || reads.has(noticeId)) return;
       const controller = new AbortController();
       reads.set(noticeId, controller);
       try {
@@ -169,7 +210,7 @@ function SessionScope({
         if (reads.get(noticeId) === controller) reads.delete(noticeId);
       }
     },
-    [client],
+    [client, setNoticeReadRevision],
   );
 
   return (
@@ -178,6 +219,7 @@ function SessionScope({
         client,
         auth,
         navigation,
+        paths,
         intent,
         changeWorkspace,
         pendingNoticeRef,
@@ -190,38 +232,42 @@ function SessionScope({
   );
 }
 
-export function WebShellProvider({
-  client,
-  auth,
-  children,
-}: {
-  client: NoticeClient | null;
-  auth: ShellAuthentication | undefined;
-  children: ReactNode;
-}) {
-  const [intent] = useState(() =>
-    createNavigationIntentStore(browserStorage('sessionStorage')),
-  );
-  return (
-    <SessionScope
-      key={JSON.stringify([client?.accountId, client?.sessionKey])}
-      client={client}
-      auth={auth}
-      intent={intent}
-    >
-      {children}
-    </SessionScope>
-  );
-}
-
 export function useWebShell() {
   const value = useContext(Shell);
   if (!value) throw new Error('Missing Web shell provider.');
   return value;
 }
 
+// Hides the pages of an account while its session is being checked. They stay
+// mounted, so their requests, input and focus survive a token renewal.
+export function SessionCover() {
+  const { client, auth } = useWebShell();
+  const recovery = client ? auth?.recovery : null;
+  const covered = Boolean(recovery);
+  const focused = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!covered) return;
+    focused.current = document.activeElement as HTMLElement | null;
+    return () => {
+      const { activeElement } = document;
+      // The browser moves the focus off a hidden element. Give it back.
+      if (!activeElement || activeElement === document.body)
+        focused.current?.focus();
+      focused.current = null;
+    };
+  }, [covered]);
+  return (
+    <>
+      {recovery}
+      <div hidden={covered}>
+        <Outlet />
+      </div>
+    </>
+  );
+}
+
 export function WorkspaceNavigation() {
-  const { navigation, changeWorkspace } = useWebShell();
+  const { navigation, paths, changeWorkspace } = useWebShell();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   return (
@@ -249,7 +295,9 @@ export function WorkspaceNavigation() {
       {navigation.workspace === 'admin' && (
         <ul aria-label="Mục quản trị">
           {navigation.items.map(({ id, label }) => (
-            <li key={id}>{label}</li>
+            <li key={id}>
+              {paths[id] ? <NavLink to={paths[id]}>{label}</NavLink> : label}
+            </li>
           ))}
         </ul>
       )}
@@ -267,7 +315,8 @@ export function ResumeNavigation() {
   );
 
   useEffect(() => {
-    if (!client || attempted.current) return;
+    // Signing in happens on its own page and then leads to the home page.
+    if (!client || attempted.current || pathname === signInPath) return;
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) return;
