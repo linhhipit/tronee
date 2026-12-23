@@ -53,6 +53,22 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal | null) {
   });
 }
 
+// Reads the whole body, so every way to read it (json, blob, stream, clone, ...)
+// comes after the session check that follows. A broken body keeps its status.
+async function withCompleteBody(response: Response) {
+  if (!response.body) return response;
+  const { status, statusText, headers } = response;
+  const init = { status, statusText, headers };
+  try {
+    return new Response(await response.arrayBuffer(), init);
+  } catch (error) {
+    const broken = new ReadableStream({
+      start: (controller) => controller.error(error),
+    });
+    return new Response(broken, init);
+  }
+}
+
 function isAccessExpired(current: Access) {
   return !(Date.parse(current.expiresAt) > Date.now());
 }
@@ -284,6 +300,9 @@ export function createAccountSession(
   // Advances on login, logout and account changes, not on a renewal of one session.
   let boundary = 0;
   let lastAccess: Access | null = null;
+  // Tokens that the server answered with 401. A refresh in the same second can
+  // return the same string again, and it must never be sent again (D57-164).
+  const rejectedTokens = new Set<string>();
   // Either a flow (restore, recheck, guest check, login) or a request recovery
   // owns the current turn. Later signals join the owner.
   let flow: Flow | undefined;
@@ -304,6 +323,27 @@ export function createAccountSession(
 
   function isCurrent(gen: number, owner: number) {
     return !disposed && owner === lifecycle && gen === generation;
+  }
+
+  function needsRenewal(access: Access) {
+    return rejectedTokens.has(access.accessToken) || isAccessExpired(access);
+  }
+
+  // Every account read goes through here, so none uses a rejected token, also
+  // when the 401 of another request arrives while the account is being read.
+  async function readAccount(
+    { accessToken }: Access,
+    onUnauthorized?: () => void,
+  ): Promise<AccountReadResult> {
+    if (!rejectedTokens.has(accessToken)) {
+      const read = await readAccountResponses(api, accessToken, () => {
+        rejectedTokens.add(accessToken);
+        onUnauthorized?.();
+      });
+      if (read.kind !== 'ok' || !rejectedTokens.has(accessToken)) return read;
+    }
+    onUnauthorized?.();
+    return { kind: 'unauthorized', error: expired() };
   }
 
   function requireCurrent(gen: number, owner: number) {
@@ -487,12 +527,8 @@ export function createAccountSession(
       if (isCurrent(gen, owner)) clear(everActive ? 'expired' : 'guest');
     };
     try {
-      if (previous && !isAccessExpired(previous)) {
-        const read = await readAccountResponses(
-          api,
-          previous.accessToken,
-          hide,
-        );
+      if (previous && !needsRenewal(previous)) {
+        const read = await readAccount(previous, hide);
         requireCurrent(gen, owner);
         if (read.kind === 'ok') {
           commitActive(gen, owner, previous, read.profile, read.workspaces);
@@ -507,7 +543,7 @@ export function createAccountSession(
         boundary++;
         hide();
       }
-      const read = await readAccountResponses(api, next.accessToken, end);
+      const read = await readAccount(next, end);
       requireCurrent(gen, owner);
       if (read.kind !== 'ok') throw read.error;
       commitActive(gen, owner, next, read.profile, read.workspaces);
@@ -542,7 +578,7 @@ export function createAccountSession(
       try {
         const token = await refreshOnce(gen, owner);
         requireCurrent(gen, owner);
-        const read = await readAccountResponses(api, token.accessToken);
+        const read = await readAccount(token);
         requireCurrent(gen, owner);
         if (read.kind === 'ok') {
           commitActive(gen, owner, token, read.profile, read.workspaces);
@@ -562,6 +598,8 @@ export function createAccountSession(
     if (['active', 'checking', 'error'].includes(snapshot.kind)) {
       return restore();
     }
+    // D57-164, clarifying D57-161: an expired tab ignores every signal. It shows
+    // the profile again only after "Tiếp tục với phiên hiện tại" or a login.
   }
 
   function joinOrStartRecovery(
@@ -611,7 +649,7 @@ export function createAccountSession(
   function verifySlot(slot: RequestRecovery, token: Access) {
     const { checkingGen, owner } = slot;
     slot.verification ??= (async () => {
-      const read = await readAccountResponses(api, token.accessToken);
+      const read = await readAccount(token);
       if (!isCurrent(checkingGen, owner)) return;
       if (read.kind === 'unauthorized') clear('expired');
       else if (read.kind === 'error') {
@@ -653,6 +691,18 @@ export function createAccountSession(
   // or cut its body short. Returns the API promise itself: a wrapper would delay
   // hiding the profile after a 401.
   function send(path: string, bearer: string, init?: RequestInit) {
+    const response = sendOnce(path, bearer, init);
+    // Runs before the caller sees the 401 and decides how to recover.
+    void response.then(
+      ({ status }) => {
+        if (status === 401) rejectedTokens.add(bearer);
+      },
+      () => {},
+    );
+    return response;
+  }
+
+  function sendOnce(path: string, bearer: string, init?: RequestInit) {
     const signal = init?.signal;
     if (!signal || isRead(init))
       return api.protectedRequest(path, bearer, init);
@@ -702,7 +752,7 @@ export function createAccountSession(
     if (!committed || !sameSession(rejected, committed.access)) throw expired();
     const { key, access } = committed;
     // Only the profile or workspaces changed, so the session still needs a renewal.
-    if (stillUsed() || isAccessExpired(access)) {
+    if (needsRenewal(access)) {
       return recoverAndRetryRequest(
         joinOrStartRecovery(key, owner, access),
         sentBoundary,
@@ -715,9 +765,9 @@ export function createAccountSession(
       endRejected(access, owner);
       throw expired();
     }
-    if (!isRead(init)) return deliverWrite(response, sentBoundary, owner);
-    requireCurrent(key, owner);
-    return response;
+    return deliver(response, sentBoundary, owner, init, () =>
+      isCurrent(key, owner),
+    );
   }
 
   async function recoverAndRetryRequest(
@@ -734,12 +784,16 @@ export function createAccountSession(
       const next = await abortable(slot.refreshPromise, signal);
       if (!isSlotCurrent(slot)) throw expired();
       if (!sameSession(previousAccess, next)) throw expired();
-      retry = await send(path, next.accessToken, init);
-      if (retry.status === 401) {
+      // The renewal may return the token that was just rejected. Stop there.
+      const response = rejectedTokens.has(next.accessToken)
+        ? null
+        : await send(path, next.accessToken, init);
+      if (!response || response.status === 401) {
         if (isSlotCurrent(slot)) clear('expired');
         else endRejected(next, owner);
         throw expired();
       }
+      retry = response;
       // Verification updates the snapshot only. It never replaces the response.
       if (isCurrent(checkingGen, owner)) verified = verifySlot(slot, next);
       if (isRead(init)) await abortable(verified, signal);
@@ -762,24 +816,37 @@ export function createAccountSession(
       // open until verification settles, which also leaves 'checking'.
       const released = verified.finally(() => releaseCaller(slot));
       await abortable(released, signal).catch(() => {});
-      return deliverWrite(retry, sentBoundary, owner);
-    }
-    releaseCaller(slot);
-    if (!isSlotCurrent(slot)) throw expired();
-    return retry;
+    } else releaseCaller(slot);
+    return deliver(retry, sentBoundary, owner, init, () => isSlotCurrent(slot));
   }
 
-  // A renewal never hides the outcome of a write. After logout or an account
-  // change, report completion without handing over the old account's data.
-  function deliverWrite(
+  // The only way a response reaches the caller. The session is checked again once
+  // the body has ended, because it can change while the body is still arriving.
+  async function deliver(
     response: Response,
     sentBoundary: number,
     owner: number,
-  ) {
-    if (!disposed && owner === lifecycle && boundary === sentBoundary) {
-      return response;
-    }
-    throw response.ok ? writeOutlivedSession() : expired();
+    init: RequestInit | undefined,
+    isReadCurrent: () => boolean,
+  ): Promise<Response> {
+    const read = isRead(init);
+    const check = () => {
+      // A read from a superseded generation never reaches the caller.
+      if (read) {
+        if (!isReadCurrent()) throw expired();
+        return;
+      }
+      // A renewal never hides the outcome of a write. After logout or an account
+      // change, report completion without handing over the old account's data.
+      if (disposed || owner !== lifecycle || boundary !== sentBoundary) {
+        throw response.ok ? writeOutlivedSession() : expired();
+      }
+    };
+    check();
+    const complete = withCompleteBody(response);
+    const result = await (read ? abortable(complete, init?.signal) : complete);
+    check();
+    return result;
   }
 
   async function request(
@@ -804,7 +871,7 @@ export function createAccountSession(
         init,
       );
 
-    if (isAccessExpired(previous)) return recover();
+    if (needsRenewal(previous)) return recover();
 
     const response = await send(path, previous.accessToken, init);
     if (response.status === 401) {
@@ -816,10 +883,9 @@ export function createAccountSession(
       // Hide synchronously on 401 before waiting on any other operation.
       return recover();
     }
-    if (!isRead(init)) return deliverWrite(response, sentBoundary, owner);
-    // A read from a superseded generation never reaches the caller.
-    requireCurrent(key, owner);
-    return response;
+    return deliver(response, sentBoundary, owner, init, () =>
+      isCurrent(key, owner),
+    );
   }
 
   async function login(input: Parameters<IdentityApi['login']>[0]) {
@@ -837,7 +903,7 @@ export function createAccountSession(
     return startFlow(async () => {
       try {
         let token = issued;
-        let read = await readAccountResponses(api, token.accessToken, () => {
+        let read = await readAccount(token, () => {
           gen = enterChecking(gen, owner) ?? gen;
         });
         requireCurrent(gen, owner);
@@ -845,7 +911,7 @@ export function createAccountSession(
           token = await refreshOnce(gen, owner);
           requireCurrent(gen, owner);
           if (!sameSession(issued, token)) throw expired();
-          read = await readAccountResponses(api, token.accessToken);
+          read = await readAccount(token);
           requireCurrent(gen, owner);
         }
         if (read.kind !== 'ok') throw read.error;

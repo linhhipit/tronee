@@ -1621,3 +1621,382 @@ test('a late 401 leads to at most one more send, and never with the rejected tok
     }
   }
 });
+
+function bearerToken(init?: RequestInit) {
+  return new Headers(init?.headers).get('Authorization')?.split('.').at(-1);
+}
+
+const settled = (promise: Promise<Response>) =>
+  promise.then(
+    (response) => response.status,
+    (error: IdentityError) => error.status,
+  );
+
+test('a renewal that returns the rejected token again ends the request without another send', async (t) => {
+  for (const method of ['GET', 'POST']) {
+    // direct: the request itself starts the recovery.
+    // late: the workspaces changed first, so the 401 belongs to an old generation.
+    // joined: another caller found the token expired by the clock and renews it.
+    for (const stage of ['direct', 'late', 'joined'] as const) {
+      const label = `${method} ${stage}`;
+      await t.test(label, async () => {
+        const answer = deferred<Response>();
+        const renewal = deferred<void>();
+        const sent: string[] = [];
+        const shown: string[] = [];
+        let accountReads = 0;
+        let refreshes = 0;
+        let workspaces = workspacesTenant;
+        const api = createIdentityApi(async (path, init) => {
+          if (path === '/api/auth/login')
+            return Response.json(
+              access('sid-a', 't1', 'user-1', stage === 'joined' ? 20 : 60_000),
+            );
+          if (path === '/api/auth/refresh') {
+            refreshes++;
+            await renewal.promise;
+            return Response.json(access('sid-a', 't1'));
+          }
+          if (path === '/api/first' || path === '/api/second') {
+            sent.push(`${path} ${bearerToken(init)}`);
+            return sent.length === 1 ? await answer.promise : Response.json({});
+          }
+          accountReads++;
+          if (path === '/api/auth/workspaces') return Response.json(workspaces);
+          return jsonAccount(path);
+        });
+        const session = createAccountSession(api, (op) => op());
+        await session.login(credentials);
+        const outcomes = [
+          settled(
+            session.request(activeKey(session), '/api/first', { method }),
+          ),
+        ];
+        if (stage === 'late') {
+          workspaces = workspacesLandlord;
+          await session.recheck();
+        }
+        if (stage === 'joined') {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          outcomes.push(
+            settled(
+              session.request(activeKey(session), '/api/second', { method }),
+            ),
+          );
+          await flushTurns();
+          assert.equal(refreshes, 1, label);
+        }
+        accountReads = 0;
+        session.subscribe(() => shown.push(session.snapshot().kind));
+        answer.resolve(new Response(null, { status: 401 }));
+        await flushTurns();
+        assert.equal(session.snapshot().kind, 'checking', label);
+        renewal.resolve();
+
+        for (const outcome of outcomes) assert.equal(await outcome, 401, label);
+        await flushTurns();
+        assert.deepEqual(sent, ['/api/first t1'], label);
+        assert.equal(refreshes, 1, label);
+        assert.equal(accountReads, 0, label);
+        assert.equal(session.snapshot().kind, 'expired', label);
+        assert.equal(shown.includes('active'), false, label);
+        session.dispose();
+      });
+    }
+  }
+});
+
+test('login, restore and rechecks never read the account again with a rejected token', async (t) => {
+  for (const start of ['login', 'recheck', 'restore', 'guest'] as const) {
+    const label: string = start;
+    await t.test(label, async () => {
+      const renewal = deferred<void>();
+      let rejecting = start === 'login' || start === 'guest';
+      let rejections = 0;
+      let readsAfterRejection = 0;
+      let refreshes = 0;
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1'));
+        if (path === '/api/auth/refresh') {
+          refreshes++;
+          if (start === 'restore') await renewal.promise;
+          return Response.json(access('sid-a', 't1'));
+        }
+        if (rejections > 0) readsAfterRejection++;
+        if (!rejecting) return jsonAccount(path);
+        // Both account reads go out together, so count the pair as one rejection.
+        await Promise.resolve();
+        rejections++;
+        return new Response(null, { status: 401 });
+      });
+      const session = createAccountSession(api, (op) => op());
+      if (start === 'login') {
+        await assert.rejects(session.login(credentials), { status: 401 });
+      } else if (start === 'guest') {
+        await session.restore();
+        assert.equal(session.snapshot().kind, 'guest');
+        rejecting = false;
+        await session.recheck();
+      } else {
+        await session.login(credentials);
+        rejecting = true;
+        if (start === 'recheck') await session.recheck();
+        else {
+          // The only caller leaves, then the user retries on the shared refresh.
+          const controller = new AbortController();
+          const request = session.request(activeKey(session), '/api/data', {
+            signal: controller.signal,
+          });
+          const aborted = assert.rejects(request, { name: 'AbortError' });
+          await flushTurns();
+          controller.abort();
+          await aborted;
+          assert.equal(session.snapshot().kind, 'error');
+          rejecting = false;
+          const restored = session.restore();
+          renewal.resolve();
+          await restored;
+        }
+      }
+      assert.equal(readsAfterRejection, 0, start);
+      assert.equal(refreshes, start === 'guest' ? 2 : 1, start);
+      assert.equal(
+        session.snapshot().kind,
+        start === 'guest' ? 'guest' : 'expired',
+        start,
+      );
+      session.dispose();
+    });
+  }
+});
+
+test('a 401 that arrives during an account read with the same token keeps the profile hidden', async () => {
+  const late = deferred<Response>();
+  const renewal = deferred<void>();
+  const reading = deferred<void>();
+  let holdReads = false;
+  let sends = 0;
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json(access('sid-a', 't1', 'user-1', 20));
+    if (path === '/api/auth/refresh') {
+      await renewal.promise;
+      return Response.json(access('sid-a', 't1'));
+    }
+    if (path === '/api/late') {
+      sends++;
+      return sends === 1 ? await late.promise : Response.json({});
+    }
+    if (holdReads) await reading.promise;
+    return jsonAccount(path);
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const slow = settled(session.request(activeKey(session), '/api/late'));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  // An aborted recovery hides the profile. The user then restores the session.
+  const controller = new AbortController();
+  const aborted = assert.rejects(
+    session.request(activeKey(session), '/api/data', {
+      signal: controller.signal,
+    }),
+    { name: 'AbortError' },
+  );
+  await flushTurns();
+  controller.abort();
+  await aborted;
+  holdReads = true;
+  const restored = session.restore();
+  renewal.resolve();
+  await flushTurns();
+  const shown: string[] = [];
+  session.subscribe(() => shown.push(session.snapshot().kind));
+  late.resolve(new Response(null, { status: 401 }));
+  await flushTurns();
+  reading.resolve();
+  await restored;
+  assert.equal(await slow, 401);
+  assert.equal(sends, 1);
+  assert.equal(shown.includes('active'), false);
+  assert.equal(session.snapshot().kind, 'expired');
+  session.dispose();
+});
+
+const bodyReaders: Record<string, (response: Response) => Promise<unknown>> = {
+  json: (response) => response.json(),
+  text: (response) => response.text(),
+  blob: async (response) => (await response.blob()).text(),
+  arrayBuffer: (response) => response.arrayBuffer(),
+  bytes: (response) => response.bytes(),
+  formData: (response) => response.formData(),
+  body: async (response) => {
+    const source = response.body!.getReader();
+    const chunks: unknown[] = [];
+    for (;;) {
+      const { done, value } = await source.read();
+      if (done) return chunks;
+      chunks.push(value);
+    }
+  },
+  clone: (response) => response.clone().text(),
+};
+
+// Sends one request whose headers arrive while the body stays open.
+async function openBody(
+  stage: 'first' | 'late' | 'resent',
+  method: string,
+  reader: string,
+) {
+  const late = deferred<Response>();
+  const current = { sid: 'sid-a', revoked: '' };
+  let issued = 0;
+  let sends = 0;
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const api = createIdentityApi(async (path, init) => {
+    if (path === '/api/auth/login' || path === '/api/auth/refresh') {
+      const sub = current.sid === 'sid-a' ? 'user-1' : 'user-2';
+      return Response.json(access(current.sid, `t${++issued}`, sub));
+    }
+    if (path === '/api/auth/logout') return new Response(null, { status: 204 });
+    if (bearerSid(init) === current.revoked)
+      return new Response(null, { status: 401 });
+    if (path === '/api/renew')
+      return new Response(null, {
+        status: bearerToken(init) === 't1' ? 401 : 200,
+      });
+    if (path !== '/api/data') {
+      if (bearerSid(init) === 'sid-a') return jsonAccount(path);
+      return Response.json(path === '/api/auth/me' ? profileB : workspacesB);
+    }
+    sends++;
+    if (stage === 'late' && sends === 1) return await late.promise;
+    if (stage === 'resent' && sends === 1)
+      return new Response(null, { status: 401 });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        body = controller;
+      },
+    });
+    return new Response(stream, {
+      status: method === 'GET' ? 200 : 201,
+      headers: {
+        'Content-Type':
+          reader === 'formData'
+            ? 'application/x-www-form-urlencoded'
+            : 'application/json',
+        'X-Fixture': 'kept',
+      },
+    });
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const received: Response[] = [];
+  const outcome = session
+    .request(activeKey(session), '/api/data', { method })
+    .then((response) => {
+      received.push(response);
+      return bodyReaders[reader]!(response);
+    })
+    .then(
+      (value) => ({ value, error: null }),
+      (error: IdentityError) => ({ value: null, error }),
+    );
+  if (stage === 'late') {
+    await session.request(activeKey(session), '/api/renew');
+    late.resolve(new Response(null, { status: 401 }));
+  }
+  await flushTurns();
+  assert.equal(sends, stage === 'first' ? 1 : 2);
+  assert.equal(session.snapshot().kind, 'active');
+  return {
+    session,
+    current,
+    received,
+    outcome,
+    write: (text: string) => body.enqueue(new TextEncoder().encode(text)),
+    close: () => body.close(),
+    fail: (error: Error) => body.error(error),
+  };
+}
+
+test('a body that ends after logout or an account change never reaches the caller', async (t) => {
+  for (const method of ['GET', 'POST']) {
+    for (const stage of ['first', 'late', 'resent'] as const) {
+      for (const change of ['logout', 'account'] as const) {
+        for (const reader of Object.keys(bodyReaders)) {
+          const label = [method, stage, change, reader].join(' ');
+          await t.test(label, async () => {
+            const open = await openBody(stage, method, reader);
+            open.write(reader === 'formData' ? 'private=' : '{"private":');
+            await flushTurns();
+            if (change === 'logout') await open.session.logout();
+            else {
+              open.current.sid = 'sid-b';
+              open.current.revoked = 'sid-a';
+              await open.session.recheck();
+              const snapshot = open.session.snapshot();
+              assert.equal(snapshot.kind, 'active');
+              assert.equal(snapshot.account.profile.id, profileB.id);
+            }
+            open.write('1' + (reader === 'formData' ? '' : '}'));
+            open.close();
+            const { value, error } = await open.outcome;
+            assert.equal(value, null, label);
+            assert.ok(error instanceof IdentityError, label);
+            // The server applied the write, so its caller must learn that.
+            assert.equal(
+              error.code,
+              method === 'GET'
+                ? 'session_invalid'
+                : 'write_completed_session_changed',
+              label,
+            );
+            assert.deepEqual(open.received, [], label);
+            open.session.dispose();
+          });
+        }
+      }
+    }
+  }
+});
+
+test('a slow body reaches the caller unchanged while the session stays the same', async (t) => {
+  for (const method of ['GET', 'POST']) {
+    for (const stage of ['first', 'late', 'resent'] as const) {
+      for (const reader of Object.keys(bodyReaders)) {
+        const label = [method, stage, reader].join(' ');
+        await t.test(label, async () => {
+          const open = await openBody(stage, method, reader);
+          open.write(reader === 'formData' ? 'id=1' : '{"id":1}');
+          open.close();
+          const { value, error } = await open.outcome;
+          assert.equal(error, null, label);
+          assert.ok(value, label);
+          if (reader === 'json') assert.deepEqual(value, { id: 1 }, label);
+          const [response] = open.received;
+          assert.equal(response?.status, method === 'GET' ? 200 : 201, label);
+          assert.equal(response.headers.get('X-Fixture'), 'kept', label);
+          open.session.dispose();
+        });
+      }
+    }
+  }
+});
+
+test('a broken body keeps the status of a write, or reports completion after logout', async () => {
+  for (const change of ['none', 'logout'] as const) {
+    const open = await openBody('first', 'POST', 'json');
+    if (change === 'logout') await open.session.logout();
+    open.fail(new TypeError('connection lost'));
+    const { error } = await open.outcome;
+    if (change === 'none') {
+      assert.equal(open.received[0]?.status, 201);
+      assert.equal(error?.message, 'connection lost');
+    } else {
+      assert.equal(error?.code, 'write_completed_session_changed');
+      assert.deepEqual(open.received, []);
+    }
+    open.session.dispose();
+  }
+});

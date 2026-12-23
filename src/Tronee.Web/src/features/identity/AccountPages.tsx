@@ -73,17 +73,19 @@ function useAccountAction() {
   return { pending, error, run };
 }
 
-// Tells a slow action whether its page is still on screen when it settles.
+// Tells a slow action whether the visit that started it is still on screen.
+// Every navigation creates a new location object, also to the same path or back to
+// an earlier history entry, where the pathname or even location.key repeats.
 function usePageGuard() {
-  const { pathname } = useLocation();
-  const shown = useRef<string | null>(null);
+  const location = useLocation();
+  const shown = useRef<typeof location | null>(null);
   useLayoutEffect(() => {
-    shown.current = pathname;
+    shown.current = location;
     return () => {
       shown.current = null;
     };
-  }, [pathname]);
-  return () => shown.current === pathname;
+  }, [location]);
+  return () => shown.current === location;
 }
 
 function ActionError({ error }: { error: unknown }) {
@@ -596,7 +598,11 @@ export function AccountPage({
   function completeSignOut(logoutId: number) {
     if (completedLogoutId.current === logoutId) return;
     completedLogoutId.current = logoutId;
-    if (!onPage()) return;
+    if (!onPage()) {
+      // A later visit handles the guest state by itself instead of waiting here.
+      setSigningOutHere(false);
+      return;
+    }
     if (!switching) onSignedOut?.();
     finishSignOut();
   }

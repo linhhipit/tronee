@@ -17,6 +17,11 @@ const credentials = {
   password: ['synthetic', 'session'].join('-'),
 };
 
+// D57-164 clarifies D57-161: no focus, visibility, network, timer or other-tab
+// signal brings back the profile of an expired tab. Only the user does, with
+// "Tiếp tục với phiên hiện tại" or a login.
+const expiredTabRule = 'S1 (D57-164 expired tab waits for the user)';
+
 function random(seed: number) {
   let state = seed;
   return (limit: number) => {
@@ -594,7 +599,7 @@ async function runModel(t: TestContext, seed: number) {
               kindBefore === 'expired' &&
               receiver.session.snapshot().kind !== 'expired'
             ) {
-              errors.push('S1 expired tab auto-restored on hint');
+              errors.push(`${expiredTabRule} auto-restored on hint`);
             }
             if (
               kindBefore === 'logout-error' &&
@@ -654,7 +659,7 @@ async function runModel(t: TestContext, seed: number) {
               before[tab.label] === 'expired' &&
               tab.session.snapshot().kind !== 'expired'
             ) {
-              errors.push('S1 expired tab auto-restored on focus/online');
+              errors.push(`${expiredTabRule} auto-restored on focus/online`);
             }
             if (
               before[tab.label] === 'logout-error' &&
@@ -710,7 +715,7 @@ async function runModel(t: TestContext, seed: number) {
               before[tab.label] === 'expired' &&
               tab.session.snapshot().kind !== 'expired'
             ) {
-              errors.push('S1 expired tab auto-restored on periodic timer');
+              errors.push(`${expiredTabRule} auto-restored on periodic timer`);
             }
             if (
               before[tab.label] === 'logout-error' &&
@@ -832,7 +837,9 @@ async function runModel(t: TestContext, seed: number) {
                 before[tab.label] === 'expired' &&
                 tab.session.snapshot().kind !== 'expired'
               ) {
-                errors.push('S1 expired tab auto-restored on visibilitychange');
+                errors.push(
+                  `${expiredTabRule} auto-restored on visibilitychange`,
+                );
               }
               if (
                 before[tab.label] === 'logout-error' &&
