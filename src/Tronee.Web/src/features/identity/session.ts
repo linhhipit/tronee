@@ -81,7 +81,9 @@ async function readBody(
     body = new ReadableStream({ start: (stream) => stream.error(error) });
   }
   const { status, statusText, headers } = response;
-  return new Response(body, { status, statusText, headers });
+  // Chromium gives a 204 a body, but does not accept one in a new Response.
+  const empty = status === 204 || status === 205 || status === 304;
+  return new Response(empty ? null : body, { status, statusText, headers });
 }
 
 // In Node.js, a pending timer keeps the process alive. Browsers return a number.
