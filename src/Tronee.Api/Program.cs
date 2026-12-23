@@ -5,6 +5,7 @@ using Npgsql;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
+using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Infrastructure;
@@ -95,6 +96,7 @@ public static class Program
         builder.AddIdentityApi();
         builder.Services.AddNotificationRuntime(builder.Environment, builder.Configuration);
         builder.AddObjectStorage();
+        builder.AddKycApi();
         builder.AddPropertyApi();
 
         var app = builder.Build();
@@ -114,7 +116,8 @@ public static class Program
             {
                 context.Response.Headers["X-Trace-Id"] = traceId;
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-                if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path))
+                if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
+                    KycEndpoints.OwnsPath(context.Request.Path))
                     context.Response.Headers.CacheControl = "no-store";
                 return Task.CompletedTask;
             });
@@ -134,13 +137,16 @@ public static class Program
         {
             SuppressDiagnosticsCallback = _ => true
         });
+        var kycSimulated = app.Services.GetRequiredService<KycOptions>().IsSimulated;
         app.UseStatusCodePages(status =>
         {
             var http = status.HttpContext;
             var result = PropertyEndpoints.OwnsPath(http.Request.Path)
                 ? PropertyEndpoints.FrameworkProblem(http.Response.StatusCode)
-                : Results.Problem(statusCode: http.Response.StatusCode,
-                    extensions: new Dictionary<string, object?> { ["traceId"] = RequestTrace.Id(http) });
+                : kycSimulated && KycEndpoints.OwnsPath(http.Request.Path)
+                    ? KycEndpoints.FrameworkProblem(http.Response.StatusCode)
+                    : Results.Problem(statusCode: http.Response.StatusCode,
+                        extensions: new Dictionary<string, object?> { ["traceId"] = RequestTrace.Id(http) });
             return result.ExecuteAsync(http);
         });
         if (!app.Environment.IsDevelopment() && !app.Environment.IsEnvironment("Testing"))
@@ -154,6 +160,7 @@ public static class Program
         app.UseAuthorization();
         app.MapTechnicalHealth();
         app.MapIdentityEndpoints();
+        app.MapKycEndpoints();
         app.MapNotificationEndpoints();
         app.MapPropertyEndpoints();
         app.MapFileEndpoints();
