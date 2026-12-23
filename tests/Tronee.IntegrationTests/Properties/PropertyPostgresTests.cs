@@ -45,7 +45,8 @@ public sealed partial class PropertyPostgresTests
         var listingMedia = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateListingMedia", StringComparison.Ordinal));
         var roomPublication = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
         var adminMfa = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_AddAdminMfaAndAudit", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa], db.Database.GetMigrations());
+        var kyc = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateKycTables", StringComparison.Ordinal));
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc], db.Database.GetMigrations());
         var sql = db.GetService<IMigrator>().GenerateScript(notifications, property);
         Assert.Contains("CREATE TABLE \"RentalProperties\"", sql, StringComparison.Ordinal);
         Assert.Contains("CREATE UNIQUE INDEX \"IX_Rooms_ActiveNumber\"", sql, StringComparison.Ordinal);
