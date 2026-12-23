@@ -78,12 +78,28 @@ internal static class AuthPersistence
             table.HasCheckConstraint("CK_AdminMfaEnrollments_ActiveCredential", """
                 "Status" <> 'Active' OR ("CredentialRef" IS NOT NULL AND btrim("CredentialRef") <> '')
                 """);
+            table.HasCheckConstraint("CK_AdminMfaEnrollments_Attempts", """
+                "FailedAttempts" >= 0
+                """);
         });
         enrollments.HasKey(enrollment => enrollment.AdminUserId);
         enrollments.Property(enrollment => enrollment.Method).HasMaxLength(30);
         enrollments.Property(enrollment => enrollment.Status).HasMaxLength(20);
         enrollments.Property(enrollment => enrollment.CredentialRef).HasMaxLength(255);
+        enrollments.Property(enrollment => enrollment.FailedAttempts).HasDefaultValue(0);
         enrollments.HasOne<AuthUser>().WithOne().HasForeignKey<AdminMfaEnrollment>(enrollment => enrollment.AdminUserId);
+
+        var audit = model.Entity<AdminAuditEvent>();
+        audit.ToTable("AdminAuditEvents", table => table.HasCheckConstraint("CK_AdminAuditEvents_Values", """
+            btrim("Action") <> '' AND btrim("TargetType") <> '' AND btrim("Reason") <> ''
+            """));
+        audit.HasKey(item => item.Id);
+        audit.Property(item => item.Action).HasMaxLength(50);
+        audit.Property(item => item.TargetType).HasMaxLength(30);
+        audit.HasOne<AuthUser>().WithMany().HasForeignKey(item => item.ActorUserId).OnDelete(DeleteBehavior.Restrict);
+        audit.HasIndex(item => new { item.ActorUserId, item.OccurredAt, item.Id }).IsDescending(false, true, true);
+        audit.HasIndex(item => new { item.TargetType, item.TargetId, item.OccurredAt, item.Id })
+            .IsDescending(false, false, true, true);
 
         var outbox = model.Entity<OutboxMessage>();
         outbox.ToTable("OutboxMessages", table => table.HasCheckConstraint("CK_OutboxMessages_Outcome", """

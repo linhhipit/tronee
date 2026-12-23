@@ -6,8 +6,10 @@ import {
   type FormEvent,
 } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
+import { adminMfaPath } from '../access/adminMfaApi.ts';
 import { useAccountSession } from './AccountSession';
 import { IdentityError } from './identityApi';
+import type { AccountSession } from './session';
 import './account.css';
 
 const emailLabel = 'Địa chỉ email';
@@ -162,6 +164,14 @@ function PasswordField({ registration }: { registration: boolean }) {
   );
 }
 
+// An Admin session has no menu until it passes MFA, so it goes there first.
+function homePath(session: AccountSession) {
+  const state = session.snapshot();
+  return state.kind === 'active' && state.account.workspaces.requiresAdminMfa
+    ? adminMfaPath
+    : '/';
+}
+
 export function LoginPage() {
   const { session, state } = useAccountSession();
   const navigate = useNavigate();
@@ -176,12 +186,12 @@ export function LoginPage() {
         email: String(data.get('email')),
         password: String(data.get('password')),
       });
-      if (onPage()) void navigate('/', { replace: true });
+      if (onPage()) void navigate(homePath(session), { replace: true });
     });
   }
 
   if (state.kind === 'active' && !action.pending) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={homePath(session)} replace />;
   }
   return (
     <div className="account-flow">
@@ -676,7 +686,10 @@ export function AccountPage({
         </p>
       )}
       {state.account.workspaces.requiresAdminMfa && (
-        <p>Workspace quản trị yêu cầu xác thực đa yếu tố.</p>
+        <p>
+          Không gian quản trị cần xác thực hai lớp.{' '}
+          <Link to={adminMfaPath}>Xác thực ngay</Link>
+        </p>
       )}
       <ActionError error={action.error} />
       <div className="account-links">

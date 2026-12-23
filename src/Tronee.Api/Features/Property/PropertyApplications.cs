@@ -5,6 +5,7 @@ using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Identity;
+using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Features.Property.Domain;
 using Tronee.Api.Infrastructure;
 
@@ -54,6 +55,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             row.Code == input.PropertyTypeCode!.Trim() && row.IsActive, token);
         var wardCode = input.WardCode!.Trim();
         var provinceCode = input.ProvinceCode!.Trim();
+        await ImportAdministrativeUnits.HoldCatalogAsync(db, token);
         if (type is null || !await db.Set<WardRow>().AnyAsync(row =>
             row.Code == wardCode && row.ProvinceCode == provinceCode && row.IsActive && row.Province.IsActive, token))
         {

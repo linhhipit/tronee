@@ -9,6 +9,8 @@ internal sealed record CatalogUnit(string Code, string Name);
 
 internal sealed record CatalogPropertyType(string Code, string Name, string RentalMode);
 
+internal sealed record CatalogContractTemplate(Guid Id, string Name);
+
 internal static class CatalogEndpoints
 {
     private const string CacheControl = "public, max-age=3600";
@@ -26,6 +28,10 @@ internal static class CatalogEndpoints
             Cached(http, await db.Set<PropertyTypeRow>().Where(row => row.IsActive).OrderBy(row => row.Code)
                 .Select(row => new CatalogPropertyType(row.Code, row.Name, row.RentalMode)).ToArrayAsync(token)))
             .Produces<CatalogPropertyType[]>();
+        catalog.MapGet("/contract-templates", async (HttpContext http, [FromServices] TroneeDbContext db, CancellationToken token) =>
+            Cached(http, await db.Set<ContractTemplateRow>().Where(row => row.IsActive).OrderBy(row => row.Name).ThenBy(row => row.Id)
+                .Select(row => new CatalogContractTemplate(row.Id, row.Name)).ToArrayAsync(token)))
+            .Produces<CatalogContractTemplate[]>();
     }
 
     private static async Task<IResult> ListWardsAsync(string provinceCode, HttpContext http, [FromServices] TroneeDbContext db,
@@ -43,7 +49,7 @@ internal static class CatalogEndpoints
 
     private static IResult Cached<T>(HttpContext http, T[] rows)
     {
-        // An empty catalog means the import has not run yet. Clients must see the first import at once.
+        // An empty catalog has not been filled yet. Clients must see its first rows at once.
         http.Response.Headers.CacheControl = rows.Length > 0 ? CacheControl : "no-store";
         return Results.Ok(rows);
     }

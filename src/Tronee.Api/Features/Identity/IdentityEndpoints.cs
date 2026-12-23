@@ -16,12 +16,13 @@ internal static class IdentityEndpoints
     public static void MapIdentityEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var auth = endpoints.MapGroup("/api/auth").WithTags("Auth");
-        auth.MapGet("/me", GetProfileAsync).RequireAuthorization().Produces<AccountProfile>().ProducesProblem(401);
+        auth.MapGet("/me", GetProfileAsync).RequireAuthorization(IdentityPolicies.Session).Produces<AccountProfile>().ProducesProblem(401);
         auth.MapGet("/workspaces", (HttpContext http) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             return IdentityAccess.Project(http.User);
-        }).RequireAuthorization().ProducesProblem(401);
+        }).RequireAuthorization(IdentityPolicies.Session).ProducesProblem(401);
+        auth.MapAdminMfaEndpoints();
 
         var writes = auth.MapGroup("").AllowAnonymous()
             .RequireRateLimiting(IdentityAuthentication.WriteRateLimit)

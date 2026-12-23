@@ -1,4 +1,6 @@
 import type { RouteObject } from 'react-router';
+import { AdminMfaPage } from '../features/access/AdminMfaPage';
+import { adminMfaPath } from '../features/access/adminMfaApi';
 import { PropertyReviewPage } from '../features/administration/PropertyReviewPage';
 import { PropertyReviewQueuePage } from '../features/administration/PropertyReviewQueuePage';
 import {
@@ -36,8 +38,12 @@ const accountFeature: ShellFeature = {
   paths: { 'sign-in': signInPath, account: '/tai-khoan' },
 };
 
-// Pass mfaPath to both pages when the MFA page (/quan-tri/xac-thuc-hai-lop) is
-// added. Until then they say that this step is not available.
+const accessFeature: ShellFeature = {
+  routes: [],
+  accountRoutes: [{ path: adminMfaPath, element: <AdminMfaPage /> }],
+  paths: {},
+};
+
 const propertyReviewFeature: ShellFeature = {
   routes: [],
   accountRoutes: [
@@ -54,6 +60,7 @@ const propertyReviewFeature: ShellFeature = {
 const features: readonly ShellFeature[] = [
   noticeFeature,
   accountFeature,
+  accessFeature,
   propertyReviewFeature,
 ];
 

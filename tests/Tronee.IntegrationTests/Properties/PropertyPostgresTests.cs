@@ -44,7 +44,8 @@ public sealed partial class PropertyPostgresTests
         var notifications = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateNotifications", StringComparison.Ordinal));
         var listingMedia = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateListingMedia", StringComparison.Ordinal));
         var roomPublication = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication], db.Database.GetMigrations());
+        var adminMfa = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_AddAdminMfaAndAudit", StringComparison.Ordinal));
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa], db.Database.GetMigrations());
         var sql = db.GetService<IMigrator>().GenerateScript(notifications, property);
         Assert.Contains("CREATE TABLE \"RentalProperties\"", sql, StringComparison.Ordinal);
         Assert.Contains("CREATE UNIQUE INDEX \"IX_Rooms_ActiveNumber\"", sql, StringComparison.Ordinal);
@@ -87,7 +88,11 @@ public sealed partial class PropertyPostgresTests
             RentalAuthorityConfirmed = true
         };
         Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync(address, stranger.Token)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync(decisionUrl, admin.Token, decision)).StatusCode);
+        // Without MFA the session is refused before any lookup. With MFA, a grant for another property still hides this one.
+        Assert.Equal(HttpStatusCode.Forbidden, (await fixture.SendAsync(decisionUrl, admin.Token, decision)).StatusCode);
+        var otherAdmin = await fixture.AccountAsync(AuthRoles.Admin);
+        await fixture.EnableAdminAsync(otherAdmin.Id, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.SendAsync(decisionUrl, otherAdmin.Token, decision)).StatusCode);
         await fixture.EnableAdminAsync(admin.Id, id);
         var reviewed = await fixture.ReadAsync($"/api/admin/property-applications/{id}", admin.Token);
         var document = Assert.Single(reviewed.GetProperty("documents").EnumerateArray());

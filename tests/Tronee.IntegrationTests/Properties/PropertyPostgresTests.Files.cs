@@ -56,11 +56,16 @@ public sealed partial class PropertyPostgresTests
             await AssertDocumentAsync(response, document);
 
         foreach (var token in (string[])[owner.Token, otherTenant.Token, otherLandlord.Token, unscoped.Token,
-            withoutLandlordPermission.Token, withoutMfa.Token])
+            withoutLandlordPermission.Token])
         {
             using var denied = await fixture.SendAsync(review, token);
             await AssertProblemAsync(denied, HttpStatusCode.NotFound, "property_not_found");
         }
+        // Without MFA the session is refused before any lookup, so the answer says nothing about the application.
+        using (var denied = await fixture.SendAsync(review, withoutMfa.Token))
+            await AssertProblemAsync(denied, HttpStatusCode.Forbidden, "property_action_forbidden");
+        using (var denied = await fixture.SendAsync($"/api/admin/property-applications/{Guid.NewGuid()}/documents/{document}", withoutMfa.Token))
+            await AssertProblemAsync(denied, HttpStatusCode.Forbidden, "property_action_forbidden");
         foreach (var token in (string[])[otherTenant.Token, otherLandlord.Token])
         {
             using var denied = await fixture.SendAsync(mine, token);

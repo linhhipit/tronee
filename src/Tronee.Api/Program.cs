@@ -16,15 +16,27 @@ public static class Program
 {
     public static async Task Main(string[] args)
     {
+        if (AdminOperatorCommands.Handles(args))
+        {
+            await AdminOperatorCommands.RunAsync(WebApplication.CreateBuilder([]).Configuration, args);
+            return;
+        }
+
         if (args is ["--migrate-database"])
         {
             await ApplyMigrations.RunAsync(WebApplication.CreateBuilder([]).Configuration);
             return;
         }
 
-        if (args is [ImportAdministrativeUnits.Command, var manifestPath])
+        if (args is [ImportAdministrativeUnits.Command, ..])
         {
-            await ImportAdministrativeUnits.RunAsync(WebApplication.CreateBuilder([]).Configuration, manifestPath);
+            await ImportAdministrativeUnits.RunAsync(WebApplication.CreateBuilder([]).Configuration, args[1..]);
+            return;
+        }
+
+        if (args is [CreateDemoContractTemplate.Command])
+        {
+            await CreateDemoContractTemplate.RunAsync(WebApplication.CreateBuilder([]).Configuration);
             return;
         }
 

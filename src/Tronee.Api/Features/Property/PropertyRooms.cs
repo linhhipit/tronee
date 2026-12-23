@@ -140,6 +140,17 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         return room is null ? PropertyEndpoints.NotFound() : Results.Ok(Project(room));
     }
 
+    /// <summary>Every room that is not deleted, hidden rooms included.</summary>
+    public async Task<IResult> ListOwnedRoomsAsync(PropertyActor actor, Guid propertyId, CancellationToken token)
+    {
+        if (await applications.FindOwnedAsync(actor, propertyId, forUpdate: false, token) is null)
+            return PropertyEndpoints.NotFound();
+        var rooms = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
+            .Where(row => row.RentalPropertyId == propertyId && row.DeletedAt == null)
+            .OrderBy(row => row.RoomNumber).ThenBy(row => row.Id).ToListAsync(token);
+        return Results.Ok(rooms.Select(Project));
+    }
+
     private Task<RoomRow?> LoadRoomAsync(Guid propertyId, Guid id, CancellationToken token) =>
         db.Set<RoomRow>().Include(row => row.PriceTiers).SingleOrDefaultAsync(row =>
             row.Id == id && row.RentalPropertyId == propertyId && row.DeletedAt == null, token);

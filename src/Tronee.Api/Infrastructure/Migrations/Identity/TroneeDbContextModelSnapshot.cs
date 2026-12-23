@@ -22,6 +22,49 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Tronee.Api.Features.Auth.Persistence.AdminAuditEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("TargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TargetType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActorUserId", "OccurredAt", "Id")
+                        .IsDescending(false, true, true);
+
+                    b.HasIndex("TargetType", "TargetId", "OccurredAt", "Id")
+                        .IsDescending(false, false, true, true);
+
+                    b.ToTable("AdminAuditEvents", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AdminAuditEvents_Values", "btrim(\"Action\") <> '' AND btrim(\"TargetType\") <> '' AND btrim(\"Reason\") <> ''");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Auth.Persistence.AdminMfaEnrollment", b =>
                 {
                     b.Property<Guid>("AdminUserId")
@@ -30,6 +73,17 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.Property<string>("CredentialRef")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
+
+                    b.Property<int>("FailedAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<long?>("LastAcceptedStep")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("LockedUntil")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Method")
                         .IsRequired()
@@ -46,6 +100,8 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.ToTable("AdminMfaEnrollments", null, t =>
                         {
                             t.HasCheckConstraint("CK_AdminMfaEnrollments_ActiveCredential", "\"Status\" <> 'Active' OR (\"CredentialRef\" IS NOT NULL AND btrim(\"CredentialRef\") <> '')");
+
+                            t.HasCheckConstraint("CK_AdminMfaEnrollments_Attempts", "\"FailedAttempts\" >= 0");
 
                             t.HasCheckConstraint("CK_AdminMfaEnrollments_Status", "\"Status\" IN ('Pending', 'Active', 'Disabled')");
                         });
@@ -967,6 +1023,15 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         {
                             t.HasCheckConstraint("CK_AdministrativeWards_Names", "btrim(\"Code\") <> '' AND btrim(\"Name\") <> ''");
                         });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Auth.Persistence.AdminAuditEvent", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Auth.Persistence.AdminMfaEnrollment", b =>

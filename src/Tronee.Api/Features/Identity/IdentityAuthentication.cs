@@ -48,6 +48,7 @@ internal static class IdentityAuthentication
         builder.Services.AddScoped<IdentityAccounts>();
         builder.Services.AddScoped<IdentitySessions>();
         builder.Services.AddScoped<LandlordCapability>();
+        builder.Services.AddScoped<AdminMfa>();
         builder.Services.AddScoped<VerificationEmailQueue>();
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
         {
