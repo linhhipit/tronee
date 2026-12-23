@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using MailKit;
 using MailKit.Net.Smtp;
+using MailKit.Security;
 using Microsoft.Extensions.Logging;
 using MimeKit;
 using Tronee.Api.Features.Communication.Notifications;
@@ -63,7 +65,10 @@ public sealed class SmtpEmailSenderTests
 
     [Theory]
     [InlineData("MAIL", "451 later", false)]
-    [InlineData("MAIL", "553 sender refused", true)]
+    // The sender address is shared configuration, so refusing it must not discard every queued email.
+    [InlineData("MAIL", "550 sender refused", false)]
+    [InlineData("MAIL", "553 sender refused", false)]
+    [InlineData("MAIL", "554 sender refused", false)]
     [InlineData("RCPT", "450 busy", false)]
     [InlineData("RCPT", "550 unknown", true)]
     [InlineData("DATA", "421 closing", false)]
@@ -80,6 +85,53 @@ public sealed class SmtpEmailSenderTests
         Assert.Equal(permanent ? NotificationEmailSendOutcome.PermanentFailure : NotificationEmailSendOutcome.TransientFailure,
             await VerifyAsync(Sender(server)));
     }
+
+    [Theory]
+    [InlineData(false, "530 5.7.0 Authentication required")]
+    [InlineData(true, "530 5.7.0 Must issue a STARTTLS command first")]
+    public async Task Server_that_requires_login_or_tls_is_retried_and_named_in_the_log(bool offerStartTls, string reply)
+    {
+        await using var server = new FakeSmtpServer
+        {
+            OfferStartTls = offerStartTls,
+            Reply = step => step == "MAIL" ? reply : null
+        };
+
+        Assert.Equal(NotificationEmailSendOutcome.TransientFailure, await VerifyAsync(Sender(server)));
+
+        Assert.Empty(server.Messages);
+        var line = Assert.Single(logs.Lines);
+        Assert.Contains(MessageId.ToString(), line, StringComparison.Ordinal);
+        Assert.Contains("530", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("5.7.0", line, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [MemberData(nameof(ClientFailures))]
+    public async Task Any_client_failure_keeps_the_retry_schedule(string failure)
+    {
+        Exception error = failure switch
+        {
+            nameof(ServiceNotConnectedException) => new ServiceNotConnectedException(Recipient),
+            nameof(InvalidOperationException) => new InvalidOperationException(Recipient),
+            nameof(ObjectDisposedException) => new ObjectDisposedException(Recipient),
+            nameof(ArgumentException) => new ArgumentException(Recipient),
+            // Raised inside the client while neither the time limit nor shutdown asked for it.
+            _ => new TaskCanceledException(Recipient)
+        };
+
+        Assert.Equal(NotificationEmailSendOutcome.TransientFailure,
+            await VerifyAsync(Sender(1025, createClient: () => new FailingClient(error))));
+
+        var line = Assert.Single(logs.Lines);
+        Assert.Contains(MessageId.ToString(), line, StringComparison.Ordinal);
+        Assert.Contains(error.GetType().Name, line, StringComparison.Ordinal);
+        Assert.DoesNotContain(Recipient, line, StringComparison.Ordinal);
+    }
+
+    public static TheoryData<string> ClientFailures => new(nameof(ServiceNotConnectedException),
+        nameof(InvalidOperationException), nameof(ObjectDisposedException), nameof(ArgumentException),
+        nameof(TaskCanceledException));
 
     [Fact]
     public async Task Reply_lost_after_data_is_retried_with_the_same_message_id()
@@ -292,6 +344,12 @@ public sealed class SmtpEmailSenderTests
         new(new SmtpEmailSettings("127.0.0.1", port, security, "no-reply@mail.example.test",
                 credentials ? "fixture-user" : null, credentials ? Password : null),
             new NotificationEmailContentFactory(new Uri("https://fixture.example.invalid")), logs, createClient);
+
+    private sealed class FailingClient(Exception error) : SmtpClient
+    {
+        public override Task ConnectAsync(string host, int port, SecureSocketOptions options,
+            CancellationToken cancellationToken = default) => Task.FromException(error);
+    }
 
     private sealed class LogCapture : ILogger<SmtpEmailSender>
     {

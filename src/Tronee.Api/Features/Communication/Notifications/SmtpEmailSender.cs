@@ -1,11 +1,9 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Unicode;
 using MailKit;
 using MailKit.Net.Smtp;
-using MailKit.Security;
 using MimeKit;
 
 namespace Tronee.Api.Features.Communication.Notifications;
@@ -54,13 +52,20 @@ internal sealed class SmtpEmailSender(SmtpEmailSettings settings, NotificationEm
             logger.LogInformation("SMTP server accepted email {MessageId}", messageId);
             return NotificationEmailSendOutcome.Accepted;
         }
-        catch (Exception error) when (error is CommandException or ProtocolException or AuthenticationException or
-            SaslException or SslHandshakeException or IOException or SocketException or NotSupportedException)
+        // MailKit reports failures through unrelated types, some derived from InvalidOperationException. Any of them
+        // must return an outcome, or the outbox row waits for its lease instead of the retry schedule.
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // A 5xx reply is final only for this message. Before submission it describes the session or the
-            // configuration, which an operator can repair while the email waits for its next attempt.
-            var reply = (error as SmtpCommandException)?.StatusCode;
-            var permanent = submitting && (int?)reply >= 500;
+            var (reply, command) = error switch
+            {
+                SmtpCommandException refused => (refused.StatusCode, refused.Command),
+                SmtpServiceNotAuthenticatedException refused => (refused.StatusCode, refused.Command),
+                _ => ((SmtpStatusCode?)null, (SmtpCommand?)null)
+            };
+            // A 5xx reply is final only for this recipient or this message. Before that it describes the session,
+            // the login or the shared sender address, which an operator can repair while the email waits.
+            var permanent = submitting && error is SmtpCommandException && command != SmtpCommand.MailFrom &&
+                (int?)reply >= 500;
             // Exception and reply texts can repeat the recipient, so only the type and the code are logged.
             logger.LogWarning("Email {MessageId} was not accepted. Submitting {Submitting}, failure {Failure}, " +
                 "SMTP code {SmtpCode}, permanent {Permanent}", messageId, submitting, error.GetType().Name, (int?)reply, permanent);
