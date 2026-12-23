@@ -25,9 +25,10 @@ internal interface INotificationEmailRecipients
 
 // The adapter composes the internal notice link from Job.NoticeId and trusted configuration.
 // Use a bounded send and classify known transport failures. Accepted means transport acceptance.
+// MessageId is the outbox row, so every attempt for one job carries the same identity.
 internal interface INotificationEmailSender
 {
-    Task<NotificationEmailSendOutcome> SendAsync(string verifiedAddress, NotificationEmailJob job,
+    Task<NotificationEmailSendOutcome> SendAsync(string verifiedAddress, NotificationEmailJob job, Guid messageId,
         CancellationToken cancellationToken);
 }
 
@@ -95,7 +96,7 @@ internal sealed class NotificationEmailWorker(
             return NotificationEmailJobOutcome.Skipped;
 
         var result = await EmailDeliveryPolicy.SendAsync(
-            token => sender.SendAsync(verifiedAddress, claim.Job, token), cancellationToken);
+            token => sender.SendAsync(verifiedAddress, claim.Job, claim.LeaseId, token), cancellationToken);
         return EmailDeliveryPolicy.TerminalOutcome(result, claim.Attempt);
     }
 }

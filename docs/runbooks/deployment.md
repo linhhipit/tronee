@@ -53,8 +53,13 @@ administrator's control. The administrator provides a separate root-owned,
 mode `0600` API environment file per project. Use Compose's raw `KEY=value`
 format without shell quoting or variable expansion. Supply
 `ConnectionStrings__Postgres` and `ConnectionStrings__Redis` using distinct
-runtime credentials. Use `Smtp__Host=mailpit` and `Smtp__Port=1025` when testing
-mail. Maintain separate PostgreSQL migration and runtime roles and a restricted
+runtime credentials. To deliver mail to Mailpit, set `Email__Mode=Smtp`,
+`Email__From` to one plain sender address, `Smtp__Host=mailpit`,
+`Smtp__Port=1025`, `Smtp__Security=None` and `Notifications__WebOrigin` to the
+environment's HTTPS Web origin. Without `Email__Mode`, mail stays queued. A
+missing setting stops API startup and is named in the error. Use
+`Smtp__Security=None` only for Mailpit on the isolated data network.
+Maintain separate PostgreSQL migration and runtime roles and a restricted
 Redis ACL identity. Neither service's Phase 4 bootstrap identity is the app's
 runtime account. The API defaults PostgreSQL to `SSL Mode=VerifyFull`. Verify
 the approved TLS configuration and trust against the actual service. Development

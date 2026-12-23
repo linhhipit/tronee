@@ -14,7 +14,7 @@ using static Tronee.IntegrationTests.Identity.AuthPostgresTests;
 
 namespace Tronee.IntegrationTests.Communication;
 
-public sealed class NotificationsPostgresTests
+public sealed partial class NotificationsPostgresTests
 {
     private const string OptIn = "TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE";
     private const string Inbox = "/api/notifications";
