@@ -93,6 +93,27 @@ public sealed partial class NotificationsPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task Notif04ServerThatRequiresLoginLeavesAScheduledRetry()
+    {
+        await using var server = new FakeSmtpServer
+        {
+            Reply = step => step == "MAIL" ? "530 5.7.0 Authentication required" : null
+        };
+        using var keys = new KeyRing();
+        await using var fixture = await StartProductionAsync(keys, server.Port, enabled: true);
+
+        await RegisterAsync(fixture);
+        // Without a recorded retry the row would keep its two-minute lease and never meet this condition.
+        var row = await WaitForOutboxAsync(fixture, message => message.Attempts == 1 &&
+            message.NextAttemptAt < DateTimeOffset.UtcNow.AddSeconds(90));
+
+        Assert.Null(row.CompletedAt);
+        Assert.Null(row.Outcome);
+        Assert.NotNull(row.Payload);
+        Assert.Empty(server.Messages);
+    }
+
+    [FixtureFact(OptIn)]
     public async Task StoppingDuringASendIsPromptAndLeavesTheEmailRecoverable()
     {
         var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
