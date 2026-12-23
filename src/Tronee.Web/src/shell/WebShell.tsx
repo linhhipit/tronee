@@ -259,7 +259,7 @@ export function SessionCover() {
   return (
     <>
       {recovery}
-      <div hidden={covered}>
+      <div className="session-cover" hidden={covered}>
         <Outlet />
       </div>
     </>

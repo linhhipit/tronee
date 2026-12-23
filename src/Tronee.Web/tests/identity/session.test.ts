@@ -1449,6 +1449,28 @@ test('an abort after the server answered a write keeps the result and its body',
   }
 });
 
+test('a write answered with 204 succeeds when the browser gives the 204 a body', async () => {
+  const api = createIdentityApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
+    if (path !== '/api/properties') return jsonAccount(path);
+    // Chromium does this. Node gives a 204 no body and hides the problem.
+    const response = new Response(new Blob([]).stream());
+    Object.defineProperty(response, 'status', { value: 204 });
+    return response;
+  });
+  const session = createAccountSession(api, (op) => op());
+  await session.login(credentials);
+  const response = await session.request(
+    activeKey(session),
+    '/api/properties',
+    { method: 'POST' },
+  );
+  assert.equal(response.status, 204);
+  assert.equal(await response.text(), '');
+  assert.equal(session.snapshot().kind, 'active');
+  session.dispose();
+});
+
 test('an abort before the server answers a write still cancels it', async () => {
   const api = createIdentityApi(async (path, init) => {
     if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
