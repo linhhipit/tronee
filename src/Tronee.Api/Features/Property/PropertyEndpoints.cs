@@ -40,6 +40,8 @@ internal static class PropertyEndpoints
         var landlord = owners.MapGroup("/{propertyId:guid}").RequireAuthorization(IdentityPolicies.Landlord);
         landlord.MapPost("/rooms", (Guid propertyId, SaveRoomRequest input, ClaimsPrincipal user, PropertyRooms rooms,
             CancellationToken token) => rooms.SaveDraftAsync(Actor(user), propertyId, null, input, token));
+        landlord.MapGet("/rooms", (Guid propertyId, ClaimsPrincipal user, PropertyRooms rooms, CancellationToken token) =>
+            rooms.ListOwnedRoomsAsync(Actor(user), propertyId, token));
         landlord.MapGet("/rooms/{roomId:guid}", (Guid propertyId, Guid roomId, ClaimsPrincipal user, PropertyRooms rooms,
             CancellationToken token) => rooms.GetOwnedRoomAsync(Actor(user), propertyId, roomId, token));
         landlord.MapPost("/rooms/{roomId:guid}/draft", (Guid propertyId, Guid roomId, SaveRoomRequest input, ClaimsPrincipal user,

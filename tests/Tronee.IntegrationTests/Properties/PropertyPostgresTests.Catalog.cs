@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Catalog;
@@ -90,6 +91,55 @@ public sealed partial class PropertyPostgresTests
         using var empty = await client.GetAsync("/api/catalog/provinces");
         Assert.Equal("[]", await empty.Content.ReadAsStringAsync());
         Assert.True(empty.Headers.CacheControl!.NoStore);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task SubmissionWaitsForARunningImportAndRejectsTheRetiredWard()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Tenant);
+        await using var blockerScope = fixture.App.Services.CreateAsyncScope();
+        await using var importScope = fixture.App.Services.CreateAsyncScope();
+        var blocker = blockerScope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        var import = importScope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        import.Database.SetCommandTimeout(30);
+        await import.Database.OpenConnectionAsync();
+
+        // This writer holds the ward table, so the import stops after it has taken the catalog lock.
+        await using var held = await blocker.Database.BeginTransactionAsync();
+        await blocker.Set<WardRow>().ExecuteUpdateAsync(update => update.SetProperty(row => row.Name, "Xã đang sửa"));
+        var importing = ImportAdministrativeUnits.ApplyAsync(import, Units(("01", "Tỉnh A", [("00001", "Xã A")])), CancellationToken.None);
+        await fixture.WaitForPostgresLockWaiterAsync(ProcessId(blocker));
+        var submitting = fixture.SendAsync("/api/properties", owner.Token, Submission());
+        await fixture.WaitForPostgresLockWaiterAsync(ProcessId(import));
+        await held.CommitAsync();
+
+        Assert.Equal(1, (await importing).WardsDeactivated);
+        using var rejected = await submitting;
+        await AuthEndpointsTests.AssertProblemAsync(rejected, HttpStatusCode.BadRequest, "property_invalid_catalog");
+        Assert.Empty(await import.Set<PropertyRow>().ToListAsync());
+
+        static int ProcessId(TroneeDbContext db) => ((NpgsqlConnection)db.Database.GetDbConnection()).ProcessID;
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task ImportReportsPropertiesThatPointToRetiredWards()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        await AddPropertyAsync(fixture, "TEST1");
+        await AddPropertyAsync(fixture, "TEST1");
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var deleted = await db.Set<PropertyRow>().Select(row => row.Id).FirstAsync();
+            await db.Set<PropertyRow>().Where(row => row.Id == deleted)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.DeletedAt, DateTimeOffset.UtcNow));
+        }
+
+        var units = Units(("01", "Tỉnh A", [("00001", "Xã A")]));
+        Assert.Equal(new("test", 1, 1, 1, 1, PropertiesInRetiredWards: 1), await ImportAsync(fixture, units));
+        Assert.Equal(new("test", 0, 0, 0, 0, PropertiesInRetiredWards: 1), await ImportAsync(fixture, units));
+        Assert.Equal(0, (await ImportAsync(fixture, Units(("TEST", "Tỉnh mẫu", [("TEST1", "Xã mẫu")])))).PropertiesInRetiredWards);
     }
 
     private static AdministrativeUnitsFile Units(params (string Code, string Name, (string Code, string Name)[] Wards)[] provinces) =>
