@@ -5,7 +5,8 @@ namespace Tronee.UnitTests.Files;
 // Expected signatures are published by AWS: the Signature Version 4 test suite and the Amazon S3 header examples.
 public sealed class AwsSignatureV4Tests
 {
-    private const string S3Key = "AKIAIOSFODNN7EXAMPLE";
+    // The key ID is not signed, so a placeholder replaces the published one, which secret scanners report.
+    private const string S3Key = "S3EXAMPLE";
     private const string S3Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
 
     [Fact]
