@@ -1,0 +1,21 @@
+namespace Tronee.Api.Features.Auth.Persistence;
+
+/// <summary>Append-only. The database rejects changes to existing rows.</summary>
+internal sealed class AdminAuditEvent
+{
+    public Guid Id { get; init; }
+    public Guid ActorUserId { get; init; }
+    public DateTimeOffset OccurredAt { get; init; }
+    public required string Action { get; init; }
+    public required string TargetType { get; init; }
+    public Guid? TargetId { get; init; }
+    public required string Reason { get; init; }
+}
+
+internal static class AdminAuditActions
+{
+    public const string AdminCreated = "admin-created";
+    public const string PermissionGranted = "permission-granted";
+    public const string MfaActivated = "mfa-activated";
+    public const string MfaReset = "mfa-reset";
+}

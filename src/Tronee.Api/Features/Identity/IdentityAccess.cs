@@ -54,6 +54,10 @@ public static class IdentityPolicies
     public const string Tenant = "identity:Tenant";
     public const string Landlord = "identity:Landlord";
 
+    /// <summary>Any live session, including an Admin session that has not passed MFA. Use it only for account state and MFA.</summary>
+    internal const string Session = "identity:Session";
+    internal const string AdminSession = "identity:AdminSession";
+
     public static string ForAdmin(string permission) =>
         AdminPermissions.All.Contains(permission, StringComparer.Ordinal)
             ? $"identity:Admin:{permission}"
@@ -61,6 +65,13 @@ public static class IdentityPolicies
 
     internal static void Configure(AuthorizationOptions options)
     {
+        // Endpoints that only require authentication stay closed to an Admin session until it passes MFA.
+        options.DefaultPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser()
+            .RequireAssertion(context => !context.User.HasClaim(IdentityAccess.CapabilityClaim, AuthRoles.Admin) ||
+                context.User.HasClaim(IdentityAccess.MfaClaim, "true")).Build();
+        options.AddPolicy(Session, policy => policy.RequireAuthenticatedUser());
+        options.AddPolicy(AdminSession, policy => policy.RequireAuthenticatedUser()
+            .RequireClaim(IdentityAccess.CapabilityClaim, AuthRoles.Admin));
         options.AddPolicy(Tenant, policy => policy.RequireAuthenticatedUser()
             .RequireClaim(IdentityAccess.CapabilityClaim, AuthRoles.Tenant));
         options.AddPolicy(Landlord, policy => policy.RequireAuthenticatedUser()

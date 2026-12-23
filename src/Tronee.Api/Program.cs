@@ -16,6 +16,12 @@ public static class Program
 {
     public static async Task Main(string[] args)
     {
+        if (AdminOperatorCommands.Handles(args))
+        {
+            await AdminOperatorCommands.RunAsync(WebApplication.CreateBuilder([]).Configuration, args);
+            return;
+        }
+
         if (args is ["--migrate-database"])
         {
             await ApplyMigrations.RunAsync(WebApplication.CreateBuilder([]).Configuration);

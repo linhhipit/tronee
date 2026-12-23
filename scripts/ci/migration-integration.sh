@@ -16,8 +16,9 @@ auth_migration=20261221034246_CreateAuthFoundation
 notification_migration=20261221155322_CreateNotifications
 property_migration=20261221155522_CreatePropertyFoundation
 listing_media_migration=20261221204013_CreateListingMedia
-migration=20261222000400_SeparateRoomPublicationFlag
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$migration")
+room_publication_migration=20261222000400_SeparateRoomPublicationFlag
+migration=20261223140808_AddAdminMfaAndAudit
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -142,6 +143,7 @@ GRANT USAGE ON SCHEMA public TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     "AdminMfaEnrollments", "AdminPermissionGrants", "AuthSessions", "AuthUsers",
     "ExternalLogins", "Notifications", "OutboxMessages", "RefreshCredentials" TO tronee_runtime;
+GRANT SELECT, INSERT ON TABLE "AdminAuditEvents" TO tronee_runtime;
 GRANT SELECT ON TABLE
     "AdministrativeProvinces", "AdministrativeWards", "BillingServiceTypes",
     "ContractTemplates", "RentalPropertyTypes" TO tronee_runtime;
@@ -192,7 +194,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 groups = (
-    ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 6),
+    ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 18),
 )
