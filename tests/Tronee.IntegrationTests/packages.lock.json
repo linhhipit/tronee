@@ -336,6 +336,7 @@
       "tronee.api": {
         "type": "Project",
         "dependencies": {
+          "MailKit": "[5.1.0, )",
           "Microsoft.AspNetCore.Authentication.JwtBearer": "[10.0.16, )",
           "Microsoft.AspNetCore.OpenApi": "[10.0.16, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.16, )",
