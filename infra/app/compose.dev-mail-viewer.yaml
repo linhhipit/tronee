@@ -1,0 +1,62 @@
+name: tronee-dev-tunnel
+
+services:
+  cloudflared:
+    networks:
+      cloudflare_ingress:
+        ipv4_address: ${TRONEE_DEV_CLOUDFLARED_IP:?supply the fixed Development cloudflared IPv4 address}
+      cloudflare_egress: {}
+      mail_ingress: {}
+
+  mail-viewer:
+    platform: linux/amd64
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "101:101"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    image: docker.io/library/nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - type: bind
+        source: ./mail-viewer.nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      mail_ingress:
+        aliases:
+          - mail-viewer
+      data: {}
+    healthcheck:
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
+      test:
+        - CMD-SHELL
+        - test -s /tmp/nginx.pid && kill -0 "$$(cat /tmp/nginx.pid)" && nc -z 127.0.0.1 8080
+    stop_grace_period: 15s
+
+networks:
+  mail_ingress:
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      driver: default
+      config:
+        - subnet: ${TRONEE_DEV_MAIL_INGRESS_SUBNET:?supply an unused IPv4 CIDR for the mail page ingress network}
+  data:
+    external: true
+    name: tronee-dev_private
