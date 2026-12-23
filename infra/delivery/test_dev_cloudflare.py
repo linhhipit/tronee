@@ -40,7 +40,7 @@ def sample_api_env():
         "ObjectStorage__Public__AccessKeyId": "<synthetic-dev-r2-id>",
         "ObjectStorage__Public__SecretAccessKey": "<synthetic-dev-r2-secret>",
         "ObjectStorage__Public__BaseUrl": "https://media-dev.example.invalid",
-        "ObjectStorage__Private__Bucket": "tronee-dev-private",
+        "ObjectStorage__Private__Bucket": "example-private",
         "ObjectStorage__Private__AccessKeyId": "<synthetic-dev-r2-id>",
         "ObjectStorage__Private__SecretAccessKey": "<synthetic-dev-r2-secret>",
         "Kyc__Mode": "Simulated",

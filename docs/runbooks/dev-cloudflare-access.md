@@ -83,8 +83,8 @@ Thực hiện theo đúng thứ tự dưới đây (xem thêm bản tóm tắt n
 4. **Thiết lập Cloudflare R2 (D57-170):**
    - Hoàn tất bước đăng ký gói R2 (checkout) trước khi tạo token.
    - Tạo **2 bucket riêng biệt** (chỉ chứa tệp giả trên DEV):
-     - **Bucket ảnh công khai** (ví dụ `tronee-dev-media`): gắn **Custom Domain nằm cùng zone Cloudflare** với tài khoản R2 để làm `ObjectStorage__Public__BaseUrl`. **Lưu ý quan trọng:** Custom Domain của bucket ảnh **không đặt sau Cloudflare Access** vì thẻ `<img>` trên trình duyệt không tự gửi phiên xác thực Access; do đó bucket này chỉ được chứa ảnh giả (D57-170).
-     - **Bucket giấy tờ riêng tư** (ví dụ `tronee-dev-private`): **giữ đóng hoàn toàn** (không bật public access, không gắn Custom Domain, không bật `r2.dev`), và cấu hình **Lifecycle rule tự xoá đối tượng có tiền tố `staged/` sau 2 ngày**. Không đặt rule xoá cho tiền tố `evidence/` hay toàn bucket.
+     - **Bucket ảnh công khai** (`<public-bucket>`): gắn **Custom Domain nằm cùng zone Cloudflare** với tài khoản R2 để làm `ObjectStorage__Public__BaseUrl`. **Lưu ý quan trọng:** Custom Domain của bucket ảnh **không đặt sau Cloudflare Access** vì thẻ `<img>` trên trình duyệt không tự gửi phiên xác thực Access; do đó bucket này chỉ được chứa ảnh giả (D57-170).
+     - **Bucket giấy tờ riêng tư** (`<private-bucket>`): **giữ đóng hoàn toàn** (không bật public access, không gắn Custom Domain, không bật `r2.dev`), và cấu hình **Lifecycle rule tự xoá đối tượng có tiền tố `staged/` sau 2 ngày**. Không đặt rule xoá cho tiền tố `evidence/` hay toàn bucket.
    - **API Token R2 trên DEV:** Chấp nhận điền **cùng một cặp** `AccessKeyId` / `SecretAccessKey` cho cả `ObjectStorage__Public__*` và `ObjectStorage__Private__*` trên môi trường DEV theo cấu hình PO đã chuẩn bị; **môi trường Production bắt buộc phải tách thành hai token riêng biệt** (mỗi token chỉ có quyền trên đúng 1 bucket).
    - Ghi lại endpoint S3 R2: `https://<r2-account-id>.r2.cloudflarestorage.com`.
    - **Theo dõi mức dùng R2:** Vì hạn mức miễn phí là 10 GB-month, 1 triệu Class A, 10 triệu Class B mỗi tháng và không có trần chi tiêu cứng trên trang giá, PO bật thông báo Usage/Billing trên Cloudflare (nếu tài khoản hỗ trợ) và kiểm tra bảng R2 Metrics mỗi tuần trong đợt D57-173, đồng thời dọn tệp giả sau mỗi đợt thử nghiệm.
@@ -415,6 +415,8 @@ Xác nhận log `cloudflared` ghi nhận kết nối tunnel thành công (`Regis
      # Chặn truy cập tới IP máy chủ và các máy khác trong mạng VPC
      iptables -I DOCKER-USER 3 -i "$br" -d "${host_ip}/32" -j DROP -m comment --comment "$rule_comment"
      iptables -I DOCKER-USER 4 -i "$br" -d "$vpc_cidr" -j DROP -m comment --comment "$rule_comment"
+     # Chặn mạng quản trị riêng (Tailscale và dải CGNAT) nếu máy chủ đang tham gia
+     iptables -I DOCKER-USER 5 -i "$br" -d 100.64.0.0/10 -j DROP -m comment --comment "$rule_comment"
 
      # Chặn container trên cầu egress tự mở kết nối vào cổng nội bộ của chính máy chủ (đi qua chuỗi INPUT)
      iptables -I INPUT 1 -i "$br" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT -m comment --comment "$rule_comment"
@@ -456,6 +458,7 @@ Xác nhận log `cloudflared` ghi nhận kết nối tunnel thành công (`Regis
    rule_comment='tronee-dev-egress-guard'
 
    for br in tronee-cf-eg tronee-r2-eg; do
+     iptables -D DOCKER-USER -i "$br" -d 100.64.0.0/10 -j DROP -m comment --comment "$rule_comment" || true
      iptables -D DOCKER-USER -i "$br" -d "$vpc_cidr" -j DROP -m comment --comment "$rule_comment" || true
      iptables -D DOCKER-USER -i "$br" -d "${host_ip}/32" -j DROP -m comment --comment "$rule_comment" || true
      iptables -D DOCKER-USER -i "$br" -d 169.254.0.0/16 -j DROP -m comment --comment "$rule_comment" || true
