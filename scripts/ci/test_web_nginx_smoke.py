@@ -213,7 +213,7 @@ class WebNginxSmokeUnitTests(unittest.TestCase):
         sent_payloads = []
         fake_logs = (
             b'2026-12-23T00:00:00Z status=502 sni="forbidden.example.invalid" bytes_sent=0\n'
-            b'2026-12-23T00:00:01Z status=502 sni="" bytes_sent=0\n'
+            b'2026-12-23T00:00:01Z status=502 sni="-" bytes_sent=0\n'
         )
 
         def fake_send(_client, _server, port, payload, **_kwargs):

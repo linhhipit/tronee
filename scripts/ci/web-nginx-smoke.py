@@ -637,7 +637,7 @@ def check_r2_egress_runtime(smoke, client, r2_egress):
             if expected_marker in combined:
                 return
             time.sleep(0.2)
-        raise AssertionError(f"Expected {expected_marker!r} in {r2_egress} logs")
+        raise AssertionError(f"Expected {expected_marker!r} in {r2_egress} logs, got {combined[-400:]!r}")
 
     def check_foreign_sni():
         stdout, _ = send_raw_tcp(
@@ -655,7 +655,8 @@ def check_r2_egress_runtime(smoke, client, r2_egress):
         )
         if stdout:
             raise AssertionError(f"Expected empty response on non-TLS traffic, got {len(stdout)} bytes")
-        assert_logged('status=502 sni=""')
+        # Nginx logs an unset variable as "-": without TLS there is no server name to read.
+        assert_logged('status=502 sni="-"')
 
     smoke.verify(f"{r2_egress} closes foreign SNI {r2_forbidden_sni}", check_foreign_sni)
     smoke.verify(f"{r2_egress} closes non-TLS connection without SNI", check_plaintext)
