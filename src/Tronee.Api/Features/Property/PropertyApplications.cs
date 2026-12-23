@@ -173,15 +173,20 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         return Describe(property, evidence, check);
     }
 
-    private static IResult Describe(PropertyRow property, PropertyEvidenceRow evidence, PropertyEvidenceCheck check) =>
-        Results.Ok(new
+    private IResult Describe(PropertyRow property, PropertyEvidenceRow evidence, PropertyEvidenceCheck check)
+    {
+        var (simulated, notice) = ScreeningMetadata();
+        return Results.Ok(new
         {
             Property = Project(property),
             evidence.ApplicantCapacity,
             Documents = evidence.Documents.OrderBy(document => document.Id).Select(document =>
                 new { document.Id, document.DocumentType, document.UploadedAt }),
-            Screening = check.ToString()
+            Screening = check.ToString(),
+            ScreeningSimulated = simulated,
+            ScreeningNotice = notice
         });
+    }
 
     public async Task<IResult> ListOwnedAsync(PropertyActor actor, int offset, CancellationToken token)
     {
@@ -220,6 +225,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             select new { Property = property, property.Application, Evidence = evidence };
         const int pageSize = 25;
         var items = new List<object>(pageSize);
+        var (simulated, notice) = ScreeningMetadata();
         (DateTimeOffset CreatedAt, Guid Id)? cursor = null;
         var remainingOffset = offset;
 
@@ -245,7 +251,13 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
                 }
 
                 candidate.Property.Application = candidate.Application;
-                items.Add(new { Property = Project(candidate.Property), Screening = screening.ToString() });
+                items.Add(new
+                {
+                    Property = Project(candidate.Property),
+                    Screening = screening.ToString(),
+                    ScreeningSimulated = simulated,
+                    ScreeningNotice = notice
+                });
                 if (items.Count == pageSize)
                     break;
             }
@@ -417,6 +429,11 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
 
     private static IResult FirstApplicationExists() =>
         PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");
+
+    private (bool Simulated, string? Notice) ScreeningMetadata() =>
+        verification is IPropertyVerificationMetadata { IsSimulated: true } metadata
+            ? (true, metadata.ScreeningNotice)
+            : (false, null);
 
     private static IResult ReviewError(PropertyReviewOutcome outcome) => outcome switch
     {
