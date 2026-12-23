@@ -337,6 +337,33 @@ test('a page keeps its state while a rejected token is renewed, but shows no dat
   assert.equal(filter?.getAttribute('aria-pressed'), 'true');
 });
 
+test('the keyboard focus returns to a page that was hidden during the check', async (t) => {
+  for (const moved of [false, true]) {
+    await t.test(
+      moved ? 'unless the user moved it' : 'same place',
+      async (st) => {
+        const app = await openApp(st, an, '/thong-bao');
+        await app.see(an.notice);
+        const filter = findButton(app.container, 'Người thuê (1)');
+        const link = app.container.querySelectorAll('a')[0];
+        assert.ok(filter && link);
+        filter.focus();
+        app.server.revokedTokens.add(app.server.lastToken);
+        const release = app.holdRefresh();
+        await app.focusWindow();
+        await app.see(checking);
+        // A browser moves the focus off an element that gets hidden.
+        const page = filter.ownerDocument;
+        page.activeElement = moved ? link : page.body;
+        release();
+        await app.see(an.notice);
+        // Not assert.equal: it would print the whole fake DOM on a failure.
+        assert.ok(page.activeElement === (moved ? link : filter));
+      },
+    );
+  }
+});
+
 test('a refresh 401 removes the page that was kept', async (t) => {
   const app = await openApp(t, an, '/thong-bao');
   await app.see(an.notice);
