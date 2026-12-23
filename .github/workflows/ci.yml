@@ -156,10 +156,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Test the smoke helpers and the DEV overlay validator
+      - name: Test the smoke helpers and the DEV delivery tools
         run: |
           python3 scripts/ci/test_web_nginx_smoke.py
           python3 infra/delivery/test_dev_cloudflare.py
+          python3 infra/delivery/test_dev_update.py
       - name: Smoke test the Web image from the PR merge commit
         env:
           TESTED_SHA: ${{ github.sha }}

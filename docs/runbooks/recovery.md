@@ -33,6 +33,7 @@ the approved stop-only fallback on the application project. For partial
 replacements, reapply the full pair of last known-good image digests.
 Stop and escalate to the administrator and database owner if compatibility or
 verification fails. Database restore is a distinct decision and procedure.
+For the Development commands, see [Development updates by wave](dev-update.md).
 
 ## PostgreSQL recovery
 

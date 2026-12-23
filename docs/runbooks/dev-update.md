@@ -1,0 +1,398 @@
+# Cập nhật DEV theo đợt
+
+Quy trình đưa DEV từ `90c3ee93` lên bản mới (D57-177). PO chạy từng khối qua SSH trên máy `tronee-dev`.
+
+| Đợt | Nội dung | Quay về |
+| --- | --- | --- |
+| 1 | Mạng, key ring, role, migration, API và Web từ `develop`, địa giới, Tunnel | `90c3ee93` |
+| 2 | Email vào Mailpit, C5, kho tệp | Bản đợt 1 |
+| 3 | KYC mô phỏng, MFA Admin, màn duyệt khu trọ | Bản đợt 2 |
+
+Mỗi đợt có sao lưu riêng. Khôi phục thử chạy sau đợt 1 và phải đạt trước đợt 2.
+
+## 1. Quy tắc
+
+- Mỗi khối tự chạy được trong một phiên SSH mới. Chạy lần lượt, đợi dòng `OK` rồi mới sang khối sau.
+- Gặp `STOP`, hoặc không thấy dòng `OK`, thì dừng, không chạy lại, gửi dòng `STOP` cho TL. Dòng này không chứa mật khẩu hay khoá.
+- Mọi khối dùng `dev-update.py` tự giữ khoá `/run/tronee-dev-bootstrap.lock`. Không bọc thêm `flock`.
+- Script không xoá image, volume hay cơ sở dữ liệu đang dùng. Nó chỉ xoá cơ sở dữ liệu tạm do chính nó vừa tạo khi khôi phục thử.
+- **Không dọn image** (`docker image prune`, `docker system prune`) cho tới khi đợt 3 được nghiệm thu. Image của đợt trước là đường quay về.
+- Dưới 10 GB trống thì script dừng. Báo TL, không tự xoá dữ liệu.
+- Mật khẩu và khoá chỉ nhập khi script hỏi (không hiện trên màn hình). Không dán vào lệnh, Chat hay ảnh chụp.
+- `tronee_bootstrap` chỉ dùng tại chỗ để tạo role, đọc danh mục, sao lưu lần đầu và tạo cơ sở dữ liệu khôi phục. Migration chạy bằng `tronee_dev_migrator`, API chạy bằng `tronee_dev_app`.
+
+## 2. Chuẩn bị cho mọi đợt
+
+### 2.1. TL giao trước
+
+1. SHA đầy đủ đã merge vào `develop`, CI đạt trên đúng SHA đó.
+2. Tệp Git bundle chứa SHA, kèm SHA-256 của tệp.
+3. Xác nhận đã dừng việc nặng trên máy. **PO báo TL trước khối 2.4 ít nhất 15 phút**: máy có 2 CPU và đang chạy các worker.
+4. Riêng đợt 3: kết quả chạy bản đợt 2 trên cơ sở dữ liệu có migration mới. Chưa có thì không bắt đầu.
+
+### 2.2. Ghi tham số của đợt
+
+Mở tệp bằng `sudo nano /var/lib/tronee-dev-release/next.env`, thay mọi `<...>`. Tệp không chứa bí mật.
+
+```dotenv
+revision=<sha-40-ky-tu>
+bundle=<duong-dan-git-bundle>
+bundle_sha256=<sha256-cua-bundle>
+hostname=<dev-hostname>
+mail_hostname=<mail-dev-hostname>
+media_url=https://<media-dev-hostname>
+media_bucket=<public-bucket>
+private_bucket=<private-bucket>
+email_from=no-reply@<dev-hostname>
+vpc_cidr=<vpc-cidr>
+source=/var/lib/tronee-dev-release/source/${revision}
+build=/var/lib/tronee-dev-release/builds/${revision}
+manifest=${build}/release.json
+```
+
+### 2.3. Lấy mã nguồn đúng SHA
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+test "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge 10 || { echo 'STOP: còn dưới 10 GB'; exit 1; }
+python3 -c 'import yaml' || { echo 'STOP: thiếu gói python3-yaml'; exit 1; }
+echo "$bundle_sha256  $bundle" | sha256sum -c -
+install -d -m 0700 "$(dirname "$source")" "$(dirname "$build")"
+test ! -e "$source" || { echo "STOP: $source đã có"; exit 1; }
+git clone --quiet --no-checkout "$bundle" "$source"
+git -C "$source" checkout --quiet --detach "$revision"
+test "$(git -C "$source" rev-parse HEAD)" = "$revision"
+echo "OK source $revision"
+RUN
+```
+
+Mong đợi: `OK source <sha>`. Dừng an toàn: khối này chỉ tạo thư mục nguồn, DEV không đổi.
+
+### 2.4. Build image
+
+Chỉ chạy khi TL đã xác nhận dừng việc nặng. Nếu mất kết nối SSH thì build dừng, DEV không bị ảnh hưởng; nên chạy trong `tmux`.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+test "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge 10 || { echo 'STOP: còn dưới 10 GB'; exit 1; }
+image=$(grep -oE 'docker.io/moby/buildkit:\S+@sha256:[0-9a-f]{64}' "$source/.github/workflows/deploy-dev.yml")
+docker buildx inspect tronee-release >/dev/null 2>&1 ||
+    docker buildx create --name tronee-release --driver docker-container --driver-opt "image=$image" </dev/null
+export BUILDX_BUILDER=tronee-release
+nice -n 10 bash "$source/infra/delivery/prepare.sh" "$revision" "$build" </dev/null
+docker buildx stop tronee-release
+for service in api web; do
+    reference=$(jq -er ".images.$service" "$manifest")
+    docker load --quiet --input "$build/$service.oci.tar"
+    docker tag "${reference#*@}" "${reference%@*}:$revision"
+    docker image inspect --format '{{json .RepoDigests}}' "$reference" | jq -e --arg r "$reference" 'index($r) != null' >/dev/null
+done
+df -h / | tail -1
+echo "OK build $revision"
+RUN
+```
+
+Mong đợi: `OK build <sha>`. Lỗi ở `docker tag` hoặc `RepoDigests` nghĩa là kho image của Docker không giữ digest OCI: dừng và báo TL, không sửa manifest. Dừng an toàn: DEV vẫn chạy bản cũ.
+
+### 2.5. Kiểm trước khi thay đổi
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" preflight "$manifest" "$revision"
+RUN
+```
+
+Chỉ đọc. Kiểm SHA, digest, đĩa, mạng dữ liệu, PostgreSQL, và API/Web đang chạy khớp biên nhận hiện tại. Mong đợi: `Current ... -> new ...; N pending migrations` rồi `OK preflight`.
+
+## 3. Đợt 1
+
+DEV ngừng vài phút ở khối 3.6. Các khối trước đó không làm gián đoạn.
+
+### 3.1. Sao lưu
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" backup before-wave-1
+RUN
+```
+
+Mong đợi: `Backup: /var/backups/tronee-dev/<giờ>-before-wave-1` và `OK backup`. Bản này có 0 migration vì DEV chưa có bảng, nên chưa khôi phục thử được.
+
+Thư mục sao lưu gồm bản dump, schema, số dòng và quyền runtime của từng bảng, định nghĩa role (không có mật khẩu), key ring, `api.env`, `edge.env`, `migrator.env`, biên nhận và `SHA256SUMS`. Thư mục chứa bí mật, chỉ root đọc được. Nó nằm cùng ổ đĩa với DEV, nên mất máy là mất cả bản sao.
+
+### 3.2. Tạo role migration
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" roles
+RUN
+```
+
+- Kiểm trước, chỉ tạo phần thiếu. Chạy lại không đổi mật khẩu.
+- Mật khẩu sinh trên máy, ghi vào `/etc/tronee-apps/development/migrator.env` (0600). PostgreSQL chỉ nhận mã SCRAM nên log không thể chứa mật khẩu.
+- `tronee_dev_migrator` thành chủ schema `public`. `tronee_dev_app` giữ mật khẩu cũ, không tạo hay sửa được bảng.
+
+Mong đợi: `OK roles`. API cũ vẫn chạy bình thường.
+
+### 3.3. Ghi cấu hình mạng và key ring
+
+Script hỏi hostname của endpoint R2 (`<account-id>.r2.cloudflarestorage.com`).
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" edge "$manifest" "$revision" \
+    --hostname "$hostname" --mail-hostname "$mail_hostname" --existing-subnet "$vpc_cidr"
+RUN
+```
+
+Sáu dải mạng mặc định là `172.30.20.0/28` đến `172.30.25.0/28`; đổi bằng tham số `--app-subnet`, `--web-ip`, ... (`edge --help`). Script dừng nếu có dải trùng với mạng Docker, tuyến của máy hoặc `vpc_cidr`. Mong đợi: `OK edge`.
+
+### 3.4. Cập nhật `api.env`
+
+Script hỏi Access Key ID và Secret Access Key của R2, rồi điền cùng cặp khoá cho hai bucket (chỉ chấp nhận trên DEV).
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" configure --r2 \
+    --media-bucket "$media_bucket" --private-bucket "$private_bucket" --media-url "$media_url"
+RUN
+```
+
+Khối này cũng đặt địa chỉ Web tin cậy, `Notifications__WebOrigin`, `Identity__KeyRingPath`, và tạo `Identity__SigningKey` nếu chưa có. Màn hình chỉ hiện tên biến. Bản đợt 1 chưa dùng biến R2; đặt sẵn không ảnh hưởng.
+
+**Từ khối này tới khi xong 3.6, không khởi động lại API bằng cách khác.** Cần dừng ở đây thì cứ dừng: API đang chạy không đọc lại tệp.
+
+### 3.5. Migration và quyền
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" migrate "$manifest" "$revision"
+python3 -B "$source/infra/delivery/dev-update.py" check-db
+RUN
+```
+
+- Chạy `--migrate-database` bằng đúng image mới, trên mạng dữ liệu, với `VerifyFull` và CA của DEV. Đòi bản sao lưu trong 6 giờ gần nhất, cùng phiên bản schema.
+- Danh sách quyền lấy từ `scripts/ci/migration-integration.sh` của chính bản phát hành, nên khớp với bộ kiểm trên CI. Có bảng ngoài danh sách, thiếu bảng, hoặc thừa quyền thì dừng.
+
+Mong đợi: `Migrations: 0 -> N`, `OK migrate`, `OK check-db`. API cũ vẫn chạy được trên schema này.
+
+Nếu `migrate` lỗi: mỗi migration nằm trong một giao dịch, phần đã xong được giữ lại. DEV vẫn chạy bản cũ. Báo TL.
+
+### 3.6. Đưa API và Web mới lên
+
+Mạng `tronee-dev-apps_application` đang dùng dải `/16` do Docker tự cấp. Docker không đổi được dải của mạng đang có, nên script gỡ hai container cùng mạng này rồi tạo lại. Mạng `tronee-dev_private`, PostgreSQL, Redis, Mailpit và volume giữ nguyên.
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" deploy "$manifest" "$revision" --recreate-network
+RUN
+```
+
+Trước khi ghi biên nhận, script đọc tệp `cloudflared.conf` từ trong container Web. Web không đọc được thì `STOP`, vì khi đó Nginx bỏ qua IP thật của người dùng mà không báo lỗi. Mong đợi: các dòng `healthy`, `Replaced receipt: ...`, `Deployed ... in N s`, `OK deploy`. Thời gian ngừng dự kiến một đến ba phút, chưa đo trên máy thật. Nếu `STOP`, chạy ngay mục 6.1.
+
+Riêng lỗi `Web cannot read the trusted ingress file` thì 6.1 cũng dừng ở đúng bước này, vì bản cũ dùng chung tệp đó. Khi ấy chạy lại khối 3.3 với `--replace` ở cuối lệnh để đặt lại chủ và quyền, rồi chạy lại 3.6. Vẫn lỗi thì ngắt Tunnel nếu đang bật (6.3) và báo TL.
+
+### 3.7. Nhập địa giới và kiểm tải tệp qua Nginx
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" import-units "$manifest" "$revision"
+web=$(docker ps -q --filter label=com.docker.compose.project=tronee-dev-apps --filter label=com.docker.compose.service=web)
+docker exec "$web" sh -c 'head -c 2097152 /dev/zero > /tmp/probe
+    wget -S -O /dev/null --post-file=/tmp/probe http://127.0.0.1:8080/api/files/uploads/probe 2>&1 | grep -m1 "HTTP/"
+    rm /tmp/probe' </dev/null
+RUN
+```
+
+- Mong đợi `Active provinces|wards: 34|3321` với bộ dữ liệu v5.2.0, rồi `OK import-units`. Chạy lại thì ghi 0 dòng. Script dừng nếu đã có khu trọ.
+- Dòng `HTTP/` phải là `401` hoặc `404`: tệp 2 MB đã qua Nginx tới API. `413`, `500` hoặc `502` là lỗi, báo TL.
+
+### 3.8. Bật Tunnel
+
+Trước khối này:
+
+1. PO xác nhận Cloudflare Access đã khoá cả hai hostname và **chưa** gắn Public Hostname.
+2. Quản trị viên xem quy tắc chặn metadata ở [mục 5.4 của hướng dẫn mạng DEV](dev-cloudflare-access.md) và quyết định áp dụng.
+
+Script hỏi Tunnel token ở lần đầu.
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" tunnel
+RUN
+```
+
+Mong đợi: `Tunnel connected: ... protocol http2` và `OK tunnel`. Sau đó PO gắn Public Hostname, bật **Protect with Access** cho cả hai, và mở bằng cửa sổ ẩn danh để chắc chắn người lạ bị chặn. Kiểm tiếp theo mục 6 của hướng dẫn mạng DEV.
+
+Nếu không có kết nối trong 60 giây: kiểm token và TCP 7844. API và Web không bị ảnh hưởng.
+
+### 3.9. Sao lưu sau đợt 1 và khôi phục thử
+
+Chạy sau khi đợt 1 ổn định, bắt buộc đạt trước đợt 2.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" backup after-wave-1
+latest=$(ls -d /var/backups/tronee-dev/*-after-wave-1 | tail -1)
+python3 -B "$source/infra/delivery/dev-update.py" rehearse "$latest"
+RUN
+```
+
+Script khôi phục vào cơ sở dữ liệu tạm `tronee_restore_<giờ>`, so lịch sử migration, schema và số dòng từng bảng, cấp và kiểm quyền theo `grants.json`, rồi xoá cơ sở dữ liệu tạm đó. Cơ sở dữ liệu đang dùng chỉ được đọc. Mong đợi: `schema, history, counts and runtime grants match` và `OK rehearse`.
+
+Nếu lỗi, cơ sở dữ liệu tạm được giữ lại để TL xem. Không bắt đầu đợt 2.
+
+## 4. Đợt 2
+
+1. Làm lại 2.1 đến 2.5 với SHA mới. Giữ nguyên thư mục nguồn, build và image của đợt 1.
+2. Chạy khối dưới. Khối này không đổi mạng nên không ngắt Tunnel; API và Web khởi động lại, gián đoạn ngắn.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" backup before-wave-2
+python3 -B "$update" configure --email-from "$email_from"
+python3 -B "$update" migrate "$manifest" "$revision"
+python3 -B "$update" check-db
+python3 -B "$update" deploy "$manifest" "$revision"
+RUN
+```
+
+3. Kiểm: đăng ký tài khoản thử, mở thư ở trang xem thư, bấm link, đăng nhập. Tải một tệp giả 2 MB và một ảnh giả; mở lại được. Kiểm thêm theo hướng dẫn của hai PR email và kho tệp.
+
+## 5. Đợt 3
+
+1. Có kết quả chạy bản đợt 2 trên cơ sở dữ liệu mới (mục 2.1).
+2. Làm lại 2.1 đến 2.5 với SHA mới, rồi chạy:
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" backup before-wave-3
+python3 -B "$update" configure --kyc-simulated
+python3 -B "$update" migrate "$manifest" "$revision"
+python3 -B "$update" check-db
+python3 -B "$update" deploy "$manifest" "$revision"
+RUN
+```
+
+3. Tạo Admin đầu tiên và bật MFA theo hướng dẫn của PR MFA Admin. Chạy trọn luồng trình diễn.
+
+## 6. Quay lại
+
+| Tình huống | Chọn |
+| --- | --- |
+| API hoặc Web không healthy, giao diện lỗi, chức năng mới hỏng, dữ liệu vẫn đúng | (a) Đổi image, mục 6.1 |
+| Dữ liệu bị sửa hoặc mất sai, và không sửa được bằng bản vá | (b) Khôi phục cơ sở dữ liệu, mục 6.2. PO quyết định |
+| Nghi lộ dữ liệu hoặc truy cập trái phép | Ngắt Tunnel trước, mục 6.3 |
+
+Luôn thử (a) trước. (b) làm mất mọi dữ liệu phát sinh sau bản sao lưu.
+
+### 6.1. (a) Quay về image trước
+
+Khối này đưa DEV rời khỏi bản `revision` trong `next.env`.
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" rollback "$revision"
+RUN
+```
+
+Script tự chọn đích và in ra trước khi làm:
+
+- `revision` đã có biên nhận: về bản đứng ngay trước nó. Deploy lại cùng một bản không làm đổi đích này.
+- `revision` lỗi trước khi có biên nhận: chạy lại bản tốt gần nhất, tức bản trong `current`.
+- Không có bản trước: `STOP`.
+- Cơ sở dữ liệu thiếu migration mà bản đích cần: `STOP`, DEV chưa đổi gì. Trường hợp này chỉ xảy ra sau khi khôi phục một bản sao lưu quá cũ, xem 6.2.
+
+Mong đợi: `Rolling back to <sha>`, `Deployed ...`, `OK rollback`. Chạy lại khối này không lùi thêm. Muốn lùi thêm một đợt, đặt lại `revision` trong `next.env` thành bản đang chạy rồi chạy lại. Nếu dòng `Tunnel stopped` hiện ra, bật lại bằng khối 3.8.
+
+Không đổi cơ sở dữ liệu và `api.env`. Vì sao an toàn:
+
+- **Về `90c3ee93`:** bản này không đọc hay ghi bảng nào; kiểm tra sẵn sàng chỉ chạy `SELECT 1`. Các biến mới trong `api.env` bị bỏ qua. Mạng và overlay mới vẫn dùng được với bản này.
+- **Về bản đợt 1 hoặc đợt 2:** migration giữa các đợt chỉ thêm, theo quy tắc của TL. Bản cũ không biết cột và bảng mới nhưng vẫn ghi được. Tệp cần giữ: key ring và `Identity__SigningKey`, để phiên đăng nhập và thư chờ gửi còn dùng được.
+- Khi quay về, giữ Tunnel nếu Access vẫn đúng. Với `90c3ee93`, mọi người dùng chung một hạn mức theo IP vì Nginx cũ không đọc IP từ Cloudflare; bản này chưa có đăng nhập nên không ảnh hưởng.
+
+Chỉ khi chính overlay mạng gây lỗi ở đợt 1, thêm `--without-overlay` vào cuối lệnh `rollback`. Tunnel sẽ bị dừng. Chỉ dùng với `90c3ee93`: các bản có Identity cần key ring do overlay gắn.
+
+### 6.2. (b) Khôi phục cơ sở dữ liệu
+
+Chỉ chạy khi PO đã duyệt. Khối hỏi đường dẫn đầy đủ của bản sao lưu trong `/var/backups/tronee-dev`; bản đó phải có bảng.
+
+`before-wave-N` được chụp trước migration của đợt N, nên nó mang dữ liệu và schema của đợt N-1. Chọn theo bản muốn chạy sau khi khôi phục:
+
+| Muốn chạy | Bản sao lưu | Khởi động lại |
+| --- | --- | --- |
+| Đợt 1 | `after-wave-1` hoặc `before-wave-2` | Khối 6.1, khi đang ở đợt 2 |
+| Đợt 2 | `before-wave-3` | Khối 6.1, khi đang ở đợt 3 |
+| Vẫn bản `revision` hiện tại | Bản bất kỳ có bảng, không mới hơn bản này | Khối thứ hai bên dưới |
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+read -rp "Thư mục sao lưu: " backup </dev/tty
+python3 -B "$source/infra/delivery/dev-update.py" restore-db "$backup" --confirm tronee
+RUN
+```
+
+1. Script dừng API và Web, sao lưu trạng thái hiện tại (`before-restore`), khôi phục vào cơ sở dữ liệu mới và so sánh.
+2. Script cấp cho role runtime đúng quyền đã ghi trong `grants.json` của bản sao lưu, rồi kiểm lại từng bảng. Chỉ khi khớp hoàn toàn mới đổi tên hai cơ sở dữ liệu trong một giao dịch.
+3. Dữ liệu bị thay được giữ ở `tronee_before_<giờ>`. Không tự xoá. Script sao lưu lần nữa (`after-restore`) để bước `migrate` dùng được.
+
+Mong đợi: `Database restored...`, `Backup: ...-after-restore`, `OK restore-db`. API và Web vẫn đang dừng. Chạy 6.1 để về đợt trước, hoặc khối dưới đây để giữ bản `revision` hiện tại. Khối này sao lưu trước, nên dùng được cả khi `restore-db` dừng giữa chừng.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" backup before-restart
+python3 -B "$update" migrate "$manifest" "$revision"
+python3 -B "$update" check-db
+python3 -B "$update" deploy "$manifest" "$revision"
+RUN
+```
+
+Nếu `STOP` trước dòng `Database restored`, dữ liệu cũ còn nguyên nhưng API và Web có thể đã dừng. Chạy khối ngay trên để bật lại bản hiện tại. Nếu `STOP` sau dòng đó, cơ sở dữ liệu đã thay xong: báo TL trước khi làm tiếp.
+
+Key ring chỉ thêm khoá, không bỏ, nên thư mục hiện tại dùng được với mọi bản sao lưu cũ. Chỉ giải nén `keyring.tar` khi thư mục `/etc/tronee-apps/development/keyring` bị mất.
+
+Bản `before-wave-1` không có bảng. Muốn quay về trước đợt 1 thì dùng 6.1; các bảng mới nằm yên, không ảnh hưởng `90c3ee93`.
+
+### 6.3. Ngắt truy cập từ Internet
+
+```bash
+sudo bash <<'RUN'
+docker ps -q --filter label=com.docker.compose.project=tronee-dev-tunnel | xargs -r docker stop --time 30
+echo "Còn chạy: $(docker ps -q --filter label=com.docker.compose.project=tronee-dev-tunnel | wc -l)"
+RUN
+```
+
+Mong đợi: `Còn chạy: 0`. Bật lại bằng khối 3.8.
+
+## 7. Đã thử và chưa thử
+
+Đã chạy thật trên PostgreSQL 17 cô lập, bằng chính trình chạy migration và lệnh nhập địa giới của API: tạo role, migration từ trống, quyền từng bảng, chặn DDL của role runtime, sao lưu, khôi phục thử, khôi phục thay thế khi còn phiên đang nối, và các ca phải dừng.
+
+Chưa thử, cần xem kỹ khi chạy trên DEV: Docker và Compose thật, nạp image OCI giữ digest, TLS tới PostgreSQL trong khối migration, đổi mạng, Tunnel, thời gian ngừng.
