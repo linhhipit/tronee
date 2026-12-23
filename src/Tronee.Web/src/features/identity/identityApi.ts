@@ -15,6 +15,9 @@ export type WorkspaceAccess = {
   requiresAdminMfa: boolean;
 };
 
+// A page that moves a large file can ask for more time than other requests get.
+export type ApiRequestInit = RequestInit & { readonly timeoutMs?: number };
+
 type Access = { accessToken: string; expiresAt: string };
 
 export class IdentityError extends Error {
@@ -115,7 +118,11 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
     return response;
   }
 
-  function protectedRequest(path: string, bearer: string, init?: RequestInit) {
+  function protectedRequest(
+    path: string,
+    bearer: string,
+    { timeoutMs = 15_000, ...init }: ApiRequestInit = {},
+  ) {
     // Feature adapters supply same-origin API paths. Reject redirects as well.
     if (
       !path.startsWith('/api/') ||
@@ -124,16 +131,16 @@ export function createIdentityApi(fetcher: typeof fetch = fetch) {
     ) {
       throw new IdentityError(400, 'request_invalid');
     }
-    const headers = new Headers(init?.headers);
+    const headers = new Headers(init.headers);
     headers.set('Authorization', 'Bearer ' + bearer);
-    const timeout = AbortSignal.timeout(15_000);
+    const timeout = AbortSignal.timeout(timeoutMs);
     return fetcher(path, {
       ...init,
       headers,
       credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'error',
-      signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+      signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
     });
   }
 

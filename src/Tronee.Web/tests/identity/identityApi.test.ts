@@ -160,3 +160,20 @@ test('an error with a JSON body keeps its code', async () => {
     { status: 403, code: 'email_verification_required' },
   );
 });
+
+test('a request ends after 15 seconds unless its page asks for more', async (t) => {
+  const limits: number[] = [];
+  t.mock.method(AbortSignal, 'timeout', (limit: number) => {
+    limits.push(limit);
+    return new AbortController().signal;
+  });
+  const sent: (RequestInit | undefined)[] = [];
+  const api = createIdentityApi(async (_path, init) => {
+    sent.push(init);
+    return new Response(null, { status: 204 });
+  });
+  await api.protectedRequest('/api/catalog', 'token');
+  await api.protectedRequest('/api/files/1', 'token', { timeoutMs: 120_000 });
+  assert.deepEqual(limits, [15_000, 120_000]);
+  assert.ok(!('timeoutMs' in (sent[1] ?? {})));
+});
