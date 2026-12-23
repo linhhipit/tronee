@@ -231,6 +231,13 @@ async function journey(browser, profile, origin, synthetic) {
       }
       return route.fulfill({ status: 204 });
     }
+    // This API has no identity store. The release bundle starts as a guest.
+    if (!synthetic && url.pathname === "/api/auth/refresh") {
+      return route.fulfill({
+        status: 401,
+        json: { status: 401, code: "session_invalid" },
+      });
+    }
     if (url.pathname.startsWith("/fixture/"))
       errors.push("unexpected fixture request");
     return route.continue();

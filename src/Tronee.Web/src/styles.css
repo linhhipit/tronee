@@ -10,7 +10,8 @@
 
 body {
   display: grid;
-  place-items: center;
+  /* Pages differ in height. The header stays in place between them. */
+  place-items: start center;
   margin: 0;
   padding: clamp(var(--space-4), 5vw, var(--space-7));
   min-height: 100vh;
@@ -65,6 +66,34 @@ h3 {
 .intro {
   margin-block-start: var(--space-3);
   color: var(--color-text-muted);
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block-start: var(--space-5);
+}
+
+.home-actions a {
+  box-sizing: border-box;
+  margin: 0;
+  text-decoration: none;
+}
+
+.session-recovery {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+}
+
+.session-recovery a {
+  margin: 0;
+}
+
+.shell > a {
+  display: block;
+  inline-size: fit-content;
 }
 
 .so-tien,
