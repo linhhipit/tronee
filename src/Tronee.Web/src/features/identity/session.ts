@@ -55,18 +55,31 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal | null) {
 
 // Reads the whole body, so every way to read it (json, blob, stream, clone, ...)
 // comes after the session check that follows. A broken body keeps its status.
-async function withCompleteBody(response: Response) {
-  if (!response.body) return response;
+function readBody(response: Response) {
+  const source = response.body?.getReader();
   const { status, statusText, headers } = response;
   const init = { status, statusText, headers };
-  try {
-    return new Response(await response.arrayBuffer(), init);
-  } catch (error) {
-    const broken = new ReadableStream({
-      start: (controller) => controller.error(error),
-    });
-    return new Response(broken, init);
+  async function readAll() {
+    if (!source) return response;
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    try {
+      for (;;) {
+        const { done, value } = await source.read();
+        if (done) return new Response(new Blob(chunks), init);
+        chunks.push(value);
+      }
+    } catch (error) {
+      const broken = new ReadableStream({
+        start: (controller) => controller.error(error),
+      });
+      return new Response(broken, init);
+    }
   }
+  return {
+    complete: readAll(),
+    // Drops what is still to come. Nobody is left to handle a failed cleanup.
+    cancel: () => void source?.cancel().catch(() => {}),
+  };
 }
 
 function isAccessExpired(current: Access) {
@@ -303,6 +316,9 @@ export function createAccountSession(
   // Tokens that the server answered with 401. A refresh in the same second can
   // return the same string again, and it must never be sent again (D57-164).
   const rejectedTokens = new Set<string>();
+  // One entry per response whose body is still open. Each checks its session again
+  // on every generation change, so no caller waits for a body it cannot get.
+  const openDeliveries = new Set<() => void>();
   // Either a flow (restore, recheck, guest check, login) or a request recovery
   // owns the current turn. Later signals join the owner.
   let flow: Flow | undefined;
@@ -356,6 +372,7 @@ export function createAccountSession(
     flow = undefined;
     recovery = undefined;
     turn = undefined;
+    for (const checkAgain of openDeliveries) checkAgain();
     return generation;
   }
 
@@ -811,23 +828,32 @@ export function createAccountSession(
       }
       throw error;
     }
+    let released = Promise.resolve();
     if (!isRead(init)) {
       // The server has answered, so an abort only ends the wait. The slot stays
       // open until verification settles, which also leaves 'checking'.
-      const released = verified.finally(() => releaseCaller(slot));
-      await abortable(released, signal).catch(() => {});
+      const verifying = verified.finally(() => releaseCaller(slot));
+      released = abortable(verifying, signal).catch(() => {});
     } else releaseCaller(slot);
-    return deliver(retry, sentBoundary, owner, init, () => isSlotCurrent(slot));
+    return deliver(
+      retry,
+      sentBoundary,
+      owner,
+      init,
+      () => isSlotCurrent(slot),
+      released,
+    );
   }
 
-  // The only way a response reaches the caller. The session is checked again once
-  // the body has ended, because it can change while the body is still arriving.
+  // The only way a response reaches the caller, after its body and `ready`. A session
+  // change ends the wait at once: the outcome of a write is already known then.
   async function deliver(
     response: Response,
     sentBoundary: number,
     owner: number,
     init: RequestInit | undefined,
     isReadCurrent: () => boolean,
+    ready: Promise<void> = Promise.resolve(),
   ): Promise<Response> {
     const read = isRead(init);
     const check = () => {
@@ -843,10 +869,30 @@ export function createAccountSession(
       }
     };
     check();
-    const complete = withCompleteBody(response);
-    const result = await (read ? abortable(complete, init?.signal) : complete);
-    check();
-    return result;
+    const body = readBody(response);
+    let checkAgain = () => {};
+    const sessionChanged = new Promise<never>((_resolve, reject) => {
+      checkAgain = () => {
+        try {
+          check();
+        } catch (error) {
+          reject(error);
+        }
+      };
+    });
+    openDeliveries.add(checkAgain);
+    try {
+      const complete = ready.then(() => body.complete);
+      const result = await abortable(
+        Promise.race([complete, sessionChanged]),
+        read ? init?.signal : null,
+      );
+      check();
+      return result;
+    } finally {
+      openDeliveries.delete(checkAgain);
+      body.cancel();
+    }
   }
 
   async function request(

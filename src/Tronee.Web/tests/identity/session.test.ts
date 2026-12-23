@@ -8,11 +8,13 @@ import {
 import { createAccountSession } from '../../src/features/identity/session.ts';
 import { browserSessionLock } from '../../src/features/identity/sessionLock.ts';
 
+const tokenLifetimeMs = 60_000;
+
 function access(
   sid: string,
   token: string,
   sub = 'user-1',
-  expiresInMs = 60_000,
+  expiresInMs = tokenLifetimeMs,
 ) {
   const claims = Buffer.from(JSON.stringify({ sid, sub })).toString(
     'base64url',
@@ -45,6 +47,20 @@ async function flushTurns() {
   for (let i = 0; i < 4; i++) {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
+}
+
+// Only Date is fake. A slow runner cannot expire a token before the test does.
+function installClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  return { expireTokens: () => t.mock.timers.tick(tokenLifetimeMs + 1) };
+}
+
+// Waits for a step of the fixture instead of a fixed number of turns.
+async function until(step: () => boolean, label: string) {
+  for (let turn = 0; turn < 1_000 && !step(); turn++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  assert.ok(step(), `Never happened: ${label}`);
 }
 
 function installLifecycleGlobals(t: TestContext) {
@@ -1195,20 +1211,20 @@ test('logout during profile verification drops the read that waits for it', asyn
   session.dispose();
 });
 
-test('a write that succeeds during a renewal keeps its result, and never crosses accounts', async () => {
+test('a write that succeeds during a renewal keeps its result, and never crosses accounts', async (t) => {
+  const clock = installClock(t);
   for (const change of ['renewal', 'logout', 'account'] as const) {
     const write = deferred<Response>();
     const read = deferred<Response>();
     let sid = 'sid-a';
     let issued = 0;
-    let expiresInMs = 20;
+    const sent: unknown[] = [];
     const api = createIdentityApi(async (path) => {
       if (path === '/api/auth/login' || path === '/api/auth/refresh')
-        return Response.json(
-          access(sid, `t${++issued}`, 'user-1', expiresInMs),
-        );
+        return Response.json(access(sid, `t${++issued}`));
       if (path === '/api/auth/logout')
         return new Response(null, { status: 204 });
+      if (path === '/api/properties' || path === '/api/read') sent.push(path);
       if (path === '/api/properties') return await write.promise;
       if (path === '/api/read') return await read.promise;
       return jsonAccount(path);
@@ -1219,8 +1235,8 @@ test('a write that succeeds during a renewal keeps its result, and never crosses
     const created = session.request(key, '/api/properties', { method: 'POST' });
     const listed = session.request(key, '/api/read');
     const readRejected = assert.rejects(listed, { status: 401 });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expiresInMs = 60_000;
+    assert.deepEqual(sent, ['/api/properties', '/api/read']);
+    clock.expireTokens();
     if (change === 'renewal') await session.recheck();
     if (change === 'logout') await session.logout();
     if (change === 'account') {
@@ -1639,7 +1655,8 @@ test('a renewal that returns the rejected token again ends the request without a
     // joined: another caller found the token expired by the clock and renews it.
     for (const stage of ['direct', 'late', 'joined'] as const) {
       const label = `${method} ${stage}`;
-      await t.test(label, async () => {
+      await t.test(label, async (st) => {
+        const clock = installClock(st);
         const answer = deferred<Response>();
         const renewal = deferred<void>();
         const sent: string[] = [];
@@ -1649,9 +1666,7 @@ test('a renewal that returns the rejected token again ends the request without a
         let workspaces = workspacesTenant;
         const api = createIdentityApi(async (path, init) => {
           if (path === '/api/auth/login')
-            return Response.json(
-              access('sid-a', 't1', 'user-1', stage === 'joined' ? 20 : 60_000),
-            );
+            return Response.json(access('sid-a', 't1'));
           if (path === '/api/auth/refresh') {
             refreshes++;
             await renewal.promise;
@@ -1672,19 +1687,19 @@ test('a renewal that returns the rejected token again ends the request without a
             session.request(activeKey(session), '/api/first', { method }),
           ),
         ];
+        assert.deepEqual(sent, ['/api/first t1'], label);
         if (stage === 'late') {
           workspaces = workspacesLandlord;
           await session.recheck();
         }
         if (stage === 'joined') {
-          await new Promise((resolve) => setTimeout(resolve, 40));
+          clock.expireTokens();
           outcomes.push(
             settled(
               session.request(activeKey(session), '/api/second', { method }),
             ),
           );
-          await flushTurns();
-          assert.equal(refreshes, 1, label);
+          await until(() => refreshes === 1, `${label} refresh`);
         }
         accountReads = 0;
         session.subscribe(() => shown.push(session.snapshot().kind));
@@ -1771,16 +1786,19 @@ test('login, restore and rechecks never read the account again with a rejected t
   }
 });
 
-test('a 401 that arrives during an account read with the same token keeps the profile hidden', async () => {
+test('a 401 that arrives during an account read with the same token keeps the profile hidden', async (t) => {
+  const clock = installClock(t);
   const late = deferred<Response>();
   const renewal = deferred<void>();
   const reading = deferred<void>();
   let holdReads = false;
+  let heldReads = 0;
+  let refreshes = 0;
   let sends = 0;
   const api = createIdentityApi(async (path) => {
-    if (path === '/api/auth/login')
-      return Response.json(access('sid-a', 't1', 'user-1', 20));
+    if (path === '/api/auth/login') return Response.json(access('sid-a', 't1'));
     if (path === '/api/auth/refresh') {
+      refreshes++;
       await renewal.promise;
       return Response.json(access('sid-a', 't1'));
     }
@@ -1788,13 +1806,17 @@ test('a 401 that arrives during an account read with the same token keeps the pr
       sends++;
       return sends === 1 ? await late.promise : Response.json({});
     }
-    if (holdReads) await reading.promise;
+    if (holdReads) {
+      heldReads++;
+      await reading.promise;
+    }
     return jsonAccount(path);
   });
   const session = createAccountSession(api, (op) => op());
   await session.login(credentials);
   const slow = settled(session.request(activeKey(session), '/api/late'));
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(sends, 1);
+  clock.expireTokens();
   // An aborted recovery hides the profile. The user then restores the session.
   const controller = new AbortController();
   const aborted = assert.rejects(
@@ -1803,13 +1825,13 @@ test('a 401 that arrives during an account read with the same token keeps the pr
     }),
     { name: 'AbortError' },
   );
-  await flushTurns();
+  await until(() => refreshes === 1, 'refresh');
   controller.abort();
   await aborted;
   holdReads = true;
   const restored = session.restore();
   renewal.resolve();
-  await flushTurns();
+  await until(() => heldReads === 2, 'account reads');
   const shown: string[] = [];
   session.subscribe(() => shown.push(session.snapshot().kind));
   late.resolve(new Response(null, { status: 401 }));
@@ -1847,9 +1869,16 @@ async function openBody(
   stage: 'first' | 'late' | 'resent',
   method: string,
   reader: string,
+  options: { status?: number; attach?: boolean } = {},
 ) {
   const late = deferred<Response>();
-  const current = { sid: 'sid-a', revoked: '' };
+  const current = {
+    sid: 'sid-a',
+    revoked: '',
+    workspaces: workspacesTenant,
+    accountReads: 0,
+    cancelled: 0,
+  };
   let issued = 0;
   let sends = 0;
   let body!: ReadableStreamDefaultController<Uint8Array>;
@@ -1866,7 +1895,11 @@ async function openBody(
         status: bearerToken(init) === 't1' ? 401 : 200,
       });
     if (path !== '/api/data') {
-      if (bearerSid(init) === 'sid-a') return jsonAccount(path);
+      current.accountReads++;
+      if (bearerSid(init) === 'sid-a')
+        return Response.json(
+          path === '/api/auth/me' ? profileA : current.workspaces,
+        );
       return Response.json(path === '/api/auth/me' ? profileB : workspacesB);
     }
     sends++;
@@ -1877,9 +1910,14 @@ async function openBody(
       start(controller) {
         body = controller;
       },
+      cancel() {
+        current.cancelled++;
+        // A failing cleanup must not surface as an unhandled rejection.
+        throw new Error('cancel failed');
+      },
     });
     return new Response(stream, {
-      status: method === 'GET' ? 200 : 201,
+      status: options.status ?? (method === 'GET' ? 200 : 201),
       headers: {
         'Content-Type':
           reader === 'formData'
@@ -1890,6 +1928,7 @@ async function openBody(
     });
   });
   const session = createAccountSession(api, (op) => op());
+  if (options.attach) session.attachLifecycle();
   await session.login(credentials);
   const received: Response[] = [];
   const outcome = session
@@ -1906,16 +1945,26 @@ async function openBody(
     await session.request(activeKey(session), '/api/renew');
     late.resolve(new Response(null, { status: 401 }));
   }
+  await until(
+    () =>
+      sends === (stage === 'first' ? 1 : 2) &&
+      session.snapshot().kind === 'active',
+    `${stage} body`,
+  );
+  // The headers have arrived, and only the body is still open.
   await flushTurns();
-  assert.equal(sends, stage === 'first' ? 1 : 2);
-  assert.equal(session.snapshot().kind, 'active');
   return {
     session,
     current,
     received,
     outcome,
-    write: (text: string) => body.enqueue(new TextEncoder().encode(text)),
-    close: () => body.close(),
+    // Nobody listens any more once the session has dropped the body.
+    write: (text: string) => {
+      if (!current.cancelled) body.enqueue(new TextEncoder().encode(text));
+    },
+    close: () => {
+      if (!current.cancelled) body.close();
+    },
     fail: (error: Error) => body.error(error),
   };
 }
@@ -1998,5 +2047,123 @@ test('a broken body keeps the status of a write, or reports completion after log
       assert.deepEqual(open.received, []);
     }
     open.session.dispose();
+  }
+});
+
+// Settles at once or not at all: the body in these tests never ends.
+async function settledNow<T>(outcome: Promise<T>, label: string): Promise<T> {
+  const late = flushTurns().then(() => {
+    throw new Error(`Still waiting for the body: ${label}`);
+  });
+  return await Promise.race([outcome, late]);
+}
+
+test('a session change ends the wait for a body that never ends', async (t) => {
+  // 201: the write is known to be done. 503: it failed. 200: a read.
+  for (const [method, status, code] of [
+    ['POST', 201, 'write_completed_session_changed'],
+    ['POST', 503, 'session_invalid'],
+    ['GET', 200, 'session_invalid'],
+  ] as const) {
+    for (const stage of ['first', 'late', 'resent'] as const) {
+      for (const change of ['logout', 'account', 'dispose'] as const) {
+        const label = [method, status, stage, change].join(' ');
+        await t.test(label, async () => {
+          const open = await openBody(stage, method, 'json', { status });
+          open.write('{"private":');
+          await flushTurns();
+          assert.equal(open.current.cancelled, 0);
+          if (change === 'logout') void open.session.logout();
+          else if (change === 'dispose') open.session.dispose();
+          else {
+            open.current.sid = 'sid-b';
+            open.current.revoked = 'sid-a';
+            await open.session.recheck();
+          }
+          const { error } = await settledNow(open.outcome, label);
+          assert.equal(error?.code, code);
+          assert.deepEqual(open.received, []);
+          await flushTurns();
+          assert.equal(open.current.cancelled, 1);
+          open.session.dispose();
+        });
+      }
+    }
+  }
+});
+
+test('a resent write reports completion at once when the session ends during verification', async (t) => {
+  for (const change of ['logout', 'dispose'] as const) {
+    const label: string = change;
+    await t.test(label, async () => {
+      let writes = 0;
+      let heldReads = 0;
+      const api = createIdentityApi(async (path) => {
+        if (path === '/api/auth/login')
+          return Response.json(access('sid-a', 't1'));
+        if (path === '/api/auth/refresh')
+          return Response.json(access('sid-a', 't2'));
+        if (path === '/api/auth/logout')
+          return new Response(null, { status: 204 });
+        if (path === '/api/properties')
+          return ++writes === 1
+            ? new Response(null, { status: 401 })
+            : Response.json({ id: 'property-1' }, { status: 201 });
+        if (writes < 2) return jsonAccount(path);
+        heldReads++;
+        return await new Promise<Response>(() => {});
+      });
+      const session = createAccountSession(api, (op) => op());
+      await session.login(credentials);
+      const created = session.request(activeKey(session), '/api/properties', {
+        method: 'POST',
+      });
+      await until(() => heldReads === 2, 'verification reads');
+      await flushTurns();
+      // The profile is hidden, so this logout has no session to name and fails.
+      if (change === 'logout') void session.logout().catch(() => {});
+      else session.dispose();
+      await assert.rejects(settledNow(created, label), {
+        code: 'write_completed_session_changed',
+      });
+      assert.equal(writes, 2);
+      session.dispose();
+    });
+  }
+});
+
+test('a timer recheck during an open read drops it only if the account view changes', async (t) => {
+  for (const change of ['same', 'rights', 'renewal'] as const) {
+    const label: string = change;
+    await t.test(label, async (st) => {
+      const env = installLifecycleGlobals(st);
+      const clock = installClock(st);
+      const open = await openBody('first', 'GET', 'json', { attach: true });
+      const before = activeKey(open.session);
+      const { accountReads } = open.current;
+      open.write('{"id":');
+      if (change === 'rights') open.current.workspaces = workspacesLandlord;
+      if (change === 'renewal') clock.expireTokens();
+      env.tickTimers();
+      await until(
+        () => open.current.accountReads === accountReads + 2,
+        'timer recheck',
+      );
+      await flushTurns();
+      const after = activeKey(open.session);
+      open.write('1}');
+      open.close();
+      const { value, error } = await open.outcome;
+      if (change === 'same') {
+        assert.equal(after, before);
+        assert.deepEqual(value, { id: 1 });
+      } else {
+        assert.notEqual(after, before);
+        assert.equal(error?.code, 'session_invalid');
+        assert.deepEqual(open.received, []);
+      }
+      assert.equal(open.session.snapshot().kind, 'active');
+      open.session.dispose();
+    });
   }
 });
