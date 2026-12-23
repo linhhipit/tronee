@@ -78,27 +78,85 @@ test('logout sends the bearer token, and refresh reports a 401 before its body s
   await api.logout('11111111-1111-1111-1111-111111111111', 'token-a');
   assert.equal(authorization, 'Bearer token-a');
 
-  let endBody = () => {};
-  const slowBody = new ReadableStream({
-    start(controller) {
-      endBody = () => controller.close();
-    },
-  });
+  // The body of a 401 says nothing more, so nobody waits for it.
+  let cancelled = false;
   const slow = createIdentityApi(
-    async () => new Response(slowBody, { status: 401 }),
+    async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 401 },
+      ),
   );
   let reported = false;
-  let settled = false;
-  const refresh = slow
-    .refresh(() => {
-      reported = true;
-    })
-    .catch((error: unknown) => {
-      settled = true;
-      return error;
+  const refresh = slow.refresh(() => {
+    reported = true;
+  });
+  await assert.rejects(refresh, { status: 401, code: 'session_invalid' });
+  assert.deepEqual(
+    { reported, cancelled },
+    { reported: true, cancelled: true },
+  );
+});
+
+test('login, refresh and logout drop the body of an answer they cannot use', async (t) => {
+  const json = 'application/json';
+  for (const [name, status, type, code] of [
+    ['login', 201, json, 'response_invalid'],
+    ['login', 200, 'text/html', 'response_invalid'],
+    ['login', 502, 'text/html', 'request_failed'],
+    ['login', 401, 'application/problem+json', 'credentials_invalid'],
+    ['refresh', 201, json, 'response_invalid'],
+    ['refresh', 200, 'text/html', 'response_invalid'],
+    ['refresh', 502, 'text/html', 'request_failed'],
+    ['refresh', 401, 'application/problem+json', 'session_invalid'],
+    ['logout', 200, json, 'response_invalid'],
+    ['logout', 502, 'text/html', 'request_failed'],
+    ['logout', 401, 'application/problem+json', 'session_invalid'],
+  ] as const) {
+    await t.test([name, status, type].join(' '), async () => {
+      let cancelled = false;
+      const api = createIdentityApi(
+        async () =>
+          new Response(
+            new ReadableStream({
+              cancel() {
+                cancelled = true;
+                // A failing cleanup must not surface as an unhandled rejection.
+                throw new Error('cancel failed');
+              },
+            }),
+            { status, headers: { 'Content-Type': type } },
+          ),
+      );
+      const call =
+        name === 'login'
+          ? api.login({ email: 'fixture@example.invalid', password: 'x' })
+          : api[name]();
+      const late = new Promise((_resolve, reject) =>
+        setTimeout(() => reject(new Error('Still reading the body')), 50),
+      );
+      await assert.rejects(Promise.race([call, late]), { code });
+      assert.equal(cancelled, true);
     });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual({ reported, settled }, { reported: true, settled: false });
-  endBody();
-  assert.ok((await refresh) instanceof IdentityError);
+  }
+});
+
+test('an error with a JSON body keeps its code', async () => {
+  const api = createIdentityApi(async () =>
+    Response.json(
+      { code: 'email_verification_required' },
+      {
+        status: 403,
+        headers: { 'Content-Type': 'application/problem+json; charset=utf-8' },
+      },
+    ),
+  );
+  await assert.rejects(
+    api.login({ email: 'fixture@example.invalid', password: 'x' }),
+    { status: 403, code: 'email_verification_required' },
+  );
 });

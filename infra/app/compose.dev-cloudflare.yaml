@@ -1,0 +1,138 @@
+name: tronee-dev-apps
+
+x-edge-runtime: &edge-runtime
+  platform: linux/amd64
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=16m
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  api:
+    depends_on:
+      r2-egress:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${TRONEE_DEV_KEYRING_DIR:?supply the approved Development Data Protection key ring directory}
+        target: /run/tronee/keyring
+        read_only: false
+        bind:
+          create_host_path: false
+    networks:
+      application: {}
+      data: {}
+      r2_api: {}
+
+  web:
+    tmpfs:
+      # Without uid and mode the mount keeps the root-owned 0755 of the image directory,
+      # and the nginx user (101) cannot create its upload directory.
+      - /var/cache/nginx:rw,nosuid,nodev,noexec,size=128m,uid=101,gid=101,mode=0700
+    volumes:
+      - type: bind
+        source: ${TRONEE_DEV_INGRESS_CONFIG_DIR:?supply the approved Development trusted-ingress Nginx directory}
+        target: /run/tronee/dev-ingress/nginx/trusted-ingress
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./dev-upload-temp.conf
+        target: /run/tronee/dev-ingress/nginx/upload-temp/client-temp.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      application:
+        ipv4_address: ${TRONEE_DEV_WEB_IP:?supply the fixed Development Web IPv4 address on the application network}
+      cloudflare_ingress:
+        aliases:
+          - web
+
+  r2-egress:
+    <<: *edge-runtime
+    image: docker.io/library/nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90
+    user: "101:101"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "443"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - type: bind
+        source: ./r2-egress.nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRONEE_DEV_R2_EGRESS_ALLOWLIST_FILE:?supply the approved R2 SNI allowlist Nginx file}
+        target: /run/tronee/r2-egress/allowlist.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      r2_api:
+        aliases:
+          - ${TRONEE_R2_ENDPOINT_HOST:?supply the exact Cloudflare R2 endpoint hostname}
+      r2_egress: {}
+    healthcheck:
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
+      test:
+        - CMD-SHELL
+        - test -s /tmp/nginx.pid && kill -0 "$$(cat /tmp/nginx.pid)" && nc -z 127.0.0.1 443
+    stop_grace_period: 15s
+
+networks:
+  application:
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      driver: default
+      config:
+        - subnet: ${TRONEE_DEV_APP_SUBNET:?supply an unused IPv4 CIDR for the Development application network}
+
+  cloudflare_ingress:
+    name: tronee-dev_cloudflare_ingress
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      driver: default
+      config:
+        - subnet: ${TRONEE_DEV_CLOUDFLARE_INGRESS_SUBNET:?supply an unused IPv4 CIDR for the cloudflared-to-web internal network}
+
+  r2_api:
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      driver: default
+      config:
+        - subnet: ${TRONEE_DEV_R2_API_SUBNET:?supply an unused IPv4 CIDR for the API to R2 egress internal network}
+
+  r2_egress:
+    internal: false
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: tronee-r2-eg
+    ipam:
+      driver: default
+      config:
+        - subnet: ${TRONEE_DEV_R2_EGRESS_SUBNET:?supply an unused IPv4 CIDR for the R2 egress network}
