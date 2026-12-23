@@ -5,18 +5,22 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.Api.Features.Property.Catalog;
 
 internal sealed record AdministrativeImportResult(string Version, int ProvincesWritten, int WardsWritten,
-    int ProvincesDeactivated, int WardsDeactivated);
+    int ProvincesDeactivated, int WardsDeactivated, int PropertiesInRetiredWards = 0);
 
 /// <summary>Operator command. Needs a database role that can write the catalog tables.</summary>
 internal static class ImportAdministrativeUnits
 {
     public const string Command = "--import-administrative-units";
 
-    public static async Task RunAsync(IConfiguration configuration, string manifestPath)
+    // Submissions share this lock and an import takes it alone. A row lock on the ward would need a write grant
+    // that the runtime role does not have.
+    private const long CatalogLock = 0x54524E4541444D55;
+
+    public static async Task RunAsync(IConfiguration configuration, params string[] arguments)
     {
         try
         {
-            await ImportAsync(configuration, manifestPath);
+            await ImportAsync(configuration, ManifestPath(arguments));
         }
         catch (InvalidDataException error)
         {
@@ -24,6 +28,14 @@ internal static class ImportAdministrativeUnits
             Environment.ExitCode = 1;
         }
     }
+
+    internal static string ManifestPath(string[] arguments) => arguments is [var path] && !string.IsNullOrWhiteSpace(path)
+        ? path
+        : throw new InvalidDataException($"Usage: {Command} MANIFEST_PATH");
+
+    /// <summary>Keeps wards and provinces as they are until the caller's transaction ends.</summary>
+    internal static Task HoldCatalogAsync(TroneeDbContext db, CancellationToken token) =>
+        db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock_shared({CatalogLock})", token);
 
     private static async Task ImportAsync(IConfiguration configuration, string manifestPath)
     {
@@ -49,6 +61,7 @@ internal static class ImportAdministrativeUnits
         var wardProvinces = wards.Select(ward => ward.Province).ToArray();
 
         await using var transaction = await db.Database.BeginTransactionAsync(token);
+        await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CatalogLock})", token);
         // Reads continue. Other imports and new references to a ward wait for this transaction.
         await db.Database.ExecuteSqlRawAsync(
             """LOCK TABLE "AdministrativeProvinces", "AdministrativeWards" IN EXCLUSIVE MODE""", token);
@@ -86,7 +99,9 @@ internal static class ImportAdministrativeUnits
         var provincesDeactivated = await db.Database.ExecuteSqlAsync($"""
             UPDATE "AdministrativeProvinces" SET "IsActive" = false WHERE "IsActive" AND "Code" <> ALL({provinceCodes})
             """, token);
+        var affected = await db.Set<PropertyRow>().CountAsync(row => row.DeletedAt == null &&
+            db.Set<WardRow>().Any(ward => ward.Code == row.WardCode && (!ward.IsActive || !ward.Province.IsActive)), token);
         await transaction.CommitAsync(token);
-        return new(units.Version, provincesWritten, wardsWritten, provincesDeactivated, wardsDeactivated);
+        return new(units.Version, provincesWritten, wardsWritten, provincesDeactivated, wardsDeactivated, affected);
     }
 }
