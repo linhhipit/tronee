@@ -35,6 +35,9 @@ const pendingLogoutError = () =>
   new IdentityError(503, 'logout_revocation_pending');
 const unverifiedLogoutTarget = () =>
   new IdentityError(503, 'logout_session_unverified');
+// The caller that checked the session left before the result was known.
+const checkInterrupted = () =>
+  new IdentityError(503, 'session_check_interrupted');
 // The server applied the write, but its account is no longer on screen.
 const writeOutlivedSession = () =>
   new IdentityError(409, 'write_completed_session_changed');
@@ -76,6 +79,12 @@ async function readBody(
   }
   const { status, statusText, headers } = response;
   return new Response(body, { status, statusText, headers });
+}
+
+// In Node.js, a pending timer keeps the process alive. Browsers return a number.
+function unref(timer: unknown) {
+  if (timer && typeof timer === 'object' && 'unref' in timer)
+    (timer as { unref(): void }).unref();
 }
 
 function isAccessExpired(current: Access) {
@@ -138,11 +147,14 @@ function readAccountResponses(
   api: IdentityApi,
   accessToken: string,
   signal: AbortSignal,
+  // Aborted once nobody will use the account. A 401 still counts after that.
+  unwanted: AbortSignal,
   onUnauthorized: () => void,
 ): Promise<AccountReadResult> {
   return new Promise<AccountReadResult>((resolve) => {
     let done = false;
-    let finished = 0;
+    let unanswered = 2;
+    let unread = 2;
     let profile: Profile | null = null;
     let workspaces: WorkspaceAccess | null = null;
     let otherError: unknown = null;
@@ -156,8 +168,12 @@ function readAccountResponses(
       resolve({ kind: 'unauthorized', error });
     }
 
+    // The headers of both answers decide about a 401. After that, one failure is
+    // enough: the caller aborts whatever is still open.
     function maybeFinish() {
-      if (done || finished < 2) return;
+      if (done || unanswered > 0) return;
+      if (otherError === null && unwanted.aborted) otherError = unwanted.reason;
+      if (otherError === null && unread > 0) return;
       done = true;
       if (otherError !== null) {
         resolve({ kind: 'error', error: otherError });
@@ -177,10 +193,14 @@ function readAccountResponses(
       path: '/api/auth/me' | '/api/auth/workspaces',
       assign: (value: T) => void,
     ) {
+      let answered = false;
       try {
         const init = { signal };
         const response = await api.protectedRequest(path, accessToken, init);
         if (response.status === 401) throw expired();
+        answered = true;
+        unanswered--;
+        maybeFinish();
         assign(await accountResponse<T>(response));
       } catch (error) {
         if (error instanceof IdentityError && error.status === 401) {
@@ -189,9 +209,11 @@ function readAccountResponses(
         }
         if (otherError === null) otherError = error;
       }
-      finished++;
+      if (!answered) unanswered--;
+      unread--;
       maybeFinish();
     }
+    unwanted.addEventListener('abort', maybeFinish);
 
     void runOne<Profile>('/api/auth/me', (value) => {
       profile = value;
@@ -328,7 +350,14 @@ export function createAccountSession(
     for (const [token, rejectedAt] of rejectedTokens) {
       if (now - rejectedAt > maxTokenLifetimeMs) rejectedTokens.delete(token);
     }
+    if (rejectedTokens.has(accessToken)) return;
     rejectedTokens.set(accessToken, now);
+    // An idle tab may never see another 401.
+    const timer: unknown = setTimeout(() => {
+      rejectedTokens.delete(accessToken);
+      if (lastAccess?.accessToken === accessToken) lastAccess = null;
+    }, maxTokenLifetimeMs);
+    unref(timer);
   }
 
   // Every account read goes through here, so none uses a rejected token, also
@@ -338,23 +367,28 @@ export function createAccountSession(
     onUnauthorized?: (sentBoundary: number) => void,
   ): Promise<AccountReadResult> {
     const sentBoundary = boundary;
+    const sentGeneration = generation;
     if (!rejectedTokens.has(accessToken)) {
       const reading = new AbortController();
+      const unwanted = new AbortController();
       const checkAgain = () => {
         if (boundary !== sentBoundary) reading.abort();
+        // Every caller rejects an account that an older generation asked for.
+        else if (generation !== sentGeneration) unwanted.abort();
       };
       openResponses.add(checkAgain);
       const read = await readAccountResponses(
         api,
         accessToken,
         reading.signal,
+        unwanted.signal,
         () => {
           rejectToken(accessToken);
           onUnauthorized?.(sentBoundary);
         },
       );
       openResponses.delete(checkAgain);
-      // Drops what a 401 left unread, in either response.
+      // Drops what is left unread, in either response.
       reading.abort();
       if (read.kind !== 'ok' || !rejectedTokens.has(accessToken)) return read;
     }
@@ -453,9 +487,7 @@ export function createAccountSession(
     periodicTimer = setInterval(() => {
       if (!disposed && owner === lifecycle && isVisible()) void recheck();
     }, recheckIntervalMs);
-    if (typeof periodicTimer === 'object' && 'unref' in periodicTimer) {
-      periodicTimer.unref();
-    }
+    unref(periodicTimer);
   }
 
   function dispose() {
@@ -714,12 +746,13 @@ export function createAccountSession(
   }
 
   // Leaves 'checking' at once when the last waiting caller aborts. A refresh in
-  // flight stays shared, so a prompt retry does not rotate the cookie again.
-  function abandonRecovery(slot: RequestRecovery, error: unknown) {
+  // flight stays shared, so a prompt retry does not rotate the cookie again. The
+  // screen and other requests get their own error, not the abort of this caller.
+  function abandonRecovery(slot: RequestRecovery) {
     const pending = turn;
     releaseCaller(slot);
     if (slot.callers > 0 || !isCurrent(slot.checkingGen, slot.owner)) return;
-    failToError(slot.checkingGen, slot.owner, error);
+    failToError(slot.checkingGen, slot.owner, checkInterrupted());
     if (!pending?.refresh) return;
     turn = pending;
     const release = () => {
@@ -863,7 +896,7 @@ export function createAccountSession(
       if (isRead(init)) await owned.until(verified);
     } catch (error) {
       owned?.drop();
-      if (signal?.aborted) abandonRecovery(slot, error);
+      if (signal?.aborted) abandonRecovery(slot);
       else {
         releaseCaller(slot);
         if (isCurrent(checkingGen, owner)) {
@@ -1097,6 +1130,9 @@ export function createAccountSession(
     const owner = lifecycle;
     const response = await request(key, '/api/auth/workspaces');
     const data = await accountResponse<WorkspaceAccess>(response);
+    // A commit ends the running check, and the result of its refresh with it. Only
+    // that result tells whether the session lasts, so the new rights wait for it.
+    while (flow && liveBundle(key, owner)) await flow.settled;
     // Reject any response whose send generation no longer matches the current
     // committed bundle (including same-session role/permission updates).
     const bundle = liveBundle(key, owner);
