@@ -18,8 +18,9 @@ property_migration=20261221155522_CreatePropertyFoundation
 listing_media_migration=20261221204013_CreateListingMedia
 room_publication_migration=20261222000400_SeparateRoomPublicationFlag
 admin_mfa_migration=20261223140808_AddAdminMfaAndAudit
-migration=20261223230146_CreateKycTables
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$migration")
+kyc_migration=20261223230146_CreateKycTables
+migration=20261224103052_AddListingPublishedAt
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -201,7 +202,7 @@ groups = (
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
-    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 18),
+    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 25),
 )
 try:
     root = ET.parse(sys.argv[1]).getroot()

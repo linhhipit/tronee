@@ -10,6 +10,8 @@ namespace Tronee.Api.Features.Property;
 
 internal static class PropertyEndpoints
 {
+    private const string PublicListingsPath = "/api/public/listings";
+
     public static void AddPropertyApi(this WebApplicationBuilder builder)
     {
         builder.Services.TryAddSingleton<IPropertyVerification, UnavailablePropertyVerification>();
@@ -20,6 +22,7 @@ internal static class PropertyEndpoints
         builder.Services.AddScoped<PropertyRentalSettings>();
         builder.Services.AddScoped<PropertyListingMedia>();
         builder.Services.AddScoped<PropertyPublication>();
+        builder.Services.AddScoped<PublicListings>();
     }
 
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)
@@ -99,6 +102,9 @@ internal static class PropertyEndpoints
             publication.GetPublicPropertyAsync(id, token));
         publicListings.MapGet("/{id:guid}/rooms/{roomId:guid}", (Guid id, Guid roomId, PropertyPublication publication,
             CancellationToken token) => publication.GetPublicRoomAsync(id, roomId, token));
+        endpoints.MapGet(PublicListingsPath, ([AsParameters] PublicListingParameters input, PublicListings listings,
+            CancellationToken token) => listings.SearchAsync(input, token)).WithTags("Public listings").AllowAnonymous()
+            .AddEndpointFilter(NoStore).Produces<PublicListingPage>().ProducesProblem(400);
 
         var review = endpoints.MapGroup("/api/admin/property-applications").WithTags("Property review").RequireAuthorization();
         review.AddEndpointFilter(NoStore);
@@ -132,7 +138,8 @@ internal static class PropertyEndpoints
     internal static bool OwnsPath(PathString path) => path.StartsWithSegments("/api/properties") ||
         path.StartsWithSegments("/api/files") ||
         path.StartsWithSegments("/api/admin/property-applications") ||
-        path.StartsWithSegments("/api/public/properties");
+        path.StartsWithSegments("/api/public/properties") ||
+        path.StartsWithSegments(PublicListingsPath);
 
     private static Task<IResult> Page(int? offset, Func<int, Task<IResult>> read) =>
         offset is < 0 ? Task.FromResult(Invalid("property_invalid_offset", "Vị trí bắt đầu danh sách không hợp lệ."))

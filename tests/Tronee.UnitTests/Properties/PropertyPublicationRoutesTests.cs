@@ -21,6 +21,7 @@ public sealed class PropertyPublicationRoutesTests
     [InlineData("POST", "/api/properties/{propertyId:guid}/rooms/{roomId:guid}/publication")]
     [InlineData("GET", "/api/public/properties/{id:guid}")]
     [InlineData("GET", "/api/public/properties/{id:guid}/rooms/{roomId:guid}")]
+    [InlineData("GET", "/api/public/listings")]
     public async Task T03_MapsListingMediaPublicationAndPublicReadRoutes(string method, string route)
     {
         var builder = WebApplication.CreateBuilder();
