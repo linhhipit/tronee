@@ -144,7 +144,7 @@ GRANT USAGE ON SCHEMA public TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     "AdminMfaEnrollments", "AdminPermissionGrants", "AuthSessions", "AuthUsers",
     "ExternalLogins", "Notifications", "OutboxMessages", "RefreshCredentials" TO tronee_runtime;
-GRANT SELECT, INSERT ON TABLE "AdminAuditEvents" TO tronee_runtime;
+GRANT SELECT, INSERT ON TABLE "AdminAuditEvents", "RentalPropertyReviewDecisions" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "KycSessions", "UserIdentities" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "IdentityDocumentClaims" TO tronee_runtime;
 GRANT SELECT ON TABLE
@@ -152,7 +152,7 @@ GRANT SELECT ON TABLE
     "ContractTemplates", "RentalPropertyTypes" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     "ListingMedia", "RentalProperties", "RentalPropertyApplications", "RentalPropertyEvidence",
-    "RentalPropertyLegalDocuments", "RentalPropertyPolicies", "RentalPropertyReviewDecisions",
+    "RentalPropertyLegalDocuments", "RentalPropertyPolicies",
     "RentalPropertyServicePricePublications", "RentalPropertyServicePrices", "RoomPriceTiers", "Rooms" TO tronee_runtime;
 SQL
 }

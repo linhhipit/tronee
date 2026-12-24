@@ -198,6 +198,8 @@ BEGIN
         'UPDATE "AdminAuditEvents" SET "Reason" = ''changed''',
         'DELETE FROM "AdminAuditEvents"',
         'TRUNCATE "AdminAuditEvents"',
+        'UPDATE "RentalPropertyReviewDecisions" SET "Reason" = ''changed''',
+        'DELETE FROM "RentalPropertyReviewDecisions"',
         'DELETE FROM "IdentityDocumentClaims"'
     ] LOOP
         BEGIN
