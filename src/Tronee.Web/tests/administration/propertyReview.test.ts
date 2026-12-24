@@ -61,6 +61,11 @@ const application = {
   screening: 'Checked',
   screeningSimulated: true,
   screeningNotice: 'Mô phỏng, không phải sàng lọc giấy tờ thật',
+  applicantVerifiedName: 'Nguyễn Thị Mẫu',
+  applicantIdentitySimulated: true,
+  applicantIdentityNotice: 'Mô phỏng, không phải xác minh danh tính thật',
+  wardName: 'Xã mẫu',
+  provinceName: 'Tỉnh mẫu',
 };
 
 type Handler = (
@@ -166,6 +171,15 @@ async function fillApproval(container: FakeElement) {
   await pick(container, 'choice', 0);
   await pick(container, 'authority');
   await write(container, 'reason', 'Giấy tờ khớp địa chỉ');
+}
+
+// The value shown beside a label in the list of facts.
+function fact(container: FakeElement, label: string) {
+  const term = container
+    .querySelectorAll('dt')
+    .find((item) => item.textContent === label);
+  assert.ok(term, label);
+  return term.parentElement?.querySelectorAll('dd')[0]?.textContent ?? '';
 }
 
 const conflict = (code: string) => Response.json({ code }, { status: 409 });
@@ -528,8 +542,110 @@ for (const status of [403, 404]) {
     );
     await fillApproval(container);
     await press(container, 'Duyệt hồ sơ');
-    assert.doesNotMatch(container.textContent, /Bình Minh|Lê Lợi|Giấy chứng/);
+    assert.doesNotMatch(
+      container.textContent,
+      /Bình Minh|Lê Lợi|Giấy chứng|Thị Mẫu|Xã mẫu/,
+    );
     assert.match(container.textContent, /quyền/);
     assert.equal(container.querySelectorAll('form').length, 0);
   });
+
+  test(`a reload refused with ${status} takes the applicant name off the screen`, async (t) => {
+    let reads = 0;
+    const { container } = await open(t, `${queuePath}/${id}`, (path) => {
+      if (path === `${api}/decision`)
+        return conflict('property_stale_application');
+      return ++reads === 1
+        ? Response.json(application)
+        : Response.json({ code: 'property_not_found' }, { status });
+    });
+    assert.match(container.textContent, /Thị Mẫu/);
+    await fillApproval(container);
+    await press(container, 'Duyệt hồ sơ');
+    assert.equal(reads, 2);
+    assert.doesNotMatch(container.textContent, /Thị Mẫu|Xã mẫu/);
+  });
 }
+
+const nameLabel = 'Tên đã xác minh của người nộp';
+
+test('a simulated applicant name is labelled and named in the authority check', async (t) => {
+  const { container } = await open(t, `${queuePath}/${id}`, () =>
+    Response.json(application),
+  );
+  assert.match(fact(container, nameLabel), /Nguyễn Thị Mẫu.*Mô phỏng/);
+  assert.match(fact(container, nameLabel), /không phải xác minh danh tính/);
+  assert.equal(fact(container, 'Địa chỉ'), '45 Lê Lợi, Xã mẫu, Tỉnh mẫu');
+  await pick(container, 'choice', 0);
+  const [box] = fields(container, 'authority');
+  const hint = container
+    .querySelectorAll('small')
+    .find(
+      (item) =>
+        item.getAttribute('id') === box?.getAttribute('aria-describedby'),
+    );
+  assert.match(hint?.textContent ?? '', /So tên Nguyễn Thị Mẫu với/);
+});
+
+test('a name from a real check carries no simulated label', async (t) => {
+  const { container } = await open(t, `${queuePath}/${id}`, () =>
+    Response.json({
+      ...application,
+      applicantIdentitySimulated: false,
+      applicantIdentityNotice: null,
+    }),
+  );
+  assert.equal(fact(container, nameLabel), 'Nguyễn Thị Mẫu');
+});
+
+test('a missing applicant name is stated, also beside the authority check', async (t) => {
+  const { container } = await open(t, `${queuePath}/${id}`, () =>
+    Response.json({
+      ...application,
+      applicantVerifiedName: null,
+      applicantIdentitySimulated: false,
+      applicantIdentityNotice: null,
+    }),
+  );
+  assert.equal(fact(container, nameLabel), 'Chưa có');
+  await pick(container, 'choice', 0);
+  assert.match(container.textContent, /Chưa có tên đã xác minh để so/);
+  assert.doesNotMatch(container.textContent, /null/);
+});
+
+test('the ward code stays when the ward has no name', async (t) => {
+  const { container } = await open(t, `${queuePath}/${id}`, () =>
+    Response.json({ ...application, wardName: null, provinceName: null }),
+  );
+  assert.equal(fact(container, 'Địa chỉ'), '45 Lê Lợi, mã xã, phường 00004');
+});
+
+test('an applicant name without its simulated flag is refused', async (t) => {
+  const { container } = await open(t, `${queuePath}/${id}`, () =>
+    Response.json({ ...application, applicantIdentitySimulated: undefined }),
+  );
+  assert.match(container.textContent, /không đúng định dạng/);
+  assert.doesNotMatch(container.textContent, /Thị Mẫu/);
+});
+
+test('another applicant name on the same version asks for the confirmation again', async (t) => {
+  let reads = 0;
+  let sent = 0;
+  const { container } = await open(t, `${queuePath}/${id}`, (path) => {
+    if (path === `${api}/decision`) {
+      sent++;
+      return conflict('property_state_conflict');
+    }
+    return Response.json(
+      ++reads === 1
+        ? application
+        : { ...application, applicantVerifiedName: 'Trần Văn Thử' },
+    );
+  });
+  await fillApproval(container);
+  await press(container, 'Duyệt hồ sơ');
+  assert.match(fact(container, nameLabel), /Trần Văn Thử/);
+  await press(container, 'Duyệt hồ sơ');
+  assert.equal(sent, 1);
+  assert.match(container.textContent, /Cần đối chiếu quyền cho thuê/);
+});

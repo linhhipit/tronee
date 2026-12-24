@@ -104,6 +104,16 @@
   font-weight: var(--fw-semibold);
 }
 
+.review-facts dd,
+.review-form small {
+  overflow-wrap: anywhere;
+}
+
+.review-facts small,
+.review-form small {
+  display: block;
+}
+
 .review-description {
   white-space: pre-wrap;
 }
