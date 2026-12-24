@@ -27,6 +27,7 @@ test('D57-148 allows only canonical existing read destinations', () => {
   assert.equal(safeNavigationPath('/thong-bao'), '/thong-bao');
   assert.equal(safeNavigationPath('/hop-dong/' + id.toUpperCase()), path);
   for (const page of [
+    '/kyc',
     '/quan-tri/duyet-tai-san',
     '/quan-tri/duyet-tai-san/' + id,
   ])
