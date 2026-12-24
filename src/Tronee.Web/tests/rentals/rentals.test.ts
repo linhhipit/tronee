@@ -1,0 +1,387 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { createElement, type ComponentType } from 'react';
+import { loadTsx } from '../identity/dom.ts';
+import {
+  change,
+  findButton,
+  mount,
+  press,
+  propertyId,
+  roomId,
+  valueOf,
+  type FakeElement,
+} from '../properties/support.ts';
+import {
+  addMonths,
+  periodError,
+} from '../../src/features/rentals/rentalText.ts';
+
+const requestId = 'aaaaaaaa-1111-2222-3333-444444444444';
+const place = {
+  propertyId,
+  roomId,
+  propertyName: 'Nhà trọ Hoa Sữa',
+  roomNumber: '101',
+  addressLine: '12 Đường Mẫu',
+  wardName: 'Xã Mẫu',
+  provinceName: 'Tỉnh Mẫu',
+};
+const offer = {
+  place,
+  maxOccupants: 2,
+  minimumMonths: 1,
+  maximumMonths: 12,
+  paymentDay: 5,
+  rulesText: 'Giữ yên tĩnh.',
+  earliestStartDate: '2026-12-24',
+  prices: [
+    { occupants: 1, monthlyRent: 3_000_000, depositAmount: 6_000_000 },
+    { occupants: 2, monthlyRent: 4_000_000, depositAmount: 8_000_000 },
+  ],
+  acceptsRequests: true,
+  isOwner: false,
+  hasCurrentKyc: true,
+};
+const base = {
+  id: requestId,
+  status: 'Pending',
+  place,
+  terms: {
+    startDate: '2027-01-05',
+    endDate: '2027-04-05',
+    occupants: 2,
+    monthlyRent: 4_000_000,
+    depositAmount: 8_000_000,
+    paymentDay: 5,
+    rulesText: 'Giữ yên tĩnh.',
+  },
+  rejectedReason: null,
+  deposit: null,
+  createdAt: '2026-12-24T03:00:00Z',
+  updatedAt: '2026-12-24T03:00:00Z',
+};
+const mine = { ...base, canWithdraw: true };
+const received = {
+  ...base,
+  applicantDisplayName: 'Mèo Xanh',
+  canDecide: true,
+};
+const held = {
+  status: 'Accepted',
+  deposit: {
+    status: 'PendingPayment',
+    paymentDeadlineAt: '2026-12-25T03:00:00Z',
+  },
+};
+const page = (items: object[], total = items.length, offset = 0) => ({
+  items,
+  total,
+  offset,
+  limit: 20,
+});
+const problem = (status: number, code: string) =>
+  Response.json({ code }, { status });
+
+type Side = 'tenant' | 'landlord';
+async function open(
+  t: TestContext,
+  kind: 'send' | 'list' | 'detail',
+  answer: (path: string, init?: RequestInit) => Response | Promise<Response>,
+  side: Side = 'tenant',
+) {
+  loadTsx();
+  const [send, list, detail] = await Promise.all([
+    import('../../src/features/rentals/SendRentalRequestPage.tsx'),
+    import('../../src/features/rentals/RentalRequestsPage.tsx'),
+    import('../../src/features/rentals/RentalRequestPage.tsx'),
+  ]);
+  const pages = {
+    send: [
+      `/yeu-cau-thue/gui/${propertyId}/phong/${roomId}`,
+      '/yeu-cau-thue/gui/:propertyId/phong/:roomId',
+      send.SendRentalRequestPage,
+    ],
+    list: ['/list', '/list', list.RentalRequestsPage],
+    detail: [
+      `/detail/${requestId}`,
+      '/detail/:requestId',
+      detail.RentalRequestPage,
+    ],
+  } as const;
+  const [path, route, component] = pages[kind];
+  const sent: { path: string; method: string; body: unknown }[] = [];
+  const { container } = await mount(
+    t,
+    path,
+    route,
+    createElement(component as unknown as ComponentType<{ side: Side }>, {
+      side,
+    }),
+    (to, init) => {
+      sent.push({
+        path: to,
+        method: init?.method ?? 'GET',
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return answer(to, init);
+    },
+  );
+  const writes = () => sent.filter(({ method }) => method === 'POST');
+  return { container, sent, writes };
+}
+
+async function fill(container: FakeElement) {
+  await change(container, 'rental-start', '2027-01-05');
+  await change(container, 'rental-end', '2027-04-05');
+  await change(container, 'rental-occupants', '2');
+}
+
+test('a rental period follows calendar months and the limits of the landlord', () => {
+  assert.equal(addMonths('2027-01-31', 1), '2027-02-28');
+  assert.equal(addMonths('2026-12-05', 1), '2027-01-05');
+  const field = (start: string, end: string) =>
+    periodError(offer as never, start, end)?.field ?? null;
+  assert.equal(field('2026-12-23', '2027-03-01'), 'start');
+  assert.equal(field('', '2027-03-01'), 'start');
+  assert.equal(field('2027-01-05', '2027-02-04'), 'end');
+  assert.equal(field('2027-01-05', '2027-02-05'), null);
+  assert.equal(field('2027-01-05', '2028-01-05'), null);
+  assert.equal(field('2027-01-05', '2028-01-06'), 'end');
+});
+
+test('a request is sent with the terms on the page and then opens', async (t) => {
+  const { container, sent, writes } = await open(t, 'send', (_path, init) =>
+    init?.method === 'POST'
+      ? Response.json(mine, { status: 201 })
+      : Response.json(offer),
+  );
+  assert.equal(sent[0]?.path, `/api/rental-requests/terms?roomId=${roomId}`);
+  assert.match(container.textContent, /Phòng 101, Nhà trọ Hoa Sữa/);
+  await press(container, 'Gửi yêu cầu');
+  assert.match(container.textContent, /Chọn ngày bắt đầu từ 24\/12\/2026/);
+  assert.deepEqual(writes(), []);
+  await fill(container);
+  assert.match(container.textContent, /4\.000\.000 ₫ mỗi tháng/);
+  assert.match(container.textContent, /8\.000\.000 ₫/);
+  await press(container, 'Gửi yêu cầu');
+  assert.deepEqual(writes(), [
+    {
+      path: '/api/rental-requests',
+      method: 'POST',
+      body: {
+        roomId,
+        startDate: '2027-01-05',
+        endDate: '2027-04-05',
+        occupants: 2,
+        seenTerms: {
+          monthlyRent: 4_000_000,
+          depositAmount: 8_000_000,
+          paymentDay: 5,
+          rulesText: 'Giữ yên tĩnh.',
+        },
+      },
+    },
+  ]);
+  assert.match(
+    container.textContent,
+    new RegExp(`AT /yeu-cau-thue/${requestId}`),
+  );
+});
+
+test('changed terms are shown again and the dates stay', async (t) => {
+  let current = offer;
+  const { container, writes } = await open(t, 'send', (_path, init) => {
+    if (init?.method !== 'POST') return Response.json(current);
+    current = {
+      ...offer,
+      prices: offer.prices.map((price) => ({
+        ...price,
+        monthlyRent: 4_500_000,
+      })),
+    };
+    return problem(409, 'rental_terms_changed');
+  });
+  await fill(container);
+  await press(container, 'Gửi yêu cầu');
+  assert.match(container.textContent, /Điều khoản cho thuê vừa thay đổi/);
+  assert.match(container.textContent, /4\.500\.000 ₫ mỗi tháng/);
+  assert.equal(valueOf(container, 'rental-start'), '2027-01-05');
+  assert.equal(writes().length, 1);
+  await press(container, 'Gửi yêu cầu');
+  assert.equal(
+    (writes()[1]?.body as { seenTerms: { monthlyRent: number } }).seenTerms
+      .monthlyRent,
+    4_500_000,
+  );
+});
+
+test('a lost answer says that sending again is safe', async (t) => {
+  const { container } = await open(t, 'send', (_path, init) => {
+    if (init?.method === 'POST') throw new TypeError('offline');
+    return Response.json(offer);
+  });
+  await fill(container);
+  await press(container, 'Gửi yêu cầu');
+  assert.match(container.textContent, /không tạo yêu cầu trùng/);
+  assert.ok(findButton(container, 'Gửi yêu cầu'));
+});
+
+for (const [name, change, text] of [
+  ['no KYC', { hasCurrentKyc: false }, /Cần xác minh danh tính/],
+  ['the own place', { isOwner: true }, /tài sản của bạn/],
+  ['a closed place', { acceptsRequests: false }, /chưa nhận yêu cầu thuê/],
+] as const)
+  test(`the form is closed for ${name}`, async (t) => {
+    const { container } = await open(t, 'send', () =>
+      Response.json({ ...offer, ...change }),
+    );
+    assert.match(container.textContent, text);
+    assert.equal(findButton(container, 'Gửi yêu cầu'), null);
+  });
+
+test('a place that is not public and a failed load are explained', async (t) => {
+  let broken = false;
+  const { container } = await open(t, 'send', () =>
+    broken ? Response.json(offer) : problem(404, 'rental_place_not_found'),
+  );
+  assert.match(container.textContent, /Không tìm thấy chỗ thuê này/);
+  broken = true;
+  await press(container, 'Thử lại');
+  assert.ok(findButton(container, 'Gửi yêu cầu'));
+});
+
+test('lists show the empty, error, filter and next page states', async (t) => {
+  let result = () => Response.json(page([]));
+  const { container, sent } = await open(t, 'list', () => result());
+  assert.match(container.textContent, /Bạn chưa gửi yêu cầu thuê nào/);
+  result = () => new Response(null, { status: 500 });
+  await change(container, 'rental-status', 'Pending');
+  assert.equal(
+    sent.at(-1)?.path,
+    '/api/rental-requests?offset=0&status=Pending',
+  );
+  assert.match(container.textContent, /Chưa tải được dữ liệu/);
+  result = () => Response.json(page([mine], 21));
+  await press(container, 'Thử lại');
+  assert.match(
+    container.textContent,
+    /Từ 05\/01\/2027 đến 05\/04\/2027, 2 người/,
+  );
+  assert.doesNotMatch(container.textContent, /Tên hiển thị/);
+  await press(container, 'Trang sau');
+  assert.equal(
+    sent.at(-1)?.path,
+    '/api/rental-requests?offset=20&status=Pending',
+  );
+});
+
+test('the landlord sees the display name or a neutral word', async (t) => {
+  const { container, sent } = await open(
+    t,
+    'list',
+    () =>
+      Response.json(
+        page([received, { ...received, applicantDisplayName: null }]),
+      ),
+    'landlord',
+  );
+  assert.equal(sent[0]?.path, '/api/landlord/rental-requests?offset=0');
+  assert.match(container.textContent, /Tên hiển thị: Mèo Xanh/);
+  assert.match(container.textContent, /Tên hiển thị: Người thuê/);
+  assert.doesNotMatch(container.textContent, /xác minh danh tính/i);
+});
+
+test('accepting asks first, holds the place and offers no payment', async (t) => {
+  const { container, writes } = await open(
+    t,
+    'detail',
+    (_path, init) =>
+      Response.json(
+        init?.method === 'POST'
+          ? { ...received, ...held, canDecide: false }
+          : received,
+      ),
+    'landlord',
+  );
+  await press(container, 'Chấp nhận');
+  assert.deepEqual(writes(), []);
+  assert.match(
+    container.textContent,
+    /giữ chỗ này cho người thuê trong 24 giờ/,
+  );
+  await press(container, 'Xác nhận chấp nhận');
+  assert.deepEqual(writes(), [
+    {
+      path: `/api/landlord/rental-requests/${requestId}/accept`,
+      method: 'POST',
+      body: {},
+    },
+  ]);
+  assert.match(container.textContent, /Đã chấp nhận, đang giữ chỗ/);
+  assert.match(container.textContent, /Thanh toán cọc chưa mở trên Tronee\./);
+  assert.deepEqual(container.querySelectorAll('button'), []);
+});
+
+test('rejecting needs a reason', async (t) => {
+  const { container, writes } = await open(
+    t,
+    'detail',
+    (_path, init) =>
+      Response.json(
+        init?.method === 'POST'
+          ? {
+              ...received,
+              status: 'Rejected',
+              rejectedReason: 'Phòng cần sửa.',
+              canDecide: false,
+            }
+          : received,
+      ),
+    'landlord',
+  );
+  await press(container, 'Từ chối');
+  await press(container, 'Xác nhận từ chối');
+  assert.match(container.textContent, /Hãy nhập lý do từ chối/);
+  assert.deepEqual(writes(), []);
+  await change(container, 'rental-reason', ' Phòng cần sửa. ');
+  await press(container, 'Xác nhận từ chối');
+  assert.deepEqual(writes()[0]?.body, { reason: 'Phòng cần sửa.' });
+  assert.match(container.textContent, /Lý do từ chối: Phòng cần sửa\./);
+});
+
+test('a request that changed meanwhile is loaded again', async (t) => {
+  let changed = false;
+  const { container } = await open(t, 'detail', (_path, init) => {
+    if (init?.method === 'POST') {
+      changed = true;
+      return problem(409, 'rental_state_conflict');
+    }
+    return Response.json(
+      changed
+        ? {
+            ...mine,
+            status: 'Rejected',
+            rejectedReason: 'Đã có người thuê.',
+            canWithdraw: false,
+          }
+        : mine,
+    );
+  });
+  await press(container, 'Rút yêu cầu');
+  await press(container, 'Quay lại');
+  await press(container, 'Rút yêu cầu');
+  await press(container, 'Xác nhận rút');
+  assert.match(container.textContent, /Yêu cầu đã đổi trạng thái/);
+  assert.match(container.textContent, /Lý do từ chối: Đã có người thuê\./);
+  assert.equal(findButton(container, 'Rút yêu cầu'), null);
+});
+
+test('an unknown request and an invalid answer are not shown as a request', async (t) => {
+  let result = () => problem(404, 'rental_request_not_found');
+  const { container } = await open(t, 'detail', () => result());
+  assert.match(container.textContent, /Không tìm thấy yêu cầu thuê này/);
+  result = () => Response.json({ ...mine, status: 'Paid' });
+  await press(container, 'Thử lại');
+  assert.match(container.textContent, /Máy chủ trả về dữ liệu chưa đúng/);
+});
