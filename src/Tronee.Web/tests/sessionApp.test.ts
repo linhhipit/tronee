@@ -41,6 +41,7 @@ function createServer(user: User | null) {
     revokedTokens: new Set<string>(),
     lastToken: '',
     hold: null as Promise<void> | null,
+    routes: {} as Record<string, () => Response>,
     async answer(path: string, init?: RequestInit): Promise<Response> {
       if (path === '/api/auth/refresh') {
         server.refreshes++;
@@ -73,6 +74,8 @@ function createServer(user: User | null) {
       if (path === '/api/auth/workspaces')
         return Response.json({ requiresAdminMfa: false, ...owner.rights });
       server.sent.push(`${owner.id} ${path.split('?')[0]}`);
+      const route = server.routes[path.split('?')[0] ?? ''];
+      if (route) return route();
       return Response.json({
         items: [
           {
@@ -501,4 +504,98 @@ test('a public listing stays on screen in every state of the session', async (t)
   for (const text of app.shown) assert.ok(text.includes(name), text);
   await app.navigate('/');
   await app.see('Phiên của bạn đã kết thúc.');
+});
+
+const rentalId = '22222222-2222-4222-8222-222222222222';
+const rentalNotice = {
+  id: '33333333-3333-4333-8333-333333333333',
+  workspace: 'tenant',
+  context: 'rental',
+  title: 'Yêu cầu thuê được chấp nhận',
+  body: 'Mở Tronee để xem.',
+  readAt: null,
+};
+const noticePath = `/api/notifications/${rentalNotice.id}`;
+
+test('a rental notice opens its request and is read only once the request is on screen', async (t) => {
+  const app = await openApp(t, an, '/');
+  await app.see(an.name);
+  let detail = () => new Response(null, { status: 503 });
+  Object.assign(app.server.routes, {
+    '/api/notifications': () =>
+      Response.json({ items: [rentalNotice], nextCursor: null }),
+    [`${noticePath}/resolve`]: () =>
+      Response.json({
+        status: 'available',
+        workspace: 'tenant',
+        hint: { type: 'rental-request', id: rentalId },
+      }),
+    [`${noticePath}/confirm-opened`]: () =>
+      Response.json({ readAt: '2026-12-24T00:00:00Z' }),
+    [`/api/rental-requests/${rentalId}`]: () => detail(),
+  });
+  const confirmed = () =>
+    app.server.sent.filter((line) => line.endsWith('/confirm-opened')).length;
+
+  await app.navigate('/thong-bao');
+  await app.see(rentalNotice.title);
+  await app.click('Mở thông báo');
+  await app.see('Chi tiết yêu cầu thuê');
+  await app.see('Thử lại');
+  await app.settle();
+  assert.equal(new URL(location.href).pathname, `/yeu-cau-thue/${rentalId}`);
+  assert.equal(confirmed(), 0);
+
+  detail = () =>
+    Response.json({
+      id: rentalId,
+      status: 'Pending',
+      place: {
+        propertyId: rentalId,
+        roomId: null,
+        propertyName: 'Nhà mẫu',
+        roomNumber: null,
+        addressLine: 'Số 1',
+        wardName: null,
+        provinceName: null,
+      },
+      terms: {
+        startDate: '2027-01-10',
+        endDate: '2027-04-10',
+        occupants: 1,
+        monthlyRent: 3000000,
+        depositAmount: 3000000,
+        paymentDay: 5,
+        rulesText: null,
+      },
+      rejectedReason: null,
+      deposit: null,
+      createdAt: '2026-12-24T00:00:00Z',
+      updatedAt: '2026-12-24T00:00:00Z',
+      canWithdraw: true,
+    });
+  await app.click('Thử lại');
+  await app.see('Nhà mẫu');
+  await app.settle();
+  assert.equal(confirmed(), 1);
+});
+
+test('a rental notice that cannot be opened stays in the inbox, unread', async (t) => {
+  const app = await openApp(t, an, '/');
+  await app.see(an.name);
+  Object.assign(app.server.routes, {
+    '/api/notifications': () =>
+      Response.json({ items: [rentalNotice], nextCursor: null }),
+    [`${noticePath}/resolve`]: () =>
+      Response.json(
+        { code: 'notification_target_forbidden', title: 'x' },
+        { status: 403 },
+      ),
+  });
+  await app.navigate('/thong-bao');
+  await app.see(rentalNotice.title);
+  await app.click('Mở thông báo');
+  await app.see('Không thể mở nội dung này');
+  assert.equal(new URL(location.href).pathname, '/thong-bao');
+  assert.ok(app.text().includes('1 thông báo chưa đọc'));
 });

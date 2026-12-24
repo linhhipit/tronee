@@ -8,6 +8,8 @@ import {
 } from '../features/identity/AccountSession';
 import {
   announcesNewRights,
+  confirmNoticeOpened,
+  openNotice,
   readNoticeInbox,
 } from '../features/notifications/noticeInbox';
 import {
@@ -58,6 +60,8 @@ function ConnectedApp() {
         }
         return notices;
       },
+      open: (id, signal) => openNotice(request, id, signal),
+      markRead: (id, signal) => confirmNoticeOpened(request, id, signal),
     };
   }, [session, sessionId, accountId, displayName, rights]);
   const settled = state.kind === 'active' || state.kind === 'guest';
