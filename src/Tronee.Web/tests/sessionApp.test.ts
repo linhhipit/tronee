@@ -444,3 +444,40 @@ test('a contract link is done once its page is on screen', async (t) => {
   await app.settle();
   assert.equal(sessionStorage.getItem(intentKey), null);
 });
+
+test('a public listing stays on screen in every state of the session', async (t) => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const name = 'Khu trọ Nắng Mai';
+  const app = await openApp(t, an, '/');
+  await app.see(an.name);
+  const { answer } = app.server;
+  app.server.answer = async (path, init) => {
+    if (path !== `/api/public/properties/${id}`) return answer(path, init);
+    assert.equal(new Headers(init?.headers).has('Authorization'), false);
+    return Response.json({
+      id,
+      rentalMode: 'ByRoom',
+      name,
+      description: 'Gần công viên.',
+      addressLine: '123 Đường Hoa Sứ',
+      media: [],
+      rooms: [],
+    });
+  };
+  app.server.revokedTokens.add(app.server.lastToken);
+  const release = app.holdRefresh();
+  await app.focusWindow();
+  await app.see(checking);
+
+  // Opened during the check, which has no answer yet.
+  await app.navigate(`/tin-dang/${id}`);
+  await app.see(name);
+  app.shown.length = 0;
+  app.server.user = null;
+  release();
+  await app.settle();
+  // The session has ended: only the home page asks to sign in again.
+  for (const text of app.shown) assert.ok(text.includes(name), text);
+  await app.navigate('/');
+  await app.see('Phiên của bạn đã kết thúc.');
+});
