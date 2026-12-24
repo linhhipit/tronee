@@ -7,7 +7,8 @@ export async function checkLiveness(): Promise<HealthResult> {
     const response = await fetch('/health/live', {
       method: 'GET',
       cache: 'no-store',
-      credentials: 'omit',
+      // Cloudflare Access on Development knows a visitor by a cookie.
+      credentials: 'same-origin',
       mode: 'same-origin',
       redirect: 'error',
       signal,

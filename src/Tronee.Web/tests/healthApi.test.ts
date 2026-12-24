@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkLiveness } from '../src/features/foundation/healthApi.ts';
 
-test('requests same-origin liveness without credentials or a cached response', async (t) => {
+test('requests same-origin liveness with the site cookie and no cached response', async (t) => {
   const liveResponse: typeof fetch = async () =>
     Response.json({ status: 'healthy' });
   const request = t.mock.method(globalThis, 'fetch', liveResponse);
@@ -14,7 +14,9 @@ test('requests same-origin liveness without credentials or a cached response', a
   const [path, init] = call.arguments;
   assert.equal(path, '/health/live');
   assert.equal(init?.method, 'GET');
-  assert.equal(init?.credentials, 'omit');
+  // Cloudflare Access on Development needs its cookie on this request.
+  assert.equal(init?.credentials, 'same-origin');
+  assert.equal(new Headers(init?.headers).has('Authorization'), false);
   assert.equal(init?.mode, 'same-origin');
   assert.equal(init?.cache, 'no-store');
   assert.equal(init?.redirect, 'error');
