@@ -316,7 +316,12 @@ RUN
 `service-types` chạy lệnh `--create-billing-service-types` của API, cũng bằng role migration. Lệnh thêm các loại dịch vụ còn thiếu trong Điện, Nước, Internet và Phí rác. Chạy lại không đổi tên, icon, đơn vị đồng hồ của loại đã có và không bật lại loại đã tắt. Chạy một lần sau `migrate` của bản đầu tiên có lệnh này:
 
 ```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
 python3 -B "$update" service-types "$manifest" "$revision"
+RUN
 ```
 
 ### 5.1. Tạo Admin đầu tiên

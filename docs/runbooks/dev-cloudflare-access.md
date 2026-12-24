@@ -399,7 +399,7 @@ Xác nhận log `cloudflared` ghi nhận kết nối tunnel thành công (`Regis
 ### 5.4. Giảm thiểu rủi ro đường ra của `cloudflared` và `r2-egress` (GCP metadata và dịch vụ máy chủ)
 
 > [!WARNING]
-> **[CẦN QUẢN TRỊ VIÊN VPS PHÊ DUYỆT - KHÔNG TỰ ÁP DỤNG]** Các quy tắc tường lửa dưới đây thay đổi chuỗi `DOCKER-USER` và `INPUT` trên host (mức rủi ro L2 theo `policies/security.md`). Quản trị viên VPS phải rà soát, phê duyệt và tự thực thi.
+> **[CẦN QUẢN TRỊ VIÊN VPS PHÊ DUYỆT - KHÔNG TỰ ÁP DỤNG]** Các quy tắc tường lửa dưới đây thay đổi chuỗi `DOCKER-USER`, `INPUT` và `raw PREROUTING` trên host (mức rủi ro L2 theo `policies/security.md`). Quản trị viên VPS phải rà soát, phê duyệt và tự thực thi.
 
 **Rủi ro:** Container `cloudflared` trong `tronee-dev-tunnel` nối vào mạng `cloudflare_egress` (`tronee-cf-eg`) có đường ra Internet và bảng định tuyến của máy chủ. Vì tunnel được quản lý từ xa trên Cloudflare Dashboard, người có quyền sửa tunnel (hoặc tài khoản Dashboard bị chiếm quyền) có thể trỏ một Public Hostname tới **GCP Instance Metadata Server (`169.254.169.254`)** để đọc token OAuth của VM, tới **địa chỉ nội bộ của máy chủ** (các dịch vụ lắng nghe trên host) hoặc tới **máy khác trong mạng VPC**. Tương tự, `r2-egress` nối vào mạng `r2_egress` (`tronee-r2-eg`); dù `r2-egress` chỉ chuyển tiếp đúng SNI R2 qua DNS ngoài, việc chặn metadata và địa chỉ máy chủ trên cả hai cầu egress tạo thêm lớp phòng thủ L3 độc lập. `cloudflared` đã đặt `dns: 1.1.1.1, 1.0.0.1` và `r2-egress` dùng cùng DNS công cộng, vì DNS mặc định của VM GCP cũng nằm ở `169.254.169.254` và sẽ bị quy tắc này chặn.
 
@@ -415,78 +415,69 @@ Xác nhận log `cloudflared` ghi nhận kết nối tunnel thành công (`Regis
 
    Xác nhận VM `tronee-dev` không gắn quyền rộng (`cloud-platform`, quản trị Storage/Compute/IAM); lý tưởng là không gắn service account hoặc chỉ giữ scope tối thiểu (logging/monitoring), đồng thời tắt metadata legacy (`disable-legacy-endpoints=TRUE`) trên GCP Console.
 
-2. **Bước 2 - Quy tắc `DOCKER-USER` (chặn lưu lượng chuyển tiếp tới metadata và VPC) và `INPUT` (chặn lưu lượng vào dịch vụ nội bộ của máy chủ) cho hai cầu `tronee-cf-eg` và `tronee-r2-eg`:**
+2. **Bước 2 - Cài bộ quy tắc cho hai cầu `tronee-cf-eg` và `tronee-r2-eg`:**
 
-   Thay `<host-primary-ip>` bằng IP nội bộ chính của máy chủ (từ `ip -4 addr show`) và `<vpc-cidr>` bằng dải CIDR của mạng VPC GCP. Không đụng tới mạng `tronee-test` hay các quy tắc sẵn có khác:
-
-   ```bash
-   # Chỉ áp dụng sau khi quản trị viên phê duyệt và đã tạo hai cầu tronee-cf-eg, tronee-r2-eg
-   host_ip='<host-primary-ip>'
-   vpc_cidr='<vpc-cidr>'
-   rule_comment='tronee-dev-egress-guard'
-
-   for br in tronee-cf-eg tronee-r2-eg; do
-     # Cho phép gói phản hồi của kết nối hợp lệ đã thiết lập trước
-     iptables -I DOCKER-USER 1 -i "$br" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN -m comment --comment "$rule_comment"
-     # Chặn link-local / GCP metadata (169.254.169.254)
-     iptables -I DOCKER-USER 2 -i "$br" -d 169.254.0.0/16 -j DROP -m comment --comment "$rule_comment"
-     # Chặn truy cập tới IP máy chủ và các máy khác trong mạng VPC
-     iptables -I DOCKER-USER 3 -i "$br" -d "${host_ip}/32" -j DROP -m comment --comment "$rule_comment"
-     iptables -I DOCKER-USER 4 -i "$br" -d "$vpc_cidr" -j DROP -m comment --comment "$rule_comment"
-     # Chặn mạng quản trị riêng (Tailscale và dải CGNAT) nếu máy chủ đang tham gia
-     iptables -I DOCKER-USER 5 -i "$br" -d 100.64.0.0/10 -j DROP -m comment --comment "$rule_comment"
-
-     # Chặn container trên cầu egress tự mở kết nối vào cổng nội bộ của chính máy chủ (đi qua chuỗi INPUT)
-     iptables -I INPUT 1 -i "$br" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT -m comment --comment "$rule_comment"
-     iptables -I INPUT 2 -i "$br" -j DROP -m comment --comment "$rule_comment"
-   done
-   ```
-
-   *(Ghi chú: quy tắc `iptables` nạp trực tiếp chỉ tồn tại tới lần khởi động lại tiếp theo trừ khi quản trị viên lưu bằng cơ chế tường lửa bền vững đã duyệt trên VPS.)*
-
-3. **Bước 3 - Lệnh kiểm tra sau khi áp dụng:**
+   Bộ quy tắc nằm ở `infra/delivery/egress-guard/`. Chỉ cài sau khi quản trị viên phê duyệt. `source` là thư mục mã nguồn đúng SHA ở [mục 2.3 của hướng dẫn cập nhật DEV](dev-update.md).
 
    ```bash
-   # Xem lại các quy tắc đã gắn nhãn tronee-dev-egress-guard
-   iptables -S DOCKER-USER | grep 'tronee-dev-egress-guard'
-   iptables -S INPUT | grep 'tronee-dev-egress-guard'
-
-   # Kiểm tra chặn âm tính từ container tạm trên hai mạng egress (phải thất bại / timeout)
-   host_ip='<host-primary-ip>'
-   nginx_img='docker.io/library/nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90'
-   docker run --rm --network tronee-dev-tunnel_cloudflare_egress "$nginx_img" \
-     sh -c 'nc -z -w 3 169.254.169.254 80 && echo FAIL_METADATA_REACHABLE || echo PASS_METADATA_BLOCKED'
-   docker run --rm --network tronee-dev-tunnel_cloudflare_egress "$nginx_img" \
-     sh -c "nc -z -w 3 $host_ip 22 && echo FAIL_HOST_REACHABLE || echo PASS_HOST_BLOCKED"
-   docker run --rm --network tronee-dev-apps_r2_egress "$nginx_img" \
-     sh -c 'nc -z -w 3 169.254.169.254 80 && echo FAIL_METADATA_REACHABLE || echo PASS_METADATA_BLOCKED'
-
-   # Kiểm tra dương tính: hai mạng vẫn ra được 443 công cộng
-   for net in tronee-dev-tunnel_cloudflare_egress tronee-dev-apps_r2_egress; do
-     docker run --rm --network "$net" "$nginx_img" \
-       sh -c 'nc -z -w 5 1.1.1.1 443 && echo PASS_EGRESS || echo FAIL_EGRESS'
-   done
+   sudo bash <<'RUN'
+   set -euo pipefail
+   . /var/lib/tronee-dev-release/next.env
+   guard="$source/infra/delivery/egress-guard"
+   install -m 0755 "$guard/tronee-dev-egress-guard" /usr/local/sbin/tronee-dev-egress-guard
+   install -m 0644 "$guard/tronee-dev-egress-guard.service" /etc/systemd/system/tronee-dev-egress-guard.service
+   test -e /etc/tronee-dev-egress-guard.env ||
+     install -m 0644 "$guard/tronee-dev-egress-guard.env.example" /etc/tronee-dev-egress-guard.env
+   systemctl daemon-reload
+   echo 'OK files'
+   RUN
    ```
 
-4. **Bước 4 - Lệnh gỡ quy tắc (hoàn tác tường lửa):**
+   Lần đầu, điền bốn giá trị trong `/etc/tronee-dev-egress-guard.env` trên máy chủ. Không đưa địa chỉ thật vào repo. Sau đó xem trước, rồi áp dụng:
 
    ```bash
-   host_ip='<host-primary-ip>'
-   vpc_cidr='<vpc-cidr>'
-   rule_comment='tronee-dev-egress-guard'
-
-   for br in tronee-cf-eg tronee-r2-eg; do
-     iptables -D DOCKER-USER -i "$br" -d 100.64.0.0/10 -j DROP -m comment --comment "$rule_comment" || true
-     iptables -D DOCKER-USER -i "$br" -d "$vpc_cidr" -j DROP -m comment --comment "$rule_comment" || true
-     iptables -D DOCKER-USER -i "$br" -d "${host_ip}/32" -j DROP -m comment --comment "$rule_comment" || true
-     iptables -D DOCKER-USER -i "$br" -d 169.254.0.0/16 -j DROP -m comment --comment "$rule_comment" || true
-     iptables -D DOCKER-USER -i "$br" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN -m comment --comment "$rule_comment" || true
-     iptables -D INPUT -i "$br" -j DROP -m comment --comment "$rule_comment" || true
-     iptables -D INPUT -i "$br" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT -m comment --comment "$rule_comment" || true
-   done
-   iptables -S DOCKER-USER | grep 'tronee-dev-egress-guard' || echo 'All DOCKER-USER rules removed.'
-   iptables -S INPUT | grep 'tronee-dev-egress-guard' || echo 'All INPUT rules removed.'
+   sudo tronee-dev-egress-guard plan
    ```
+
+   ```bash
+   sudo systemctl enable tronee-dev-egress-guard.service
+   sudo systemctl restart tronee-dev-egress-guard.service
+   sudo tronee-dev-egress-guard status
+   ```
+
+   Mong đợi: `OK plan (nothing changed)`, rồi `OK status`. `status` dừng nếu thiếu quy tắc: 10 ở `DOCKER-USER`, 4 ở `INPUT`, và 2 ở `raw PREROUTING` khi `block_tailnet_early=yes`.
+
+   Với mỗi cầu, quy tắc chặn:
+
+   - `169.254.0.0/16`, gồm GCP metadata;
+   - IP nội bộ của máy chủ và cả dải VPC;
+   - `100.64.0.0/10`, mạng quản trị Tailscale;
+   - mọi kết nối mới vào chính máy chủ, qua chuỗi `INPUT`.
+
+   Gói phản hồi của kết nối đã có vẫn được đi. Script chỉ thêm và gỡ quy tắc mang nhãn `tronee-dev-egress-guard`, không đụng tới mạng `tronee-test` hay quy tắc khác. Chạy `apply` nhiều lần cho cùng kết quả. Dịch vụ systemd áp lại quy tắc trước khi Docker chạy, mỗi lần máy khởi động.
+
+   Đặt `block_tailnet_early=yes` khi máy chủ có Tailscale: chuỗi `ts-forward` của Tailscale có thể đứng trên `DOCKER-USER` và cho gói đi trước khi bị chặn.
+
+3. **Bước 3 - Kiểm tra sau khi áp dụng:**
+
+   Cần có sẵn hai mạng `tronee-dev-tunnel_cloudflare_egress` và `tronee-dev-apps_r2_egress`, và image Nginx đã ghim.
+
+   ```bash
+   sudo tronee-dev-egress-guard check
+   ```
+
+   Mong đợi: 10 dòng `PASS` và `OK egress guard check`. Với mỗi mạng, lệnh thử ra được cổng 443 công cộng, rồi thử tới metadata, máy chủ, VPC và Tailscale. Đích bị chặn chỉ tính là `PASS` khi bộ đếm của đúng quy tắc tăng lên. Có `FAIL` hoặc `STOP` thì không gắn Public Hostname; nếu đã gắn thì ngắt Tunnel theo [mục 6.3 của hướng dẫn cập nhật DEV](dev-update.md).
+
+   Chạy lại `check` sau mỗi lần máy khởi động lại hoặc đổi quy tắc tường lửa khác.
+
+4. **Bước 4 - Gỡ quy tắc (hoàn tác tường lửa):**
+
+   ```bash
+   sudo systemctl disable --now tronee-dev-egress-guard.service
+   sudo tronee-dev-egress-guard remove
+   ```
+
+   Mong đợi: `OK remove`. Dừng dịch vụ không tự gỡ quy tắc, nên phải chạy cả dòng thứ hai.
 
 ### 5.5. Danh sách mọi vị trí cần cập nhật khi đổi tên miền phụ DEV (`TRONEE_DEV_HOSTNAME`)
 

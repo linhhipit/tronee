@@ -1,0 +1,120 @@
+#!/bin/bash
+# Outbound guard for the two DEV egress bridges (section 5.4 of docs/runbooks/dev-cloudflare-access.md).
+# Usage: tronee-dev-egress-guard plan|apply|status|check|remove
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+config=${EGRESS_GUARD_CONFIG:-/etc/tronee-dev-egress-guard.env}
+label=tronee-dev-egress-guard
+nginx_img='docker.io/library/nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90'
+bridges=(tronee-cf-eg tronee-r2-eg)
+declare -A network=([tronee-cf-eg]=tronee-dev-tunnel_cloudflare_egress [tronee-r2-eg]=tronee-dev-apps_r2_egress)
+
+stop() { echo "STOP: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || stop 'run with sudo'
+# shellcheck source=/dev/null
+. "$config"
+python3 -I - "${host_ip:-}" "${vpc_cidr:-}" <<'PY' || stop "bad host_ip or vpc_cidr in $config"
+import ipaddress, sys
+host, vpc = ipaddress.IPv4Address(sys.argv[1]), ipaddress.IPv4Network(sys.argv[2])
+sys.exit(0 if host in vpc and vpc.is_private and vpc.prefixlen >= 8 else 1)
+PY
+case "${block_tailnet_early:-}" in yes|no) ;; *) stop 'block_tailnet_early must be yes or no' ;; esac
+
+ours() { iptables -w -t "$1" -S "$2" 2>/dev/null | grep -- "--comment $label " || true; }
+
+# One iptables-restore transaction: drop every rule with our label, then put the full set
+# back on top. Running it again gives the same result and never leaves a gap.
+ruleset() {
+  local mode=$1 br dst tag="-m comment --comment $label"
+  echo '*filter'
+  iptables -w -S DOCKER-USER >/dev/null 2>&1 || echo ':DOCKER-USER - [0:0]'
+  ours filter DOCKER-USER | sed 's/^-A/-D/'
+  ours filter INPUT | sed 's/^-A/-D/'
+  if [ "$mode" = apply ]; then
+    for br in "${bridges[@]}"; do
+      # Each -I goes to the top, so the last line printed is evaluated first.
+      for dst in 100.64.0.0/10 "$vpc_cidr" "$host_ip/32" 169.254.0.0/16; do
+        echo "-I DOCKER-USER -i $br -d $dst $tag -j DROP"
+      done
+      echo "-I DOCKER-USER -i $br -m conntrack --ctstate ESTABLISHED,RELATED $tag -j RETURN"
+      echo "-I INPUT -i $br $tag -j DROP"
+      echo "-I INPUT -i $br -m conntrack --ctstate ESTABLISHED,RELATED $tag -j ACCEPT"
+    done
+  fi
+  echo COMMIT
+  echo '*raw'
+  ours raw PREROUTING | sed 's/^-A/-D/'
+  if [ "$mode" = apply ] && [ "$block_tailnet_early" = yes ]; then
+    for br in "${bridges[@]}"; do
+      echo "-I PREROUTING -i $br -d 100.64.0.0/10 $tag -j DROP"
+    done
+  fi
+  echo COMMIT
+}
+
+count() { ours "$1" "$2" | wc -l; }
+
+status() {
+  local raw_want=0
+  [ "$block_tailnet_early" = no ] || raw_want=2
+  ours filter DOCKER-USER; ours filter INPUT; ours raw PREROUTING
+  echo '-- order of FORWARD:'
+  iptables -w -S FORWARD | grep -E -- '-j (DOCKER-USER|ts-forward)' || echo '(Docker has not linked DOCKER-USER yet)'
+  [ "$(count filter DOCKER-USER)" = 10 ] || stop 'DOCKER-USER does not hold 10 guard rules'
+  [ "$(count filter INPUT)" = 4 ] || stop 'INPUT does not hold 4 guard rules'
+  [ "$(count raw PREROUTING)" = "$raw_want" ] || stop "raw PREROUTING does not hold $raw_want guard rules"
+  iptables -w -S INPUT | sed -n '2,5p' | grep -c -- "--comment $label " | grep -qx 4 ||
+    echo 'NOTE: another rule now sits above the guard in INPUT; run apply again to move the guard to the top'
+}
+
+# Packets dropped so far by our rule for this bridge and destination, over both tables.
+dropped() {
+  { iptables -w -t filter -nvxL "$1"; iptables -w -t raw -nvxL PREROUTING; } |
+    awk -v br="$2" -v dst="$3" -v tag="$label" \
+      '$3=="DROP" && $6==br && $9==dst && index($0, tag) {n+=$1} END {print n+0}'
+}
+
+check() {
+  local br net failed=0 before after chain rule target port name line
+  status >/dev/null
+  probe() { docker run --rm --pull never --network "$net" "$nginx_img" nc -z -w "$3" "$1" "$2" </dev/null; }
+  for br in "${bridges[@]}"; do
+    net=${network[$br]}
+    docker network inspect "$net" >/dev/null 2>&1 || stop "network $net does not exist yet"
+    ip link show "$br" >/dev/null 2>&1 || stop "bridge $br does not exist"
+    # First: the network works, so a blocked probe below really means blocked.
+    if probe 1.1.1.1 443 5; then echo "PASS $br public 443 reachable"; else echo "FAIL $br has no public 443"; failed=1; fi
+    while read -r name chain rule target port; do
+      before=$(dropped "$chain" "$br" "$rule")
+      line="$br $name ($target:$port)"
+      if probe "$target" "$port" 3; then echo "FAIL $line is reachable"; failed=1; continue; fi
+      after=$(dropped "$chain" "$br" "$rule")
+      if [ "$after" -gt "$before" ]; then
+        echo "PASS $line dropped by the guard"
+      else
+        echo "FAIL $line did not answer, but the guard did not drop it"; failed=1
+      fi
+    done <<LIST
+metadata DOCKER-USER 169.254.0.0/16 169.254.169.254 80
+host INPUT 0.0.0.0/0 $host_ip 22
+vpc DOCKER-USER $vpc_cidr $vpc_probe 443
+tailnet DOCKER-USER 100.64.0.0/10 100.100.100.100 80
+LIST
+  done
+  [ "$failed" = 0 ] || stop 'egress guard check failed: do not attach a Public Hostname'
+  echo 'OK egress guard check'
+}
+
+case "${1:-}" in
+  plan) ruleset apply; ruleset apply | iptables-restore -w --noflush --test; echo 'OK plan (nothing changed)' ;;
+  apply) ruleset apply | iptables-restore -w --noflush; status; echo 'OK apply' ;;
+  status) status; echo 'OK status' ;;
+  check) check ;;
+  remove)
+    ruleset remove | iptables-restore -w --noflush
+    [ "$(( $(count filter DOCKER-USER) + $(count filter INPUT) + $(count raw PREROUTING) ))" = 0 ] || stop 'some guard rules remain'
+    echo 'OK remove' ;;
+  *) stop 'usage: tronee-dev-egress-guard plan|apply|status|check|remove' ;;
+esac
