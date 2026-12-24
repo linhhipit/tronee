@@ -41,6 +41,12 @@ public static class Program
             return;
         }
 
+        if (args is [CreateBillingServiceTypes.Command, ..])
+        {
+            await CreateBillingServiceTypes.RunAsync(WebApplication.CreateBuilder([]).Configuration, args[1..]);
+            return;
+        }
+
         await CreateApplication(args).RunAsync();
     }
 
