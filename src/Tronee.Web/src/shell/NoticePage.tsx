@@ -10,6 +10,7 @@ import {
   noticeNavigationLabel,
   openedNoticeId,
   retainPendingNotice,
+  showNoticeStatus,
 } from './noticeNavigation';
 import {
   focusAfterWorkspaceSwitch,
@@ -113,6 +114,27 @@ function Inbox({
   }, [client, noticeReadRevision, reload]);
 
   useEffect(() => () => current.current?.abort(), [client]);
+
+  async function openPage(id: string) {
+    if (!client.open) return;
+    pendingNoticeRef.current = null;
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    const { signal } = controller;
+    setRefreshFailed(false);
+    setState((now) => showNoticeStatus(now, 'checking'));
+    const result = await client
+      .open(id, signal)
+      .catch(() => ({ kind: 'retry' }) as const);
+    if (signal.aborted) return;
+    if (result.kind === 'open' && changeWorkspace(result.workspace, false)) {
+      void navigate(result.path, { state: { openedNotice: id } });
+      return;
+    }
+    const status = result.kind === 'open' ? 'blocked' : result.kind;
+    setState((now) => showNoticeStatus(now, status));
+  }
 
   async function open(id: string) {
     if (!state.scope || !items || !client.contract) return;
@@ -245,10 +267,11 @@ function Inbox({
       ) : (
         <ul className="notices" aria-busy={state.view.status === 'checking'}>
           {center.items.map((item) => {
+            const isRental = item.context === 'rental';
             const actions = noticeRowActions(
               item,
               allowedCustomers,
-              Boolean(client.contract),
+              Boolean(isRental ? client.open : client.contract),
             );
             const openLabel = item.title.trim() || noticeContextLabel(item);
             return (
@@ -276,7 +299,9 @@ function Inbox({
                 {actions.openResult && (
                   <button
                     type="button"
-                    onClick={() => void open(item.id)}
+                    onClick={() =>
+                      void (isRental ? openPage(item.id) : open(item.id))
+                    }
                     aria-label={'Mở thông báo ' + openLabel}
                   >
                     Mở thông báo

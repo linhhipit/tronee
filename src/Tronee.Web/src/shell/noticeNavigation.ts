@@ -224,6 +224,13 @@ export function beginNoticeNavigation(
   return navigation(scope, 'checking', true, check);
 }
 
+export function showNoticeStatus(
+  state: NoticeNavigation,
+  status: Status,
+): NoticeNavigation {
+  return state.scope ? navigation(state.scope, status, true) : state;
+}
+
 export function cancelNoticeNavigation(
   state: NoticeNavigation,
 ): NoticeNavigation {
