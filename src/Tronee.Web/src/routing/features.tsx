@@ -13,6 +13,9 @@ import { OwnedPropertiesPage } from '../features/properties/OwnedPropertiesPage'
 import { PropertyDetailPage } from '../features/properties/PropertyDetailPage';
 import { PropertySubmissionPage } from '../features/properties/PropertySubmissionPage';
 import { RoomManagementPage } from '../features/properties/RoomManagementPage';
+import { RentalRequestPage } from '../features/rentals/RentalRequestPage';
+import { RentalRequestsPage } from '../features/rentals/RentalRequestsPage';
+import { SendRentalRequestPage } from '../features/rentals/SendRentalRequestPage';
 import {
   signInPath,
   switchAccountPath,
@@ -93,6 +96,37 @@ const propertyFeature: ShellFeature = {
   paths: { properties: '/tai-san', 'post-listing': '/tai-san' },
 };
 
+const rentalFeature: ShellFeature = {
+  routes: [],
+  accountRoutes: [
+    {
+      path: '/yeu-cau-thue/gui/:propertyId',
+      element: <SendRentalRequestPage />,
+    },
+    {
+      path: '/yeu-cau-thue/gui/:propertyId/phong/:roomId',
+      element: <SendRentalRequestPage />,
+    },
+    { path: '/yeu-cau-thue', element: <RentalRequestsPage side="tenant" /> },
+    {
+      path: '/yeu-cau-thue/:requestId',
+      element: <RentalRequestPage side="tenant" />,
+    },
+    {
+      path: '/chu-tro/yeu-cau-thue',
+      element: <RentalRequestsPage side="landlord" />,
+    },
+    {
+      path: '/chu-tro/yeu-cau-thue/:requestId',
+      element: <RentalRequestPage side="landlord" />,
+    },
+  ],
+  paths: {
+    'rental-journey': '/yeu-cau-thue',
+    'rental-requests': '/chu-tro/yeu-cau-thue',
+  },
+};
+
 // Add a feature here. Its routes and menu items need no other change.
 const features: readonly ShellFeature[] = [
   noticeFeature,
@@ -102,6 +136,7 @@ const features: readonly ShellFeature[] = [
   propertyReviewFeature,
   kycFeature,
   propertyFeature,
+  rentalFeature,
 ];
 
 export const featureRoutes: RouteObject[] = [
