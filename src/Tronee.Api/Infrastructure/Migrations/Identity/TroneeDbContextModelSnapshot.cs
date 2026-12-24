@@ -1172,6 +1172,111 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Rental.Persistence.RentalDepositRow", b =>
+                {
+                    b.Property<Guid>("RentalRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("PaymentDeadlineAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("RentalRequestId");
+
+                    b.HasIndex("PaymentDeadlineAt")
+                        .HasDatabaseName("IX_RentalDeposits_PendingDeadline")
+                        .HasFilter(" \"Status\" = 'PendingPayment'");
+
+                    b.ToTable("RentalDeposits", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalDeposits_Values", "\"Status\" IN ('PendingPayment', 'Held', 'Expired', 'Cancelled', 'Settled')\nAND \"PaymentDeadlineAt\" > \"CreatedAt\" AND \"UpdatedAt\" >= \"CreatedAt\"");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Rental.Persistence.RentalRequestRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ApplicantUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("DepositAmountSnapshot")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<DateOnly>("DesiredStartDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("ExpectedEndDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("ExpectedOccupantCount")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("MonthlyRentSnapshot")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<short>("PaymentDaySnapshot")
+                        .HasColumnType("smallint");
+
+                    b.Property<string>("RejectedReason")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RulesTextSnapshot")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DesiredStartDate")
+                        .HasDatabaseName("IX_RentalRequests_PendingStart")
+                        .HasFilter(" \"Status\" = 'Pending'");
+
+                    b.HasIndex("RentalPropertyId", "Status");
+
+                    b.HasIndex("RoomId", "Status");
+
+                    b.HasIndex("ApplicantUserId", "CreatedAt", "Id")
+                        .IsDescending(false, true, true);
+
+                    b.ToTable("RentalRequests", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalRequests_Status", "\"Status\" IN ('Pending', 'Accepted', 'Rejected', 'Cancelled', 'Expired')\nAND (\"Status\" = 'Rejected') = (\"RejectedReason\" IS NOT NULL)\nAND (\"RejectedReason\" IS NULL OR btrim(\"RejectedReason\") <> '')\nAND \"UpdatedAt\" >= \"CreatedAt\"");
+
+                            t.HasCheckConstraint("CK_RentalRequests_Target", "(\"RoomId\" IS NULL) <> (\"RentalPropertyId\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_RentalRequests_Terms", "\"ExpectedEndDate\" > \"DesiredStartDate\" AND \"ExpectedOccupantCount\" > 0\nAND \"MonthlyRentSnapshot\" > 0 AND \"DepositAmountSnapshot\" > 0\nAND \"PaymentDaySnapshot\" BETWEEN 1 AND 28");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Auth.Persistence.AdminAuditEvent", b =>
                 {
                     b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
@@ -1436,6 +1541,34 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .IsRequired();
 
                     b.Navigation("Province");
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Rental.Persistence.RentalDepositRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Rental.Persistence.RentalRequestRow", null)
+                        .WithOne()
+                        .HasForeignKey("Tronee.Api.Features.Rental.Persistence.RentalDepositRow", "RentalRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Rental.Persistence.RentalRequestRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("ApplicantUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Property.RoomRow", null)
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Property.PropertyEvidenceRow", b =>

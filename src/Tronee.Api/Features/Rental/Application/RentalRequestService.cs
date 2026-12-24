@@ -3,12 +3,14 @@ using Tronee.Api.Features.Rental.Domain;
 namespace Tronee.Api.Features.Rental.Application;
 
 internal sealed record RentalActor(Guid UserId, bool HasValidKyc);
-internal sealed record SubmitRentalRequest(RentalTarget Target, RentalPeriod Period, int Occupants);
+
+// Terms are the ones the applicant saw. They are compared with the current offer and never stored as sent.
+internal sealed record SubmitRentalRequest(RentalTarget Target, RentalTerms Terms);
 
 internal enum RentalOutcome
 {
     Submitted, Accepted, Rejected, Cancelled, Expired, AwaitingPayment, VerifyingPayment, Held, SigningFinalized,
-    ResourceUnavailable, InvalidTerms, Unavailable, MissingContractData, InvalidState, WithdrawalBlocked, TransactionNotReconciled
+    ResourceUnavailable, InvalidTerms, TermsChanged, Unavailable, MissingContractData, InvalidState, WithdrawalBlocked, TransactionNotReconciled
 }
 
 internal sealed record RentalResult(RentalOutcome Outcome, Guid? RentalRequestId = null);
@@ -27,7 +29,12 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             if (!await tx.HasWorkspaceAccessAsync(actor.UserId, RentalWorkspace.Tenant, token))
                 return new RentalResult(RentalOutcome.ResourceUnavailable);
 
-            var listing = await tx.GetListingAsync(actor.UserId, input.Period, input.Occupants, token);
+            // A repeated send returns the open request, even after the landlord accepted it or changed the offer.
+            var open = await tx.GetOpenRequestsAsync(actor.UserId, token);
+            if (open.FirstOrDefault(sent => sent.Terms == input.Terms) is { } existing)
+                return new RentalResult(RentalOutcome.Submitted, existing.Id);
+
+            var listing = await tx.GetListingAsync(actor.UserId, input.Terms.Period, input.Terms.Occupants, token);
             if (listing is null)
                 return new RentalResult(RentalOutcome.ResourceUnavailable);
             if (!listing.CanReceiveRentalRequests)
@@ -35,9 +42,11 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             if (listing.OwnerUserId == actor.UserId)
                 return new RentalResult(RentalOutcome.ResourceUnavailable);
 
-            var terms = Snapshot(input, listing.Offer, listing.MaxOccupants, VietnamCalendar.Today(now));
+            var terms = Snapshot(input.Terms.Period, input.Terms.Occupants, listing.Offer, listing.MaxOccupants, VietnamCalendar.Today(now));
             if (terms is null)
                 return new RentalResult(RentalOutcome.InvalidTerms);
+            if (terms != input.Terms)
+                return new RentalResult(RentalOutcome.TermsChanged);
             if (await IsUnavailableAsync(tx, terms.Period, token))
                 return new RentalResult(RentalOutcome.Unavailable);
 
@@ -429,11 +438,11 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         receipt.ReceivedAt >= deposit.CreatedAt && receipt.ReceivedAt <= deposit.PaymentDeadlineAt &&
         receipt.ReconciledAt >= receipt.ReceivedAt;
 
-    private static RentalTerms? Snapshot(SubmitRentalRequest input, RentalOffer? offer, int? maxOccupants, DateOnly today)
+    internal static RentalTerms? Snapshot(RentalPeriod period, int occupants, RentalOffer? offer, int? maxOccupants, DateOnly today)
     {
-        var (start, end) = input.Period;
-        if (offer is null || start < today || end <= start || input.Occupants <= 0 ||
-            input.Occupants > maxOccupants || offer.PaymentDay is < 1 or > 28 ||
+        var (start, end) = period;
+        if (offer is null || start < today || end <= start || occupants <= 0 ||
+            occupants > maxOccupants || offer.PaymentDay is < 1 or > 28 ||
             !IsValidMoney(offer.MonthlyRent) || offer.MinimumMonths <= 0 || offer.MaximumMonths < offer.MinimumMonths)
             return null;
 
@@ -442,17 +451,11 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             (offer.MaximumMonths is int maximum && maximum <= monthsRemaining && end > start.AddMonths(maximum)))
             return null;
 
-        var deposit = offer.Deposit switch
-        {
-            DepositPolicy.FixedAmount fixedAmount => fixedAmount.Amount,
-            DepositPolicy.ByRentMonths { Months: > 0 } rentMonths => offer.MonthlyRent * rentMonths.Months,
-            _ => 0
-        };
+        var deposit = offer.DepositAmount;
         if (!IsValidMoney(deposit))
             return null;
 
-        return new(input.Period, input.Occupants, offer.MonthlyRent, deposit, offer.PaymentDay,
-            string.IsNullOrWhiteSpace(offer.RulesText) ? null : offer.RulesText);
+        return new(period, occupants, offer.MonthlyRent, deposit, offer.PaymentDay, offer.Rules);
     }
 
     private static bool IsValidMoney(decimal amount) =>

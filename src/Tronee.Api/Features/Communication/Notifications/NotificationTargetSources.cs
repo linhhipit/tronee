@@ -59,7 +59,8 @@ internal sealed class ContractNotificationTargets(IEnumerable<ContractTransactio
 
 internal sealed class RentalRequestNotificationTargets(IEnumerable<RentalRequestService> rentals) : INotificationTargetSource
 {
-    public bool Handles(string targetType) => targetType == "rental-request";
+    // A deposit has the ID of its rental request. Deposit notices of the contract stage stay unavailable for now.
+    public bool Handles(string targetType) => targetType is "rental-request" or "deposit";
 
     public Task<NotificationTargetAccess> CheckAsync(Guid accountId, NotificationKind kind, NotificationTargetHint hint,
         NotificationWorkspace workspace, CancellationToken cancellationToken) =>

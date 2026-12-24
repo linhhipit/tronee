@@ -4,7 +4,17 @@ namespace Tronee.Api.Features.Rental.Application;
 
 internal sealed record RentalOffer(
     decimal MonthlyRent, int MinimumMonths, int? MaximumMonths, int PaymentDay,
-    string? RulesText, DepositPolicy Deposit);
+    string? RulesText, DepositPolicy Deposit)
+{
+    public string? Rules => string.IsNullOrWhiteSpace(RulesText) ? null : RulesText;
+
+    public decimal DepositAmount => Deposit switch
+    {
+        DepositPolicy.FixedAmount policy => policy.Amount,
+        DepositPolicy.ByRentMonths { Months: > 0 } policy => MonthlyRent * policy.Months,
+        _ => 0
+    };
+}
 
 internal abstract record DepositPolicy
 {
@@ -75,6 +85,8 @@ internal interface IRentalTransaction : IDepositReconciliation, IRentalTargetLoc
     // Current holds and committed contracts.
     Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken);
     Task<RentalRequest?> GetRequestAsync(Guid id, CancellationToken cancellationToken);
+    // Pending or Accepted requests of this applicant for the canonical target.
+    Task<IReadOnlyList<RentalRequest>> GetOpenRequestsAsync(Guid applicantId, CancellationToken cancellationToken);
     Task<IReadOnlyList<RentalRequest>> GetPendingRequestsAsync(CancellationToken cancellationToken);
     Task SaveRequestAsync(RentalRequest request, CancellationToken cancellationToken);
     Task<RentalDeposit?> GetDepositAsync(Guid rentalRequestId, CancellationToken cancellationToken);

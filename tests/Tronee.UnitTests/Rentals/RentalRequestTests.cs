@@ -48,7 +48,7 @@ public sealed class RentalRequestTests
         var otherRoom = await fixture.SubmitAsync(fixture.OtherRoom);
         foreach (var id in new[] { first, adjacent, otherRoom })
             Assert.Equal(RentalOutcome.Accepted, (await fixture.Service.AcceptAsync(id, fixture.Owner)).Outcome);
-        Assert.Equal(RentalOutcome.Unavailable, (await fixture.SendAsync(fixture.Target, fixture.Period)).Outcome);
+        Assert.Equal(RentalOutcome.Unavailable, (await fixture.SendAsync(fixture.Target, fixture.Period, Guid.NewGuid())).Outcome);
         Assert.Equal(3, fixture.Deposits.Count);
     }
 
@@ -64,6 +64,49 @@ public sealed class RentalRequestTests
         await fixture.Service.ReconcileDepositAsync(id);
         Assert.Equal(expected, Assert.Single(fixture.Jobs.Values).Terms);
         Assert.Equal(expected, fixture.Requests[id].Terms);
+    }
+
+    [Fact]
+    public async Task Rent03_ChangedOfferIsShownAgainBeforeARequestIsCreated()
+    {
+        var seen = fixture.Seen(fixture.Period);
+        var offer = fixture.Listing.Offer!;
+        foreach (var changed in new[]
+                 {
+                     offer with { MonthlyRent = 4_100_000m },
+                     offer with { Deposit = new DepositPolicy.FixedAmount(1_000_000m) },
+                     offer with { PaymentDay = 6 },
+                     offer with { RulesText = "Mới" }
+                 })
+        {
+            fixture.Listing = fixture.Listing with { Offer = changed };
+            Assert.Equal(RentalOutcome.TermsChanged, (await SendAsync()).Outcome);
+        }
+
+        Assert.Empty(fixture.Requests);
+        Assert.Empty(fixture.Notices);
+        fixture.Listing = fixture.Listing with { Offer = offer };
+        Assert.Equal(RentalOutcome.Submitted, (await SendAsync()).Outcome);
+
+        Task<RentalResult> SendAsync() => fixture.Service.SubmitAsync(new(fixture.Applicant, true), new(fixture.Target, seen));
+    }
+
+    [Fact]
+    public async Task RepeatedSendReturnsTheOpenRequestAndNotifiesOnce()
+    {
+        var id = await fixture.SubmitAsync();
+        var seen = fixture.Requests[id].Terms;
+        fixture.Listing = fixture.Listing with { Offer = fixture.Listing.Offer! with { MonthlyRent = 9_000_000m } };
+        Assert.Equal(id, (await SendAsync(fixture.Applicant)).RentalRequestId);
+        Assert.Single(fixture.Notices);
+        Assert.Equal(RentalOutcome.Accepted, (await fixture.Service.AcceptAsync(id, fixture.Owner)).Outcome);
+        Assert.Equal(id, (await SendAsync(fixture.Applicant)).RentalRequestId);
+        Assert.Equal(RentalOutcome.TermsChanged, (await SendAsync(Guid.NewGuid())).Outcome);
+        Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+        Assert.NotEqual(id, await fixture.SubmitAsync());
+
+        Task<RentalResult> SendAsync(Guid applicant) =>
+            fixture.Service.SubmitAsync(new(applicant, true), new(fixture.Target, seen));
     }
 
     [Fact]
@@ -86,7 +129,7 @@ public sealed class RentalRequestTests
         Assert.Empty(fixture.Deposits);
         Assert.Equal(RentalRequestStatus.Pending, fixture.Requests[id].Status);
         Assert.Equal(RentalOutcome.ResourceUnavailable,
-            (await fixture.Service.SubmitAsync(new(fixture.Applicant, false), new(fixture.Target, fixture.Period, 2))).Outcome);
+            (await fixture.Service.SubmitAsync(new(fixture.Applicant, false), new(fixture.Target, fixture.Seen(fixture.Period)))).Outcome);
         Assert.Equal(RentalOutcome.Rejected, (await fixture.Service.RejectAsync(id, fixture.Owner, "  Không phù hợp ")).Outcome);
         Assert.Equal("Không phù hợp", fixture.Requests[id].RejectedReason);
     }
@@ -105,7 +148,7 @@ public sealed class RentalRequestTests
         Assert.Equal(RentalOutcome.InvalidTerms,
             (await fixture.SendAsync(fixture.Target, new(start, new DateOnly(2027, 4, 1)))).Outcome);
         Assert.Equal(RentalOutcome.InvalidTerms,
-            (await fixture.Service.SubmitAsync(new(fixture.Applicant, true), new(fixture.Target, new(start, start.AddMonths(1)), 3))).Outcome);
+            (await fixture.Service.SubmitAsync(new(fixture.Applicant, true), new(fixture.Target, fixture.Seen(new(start, start.AddMonths(1)), 3)))).Outcome);
 
         var id = await fixture.SubmitAsync(period: new(start, new DateOnly(2027, 2, 28)));
         Assert.Equal(1_500_000m, fixture.Requests[id].Terms.DepositAmount);
@@ -116,7 +159,7 @@ public sealed class RentalRequestTests
     public async Task Rent04_07_ReplaysHoldOneDepositAndLeaveCompetitorsPending()
     {
         var id = await fixture.SubmitAsync();
-        var competitor = await fixture.SubmitAsync();
+        var competitor = await fixture.SubmitAsync(applicant: Guid.NewGuid());
         await fixture.Service.AcceptAsync(id, fixture.Owner);
         var transaction = fixture.Pay(id);
         for (var i = 0; i < 2; i++)
@@ -163,7 +206,7 @@ public sealed class RentalRequestTests
     public async Task Rent05_ReleasesAt24HoursWhenNothingIsPending()
     {
         var id = await fixture.SubmitAsync();
-        var other = await fixture.SubmitAsync();
+        var other = await fixture.SubmitAsync(applicant: Guid.NewGuid());
         await fixture.Service.AcceptAsync(id, fixture.Owner);
         var deadline = fixture.Deposits[id].PaymentDeadlineAt;
         Assert.Equal(fixture.Clock.Now.AddHours(24), deadline);
@@ -306,11 +349,12 @@ public sealed class RentalRequestTests
     [Fact]
     public async Task Rent12_WithdrawsPendingAndReleasesAcceptedOnlyAfterClearReconciliation()
     {
-        var pending = await fixture.SubmitAsync();
+        var other = Guid.NewGuid();
+        var pending = await fixture.SubmitAsync(applicant: other);
         var id = await fixture.SubmitAsync();
-        var replacement = await fixture.SubmitAsync();
+        var replacement = await fixture.SubmitAsync(applicant: Guid.NewGuid());
         await fixture.Service.AcceptAsync(id, fixture.Owner);
-        Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(pending, fixture.Applicant)).Outcome);
+        Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(pending, other)).Outcome);
         Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
         Assert.Equal(RentalDepositStatus.Cancelled, fixture.Deposits[id].Status);
         Assert.Equal(RentalOutcome.Accepted, (await fixture.Service.AcceptAsync(replacement, fixture.Owner)).Outcome);
