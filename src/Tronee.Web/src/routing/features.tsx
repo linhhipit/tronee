@@ -9,6 +9,9 @@ import {
   VerifyEmailPage,
 } from '../features/identity/AccountPages';
 import { KycPage } from '../features/kyc/KycPage';
+import { OwnedPropertiesPage } from '../features/properties/OwnedPropertiesPage';
+import { PropertyDetailPage } from '../features/properties/PropertyDetailPage';
+import { PropertySubmissionPage } from '../features/properties/PropertySubmissionPage';
 import {
   signInPath,
   switchAccountPath,
@@ -66,6 +69,20 @@ const kycFeature: ShellFeature = {
   paths: {},
 };
 
+const propertyFeature: ShellFeature = {
+  routes: [],
+  accountRoutes: [
+    { path: '/tai-san', element: <OwnedPropertiesPage /> },
+    { path: '/tai-san/nop-ho-so', element: <PropertySubmissionPage /> },
+    { path: '/tai-san/:propertyId', element: <PropertyDetailPage /> },
+    {
+      path: '/tai-san/:propertyId/nop-lai',
+      element: <PropertySubmissionPage mode="resubmit" />,
+    },
+  ],
+  paths: { properties: '/tai-san', 'post-listing': '/tai-san' },
+};
+
 // Add a feature here. Its routes and menu items need no other change.
 const features: readonly ShellFeature[] = [
   noticeFeature,
@@ -73,6 +90,7 @@ const features: readonly ShellFeature[] = [
   accessFeature,
   propertyReviewFeature,
   kycFeature,
+  propertyFeature,
 ];
 
 export const featureRoutes: RouteObject[] = [
