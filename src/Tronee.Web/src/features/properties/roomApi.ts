@@ -8,6 +8,7 @@ import {
   parseRoomPublicationResult,
   type ListingGallery,
   type ListingMediaItem,
+  type PropertyStatus,
   type RoomDetail,
   type RoomPublicationResult,
   type RoomStatus,
@@ -216,6 +217,27 @@ export async function setRoomPublication(
   if (!parsed) invalidResponse();
   return parsed;
 }
+
+// Visitors see a room only while its property is public too. Null is a property
+// status that could not be read.
+export function roomVisibility(
+  room: Pick<RoomDetail, 'isPublished'>,
+  propertyStatus: PropertyStatus | null,
+): 'hidden' | 'public' | 'property-hidden' | 'unknown' {
+  if (!room.isPublished) return 'hidden';
+  if (propertyStatus === null) return 'unknown';
+  return propertyStatus === 'Published' ? 'public' : 'property-hidden';
+}
+
+export const roomVisibilityLabels: Record<
+  ReturnType<typeof roomVisibility>,
+  string
+> = {
+  hidden: 'Đang ẩn',
+  public: 'Đang công khai',
+  'property-hidden': 'Đã bật công khai, nhưng tài sản đang ẩn',
+  unknown: 'Đã bật công khai, chưa rõ trạng thái tài sản',
+};
 
 export const roomStatusLabels: Record<RoomStatus, string> = {
   Available: 'Còn trống',

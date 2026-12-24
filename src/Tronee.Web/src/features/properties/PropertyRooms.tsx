@@ -2,8 +2,13 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import type { AccountRequest } from '../identity/accountRequest';
 import { formatMoneyVnd, propertyErrorMessage } from './propertyApi';
-import type { RoomDetail } from './propertyTypes';
-import { listOwnedRooms, roomStatusLabels } from './roomApi';
+import type { PropertyStatus, RoomDetail } from './propertyTypes';
+import {
+  listOwnedRooms,
+  roomStatusLabels,
+  roomVisibility,
+  roomVisibilityLabels,
+} from './roomApi';
 
 function roomPrice({ pricingMode, monthlyRent, priceTiers }: RoomDetail) {
   if (pricingMode === 'Fixed') {
@@ -20,9 +25,11 @@ function roomPrice({ pricingMode, monthlyRent, priceTiers }: RoomDetail) {
 export function PropertyRooms({
   request,
   propertyId,
+  propertyStatus,
 }: {
   readonly request: AccountRequest;
   readonly propertyId: string;
+  readonly propertyStatus: PropertyStatus;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [rooms, setRooms] = useState<readonly RoomDetail[] | null>(null);
@@ -74,7 +81,7 @@ export function PropertyRooms({
                   Phòng {room.roomNumber}
                 </Link>
                 <span className="prop-chip">
-                  {room.isPublished ? 'Đang công khai' : 'Đang ẩn'}
+                  {roomVisibilityLabels[roomVisibility(room, propertyStatus)]}
                 </span>
               </div>
               <p className="so-tien">{roomPrice(room)}</p>

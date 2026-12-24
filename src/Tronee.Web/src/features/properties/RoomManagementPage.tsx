@@ -4,7 +4,10 @@ import type { AccountRequest } from '../identity/accountRequest';
 import { IdentityError } from '../identity/identityApi';
 import {
   formatMoneyVnd,
+  getOwnedProperty,
+  isMediaAlreadyAttached,
   isPublicationUnsettled,
+  isUnknownOutcome,
   propertyErrorMessage,
   publicationRequirementHint,
   uploadListingMedia,
@@ -16,6 +19,8 @@ import {
   listRoomMedia,
   registerRoomMedia,
   roomStatusLabels,
+  roomVisibility,
+  roomVisibilityLabels,
   saveRoomPricing,
   selectRoomCover,
   setRoomPublication,
@@ -23,6 +28,7 @@ import {
 } from './roomApi';
 import type {
   ListingGallery,
+  PropertyStatus,
   RoomDetail,
   RoomPriceTier,
   RoomPricingMode,
@@ -35,6 +41,8 @@ type RoomLoad =
       readonly kind: 'ready';
       readonly room: RoomDetail;
       readonly gallery: ListingGallery;
+      // Null when it could not be read.
+      readonly propertyStatus: PropertyStatus | null;
     }
   | { readonly kind: 'error'; readonly error: unknown };
 
@@ -42,17 +50,61 @@ type DraftErrors = Partial<
   Record<'roomNumber' | 'floor' | 'areaM2' | 'maxOccupants' | 'pricing', string>
 >;
 
+// The fields drawn at once. The API has no limit on the number of people.
+const tierRowsStep = 100;
+
 function buildTierDraft(
-  maxOccupants: number,
   existing: readonly RoomPriceTier[],
 ): Record<number, string> {
-  const map: Record<number, string> = {};
-  const count = Math.max(1, Math.min(20, Math.trunc(maxOccupants) || 1));
-  for (let i = 1; i <= count; i++) {
-    const found = existing.find((item) => item.occupantCount === i);
-    map[i] = found ? String(found.monthlyRent) : '';
-  }
-  return map;
+  return Object.fromEntries(
+    existing.map((tier) => [tier.occupantCount, String(tier.monthlyRent)]),
+  );
+}
+
+function TierRows({
+  count,
+  label,
+  values,
+  onChange,
+}: {
+  readonly count: number;
+  readonly label: string;
+  readonly values: Readonly<Record<number, string>>;
+  readonly onChange: (occupants: number, value: string) => void;
+}) {
+  const [limit, setLimit] = useState(tierRowsStep);
+  const shown = Math.min(count, limit);
+  return (
+    <>
+      {Array.from({ length: shown }, (_, idx) => idx + 1).map((occupants) => (
+        <div key={occupants} className="prop-tier-row">
+          <span>{occupants} người</span>
+          <input
+            aria-label={`${label} ${occupants} người`}
+            type="number"
+            min={1}
+            value={values[occupants] ?? ''}
+            onChange={(event) => onChange(occupants, event.target.value)}
+          />
+        </div>
+      ))}
+      {shown < count && (
+        <>
+          <p className="prop-hint">
+            Đang hiện {shown} trên {count} bậc giá. Các bậc chưa hiện vẫn được
+            giữ và gửi khi lưu.
+          </p>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setLimit((value) => value + tierRowsStep)}
+          >
+            Hiện thêm bậc giá
+          </button>
+        </>
+      )}
+    </>
+  );
 }
 
 type RoomProps = {
@@ -84,16 +136,15 @@ function RoomManagement({
   const [maxOccupants, setMaxOccupants] = useState('2');
   const [pricingMode, setPricingMode] = useState<RoomPricingMode>('Fixed');
   const [monthlyRent, setMonthlyRent] = useState('');
-  const [tierInputs, setTierInputs] = useState<Record<number, string>>({
-    1: '',
-    2: '',
-  });
+  const [tierInputs, setTierInputs] = useState<Record<number, string>>({});
   const [draftErrors, setDraftErrors] = useState<DraftErrors>({});
 
   // Action states.
   const [draftBusy, setDraftBusy] = useState(false);
   const [draftError, setDraftError] = useState<unknown>(null);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  // An earlier request may have created this room although its reply was lost.
+  const [createUnclear, setCreateUnclear] = useState(false);
 
   const [pricingBusy, setPricingBusy] = useState(false);
   const [pricingError, setPricingError] = useState<unknown>(null);
@@ -139,8 +190,12 @@ function RoomManagement({
     Promise.all([
       getOwnedRoom(request, propertyId, roomId, signal),
       listRoomMedia(request, propertyId, roomId, signal),
+      getOwnedProperty(request, propertyId, signal).then(
+        ({ property }) => property.status,
+        () => null,
+      ),
     ]).then(
-      ([room, gallery]) => {
+      ([room, gallery, propertyStatus]) => {
         if (signal.aborted || !mountedRef.current) return;
         if (hydratedRoomRef.current !== room.id) {
           hydratedRoomRef.current = room.id;
@@ -152,9 +207,12 @@ function RoomManagement({
           setMonthlyRent(
             room.monthlyRent === null ? '' : String(room.monthlyRent),
           );
-          setTierInputs(buildTierDraft(room.maxOccupants, room.priceTiers));
+          setTierInputs(buildTierDraft(room.priceTiers));
         }
-        setLoaded({ key, result: { kind: 'ready', room, gallery } });
+        setLoaded({
+          key,
+          result: { kind: 'ready', room, gallery, propertyStatus },
+        });
         setPubCheck((check) => check && { ...check, read: true });
       },
       (error: unknown) => {
@@ -217,6 +275,16 @@ function RoomManagement({
 
   const room = current?.kind === 'ready' ? current.room : null;
   const gallery = current?.kind === 'ready' ? current.gallery : null;
+  const visibility =
+    current?.kind === 'ready'
+      ? roomVisibility(current.room, current.propertyStatus)
+      : null;
+  const publicationText =
+    visibility === 'public'
+      ? 'công khai'
+      : visibility === 'hidden'
+        ? 'ẩn'
+        : 'bật công khai';
   const canEditDraft =
     isCreateMode ||
     (room !== null && !room.isPublished && room.status === 'Available');
@@ -245,9 +313,11 @@ function RoomManagement({
     }
 
     const tiers: RoomPriceTier[] = [];
-    for (let count = 1; count <= maxOcc; count++) {
-      const raw = (tierInputs[count] ?? '').trim();
-      if (!raw) continue;
+    for (const [key, input] of Object.entries(tierInputs)) {
+      const count = Number(key);
+      const raw = input.trim();
+      // Only this request leaves out the prices above its number of people.
+      if (!raw || count > maxOcc) continue;
       const value = Number(raw);
       if (!Number.isFinite(value) || value <= 0) {
         return {
@@ -321,6 +391,7 @@ function RoomManagement({
       }
     } catch (error) {
       if (!mountedRef.current) return;
+      if (isCreateMode && isUnknownOutcome(error)) setCreateUnclear(true);
       setDraftError(error);
     } finally {
       draftInFlightRef.current = false;
@@ -388,7 +459,12 @@ function RoomManagement({
       setReloadTick((value) => value + 1);
     } catch (error) {
       if (!mountedRef.current) return;
-      setMediaError(error);
+      if (isMediaAlreadyAttached(error)) {
+        setPendingUploadId(null);
+        setReloadTick((value) => value + 1);
+      } else {
+        setMediaError(error);
+      }
     } finally {
       mediaInFlightRef.current = false;
       if (mountedRef.current) setMediaBusy(false);
@@ -413,7 +489,12 @@ function RoomManagement({
       setReloadTick((value) => value + 1);
     } catch (error) {
       if (!mountedRef.current) return;
-      setMediaError(error);
+      if (isMediaAlreadyAttached(error)) {
+        setPendingUploadId(null);
+        setReloadTick((value) => value + 1);
+      } else {
+        setMediaError(error);
+      }
     } finally {
       mediaInFlightRef.current = false;
       if (mountedRef.current) setMediaBusy(false);
@@ -491,10 +572,9 @@ function RoomManagement({
     }
   }
 
-  const tierCount = Math.max(
-    1,
-    Math.min(20, Math.trunc(Number(maxOccupants)) || 1),
-  );
+  const tierCount = Math.max(1, Math.trunc(Number(maxOccupants)) || 1);
+  const changeTier = (occupants: number, value: string) =>
+    setTierInputs((prev) => ({ ...prev, [occupants]: value }));
   const pubHint = publicationRequirementHint(pubError);
   const pubChecking = pubCheck !== null && !pubCheck.read;
   const pubLocked = pubBusy || pubChecking;
@@ -508,16 +588,18 @@ function RoomManagement({
               ? 'Tạo phòng mới'
               : `Quản lý phòng ${room?.roomNumber ?? ''}`}
           </h1>
-          {room && (
-            <span className="prop-chip">
-              {room.isPublished ? 'Đang công khai' : 'Đang ẩn'},{' '}
-              {roomStatusLabels[room.status]}
-            </span>
+          {room && visibility && (
+            <>
+              <span className="prop-chip">
+                {roomVisibilityLabels[visibility]}
+              </span>
+              <span className="prop-chip">{roomStatusLabels[room.status]}</span>
+            </>
           )}
         </div>
         <div className="prop-actions">
           <Link to={`/tai-san/${propertyId}`}>Về chi tiết tài sản</Link>
-          {room?.isPublished && (
+          {room && visibility === 'public' && (
             <Link to={`/tin-dang/${propertyId}/phong/${room.id}`}>
               Xem trang phòng công khai
             </Link>
@@ -616,20 +698,7 @@ function RoomManagement({
               aria-describedby={
                 draftErrors.maxOccupants ? 'err-maxOccupants' : undefined
               }
-              onChange={(event) => {
-                setMaxOccupants(event.target.value);
-                const parsed = Math.max(
-                  1,
-                  Math.min(20, Math.trunc(Number(event.target.value)) || 1),
-                );
-                setTierInputs((prev) => {
-                  const next: Record<number, string> = {};
-                  for (let i = 1; i <= parsed; i++) {
-                    next[i] = prev[i] ?? '';
-                  }
-                  return next;
-                });
-              }}
+              onChange={(event) => setMaxOccupants(event.target.value)}
             />
             {draftErrors.maxOccupants && (
               <span id="err-maxOccupants" className="prop-field-error">
@@ -674,25 +743,12 @@ function RoomManagement({
                 Bậc giá theo số người (VND / tháng, có thể bổ sung sau khi tạo
                 nháp):
               </span>
-              {Array.from({ length: tierCount }, (_, idx) => idx + 1).map(
-                (count) => (
-                  <div key={count} className="prop-tier-row">
-                    <span>{count} người</span>
-                    <input
-                      aria-label={`Giá thuê cho ${count} người`}
-                      type="number"
-                      min={1}
-                      value={tierInputs[count] ?? ''}
-                      onChange={(event) =>
-                        setTierInputs((prev) => ({
-                          ...prev,
-                          [count]: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                ),
-              )}
+              <TierRows
+                count={tierCount}
+                label="Giá thuê cho"
+                values={tierInputs}
+                onChange={changeTier}
+              />
             </div>
           ))}
 
@@ -702,8 +758,26 @@ function RoomManagement({
           </p>
         )}
         {draftNotice && <p role="status">{draftNotice}</p>}
-        {draftError !== null && (
+        {draftError !== null && !(isCreateMode && createUnclear) && (
           <p role="alert">{propertyErrorMessage(draftError)}</p>
+        )}
+        {draftError !== null && isCreateMode && createUnclear && (
+          <div role="alert">
+            <p>
+              {isUnknownOutcome(draftError)
+                ? 'Chưa rõ phòng đã được tạo hay chưa.'
+                : draftError instanceof IdentityError &&
+                    draftError.code === 'room_duplicate_number'
+                  ? 'Số phòng này đã có, có thể do lần gửi trước đã tạo xong.'
+                  : propertyErrorMessage(draftError)}{' '}
+              Hãy xem danh sách phòng trước khi tạo lại.
+            </p>
+            <p>
+              <Link to={`/tai-san/${propertyId}`} target="_blank">
+                Xem danh sách phòng trong tab mới
+              </Link>
+            </p>
+          </div>
         )}
 
         {canEditDraft && (
@@ -753,26 +827,12 @@ function RoomManagement({
                   Nhập đủ bậc giá từ 1 đến {room.maxOccupants} người trước khi
                   công khai phòng.
                 </p>
-                {Array.from(
-                  { length: room.maxOccupants },
-                  (_, idx) => idx + 1,
-                ).map((count) => (
-                  <div key={count} className="prop-tier-row">
-                    <span>{count} người</span>
-                    <input
-                      aria-label={`Bậc giá ${count} người`}
-                      type="number"
-                      min={1}
-                      value={tierInputs[count] ?? ''}
-                      onChange={(event) =>
-                        setTierInputs((prev) => ({
-                          ...prev,
-                          [count]: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                ))}
+                <TierRows
+                  count={room.maxOccupants}
+                  label="Bậc giá"
+                  values={tierInputs}
+                  onChange={changeTier}
+                />
               </div>
             )}
             {pricingNotice && <p role="status">{pricingNotice}</p>}
@@ -870,22 +930,33 @@ function RoomManagement({
           <div className="prop-card">
             <h2>Công khai phòng</h2>
             <p className="prop-muted">
-              {room.isPublished
+              {visibility === 'public'
                 ? 'Người tìm phòng đang xem được phòng này.'
-                : 'Chưa ai ngoài bạn xem được phòng này. Cần có giá, ảnh bìa và tài sản đã công khai.'}
+                : visibility === 'property-hidden'
+                  ? 'Đã bật công khai, nhưng tài sản đang ẩn nên chưa ai ngoài bạn xem được phòng này. Công khai tài sản để phòng hiện ra.'
+                  : visibility === 'unknown'
+                    ? 'Đã bật công khai. Chưa đọc được trạng thái tài sản nên chưa rõ người tìm phòng có xem được phòng này hay không.'
+                    : 'Chưa ai ngoài bạn xem được phòng này. Cần có giá, ảnh bìa và tài sản đã công khai.'}
             </p>
+            {visibility === 'unknown' && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setReloadTick((value) => value + 1)}
+              >
+                Đọc lại trạng thái tài sản
+              </button>
+            )}
             {pubNotice && <p role="status">{pubNotice}</p>}
             {pubChecking && <p role="status">Đang đọc lại trạng thái phòng…</p>}
             {pubCheck?.read &&
               (room.isPublished === pubCheck.publish ? (
-                <p role="status">
-                  Phòng hiện đang {room.isPublished ? 'công khai' : 'ẩn'}.
-                </p>
+                <p role="status">Phòng hiện đang {publicationText}.</p>
               ) : (
                 <p role="alert">
                   Yêu cầu {pubCheck.publish ? 'công khai' : 'gỡ công khai'} chưa
-                  được ghi nhận. Phòng vẫn đang{' '}
-                  {room.isPublished ? 'công khai' : 'ẩn'}, bạn có thể thử lại.
+                  được ghi nhận. Phòng vẫn đang {publicationText}, bạn có thể
+                  thử lại.
                 </p>
               ))}
             {pubError !== null && (

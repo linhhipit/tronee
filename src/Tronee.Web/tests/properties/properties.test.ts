@@ -26,6 +26,7 @@ import {
   deferred,
   findButton,
   flushUi,
+  imageFile,
   installDom,
   landlordProfile,
   landlordWorkspaces,
@@ -950,4 +951,39 @@ test('OwnedPropertiesPage: the page after exactly 25 properties says so and lead
   assert.doesNotMatch(container.textContent, /Chưa có hồ sơ tài sản nào/);
   await press(container, 'Trang trước');
   assert.match(container.textContent, /Khu trọ 24/);
+});
+
+test('PropertyDetailPage: an image attached by a request with a lost reply joins the gallery', async (t) => {
+  let attached = false;
+  const { container } = await openDetail(t, (path, init) => {
+    if (path.startsWith('/api/files/')) return receipt();
+    if (path.endsWith('/media') && init?.method === 'POST') {
+      if (attached)
+        return Response.json(
+          { code: 'listing_media_duplicate_object' },
+          { status: 409 },
+        );
+      attached = true;
+      throw new TypeError('network');
+    }
+    if (path.endsWith('/media'))
+      return Response.json(
+        attached
+          ? {
+              coverMediaId: 'm1',
+              items: [
+                { id: 'm1', mediaType: 'Image', isCover: true, url: '/a.png' },
+              ],
+            }
+          : { coverMediaId: null, items: [] },
+      );
+    if (path.endsWith('/rental-policy')) return Response.json(policy);
+    if (path.endsWith('/rooms')) return Response.json([]);
+    return Response.json(detail());
+  });
+  await chooseFile(container, 'prop-media-upload', imageFile());
+  await press(container, 'Thử gắn lại ảnh vừa tải');
+  assert.ok(findButton(container, 'Xóa ảnh'));
+  assert.ok(!findButton(container, 'Thử gắn lại ảnh vừa tải'));
+  assert.doesNotMatch(container.textContent, /đã được gắn trước đó/);
 });

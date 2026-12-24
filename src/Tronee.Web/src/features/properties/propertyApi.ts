@@ -651,6 +651,15 @@ export function isUnknownOutcome(error: unknown): boolean {
   );
 }
 
+// An upload belongs to one gallery, so an earlier request whose reply was lost
+// has already attached this image here.
+export function isMediaAlreadyAttached(error: unknown): boolean {
+  return (
+    error instanceof IdentityError &&
+    error.code === 'listing_media_duplicate_object'
+  );
+}
+
 // Another tab or a lost reply may have changed the status already.
 export function isPublicationUnsettled(error: unknown): boolean {
   return (

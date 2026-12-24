@@ -13,6 +13,7 @@ import {
   getOwnedProperty,
   getPropertyTypes,
   getRentalPolicy,
+  isMediaAlreadyAttached,
   isPublicationUnsettled,
   listPropertyMedia,
   propertyErrorMessage,
@@ -328,7 +329,12 @@ function Detail({
       setReloadTick((value) => value + 1);
     } catch (error) {
       if (!mountedRef.current) return;
-      setMediaError(error);
+      if (isMediaAlreadyAttached(error)) {
+        setPendingUploadId(null);
+        setReloadTick((value) => value + 1);
+      } else {
+        setMediaError(error);
+      }
     } finally {
       mediaInFlightRef.current = false;
       if (mountedRef.current) setMediaBusy(false);
@@ -347,7 +353,12 @@ function Detail({
       setReloadTick((value) => value + 1);
     } catch (error) {
       if (!mountedRef.current) return;
-      setMediaError(error);
+      if (isMediaAlreadyAttached(error)) {
+        setPendingUploadId(null);
+        setReloadTick((value) => value + 1);
+      } else {
+        setMediaError(error);
+      }
     } finally {
       mediaInFlightRef.current = false;
       if (mountedRef.current) setMediaBusy(false);
@@ -1039,7 +1050,11 @@ function Detail({
             </form>
           )}
           {type?.rentalMode === 'ByRoom' && (
-            <PropertyRooms request={request} propertyId={property.id} />
+            <PropertyRooms
+              request={request}
+              propertyId={property.id}
+              propertyStatus={property.status}
+            />
           )}
         </>
       )}
