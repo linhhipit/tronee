@@ -2093,6 +2093,13 @@ public sealed partial class PropertyPostgresTests
             await command.ExecuteNonQueryAsync();
         }
 
+        public async Task BlockAdminAuditAsync(bool block)
+        {
+            var action = block ? "ADD CONSTRAINT fixture_reject_audit CHECK (false) NOT VALID" : "DROP CONSTRAINT fixture_reject_audit";
+            await using var command = new NpgsqlCommand($"""ALTER TABLE "{schema}"."AdminAuditEvents" {action}""", control);
+            await command.ExecuteNonQueryAsync();
+        }
+
         public async Task BlockPropertyTargetReadsAsync(bool block)
         {
             // Rename the target table so any target query fails immediately with a PostgreSQL error.

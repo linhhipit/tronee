@@ -277,6 +277,8 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         if (application is null)
             return error!;
 
+        await RecordViewAsync(user, AdminAuditActions.PropertyApplicationViewed, "PropertyApplication", id,
+            "Admin mở hồ sơ tài sản để duyệt.", token);
         logger.LogInformation("Property application {PropertyId} opened for review by {AdminId}", id, PropertyEndpoints.ActorId(user));
         return await DescribeForReviewAsync(application, token);
     }
@@ -314,6 +316,27 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
     {
         var (application, error) = await LoadForReviewAsync(user, id, token);
         return (application?.Evidence.Documents.SingleOrDefault(document => document.Id == documentId), error);
+    }
+
+    internal Task RecordDocumentViewAsync(ClaimsPrincipal user, Guid documentId, CancellationToken token) =>
+        RecordViewAsync(user, AdminAuditActions.PropertyDocumentViewed, "PropertyDocument", documentId,
+            "Admin mở giấy tờ riêng tư để duyệt.", token);
+
+    // Call this before returning the data. When the event cannot be saved, the exception keeps the data back.
+    private async Task RecordViewAsync(ClaimsPrincipal user, string action, string targetType, Guid targetId, string reason,
+        CancellationToken token)
+    {
+        db.Add(new AdminAuditEvent
+        {
+            Id = Guid.NewGuid(),
+            ActorUserId = PropertyEndpoints.ActorId(user),
+            OccurredAt = clock.GetUtcNow(),
+            Action = action,
+            TargetType = targetType,
+            TargetId = targetId,
+            Reason = reason
+        });
+        await db.SaveChangesAsync(token);
     }
 
     /// <summary>Finds any document that the owner submitted for this property, including replaced evidence.</summary>

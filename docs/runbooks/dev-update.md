@@ -291,11 +291,46 @@ python3 -B "$update" backup before-wave-3
 python3 -B "$update" configure --kyc-simulated
 python3 -B "$update" migrate "$manifest" "$revision"
 python3 -B "$update" check-db
+python3 -B "$update" demo-template "$manifest" "$revision"
 python3 -B "$update" deploy "$manifest" "$revision"
 RUN
 ```
 
-3. Tạo Admin đầu tiên và bật MFA theo hướng dẫn của PR MFA Admin. Chạy trọn luồng trình diễn.
+`demo-template` chạy lệnh `--create-demo-contract-template` của API bằng role migration, tạo bản ghi "Mẫu trình diễn, không có giá trị pháp lý". Chạy lại thì báo `already exists` và không đổi gì.
+
+### 5.1. Tạo Admin đầu tiên
+
+1. Trên Web, đăng ký một tài khoản riêng cho Admin và xác minh email. Tài khoản này không dùng được không gian Người thuê hay Chủ trọ.
+2. Thay `<email-admin>` rồi chạy. Lệnh `--create-first-admin` của API chạy bằng role runtime:
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" create-admin "$manifest" "$revision" \
+    --email '<email-admin>' --reason 'Bản trình diễn 05/01/2027'
+RUN
+```
+
+3. Thấy `OK create-admin` thì đăng nhập lại **ngay** và bật MFA. Cho tới lúc đó, ai có mật khẩu đều có thể bật MFA trước.
+4. Chạy trọn luồng trình diễn.
+
+- Admin có quyền `property-review` và `landlord-verification`, đủ để duyệt hồ sơ đầu tiên của một chủ trọ.
+- Lệnh dừng khi đã có Admin, email chưa xác minh, hoặc tài khoản không phải Người thuê.
+- `--reason` được lưu vào nhật ký Admin và không sửa được. Không ghi dữ liệu cá nhân hay bí mật.
+
+### 5.2. Đặt lại MFA cho Admin
+
+Chỉ dùng khi Admin mất ứng dụng xác thực, hoặc Web báo máy chủ chưa đọc được đăng ký xác thực (mất key ring). Xác nhận danh tính Admin qua kênh khác trước. Nhập sai mã quá nhiều lần thì chờ 15 phút, không cần đặt lại.
+
+```bash
+sudo bash <<'RUN'
+. /var/lib/tronee-dev-release/next.env
+python3 -B "$source/infra/delivery/dev-update.py" reset-admin-mfa "$manifest" "$revision" \
+    --email '<email-admin>' --reason 'Mất điện thoại, đã xác nhận trực tiếp'
+RUN
+```
+
+Lệnh `--reset-admin-mfa` chạy bằng role runtime, xoá đăng ký MFA và thu hồi mọi phiên của Admin. Sau đó Admin đăng nhập và bật MFA lại.
 
 ## 6. Quay lại
 
@@ -394,5 +429,7 @@ Mong đợi: `Còn chạy: 0`. Bật lại bằng khối 3.8.
 ## 7. Đã thử và chưa thử
 
 Đã chạy thật trên PostgreSQL 17 cô lập, bằng chính trình chạy migration và lệnh nhập địa giới của API: tạo role, migration từ trống, quyền từng bảng, chặn DDL của role runtime, sao lưu, khôi phục thử, khôi phục thay thế khi còn phiên đang nối, và các ca phải dừng.
+
+Ba khối `demo-template`, `create-admin`, `reset-admin-mfa` mới có unit test với Docker giả; các lệnh API bên trong đã chạy trên PostgreSQL 17 cô lập.
 
 Chưa thử, cần xem kỹ khi chạy trên DEV: Docker và Compose thật, nạp image OCI giữ digest, TLS tới PostgreSQL trong khối migration, đổi mạng, Tunnel, thời gian ngừng.

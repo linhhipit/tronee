@@ -158,6 +158,36 @@ public sealed class AuthPostgresAdminMfaTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task ALostKeyRingIsNotCountedAsAWrongCode()
+    {
+        var clock = new Clock();
+        await using var fixture = await IdentityFixture.StartAsync(clock: clock);
+        var (adminId, secret, session) = await EnrollAsync(fixture, clock);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        using (var wrong = await fixture.PostAsync(Verify, new { Code = "wrong!" }, access: session.Access))
+            await AuthEndpointsTests.AssertProblemAsync(wrong, HttpStatusCode.BadRequest, "admin_mfa_code_invalid");
+
+        // The same credential, protected by a key ring that this server does not have.
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        var known = scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(AdminMfa.ProtectionPurpose, adminId.ToString("D"));
+        var lost = new EphemeralDataProtectionProvider().CreateProtector(AdminMfa.ProtectionPurpose, adminId.ToString("D"));
+        var row = await db.Set<AdminMfaEnrollment>().SingleAsync();
+        row.CredentialRef = lost.Protect(known.Unprotect(row.CredentialRef!));
+        await db.SaveChangesAsync();
+
+        for (var attempt = 0; attempt <= AdminMfa.MaximumFailures; attempt++)
+        {
+            using var unavailable = await fixture.PostAsync(Verify, new { Code = CodeFor(secret, clock) }, access: session.Access);
+            await AuthEndpointsTests.AssertProblemAsync(unavailable, HttpStatusCode.ServiceUnavailable, "admin_mfa_credential_unavailable");
+        }
+
+        await db.Entry(row).ReloadAsync();
+        Assert.Equal((1, null), (row.FailedAttempts, row.LockedUntil));
+    }
+
+    [FixtureFact(OptIn)]
     public async Task RestartingAnEnrollmentKeepsTheLock()
     {
         var clock = new Clock();

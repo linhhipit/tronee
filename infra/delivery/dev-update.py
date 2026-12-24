@@ -695,27 +695,50 @@ COMMIT;""")
         f"{RUNTIME} keeps its password and cannot change the schema")
 
 
-def run_operator(release, *command):
-    """Run one API operator command as the migration role, on the data network only."""
+def run_operator(release, *command, role=MIGRATOR):
+    """Run one API operator command on the data network only. It receives no secret but its connection string."""
     name = "tronee-dev-operator"
+    setting, environment = "ConnectionStrings__Postgres", None
+    credentials = ("--env-file", CONFIG / "migrator.env")
+    if role == RUNTIME:
+        credentials, environment = ("--env", setting), {setting: read_env(CONFIG / "api.env")[setting]}
     try:
         return docker(
             "run", "--rm", "--name", name, "--network", DATA_NETWORK, "--read-only",
             "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges:true", "--env-file", CONFIG / "migrator.env",
+            "--security-opt", "no-new-privileges:true", *credentials,
             "--mount", f"type=bind,src={CONFIG / 'dev-ca.crt'},dst=/run/tronee/dev-ca.crt,readonly",
-            release["images"]["api"], *command, timeout=300, label=f"API {command[0]}").decode().strip()
+            release["images"]["api"], *command, env=environment, timeout=300, label=f"API {command[0]}").decode().strip()
     except Stop:
         # A lost client can leave the container running. Stop only this one.
         subprocess.run([DOCKER, "stop", "--time", "10", name], capture_output=True, timeout=30)
         raise
 
 
-def phase_import_units(args):
+def operator_release(args):
     release = load_release(args.manifest, args.revision)
     check_checkout(args.revision)
     check_images(release)
     require(history() == expected_migrations(), "Run the migrate phase first")
+    return release
+
+
+def phase_create_admin(args):
+    say(run_operator(operator_release(args), "--create-first-admin", "--email", args.email,
+                     "--permissions", args.permissions, "--reason", args.reason, role=RUNTIME))
+
+
+def phase_reset_admin_mfa(args):
+    say(run_operator(operator_release(args), "--reset-admin-mfa", "--email", args.email,
+                     "--reason", args.reason, role=RUNTIME))
+
+
+def phase_demo_template(args):
+    say(run_operator(operator_release(args), "--create-demo-contract-template"))
+
+
+def phase_import_units(args):
+    release = operator_release(args)
     source = ROOT / "src/Tronee.Api" / UNITS
     require(source.is_file(), "This release has no administrative unit import")
     require(sql('SELECT count(*) FROM "RentalProperties";') == "0" or args.allow_existing_properties,
@@ -938,6 +961,14 @@ def parser():
     phase("migrate", phase_migrate, release=True, text="Apply migrations and exact runtime grants")
     command = phase("import-units", phase_import_units, release=True, text="Load provinces and wards")
     command.add_argument("--allow-existing-properties", action="store_true")
+    phase("demo-template", phase_demo_template, release=True, text="Create the contract template record of the demo")
+    command = phase("create-admin", phase_create_admin, release=True, text="Turn a verified account into the first Admin")
+    command.add_argument("--email", required=True)
+    command.add_argument("--permissions", default="property-review,landlord-verification")
+    command.add_argument("--reason", required=True)
+    command = phase("reset-admin-mfa", phase_reset_admin_mfa, release=True, text="Remove the MFA of an Admin who lost it")
+    command.add_argument("--email", required=True)
+    command.add_argument("--reason", required=True)
     phase("check-db", phase_check_db, text="Check history, grants and roles")
     command = phase("deploy", phase_deploy, release=True, text="Start the applications of a release")
     command.add_argument("--recreate-network", action="store_true")

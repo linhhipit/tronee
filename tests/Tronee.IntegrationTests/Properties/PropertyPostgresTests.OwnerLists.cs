@@ -93,6 +93,9 @@ public sealed partial class PropertyPostgresTests
             using var hidden = await fixture.SendAsync(address, token);
             await AuthEndpointsTests.AssertProblemAsync(hidden, HttpStatusCode.NotFound, "property_not_found");
         }
+        var tenant = await fixture.AccountAsync(AuthRoles.Tenant);
+        using (var forbidden = await fixture.SendAsync(path, tenant.Token))
+            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await fixture.SendAsync(path)).StatusCode);
     }
 

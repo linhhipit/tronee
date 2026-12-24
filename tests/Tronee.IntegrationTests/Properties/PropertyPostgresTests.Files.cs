@@ -96,6 +96,74 @@ public sealed partial class PropertyPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task Files_AdminViewsAreRecordedBeforeTheDataIsReturned()
+    {
+        await using var s3 = await FakeS3Server.StartAsync();
+        await using var fixture = await PropertyFixture.StartAsync(s3);
+        var owner = await fixture.AccountAsync(AuthRoles.Tenant);
+        var id = await fixture.SubmitAsync(owner.Token,
+            WithDocuments(UploadId(await UploadAsync(fixture, DocumentUploads, owner.Token, Pdf))));
+        var detail = await fixture.ReadAsync($"/api/properties/{id}", owner.Token);
+        var document = Assert.Single(detail.GetProperty("documents").EnumerateArray()).GetProperty("id").GetGuid();
+        var application = $"/api/admin/property-applications/{id}";
+        var file = $"{application}/documents/{document}";
+        var reviewer = await fixture.AccountAsync(AuthRoles.Admin);
+        await fixture.EnableAdminAsync(reviewer.Id, id);
+        var unscoped = await fixture.AccountAsync(AuthRoles.Admin);
+        await fixture.EnableAdminAsync(unscoped.Id, Guid.NewGuid());
+        var withoutMfa = await fixture.AccountAsync(AuthRoles.Admin);
+
+        // Nothing is recorded when nothing is returned.
+        foreach (var (path, token, status) in new[]
+        {
+            (application, unscoped.Token, HttpStatusCode.NotFound), (file, unscoped.Token, HttpStatusCode.NotFound),
+            (application, withoutMfa.Token, HttpStatusCode.Forbidden), (file, withoutMfa.Token, HttpStatusCode.Forbidden),
+            ($"{application}/documents/{Guid.NewGuid()}", reviewer.Token, HttpStatusCode.NotFound),
+            ("/api/admin/property-applications", reviewer.Token, HttpStatusCode.OK),
+            ($"/api/properties/{id}/documents/{document}", owner.Token, HttpStatusCode.OK)
+        })
+        {
+            using var response = await fixture.SendAsync(path, token);
+            Assert.Equal(status, response.StatusCode);
+        }
+        s3.Intercept = request => Task.FromResult<int?>(request.Method == "GET" ? 503 : null);
+        using (var unavailable = await fixture.SendAsync(file, reviewer.Token))
+            await AssertProblemAsync(unavailable, HttpStatusCode.ServiceUnavailable, "file_storage_unavailable");
+        s3.Intercept = null;
+        Assert.Empty(await ViewsAsync());
+
+        await fixture.BlockAdminAuditAsync(true);
+        foreach (var path in (string[])[application, file])
+        {
+            using var refused = await fixture.SendAsync(path, reviewer.Token);
+            Assert.Equal(HttpStatusCode.InternalServerError, refused.StatusCode);
+            var body = await refused.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("%PDF", body, StringComparison.Ordinal);
+            Assert.DoesNotContain(document.ToString(), body, StringComparison.Ordinal);
+        }
+        await fixture.BlockAdminAuditAsync(false);
+        Assert.Empty(await ViewsAsync());
+
+        using (var opened = await fixture.SendAsync(application, reviewer.Token))
+            Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        using (var opened = await fixture.SendAsync(file, reviewer.Token))
+            await AssertDocumentAsync(opened, document);
+        Assert.Equal(
+        [
+            (reviewer.Id, "property-application-viewed", "PropertyApplication", (Guid?)id, "Admin mở hồ sơ tài sản để duyệt."),
+            (reviewer.Id, "property-document-viewed", "PropertyDocument", document, "Admin mở giấy tờ riêng tư để duyệt.")
+        ], await ViewsAsync());
+
+        async Task<(Guid, string, string, Guid?, string)[]> ViewsAsync()
+        {
+            await using var scope = fixture.App.Services.CreateAsyncScope();
+            var events = await scope.ServiceProvider.GetRequiredService<TroneeDbContext>().Set<AdminAuditEvent>().AsNoTracking()
+                .Where(item => item.Action.EndsWith("-viewed")).OrderBy(item => item.Action).ToListAsync();
+            return [.. events.Select(item => (item.ActorUserId, item.Action, item.TargetType, item.TargetId, item.Reason))];
+        }
+    }
+
+    [FixtureFact(OptIn)]
     public async Task Files_DocumentUploadBelongsToOneOwnerPurposeAndProperty()
     {
         await using var s3 = await FakeS3Server.StartAsync();
