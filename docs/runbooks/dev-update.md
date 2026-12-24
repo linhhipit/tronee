@@ -28,7 +28,9 @@ Mỗi đợt có sao lưu riêng. Khôi phục thử chạy sau đợt 1 và ph�
 1. SHA đầy đủ đã merge vào `develop`, CI đạt trên đúng SHA đó.
 2. Tệp Git bundle chứa SHA, kèm SHA-256 của tệp.
 3. Xác nhận đã dừng việc nặng trên máy. **PO báo TL trước khối 2.4 ít nhất 15 phút**: máy có 2 CPU và đang chạy các worker.
-4. Kết quả chạy bản đang dùng trên cơ sở dữ liệu có migration của bản mới. Chưa có thì không bắt đầu. Đợt 2: đã có, xem bảng ở mục 6.1. Đợt 3: chỉ cần nếu bản đợt 3 thêm migration so với đợt 2.
+4. Đợt 2 và đợt 3: kết quả chạy bản đang dùng trên cơ sở dữ liệu đã có migration và quyền của bản mới. Chưa có thì không bắt đầu, kể cả khi bản mới không thêm migration, vì bước `migrate` luôn đặt lại quyền của role runtime.
+   - Đợt 2: đã có, xem bảng ở mục 6.1. Chỉ đúng khi bản đợt 1 là `352e62d1` và bản đợt 2 không có migration hay quyền nào khác bản đã thử.
+   - Đợt 3: chưa có. TL chạy thử sau khi chốt SHA của đợt 3.
 
 ### 2.2. Ghi tham số của đợt
 
@@ -281,7 +283,7 @@ RUN
 
 ## 5. Đợt 3
 
-1. Nếu bản đợt 3 thêm migration so với đợt 2: có kết quả chạy bản đợt 2 trên cơ sở dữ liệu mới (mục 2.1).
+1. Có kết quả chạy bản đợt 2 trên cơ sở dữ liệu mới (mục 2.1).
 2. Làm lại 2.1 đến 2.5 với SHA mới, rồi chạy:
 
 ```bash
@@ -489,12 +491,14 @@ Chỉ dùng trên DEV. Bản đợt 2 đã có mã KYC nhưng để tắt; đợ
 
 ### 8.1. Bật
 
-Khối của đợt 3 (mục 5) đã bật sẵn bằng `configure --kyc-simulated`. Chỉ dùng khối dưới để bật lại sau khi đã tắt, khi DEV đang chạy đúng bản `revision` trong `next.env`:
+Khối của đợt 3 (mục 5) đã bật sẵn bằng `configure --kyc-simulated`. Chỉ dùng khối dưới để bật lại sau khi đã tắt. Khối dừng nếu DEV không chạy đúng bản `revision` trong `next.env`:
 
 ```bash
 sudo bash <<'RUN'
 set -euo pipefail
 . /var/lib/tronee-dev-release/next.env
+running=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["revision"])' /var/lib/tronee-dev-release/current/manifest.json)
+test "$running" = "$revision" || { echo "STOP: DEV đang chạy $running, khác revision trong next.env"; exit 1; }
 update="$source/infra/delivery/dev-update.py"
 python3 -B "$update" configure --kyc-simulated
 python3 -B "$update" deploy "$manifest" "$revision"
@@ -524,13 +528,21 @@ sudo bash <<'RUN'
 set -euo pipefail
 . /var/lib/tronee-dev-release/next.env
 env=/etc/tronee-apps/development/api.env
+running=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["revision"])' /var/lib/tronee-dev-release/current/manifest.json)
 flock -n /run/tronee-dev-bootstrap.lock sed -i '/^Kyc__/d' "$env" || { echo 'STOP: không sửa được api.env'; exit 1; }
 test "$(stat -c '%U %a' "$env")" = 'root 600' || { echo 'STOP: sai quyền api.env'; exit 1; }
-python3 -B "$source/infra/delivery/dev-update.py" deploy "$manifest" "$revision"
+update="$source/infra/delivery/dev-update.py"
+if [ "$running" = "$revision" ]; then
+  python3 -B "$update" deploy "$manifest" "$revision"
+else
+  python3 -B "$update" rollback "$revision"
+fi
 RUN
 ```
 
-Mong đợi: `OK deploy`, rồi khối 8.2 in `0`. Khi tắt:
+Khối khởi động lại đúng bản DEV đang chạy. Sau khi đã lùi, `next.env` vẫn ghi bản đã rời đi; khi đó khối dùng `rollback` như khi chạy lại khối 6.1, vì `deploy` sẽ đưa bản đó quay lại.
+
+Mong đợi: `OK deploy` hoặc `OK rollback`, rồi khối 8.2 in `0`. Khi tắt:
 
 - `/api/kyc/*` trả 404. Kết quả mô phỏng đã lưu vẫn còn nhưng không được tính là KYC hợp lệ, nên không nộp được hồ sơ tài sản mới.
 - Hồ sơ đang chờ duyệt không còn kết quả sàng lọc nên Admin không mở hay duyệt được cho tới khi bật lại. Hồ sơ đã duyệt không đổi.
