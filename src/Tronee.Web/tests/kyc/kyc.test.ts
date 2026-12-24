@@ -868,3 +868,158 @@ test('KycPage: opened before sign-in, it opens again after it', async (t) => {
   await app.focusWindow();
   await app.see(() => app.url.pathname === '/kyc', 'the KYC page');
 });
+
+const unverified = {
+  simulated: true,
+  notice: sampleNotice,
+  hasCurrentKyc: false,
+  status: 'Unverified',
+  identity: null,
+  activeSession: null,
+};
+
+async function openKyc(
+  t: TestContext,
+  answer: (path: string, init?: RequestInit) => Response | Promise<Response>,
+) {
+  let dom: ReturnType<typeof installDom> | undefined;
+  const app = await openApp(t, {
+    installDom: (context) => (dom = installDom(context)),
+    path: '/kyc',
+    workspaces: tenantWorkspaces,
+    answer,
+  });
+  const press = async (label: string) => {
+    const button = findButton(app.container, label);
+    assert.ok(button, label);
+    await act(async () => button.click());
+    await app.settle();
+  };
+  const focused = () => dom?.doc.activeElement?.textContent;
+  return { ...app, press, focused };
+}
+const started = () =>
+  Response.json(
+    {
+      simulated: true,
+      notice: sampleNotice,
+      reused: false,
+      session: sampleSession,
+    },
+    { status: 201 },
+  );
+
+test('KycPage: the status cannot be reloaded while a session is being created', async (t) => {
+  const gate = deferred<Response>();
+  const { server, container, press, settle } = await openKyc(t, (path) =>
+    path === '/api/kyc/sessions' ? gate.promise : Response.json(unverified),
+  );
+  await press('Bắt đầu xác minh mô phỏng');
+  const { length } = server.sent;
+  const reload = findButton(container, 'Tải lại trạng thái');
+  assert.equal(reload?.disabled, true);
+  await press('Tải lại trạng thái');
+  assert.equal(server.sent.length, length);
+  await act(async () => gate.resolve(started()));
+  await settle();
+  assert.ok(findButton(container, 'Hoàn tất kịch bản'));
+});
+
+for (const [scenario, radio, answer, shown] of [
+  [
+    'Rejected',
+    1,
+    { status: 'Unverified', identity: null, session: 'Failed' },
+    [/Chưa xác minh/, /Đã hoàn tất phiên mô phỏng: Bị từ chối/],
+  ],
+  [
+    'ExpiredDocument',
+    2,
+    {
+      status: 'Expired',
+      identity: {
+        ...sampleIdentity,
+        documentExpiresOn: '2026-12-22',
+        isExpired: true,
+      },
+      session: 'Expired',
+    },
+    [
+      /Giấy tờ đã hết hạn/,
+      /22\/12\/2026 \(Đã hết hạn\)/,
+      /Đã hoàn tất phiên mô phỏng: Giấy tờ đã hết hạn/,
+    ],
+  ],
+] as const)
+  test(`KycPage: ${scenario} shows its result, gives no way to submit and moves the focus`, async (t) => {
+    const bodies: unknown[] = [];
+    const { container, press, focused } = await openKyc(t, (path, init) => {
+      if (path === '/api/kyc/sessions') return started();
+      if (!path.endsWith('/complete')) return Response.json(unverified);
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        simulated: true,
+        notice: sampleNotice,
+        scenario,
+        hasCurrentKyc: false,
+        status: answer.status,
+        identity: answer.identity,
+        session: {
+          ...sampleSession,
+          status: answer.session,
+          completedAt: '2026-12-23T13:38:00Z',
+        },
+      });
+    });
+    await press('Bắt đầu xác minh mô phỏng');
+    assert.equal(focused(), 'Chọn kịch bản mô phỏng');
+    const option = container
+      .querySelectorAll('input')
+      .filter((input) => input.type === 'radio')[radio];
+    await act(async () => option?.click());
+    await press('Hoàn tất kịch bản');
+    assert.deepEqual(bodies, [{ scenario }]);
+    for (const text of shown) assert.match(container.textContent, text);
+    assert.equal(focused(), 'Trạng thái hiện tại');
+    assert.ok(findButton(container, 'Bắt đầu xác minh mô phỏng'));
+    assert.ok(
+      !container
+        .querySelectorAll('a')
+        .some((link) => link.getAttribute('href') === '/tai-san/nop-ho-so'),
+    );
+  });
+
+test('KycPage: opening the page leaves the focus alone', async (t) => {
+  const { focused } = await openKyc(t, () =>
+    Response.json({
+      ...unverified,
+      status: 'Pending',
+      activeSession: sampleSession,
+    }),
+  );
+  assert.notEqual(focused(), 'Chọn kịch bản mô phỏng');
+});
+
+test('KycPage: another account found by the check sees only its own state', async (t) => {
+  let owner = 'user-1';
+  const { container, server, startCheck } = await openKyc(t, () =>
+    Response.json(
+      owner === 'user-1'
+        ? {
+            ...unverified,
+            hasCurrentKyc: true,
+            status: 'Verified',
+            identity: sampleIdentity,
+          }
+        : unverified,
+    ),
+  );
+  assert.match(container.textContent, /A1B2C3D4/);
+  const finish = await startCheck('rejected');
+  owner = 'user-2';
+  server.user = owner;
+  await finish();
+  assert.doesNotMatch(container.textContent, /A1B2C3D4/);
+  assert.match(container.textContent, /Chưa xác minh/);
+  assert.ok(findButton(container, 'Bắt đầu xác minh mô phỏng'));
+});
