@@ -18,7 +18,7 @@ export function ListingLoader<T>({
   load: Load<T>;
   subject: 'Phòng' | 'Tài sản';
   missingLink?: ReactNode;
-  children: (data: T) => ReactNode;
+  children: (data: T, reload: () => void) => ReactNode;
 }) {
   const { pathname } = useLocation();
   const [attempt, setAttempt] = useState(0);
@@ -49,7 +49,13 @@ export function ListingLoader<T>({
       document.title = formatPageTitle(pathname, heading?.textContent);
   }, [outcome, pathname]);
 
-  if (outcome && 'data' in outcome) return children(outcome.data);
+  const reload = () => {
+    setAttempt(attempt + 1);
+    // The button goes away, so the focus moves to the page.
+    document.querySelector<HTMLElement>('main')?.focus();
+  };
+
+  if (outcome && 'data' in outcome) return children(outcome.data, reload);
   if (!outcome) {
     return (
       <div className="listing">
@@ -80,14 +86,7 @@ export function ListingLoader<T>({
           ? 'Chưa đọc được thông tin này. Hãy thử lại sau.'
           : 'Chưa tải được thông tin. Hãy kiểm tra kết nối rồi thử lại.'}
       </p>
-      <button
-        type="button"
-        onClick={() => {
-          setAttempt(attempt + 1);
-          // The button goes away, so the focus moves to the page.
-          document.querySelector<HTMLElement>('main')?.focus();
-        }}
-      >
+      <button type="button" onClick={reload}>
         Thử lại
       </button>
       <Link to="/">Về trang chủ</Link>

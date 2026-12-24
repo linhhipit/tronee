@@ -161,11 +161,12 @@ function readProperty(value: unknown): PropertyListing {
 
 const guid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-// No account data goes with the request: everyone sees the same listing.
+// Everyone sees the same listing, so no token goes with the request. Cookies do:
+// Development sits behind Cloudflare Access, which knows a visitor by a cookie.
 async function read(ids: readonly string[], path: string, signal: AbortSignal) {
   if (!ids.every((id) => guid.test(id))) throw new ListingError('not-found');
   const response = await fetch(path, {
-    credentials: 'omit',
+    credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),

@@ -186,7 +186,8 @@ test('a property page shows its public data without any account data', async (t)
     [propertyUrl],
   );
   const { init } = page.sent[0]!;
-  assert.equal(init.credentials, 'omit');
+  // Cloudflare Access on Development needs its cookie on this request.
+  assert.equal(init.credentials, 'same-origin');
   assert.equal(new Headers(init.headers).has('Authorization'), false);
 });
 
@@ -261,14 +262,19 @@ test('a room is gone when its property was hidden between the two answers', asyn
   assert.ok(page.text().includes('Không tìm thấy phòng'));
 });
 
-test('a room stays readable when only its property fails', async (t) => {
-  const page = await open(t, roomPath, {
+test('a room stays readable when only its property fails, and can load it again', async (t) => {
+  const answers: Answers = {
     [roomUrl]: roomDetail,
     [propertyUrl]: new Response(null, { status: 503 }),
-  });
+  };
+  const page = await open(t, roomPath, answers);
   assert.ok(page.text().includes('Phòng 302'));
-  assert.ok(page.text().includes('Chưa tải được địa chỉ.'));
+  assert.ok(page.text().includes('Chưa tải được địa chỉ và nội quy.'));
   assert.deepEqual(page.links(), [propertyPath]);
+  answers[propertyUrl] = property;
+  await page.click(findButton(page.main, 'Tải lại'));
+  assert.ok(page.text().includes('123 Đường Hoa Sứ'));
+  assert.ok(page.doc.activeElement === page.main);
 });
 
 test('an address that is no listing id is not sent to the API', async (t) => {

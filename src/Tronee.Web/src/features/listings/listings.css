@@ -10,7 +10,8 @@
 }
 
 .listing > a,
-.listing > button {
+.listing > button,
+.listing > header > button {
   inline-size: fit-content;
 }
 

@@ -43,9 +43,11 @@ async function loadRoom(
 function Room({
   propertyPath,
   data: { room, property },
+  reload,
 }: {
   propertyPath: string;
   data: RoomWithProperty;
+  reload: () => void;
 }) {
   return (
     <article className="listing">
@@ -56,7 +58,16 @@ function Room({
           <p className="listing-muted">Giá tùy số người ở</p>
         )}
         <p>{roomStatusLabels[room.status]}</p>
-        <p>{property ? property.address : 'Chưa tải được địa chỉ.'}</p>
+        {property ? (
+          <p>{property.address}</p>
+        ) : (
+          <>
+            <p role="alert">Chưa tải được địa chỉ và nội quy.</p>
+            <button type="button" onClick={reload}>
+              Tải lại
+            </button>
+          </>
+        )}
         <Link to={propertyPath}>{property?.name ?? 'Xem tài sản'}</Link>
       </header>
       <ListingGallery images={room.images} name={`Phòng ${room.roomNumber}`} />
@@ -122,8 +133,13 @@ export function RoomPage() {
       subject="Phòng"
       missingLink={<Link to={propertyPath}>Xem tài sản</Link>}
     >
-      {(data) => (
-        <Room key={data.room.id} propertyPath={propertyPath} data={data} />
+      {(data, reload) => (
+        <Room
+          key={data.room.id}
+          propertyPath={propertyPath}
+          data={data}
+          reload={reload}
+        />
       )}
     </ListingLoader>
   );
