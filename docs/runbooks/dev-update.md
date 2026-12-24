@@ -313,6 +313,12 @@ RUN
 
 `demo-template` chạy lệnh `--create-demo-contract-template` của API bằng role migration, tạo bản ghi "Mẫu trình diễn, không có giá trị pháp lý". Chạy lại thì báo `already exists` và không đổi gì.
 
+`service-types` chạy lệnh `--create-billing-service-types` của API, cũng bằng role migration. Lệnh thêm các loại dịch vụ còn thiếu trong Điện, Nước, Internet và Phí rác. Chạy lại không đổi tên, icon, đơn vị đồng hồ của loại đã có và không bật lại loại đã tắt. Chạy một lần sau `migrate` của bản đầu tiên có lệnh này:
+
+```bash
+python3 -B "$update" service-types "$manifest" "$revision"
+```
+
 ### 5.1. Tạo Admin đầu tiên
 
 1. Trên Web, đăng ký một tài khoản riêng cho Admin và xác minh email. Tài khoản này không dùng được không gian Người thuê hay Chủ trọ.

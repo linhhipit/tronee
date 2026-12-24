@@ -277,12 +277,15 @@ class DevUpdateTests(unittest.TestCase):
             self.assertNotIn("--env-file", call.args)
             self.assertNotIn("<s", " ".join(map(str, call.args)))
 
-    def test_demo_template_uses_the_migration_role(self):
-        code, call, _ = self.operate("demo-template")
-        self.assertEqual((code, call.args[-1]), (0, "--create-demo-contract-template"))
-        self.assertEqual(call.args[call.args.index("--env-file") + 1], self.config / "migrator.env")
-        self.assertNotIn("--env", call.args)
-        self.assertIsNone(call.kwargs["env"])
+    def test_catalog_commands_use_the_migration_role(self):
+        for phase, command in (("demo-template", "--create-demo-contract-template"),
+                               ("service-types", "--create-billing-service-types")):
+            with self.subTest(phase):
+                code, call, _ = self.operate(phase)
+                self.assertEqual((code, call.args[-1]), (0, command))
+                self.assertEqual(call.args[call.args.index("--env-file") + 1], self.config / "migrator.env")
+                self.assertNotIn("--env", call.args)
+                self.assertIsNone(call.kwargs["env"])
 
     def test_operator_phases_stop_on_an_old_schema_or_a_refused_command(self):
         code, call, _ = self.operate("demo-template", applied=())

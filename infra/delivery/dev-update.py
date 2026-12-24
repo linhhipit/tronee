@@ -737,6 +737,10 @@ def phase_demo_template(args):
     say(run_operator(operator_release(args), "--create-demo-contract-template"))
 
 
+def phase_service_types(args):
+    say(run_operator(operator_release(args), "--create-billing-service-types"))
+
+
 def phase_import_units(args):
     release = operator_release(args)
     source = ROOT / "src/Tronee.Api" / UNITS
@@ -962,6 +966,7 @@ def parser():
     command = phase("import-units", phase_import_units, release=True, text="Load provinces and wards")
     command.add_argument("--allow-existing-properties", action="store_true")
     phase("demo-template", phase_demo_template, release=True, text="Create the contract template record of the demo")
+    phase("service-types", phase_service_types, release=True, text="Add the missing billing service types")
     command = phase("create-admin", phase_create_admin, release=True, text="Turn a verified account into the first Admin")
     command.add_argument("--email", required=True)
     command.add_argument("--permissions", default="property-review,landlord-verification")
