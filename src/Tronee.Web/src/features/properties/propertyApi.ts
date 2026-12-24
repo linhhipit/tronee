@@ -655,7 +655,9 @@ export function isUnknownOutcome(error: unknown): boolean {
 export function isPublicationUnsettled(error: unknown): boolean {
   return (
     isUnknownOutcome(error) ||
-    (error instanceof IdentityError && error.code === 'property_state_conflict')
+    (error instanceof IdentityError &&
+      (error.code === 'property_state_conflict' ||
+        error.code === 'room_state_conflict'))
   );
 }
 

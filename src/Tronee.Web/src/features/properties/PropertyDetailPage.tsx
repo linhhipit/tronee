@@ -35,6 +35,7 @@ import type {
   PropertyTypeOption,
   RentalPolicyDetail,
 } from './propertyTypes';
+import { PropertyRooms } from './PropertyRooms';
 import { PropertyAccess } from './PropertyAccess';
 import './properties.css';
 
@@ -1036,6 +1037,9 @@ function Detail({
                 {rentBusy ? 'Đang lưu giá…' : 'Lưu giá thuê nguyên căn'}
               </button>
             </form>
+          )}
+          {type?.rentalMode === 'ByRoom' && (
+            <PropertyRooms request={request} propertyId={property.id} />
           )}
         </>
       )}
