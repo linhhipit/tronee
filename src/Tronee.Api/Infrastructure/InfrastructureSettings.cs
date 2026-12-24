@@ -50,6 +50,16 @@ internal static class InfrastructureSettings
         return options;
     }
 
+    /// <summary>For the operator commands. No request waits for them, and a cold start on a busy server can take longer
+    /// to connect than the API allows itself.</summary>
+    public static NpgsqlConnectionStringBuilder OperatorPostgres(string? value)
+    {
+        var options = Postgres(value);
+        options.Timeout = 15;
+        options.CommandTimeout = 60;
+        return options;
+    }
+
     public static ConfigurationOptions Redis(string? value)
     {
         const string setting = "ConnectionStrings:Redis";

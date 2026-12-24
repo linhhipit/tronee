@@ -40,8 +40,7 @@ internal static class ImportAdministrativeUnits
     private static async Task ImportAsync(IConfiguration configuration, string manifestPath)
     {
         var units = await AdministrativeUnitsFile.LoadAsync(manifestPath, CancellationToken.None);
-        var connection = InfrastructureSettings.Postgres(configuration.GetConnectionString("Postgres"));
-        connection.CommandTimeout = 30;
+        var connection = InfrastructureSettings.OperatorPostgres(configuration.GetConnectionString("Postgres"));
         await using var source = NpgsqlDataSource.Create(connection.ConnectionString);
         var options = new DbContextOptionsBuilder<TroneeDbContext>();
         TroneeDbContext.ConfigurePostgres(options, source);

@@ -20,7 +20,7 @@ internal static class CreateDemoContractTemplate
             return;
         }
 
-        var connection = InfrastructureSettings.Postgres(configuration.GetConnectionString("Postgres"));
+        var connection = InfrastructureSettings.OperatorPostgres(configuration.GetConnectionString("Postgres"));
         await using var source = NpgsqlDataSource.Create(connection.ConnectionString);
         var options = new DbContextOptionsBuilder<TroneeDbContext>();
         TroneeDbContext.ConfigurePostgres(options, source);
