@@ -10,8 +10,11 @@
 //   TRONEE_JOURNEY_ACCESS       optional, 1 puts a stand-in for Cloudflare Access in front of Nginx
 //   TRONEE_JOURNEY_LAST_STEP    optional, the name of the step to stop after
 //   TRONEE_JOURNEY_LOCAL_TLS    optional, 1 accepts the test certificate of a local media origin
+//   TRONEE_JOURNEY_OUTER_SANDBOX  optional, 1 turns the Chromium sandbox off. Only for a run that is
+//                               already inside its own sandbox
 //   TRONEE_CHROMIUM_EXECUTABLE  optional, otherwise the installed Chrome
-//   PGHOST, PGDATABASE, PGUSER  and other libpq settings for psql
+//   PGHOST                      the directory of a Unix socket, or this computer
+//   PGDATABASE, PGUSER          and other libpq settings for psql
 //
 // Before the run: migrate the database, import the administrative units, create the demo contract
 // template and start the API with object storage and Kyc:Mode=Simulated. No Admin may exist yet.
@@ -43,6 +46,15 @@ assert.equal(new URL(webOrigin).protocol, "http:");
 assert.equal(new URL(webOrigin).hostname, "localhost");
 assert.equal(new URL(mediaOrigin).origin, mediaOrigin);
 assert.equal(new URL(mediaOrigin).protocol, "https:");
+// The journey changes accounts with psql, so the database must be on this computer. libpq reads a
+// list of hosts from PGHOST, and the other two settings can replace it.
+const { PGHOST = "", PGHOSTADDR, PGSERVICE } = process.env;
+assert.ok(
+  (path.isAbsolute(PGHOST) && !PGHOST.includes(",")) ||
+    ["localhost", "127.0.0.1", "::1"].includes(PGHOST),
+  "PGHOST must be a Unix socket directory or this computer",
+);
+assert.ok(!PGHOSTADDR && !PGSERVICE, "Unset PGHOSTADDR and PGSERVICE");
 assert.ok(path.isAbsolute(apiCommand));
 assert.ok(path.isAbsolute(output));
 
@@ -143,7 +155,6 @@ const browser = await chromium.launch({
   ...(process.env.TRONEE_CHROMIUM_EXECUTABLE
     ? { executablePath: process.env.TRONEE_CHROMIUM_EXECUTABLE }
     : { channel: "chrome" }),
-  // Only for a run that is already inside its own sandbox.
   chromiumSandbox: process.env.TRONEE_JOURNEY_OUTER_SANDBOX !== "1",
 });
 
@@ -240,15 +251,17 @@ const looks = [
 
 // Checks one screen in every look without loading it again.
 async function look(page, name) {
+  // The MFA key must not stay in a file or a log.
+  const key = page.locator(".access-secret code");
+  const showsKey = (await key.count()) > 0;
   for (const { name: suffix, width, colorScheme } of looks) {
     await page.setViewportSize({ width, height: 850 });
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
     const label = `demo-${name}-${suffix}`;
-    // The MFA key must not stay in a file.
     await page.screenshot({
       path: path.join(output, label + ".png"),
       fullPage: true,
-      mask: [page.locator(".access-secret code")],
+      mask: [key],
     });
     assert.ok(
       await page.evaluate(
@@ -260,7 +273,10 @@ async function look(page, name) {
       .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
       .analyze();
     assert.deepEqual(
-      violations.map(({ id, nodes }) => [id, nodes[0]?.html]),
+      violations.map(({ id, nodes }) => [
+        id,
+        showsKey ? nodes[0]?.target : nodes[0]?.html,
+      ]),
       [],
       label,
     );
@@ -290,11 +306,29 @@ async function signIn(page, email) {
 // Every step starts from the pages and records that the steps before it left.
 let landlord;
 let admin;
+let guest;
 let propertyId;
 let roomId;
 
 const propertyStatus = () =>
   sql(`SELECT "Status" FROM "RentalProperties" WHERE "Id" = '${propertyId}'`);
+
+// Reads the review queue as the page does, with the bearer token that the page used last.
+function reviewQueue(page) {
+  let bearer;
+  page.on("request", (request) => {
+    bearer = request.headers().authorization ?? bearer;
+  });
+  return async () => {
+    assert.match(bearer ?? "", /^Bearer ./);
+    return page.evaluate(async (authorization) => {
+      const response = await fetch("/api/admin/property-applications", {
+        headers: { authorization },
+      });
+      return { status: response.status, body: await response.text() };
+    }, bearer);
+  };
+}
 
 const steps = {
   async "dang-ky"() {
@@ -355,6 +389,9 @@ const steps = {
     propertyId = new URL(landlord.url()).pathname.split("/").at(-1);
     assert.match(propertyId, uuid);
     assert.equal(propertyStatus(), "Pending");
+    // The owner reads names, not the codes of the catalogue.
+    await expect(landlord.getByRole("main")).toContainText("Phường Thanh Khê");
+    await expect(landlord.getByRole("main")).not.toContainText("mã xã");
     await look(landlord, "property-pending");
   },
 
@@ -375,11 +412,16 @@ const steps = {
       ],
       { stdio: ["ignore", "ignore", "inherit"] },
     );
+    const readQueue = reviewQueue(admin);
     await signIn(admin, adminEmail);
     await expect(heading(admin, "Bật xác thực hai lớp")).toBeVisible();
     await open(admin, "/quan-tri/duyet-tai-san", "Duyệt tài sản");
-    // No right to review before the second factor.
+    // No right to review before the second factor, on the page and in the API.
+    await expect(mainLink(admin, "Xác thực hai lớp")).toBeVisible();
     await expect(admin.getByText(propertyName)).toHaveCount(0);
+    const refused = await readQueue();
+    assert.equal(refused.status, 403);
+    assert.ok(!refused.body.includes(propertyId));
     await mainLink(admin, "Xác thực hai lớp").click();
     await button(admin, "Tạo khóa thiết lập").click();
     const key = admin.locator(".access-secret code");
@@ -390,6 +432,10 @@ const steps = {
     await button(admin, "Bật xác thực").click();
     await expect(heading(admin, "Duyệt tài sản")).toBeVisible();
     await expect(mainLink(admin, propertyName)).toBeVisible();
+    // The same call works now, so the refusal came from the missing factor.
+    const queue = await readQueue();
+    assert.equal(queue.status, 200);
+    assert.ok(queue.body.includes(propertyId));
     await look(admin, "admin-queue");
   },
 
@@ -496,7 +542,7 @@ const steps = {
 
   // A visitor without an account, in a browser of their own.
   async "khach-xem"() {
-    const guest = await newPage();
+    guest = await newPage();
     await guest.goto("/");
     await button(guest, "Kiểm tra kết nối").click();
     await expect(guest.getByText("API đang hoạt động.")).toBeVisible();
@@ -522,6 +568,43 @@ const steps = {
         .filter((name) => name !== access?.cookie.name),
       [],
     );
+  },
+
+  // A hidden property hides its published room. The landlord reads why.
+  async "an-roi-cong-khai-lai"() {
+    const roomAddress = `/tin-dang/${propertyId}/phong/${roomId}`;
+    await open(landlord, "/tai-san/" + propertyId, propertyName);
+    await button(landlord, "Gỡ công khai tài sản").click();
+    await expect(
+      landlord.getByText("Tài sản đã được gỡ công khai (chuyển sang ẩn)."),
+    ).toBeVisible();
+    assert.equal(propertyStatus(), "Hidden");
+
+    await guest.goto(roomAddress);
+    await expect(heading(guest, "Không tìm thấy phòng")).toBeVisible();
+    await expect(guest.getByRole("main")).not.toContainText(/2\.500\.000/);
+    await look(guest, "guest-room-hidden");
+
+    await mainLink(landlord, "Phòng " + roomNumber).click();
+    await expect(
+      heading(landlord, "Quản lý phòng " + roomNumber),
+    ).toBeVisible();
+    await expect(
+      landlord.getByText(/nên chưa ai ngoài bạn xem được phòng này/),
+    ).toBeVisible();
+    await expect(mainLink(landlord, "Xem trang phòng công khai")).toHaveCount(
+      0,
+    );
+    await look(landlord, "room-property-hidden");
+
+    await mainLink(landlord, "Về chi tiết tài sản").click();
+    await button(landlord, "Công khai tài sản").click();
+    await expect(
+      landlord.getByText("Tài sản đã được công khai."),
+    ).toBeVisible();
+    assert.equal(propertyStatus(), "Published");
+    await open(guest, roomAddress, "Phòng " + roomNumber);
+    await expect(guest.getByRole("main")).toContainText(/2\.500\.000/);
   },
 };
 
