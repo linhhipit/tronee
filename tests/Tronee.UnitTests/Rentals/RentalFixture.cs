@@ -51,7 +51,12 @@ internal sealed class RentalFixture : IRentalRepository
     private List<ReconciledDepositTransaction> Transactions { get; } = [];
 
     public Task<RentalResult> SendAsync(RentalTarget target, RentalPeriod period, Guid? applicant = null) =>
-        Service.SubmitAsync(new(applicant ?? Applicant, true), new(target, period, 2));
+        Service.SubmitAsync(new(applicant ?? Applicant, true), new(target, Seen(period)));
+
+    // What the form shows for the current offer. A choice without valid terms still sends some numbers.
+    public RentalTerms Seen(RentalPeriod period, int occupants = 2) =>
+        RentalRequestService.Snapshot(period, occupants, Listing.Offer, Listing.MaxOccupants, DateOnly.MinValue) ??
+        new(period, occupants, 1m, 1m, 1, null);
 
     public async Task<Guid> SubmitAsync(RentalTarget? target = null, RentalPeriod? period = null, Guid? applicant = null)
     {
@@ -198,6 +203,11 @@ internal sealed class RentalFixture : IRentalRepository
 
         public Task<RentalRequest?> GetRequestAsync(Guid id, CancellationToken cancellationToken) =>
             Task.FromResult(store.Requests.GetValueOrDefault(id));
+
+        public Task<IReadOnlyList<RentalRequest>> GetOpenRequestsAsync(Guid applicantId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<RentalRequest>>([
+                .. store.Requests.Values.Where(r => r.Target == target && r.ApplicantUserId == applicantId &&
+                    r.Status is RentalRequestStatus.Pending or RentalRequestStatus.Accepted)]);
 
         public Task<IReadOnlyList<RentalRequest>> GetPendingRequestsAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<RentalRequest>>([
