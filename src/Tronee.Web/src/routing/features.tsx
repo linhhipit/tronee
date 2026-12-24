@@ -12,6 +12,7 @@ import { KycPage } from '../features/kyc/KycPage';
 import { OwnedPropertiesPage } from '../features/properties/OwnedPropertiesPage';
 import { PropertyDetailPage } from '../features/properties/PropertyDetailPage';
 import { PropertySubmissionPage } from '../features/properties/PropertySubmissionPage';
+import { RoomManagementPage } from '../features/properties/RoomManagementPage';
 import {
   signInPath,
   switchAccountPath,
@@ -79,6 +80,14 @@ const propertyFeature: ShellFeature = {
     {
       path: '/tai-san/:propertyId/nop-lai',
       element: <PropertySubmissionPage mode="resubmit" />,
+    },
+    {
+      path: '/tai-san/:propertyId/phong/tao',
+      element: <RoomManagementPage />,
+    },
+    {
+      path: '/tai-san/:propertyId/phong/:roomId',
+      element: <RoomManagementPage />,
     },
   ],
   paths: { properties: '/tai-san', 'post-listing': '/tai-san' },

@@ -557,17 +557,22 @@ export async function change(
   await flushUi();
 }
 
-export async function chooseFile(container: FakeElement, id: string) {
+export const imageFile = () =>
+  new File([new Uint8Array(64)], 'anh.png', { type: 'image/png' });
+
+export async function chooseFile(
+  container: FakeElement,
+  id: string,
+  file = new File([new Uint8Array(64)], 'giay-to.pdf', {
+    type: 'application/pdf',
+  }),
+) {
   const field = container
     .querySelectorAll('input')
     .find((item) => item.getAttribute('id') === id);
   assert.ok(field, id);
   Object.assign(field, {
-    files: [
-      new File([new Uint8Array(64)], 'giay-to.pdf', {
-        type: 'application/pdf',
-      }),
-    ],
+    files: [file],
   });
   await act(async () => {
     field.dispatchEvent(new Event('change', { bubbles: true }));

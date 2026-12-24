@@ -32,6 +32,8 @@ test('D57-148 allows only canonical existing read destinations', () => {
     '/tai-san/nop-ho-so',
     '/tai-san/' + id,
     '/tai-san/' + id + '/nop-lai',
+    '/tai-san/' + id + '/phong/tao',
+    '/tai-san/' + id + '/phong/' + id,
     '/quan-tri/duyet-tai-san',
     '/quan-tri/duyet-tai-san/' + id,
   ])
