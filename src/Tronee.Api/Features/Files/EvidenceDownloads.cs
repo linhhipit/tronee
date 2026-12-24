@@ -10,7 +10,7 @@ internal sealed class EvidenceDownloads(FileBuckets buckets, StoredFiles files, 
 {
     public async Task<IResult> GetOwnedAsync(PropertyActor actor, Guid propertyId, Guid documentId, CancellationToken token) =>
         await applications.FindOwnedDocumentAsync(actor, propertyId, documentId, token) is { } document
-            ? await OpenAsync(document, token)
+            ? await OpenAsync(document, () => Task.CompletedTask, token)
             : PropertyEndpoints.NotFound();
 
     public async Task<IResult> GetForReviewAsync(ClaimsPrincipal user, Guid propertyId, Guid documentId, CancellationToken token)
@@ -19,19 +19,34 @@ internal sealed class EvidenceDownloads(FileBuckets buckets, StoredFiles files, 
         if (document is null)
             return error ?? PropertyEndpoints.NotFound();
 
-        logger.LogInformation("Property document {DocumentId} of {PropertyId} opened for review by {AdminId}",
-            documentId, propertyId, PropertyEndpoints.ActorId(user));
-        return await OpenAsync(document, token);
+        return await OpenAsync(document, async () =>
+        {
+            await applications.RecordDocumentViewAsync(user, documentId, token);
+            logger.LogInformation("Property document {DocumentId} of {PropertyId} opened for review by {AdminId}",
+                documentId, propertyId, PropertyEndpoints.ActorId(user));
+        }, token);
     }
 
-    private async Task<IResult> OpenAsync(PropertyDocumentRow document, CancellationToken token)
+    // The record is written only for a file that exists, and before any of its bytes are sent.
+    private async Task<IResult> OpenAsync(PropertyDocumentRow document, Func<Task> record, CancellationToken token)
     {
         if (buckets.Private is null)
             return FileEndpoints.StorageUnavailable();
 
-        return await files.OpenEvidenceAsync(document.ObjectKey, token) is { } file
-            ? new EvidenceFileResult(file, document.Id)
-            : PropertyEndpoints.NotFound();
+        if (await files.OpenEvidenceAsync(document.ObjectKey, token) is not { } file)
+            return PropertyEndpoints.NotFound();
+
+        try
+        {
+            await record();
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+
+        return new EvidenceFileResult(file, document.Id);
     }
 }
 

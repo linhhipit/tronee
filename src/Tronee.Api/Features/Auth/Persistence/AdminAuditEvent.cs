@@ -18,4 +18,6 @@ internal static class AdminAuditActions
     public const string PermissionGranted = "permission-granted";
     public const string MfaActivated = "mfa-activated";
     public const string MfaReset = "mfa-reset";
+    public const string PropertyApplicationViewed = "property-application-viewed";
+    public const string PropertyDocumentViewed = "property-document-viewed";
 }

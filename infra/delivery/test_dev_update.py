@@ -229,6 +229,44 @@ class DevUpdateTests(unittest.TestCase):
         (current / "receipt.json").write_text("{}")
         self.assertEqual(self.deploy("172.30.20.0/28", phase=("rollback", NEW), revision=OLD, applied=[])[0], 0)
 
+    def operate(self, *arguments, applied=("m",), result=b"done\n"):
+        self.private("api.env", {"ConnectionStrings__Postgres": CONNECTION, "Identity__SigningKey": "<signing>"})
+        with patch.object(dev, "load_release", return_value=release(NEW)), patch.object(dev, "check_images"), \
+                patch.object(dev, "check_checkout"), patch.object(dev, "history", return_value=list(applied)), \
+                patch.object(dev, "expected_migrations", return_value=["m"]), \
+                patch.object(dev, "docker", side_effect=[result]) as docker, \
+                patch.object(dev.subprocess, "run") as stop, \
+                patch.object(dev.socket, "gethostname", return_value="tronee-dev"):
+            return dev.main([arguments[0], "manifest", NEW, *arguments[1:]]), docker.call_args, stop.call_args
+
+    def test_admin_commands_use_the_runtime_role_and_no_other_secret(self):
+        who = ("--email", "admin@example.invalid")
+        for phase, expected in (
+                ("create-admin", ("--create-first-admin", *who, "--permissions", "property-review,landlord-verification")),
+                ("reset-admin-mfa", ("--reset-admin-mfa", *who))):
+            code, call, _ = self.operate(phase, *who, "--reason", "Demo reason")
+            self.assertEqual((code, self.output[-2:]), (0, ["done", f"OK {phase}"]))
+            image = call.args.index(release(NEW)["images"]["api"])
+            self.assertEqual(call.args[image + 1:], (*expected, "--reason", "Demo reason"))
+            self.assertEqual(call.kwargs["env"], {"ConnectionStrings__Postgres": CONNECTION})
+            self.assertEqual(call.args[call.args.index("--env") + 1], "ConnectionStrings__Postgres")
+            self.assertNotIn("--env-file", call.args)
+            self.assertNotIn("<s", " ".join(map(str, call.args)))
+
+    def test_demo_template_uses_the_migration_role(self):
+        code, call, _ = self.operate("demo-template")
+        self.assertEqual((code, call.args[-1]), (0, "--create-demo-contract-template"))
+        self.assertEqual(call.args[call.args.index("--env-file") + 1], self.config / "migrator.env")
+        self.assertNotIn("--env", call.args)
+        self.assertIsNone(call.kwargs["env"])
+
+    def test_operator_phases_stop_on_an_old_schema_or_a_refused_command(self):
+        code, call, _ = self.operate("demo-template", applied=())
+        self.assertEqual((code, call), (1, None))
+        code, _, stop = self.operate("reset-admin-mfa", "--email", "a@example.invalid", "--reason", "x",
+                                     result=dev.Stop("refused"))
+        self.assertEqual((code, stop.args[0][1], stop.args[0][-1]), (1, "stop", "tronee-dev-operator"))
+
     def test_deploy_requires_the_checkout_and_schema_of_the_release(self):
         for options in ({"head": OLD}, {"expected": ["m", "next"]}):
             self.assertEqual(self.deploy("172.30.20.0/28", **options), (1, []))
