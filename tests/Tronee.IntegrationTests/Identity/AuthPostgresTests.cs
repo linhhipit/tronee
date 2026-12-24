@@ -722,7 +722,9 @@ public sealed class AuthPostgresTests
             var settings = new NpgsqlConnectionStringBuilder(
                 Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres"))
             {
-                SearchPath = schema
+                SearchPath = schema,
+                // A pool for each schema would keep connections that no later test can use.
+                Pooling = false
             };
             var connection = new NpgsqlConnection(settings.ConnectionString);
             try
