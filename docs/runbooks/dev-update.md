@@ -247,9 +247,10 @@ Nếu không có kết nối trong 60 giây: kiểm token và TCP 7844. API và 
 
 ```bash
 sudo tronee-dev-egress-guard status
+sudo tronee-dev-egress-guard check
 ```
 
-Không thấy `OK status` thì ngắt Tunnel ngay bằng khối 6.3, báo TL, rồi mới sửa quy tắc.
+`status` xem quy tắc có đủ không, `check` thử thật từ hai mạng có đường ra. Thiếu `OK status` hoặc `OK egress guard check` thì ngắt Tunnel ngay bằng khối 6.3, báo TL, rồi mới sửa quy tắc.
 
 ### 3.9. Sao lưu sau đợt 1 và khôi phục thử
 
