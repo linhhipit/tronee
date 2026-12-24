@@ -281,7 +281,8 @@ python3 -B "$update" deploy "$manifest" "$revision"
 RUN
 ```
 
-3. Kiểm: đăng ký tài khoản thử, mở thư ở trang xem thư, bấm link, đăng nhập. Tải một tệp giả 2 MB và một ảnh giả; mở lại được. Kiểm thêm theo hướng dẫn của hai PR email và kho tệp.
+3. Kiểm: đăng ký tài khoản thử, mở thư ở trang xem thư, bấm link, đăng nhập. Ở trang nộp hồ sơ tài sản, tải một ảnh giấy tờ giả khoảng 2 MB: tệp phải hiện trong danh sách giấy tờ đã tải lên, tức API đã ghi được vào bucket riêng tư. Bấm nộp thì trang phải báo cần xác minh danh tính.
+4. Chưa kiểm được ở đợt này vì KYC tắt và chưa có Admin: nộp hồ sơ, mở lại giấy tờ, tải ảnh tin đăng lên bucket công khai. Kiểm ở đợt 3.
 
 ## 5. Đợt 3
 
@@ -318,7 +319,7 @@ RUN
 ```
 
 3. Thấy `OK create-admin` thì đăng nhập lại **ngay** và bật MFA. Cho tới lúc đó, ai có mật khẩu đều có thể bật MFA trước.
-4. Chạy trọn luồng trình diễn.
+4. Chạy trọn luồng trình diễn, gồm mở lại giấy tờ và tải ảnh tin đăng, hai phần chưa kiểm được ở đợt 2.
 
 - Admin có quyền `property-review` và `landlord-verification`, đủ để duyệt hồ sơ đầu tiên của một chủ trọ.
 - Lệnh dừng khi đã có Admin, email chưa xác minh, hoặc tài khoản không phải Người thuê.
@@ -410,7 +411,7 @@ Hai bộ quyền đã thử, mỗi bộ một lượt đầy đủ, khác nhau �
 - Bộ của `71cab5e8`: role runtime còn `UPDATE` và `DELETE` trên bảng này.
 - Bộ của `50de9e1c` (#79), `develop` vẫn dùng tới `391ed44e`: role runtime chỉ có `SELECT` và `INSERT`. Đây là bộ mà bước `migrate` của đợt 2 đặt lên DEV.
 
-Migration và bộ quyền của `71cab5e8` và `50de9e1c` giống nhau ở mọi điểm khác. Nếu SHA đợt 2 có thêm migration hoặc đổi quyền so với `391ed44e` thì phải chạy thử lại trước khi triển khai. So bằng lệnh sau, không in gì là giống:
+Migration và bộ quyền của `71cab5e8` và `50de9e1c` giống nhau ở mọi điểm khác. Nếu SHA đợt 2 có thêm migration hoặc đổi quyền so với `391ed44e` thì phải chạy thử lại trước khi triển khai. So bằng lệnh sau, chạy ở thư mục gốc của repo. Không in gì là giống:
 
 ```bash
 git diff --stat 391ed44e <sha-dot-2> -- src/Tronee.Api/Infrastructure/Migrations scripts/ci/migration-integration.sh
