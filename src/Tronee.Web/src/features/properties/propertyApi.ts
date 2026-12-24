@@ -97,6 +97,8 @@ async function readUploadResponse(response: Response): Promise<UploadReceipt> {
   return parsed;
 }
 
+// The catalogue is public, so no token goes with the request. Cookies do:
+// Development sits behind Cloudflare Access, which knows a visitor by a cookie.
 async function readCatalogJson(
   path: string,
   signal: AbortSignal | undefined,
@@ -105,7 +107,7 @@ async function readCatalogJson(
   const timeout = AbortSignal.timeout(15_000);
   const response = await fetcher(path, {
     method: 'GET',
-    credentials: 'omit',
+    credentials: 'same-origin',
     cache: 'default',
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

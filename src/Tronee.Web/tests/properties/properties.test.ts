@@ -9,6 +9,10 @@ import {
 } from '../../src/features/identity/identityApi.ts';
 import { createAccountSession } from '../../src/features/identity/session.ts';
 import {
+  getContractTemplates,
+  getPropertyTypes,
+  getProvinces,
+  getWardsByProvince,
   listOwnedProperties,
   MAX_UPLOAD_BYTES,
   uploadListingMedia,
@@ -684,4 +688,22 @@ test('PropertyDetailPage: after approval the applicant can take the new landlord
   approved = true;
   await press(container, 'Cập nhật quyền Chủ trọ');
   assert.ok(findButton(container, 'Công khai tài sản'));
+});
+
+test('propertyApi: the catalogue is read with the site cookie and without a token', async () => {
+  const sent: RequestInit[] = [];
+  const fetcher: typeof fetch = (input, init) => {
+    sent.push(init ?? {});
+    return catalog(input, init);
+  };
+  await getPropertyTypes(undefined, fetcher);
+  await getProvinces(undefined, fetcher);
+  await getWardsByProvince('01', undefined, fetcher);
+  await getContractTemplates(undefined, fetcher);
+  assert.equal(sent.length, 4);
+  for (const init of sent) {
+    // Cloudflare Access on Development needs its cookie on these requests.
+    assert.equal(init.credentials, 'same-origin');
+    assert.equal(new Headers(init.headers).has('Authorization'), false);
+  }
 });
