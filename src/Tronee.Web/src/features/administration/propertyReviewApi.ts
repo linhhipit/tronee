@@ -38,14 +38,28 @@ export type ReviewQueueItem = Screening & {
   readonly property: ReviewedProperty;
 };
 
-export type ReviewApplication = ReviewQueueItem & {
-  readonly applicantCapacity: string;
-  readonly documents: readonly {
-    readonly id: string;
-    readonly documentType: string;
-    readonly uploadedAt: string;
-  }[];
+type ApplicantIdentity = {
+  // Null when the applicant has no current identity verification.
+  readonly applicantVerifiedName: string | null;
+  readonly applicantIdentitySimulated: boolean;
+  readonly applicantIdentityNotice: string | null;
 };
+
+type AreaNames = {
+  readonly wardName: string | null;
+  readonly provinceName: string | null;
+};
+
+export type ReviewApplication = ReviewQueueItem &
+  ApplicantIdentity &
+  AreaNames & {
+    readonly applicantCapacity: string;
+    readonly documents: readonly {
+      readonly id: string;
+      readonly documentType: string;
+      readonly uploadedAt: string;
+    }[];
+  };
 
 export type ReviewDecision = {
   readonly expectedVersion: number;
@@ -110,6 +124,41 @@ function readScreening(value: Record<string, unknown>): Screening | null {
     : null;
 }
 
+const isOptionalText = (value: unknown): value is string | null =>
+  value === null || typeof value === 'string';
+
+// A name must say whether it is simulated: it is compared with real papers.
+function readIdentity(
+  value: Record<string, unknown>,
+): ApplicantIdentity | null {
+  const {
+    applicantVerifiedName: name = null,
+    applicantIdentitySimulated: simulated,
+    applicantIdentityNotice: notice = null,
+  } = value;
+  if (!isOptionalText(name) || !isOptionalText(notice)) return null;
+  if (!name?.trim())
+    return {
+      applicantVerifiedName: null,
+      applicantIdentitySimulated: false,
+      applicantIdentityNotice: null,
+    };
+  return typeof simulated === 'boolean'
+    ? {
+        applicantVerifiedName: name,
+        applicantIdentitySimulated: simulated,
+        applicantIdentityNotice: notice,
+      }
+    : null;
+}
+
+function readAreaNames(value: Record<string, unknown>): AreaNames | null {
+  const { wardName = null, provinceName = null } = value;
+  return isOptionalText(wardName) && isOptionalText(provinceName)
+    ? { wardName, provinceName }
+    : null;
+}
+
 function invalidResponse(): never {
   throw new IdentityError(502, 'response_invalid');
 }
@@ -123,8 +172,13 @@ function readQueueItem(value: unknown): ReviewQueueItem {
 
 function readApplication(value: unknown): ReviewApplication {
   const item = readQueueItem(value);
-  const { applicantCapacity, documents } = value as Record<string, unknown>;
+  const record = value as Record<string, unknown>;
+  const { applicantCapacity, documents } = record;
+  const identity = readIdentity(record);
+  const area = readAreaNames(record);
   if (
+    !identity ||
+    !area ||
     !isText(applicantCapacity) ||
     !Array.isArray(documents) ||
     !documents.every(
@@ -137,7 +191,7 @@ function readApplication(value: unknown): ReviewApplication {
   ) {
     invalidResponse();
   }
-  return { ...item, applicantCapacity, documents };
+  return { ...item, ...identity, ...area, applicantCapacity, documents };
 }
 
 const applicationPath = (id: string) =>

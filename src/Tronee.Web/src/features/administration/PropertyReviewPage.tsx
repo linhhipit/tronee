@@ -58,10 +58,7 @@ function Review({
     readonly reloaded?: string;
   } | null>(null);
   const inFlight = useRef(false);
-  const shownVersion = useRef<Pick<
-    ReviewApplication['property'],
-    'version' | 'evidenceId'
-  > | null>(null);
+  const confirmedAgainst = useRef<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const outcome = useRef<HTMLParagraphElement>(null);
 
@@ -71,12 +68,14 @@ function Review({
     getReviewApplication(request, propertyId, signal).then(
       (next) => {
         if (signal.aborted) return;
-        const { version, evidenceId } = next.property;
-        const before = shownVersion.current;
-        shownVersion.current = { version, evidenceId };
-        // The Admin confirmed other documents than the ones that came now.
-        if (before?.version !== version || before.evidenceId !== evidenceId)
-          setAuthorityConfirmed(false);
+        // The Admin confirmed these documents against this name, no others.
+        const compared = JSON.stringify([
+          next.property.version,
+          next.property.evidenceId,
+          next.applicantVerifiedName,
+        ]);
+        if (confirmedAgainst.current !== compared) setAuthorityConfirmed(false);
+        confirmedAgainst.current = compared;
         setApplication(next);
         setLoadError(null);
         setLoading(false);
@@ -137,7 +136,13 @@ function Review({
     );
   }
 
-  const { property, screening, screeningSimulated } = application;
+  const {
+    property,
+    screening,
+    screeningSimulated,
+    applicantVerifiedName: applicantName,
+    applicantIdentitySimulated: nameSimulated,
+  } = application;
   const pending = property.status === 'Pending';
   const first = property.submission === 'FirstProperty';
   const manual =
@@ -259,6 +264,22 @@ function Review({
           </dd>
         </div>
         <div>
+          <dt>Tên đã xác minh của người nộp</dt>
+          <dd>
+            {applicantName ?? 'Chưa có'}
+            {nameSimulated && (
+              <>
+                {' '}
+                <span className="review-chip">Mô phỏng</span>
+                <small className="review-note">
+                  {application.applicantIdentityNotice ??
+                    'Mô phỏng, không phải xác minh danh tính thật'}
+                </small>
+              </>
+            )}
+          </dd>
+        </div>
+        <div>
           <dt>Người nộp là</dt>
           <dd>
             {capacityLabels[application.applicantCapacity] ??
@@ -268,7 +289,13 @@ function Review({
         <div>
           <dt>Địa chỉ</dt>
           <dd>
-            {property.addressLine}, mã xã, phường {property.wardCode}
+            {[
+              property.addressLine,
+              application.wardName || `mã xã, phường ${property.wardCode}`,
+              application.provinceName,
+            ]
+              .filter(Boolean)
+              .join(', ')}
           </dd>
         </div>
         <div>
@@ -386,7 +413,9 @@ function Review({
                   checked={authorityConfirmed}
                   aria-invalid={Boolean(errors.authority)}
                   aria-describedby={
-                    errors.authority ? 'review-authority-error' : undefined
+                    errors.authority
+                      ? 'review-authority-hint review-authority-error'
+                      : 'review-authority-hint'
                   }
                   onChange={(event) =>
                     setAuthorityConfirmed(event.target.checked)
@@ -394,6 +423,11 @@ function Review({
                 />
                 <span>Tôi đã đối chiếu quyền cho thuê trong giấy tờ</span>
               </label>
+              <small id="review-authority-hint">
+                {applicantName
+                  ? `So tên ${applicantName} với tên người có quyền cho thuê trong giấy tờ.${nameSimulated ? ' Tên này là mô phỏng.' : ''}`
+                  : 'Chưa có tên đã xác minh để so với giấy tờ.'}
+              </small>
               {errors.authority && (
                 <span id="review-authority-error" className="review-error">
                   {errors.authority}
