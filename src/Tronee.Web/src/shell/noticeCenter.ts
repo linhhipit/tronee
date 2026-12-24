@@ -42,6 +42,18 @@ export type AccountNotice = Omit<NoticeSummary, 'workspace'> & {
   readonly target: unknown;
 };
 
+// The page of an opened notice, or why it cannot be opened.
+export type NoticeDestination =
+  | {
+      readonly kind: 'open';
+      readonly workspace: CustomerWorkspace;
+      readonly path: string;
+    }
+  | {
+      readonly kind:
+        'blocked' | 'expired' | 'deleted' | 'unavailable' | 'retry';
+    };
+
 function classifiedWorkspace(value: unknown): CustomerWorkspace | null {
   return value === 'tenant' || value === 'landlord' ? value : null;
 }

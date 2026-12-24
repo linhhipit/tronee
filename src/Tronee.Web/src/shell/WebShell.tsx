@@ -23,7 +23,11 @@ import {
   resumeNavigationIntent,
   type NavigationIntentStore,
 } from './navigationIntent';
-import type { AccountNotice, CustomerWorkspace } from './noticeCenter';
+import type {
+  AccountNotice,
+  CustomerWorkspace,
+  NoticeDestination,
+} from './noticeCenter';
 import {
   noticeNavigationLabel,
   type ContractCheckResult,
@@ -56,6 +60,8 @@ export type NoticeClient = {
   readonly workspace?: CustomerWorkspace;
   inbox(signal: AbortSignal): Promise<readonly AccountNotice[]>;
   contract?(id: string, signal: AbortSignal): Promise<ContractRead>;
+  // Gives the page of a notice about a rental request.
+  open?(id: string, signal: AbortSignal): Promise<NoticeDestination>;
   markRead?(id: string, signal: AbortSignal): Promise<void>;
 };
 
@@ -231,6 +237,16 @@ export function WebShellProvider({
       {children}
     </Shell.Provider>
   );
+}
+
+// A page calls this once its record is on screen, so that a page that failed to
+// load leaves its notice unread.
+export function useOpenedNotice(ready: boolean) {
+  const { markOpenedRead } = useWebShell();
+  const noticeId: unknown = useLocation().state?.openedNotice;
+  useEffect(() => {
+    if (ready && typeof noticeId === 'string') void markOpenedRead(noticeId);
+  }, [ready, noticeId, markOpenedRead]);
 }
 
 export function useWebShell() {
