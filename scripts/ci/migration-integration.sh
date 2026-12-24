@@ -20,8 +20,9 @@ room_publication_migration=20261222000400_SeparateRoomPublicationFlag
 admin_mfa_migration=20261223140808_AddAdminMfaAndAudit
 kyc_migration=20261223230146_CreateKycTables
 add_listing_published_at_migration=20261224103052_AddListingPublishedAt
-migration=20261224155608_CreateRentalRequests
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$migration")
+rental_requests_migration=20261224155608_CreateRentalRequests
+migration=20261224163004_CreateChat
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -150,6 +151,8 @@ GRANT SELECT, INSERT ON TABLE "AdminAuditEvents", "RentalPropertyReviewDecisions
 GRANT SELECT, INSERT, UPDATE ON TABLE "KycSessions", "UserIdentities" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "IdentityDocumentClaims" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "RentalDeposits", "RentalRequests" TO tronee_runtime;
+GRANT SELECT, INSERT ON TABLE "ChatMessages", "Conversations" TO tronee_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE "ConversationParticipants" TO tronee_runtime;
 GRANT SELECT ON TABLE
     "AdministrativeProvinces", "AdministrativeWards", "BillingServiceTypes",
     "ContractTemplates", "RentalPropertyTypes" TO tronee_runtime;
@@ -183,6 +186,7 @@ grant_runtime_tables "$identity_database"
 run_postgres_tests() (
     local test_results rc=0
     local identity='FullyQualifiedName~Tronee.IntegrationTests.Identity.AuthPostgres'
+    local chat='FullyQualifiedName~Tronee.IntegrationTests.Communication.ChatPostgresTests'
     local kyc='FullyQualifiedName~Tronee.IntegrationTests.Kyc.KycPostgresTests'
     local notifications='FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests'
     local property='FullyQualifiedName~Tronee.IntegrationTests.Properties.PropertyPostgresTests'
@@ -193,7 +197,7 @@ run_postgres_tests() (
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter "$identity|$kyc|$notifications|$property|$rentals" \
+        --filter "$chat|$identity|$kyc|$notifications|$property|$rentals" \
         --results-directory "$test_results" --logger 'trx;LogFileName=postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
     python3 - "$test_results/postgres.trx" <<'PY' || return
@@ -202,6 +206,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 groups = (
+    ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 12),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
@@ -241,7 +246,7 @@ PY
 )
 
 # Preserve the console and verified TRX counts, without retaining raw TRX or credentials.
-step 'Run Identity, Notifications, Property and Rental PostgreSQL integration tests' run_postgres_tests 2>&1 |
+step 'Run Chat, Identity, Notifications, Property and Rental PostgreSQL integration tests' run_postgres_tests 2>&1 |
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line//"$migrator_password"/[REDACTED]}
         printf '%s\n' "${line//"$runtime_password"/[REDACTED]}"

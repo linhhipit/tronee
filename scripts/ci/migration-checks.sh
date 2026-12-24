@@ -9,7 +9,8 @@ DO $$
 DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
-        'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ContractTemplates', 'ExternalLogins',
+        'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessages', 'ContractTemplates',
+        'ConversationParticipants', 'Conversations', 'ExternalLogins',
         'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
         'RefreshCredentials', 'RentalDeposits', 'RentalProperties', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
@@ -33,7 +34,8 @@ BEGIN
             '20261223140808_AddAdminMfaAndAudit',
             '20261223230146_CreateKycTables',
             '20261224103052_AddListingPublishedAt',
-            '20261224155608_CreateRentalRequests'
+            '20261224155608_CreateRentalRequests',
+            '20261224163004_CreateChat'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -53,6 +55,13 @@ BEGIN
         ('AuthSessions', 'FK_AuthSessions_AuthUsers_UserId', 'f'),
         ('AuthUsers', 'CK_AuthUsers_Role', 'c'),
         ('AuthUsers', 'CK_AuthUsers_Verification', 'c'),
+        ('ChatMessages', 'CK_ChatMessages_Content', 'c'),
+        ('ChatMessages', 'CK_ChatMessages_Sender', 'c'),
+        ('ChatMessages', 'FK_ChatMessages_SenderParticipant', 'f'),
+        ('ConversationParticipants', 'CK_ConversationParticipants_Role', 'c'),
+        ('ConversationParticipants', 'CK_ConversationParticipants_Times', 'c'),
+        ('ConversationParticipants', 'FK_ConversationParticipants_LastReadMessage', 'f'),
+        ('Conversations', 'CK_Conversations_Type', 'c'),
         ('ExternalLogins', 'FK_ExternalLogins_AuthUsers_UserId', 'f'),
         ('IdentityDocumentClaims', 'AK_IdentityDocumentClaims_UserId_DocumentFingerprint', 'u'),
         ('IdentityDocumentClaims', 'CK_IdentityDocumentClaims_Fingerprint', 'c'),
@@ -149,6 +158,14 @@ BEGIN
           AND indexname = 'IX_UserIdentities_Provider_ProviderReference'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%'
     ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_Conversations_DirectPair'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ConversationParticipants_Active'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE ("LeftAt" IS NULL)'
+    ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'Rooms' AND column_name = 'IsPublished'
           AND data_type = 'boolean' AND is_nullable = 'NO'
@@ -216,7 +233,12 @@ BEGIN
         'DELETE FROM "RentalPropertyReviewDecisions"',
         'DELETE FROM "IdentityDocumentClaims"',
         'DELETE FROM "RentalRequests"',
-        'DELETE FROM "RentalDeposits"'
+        'DELETE FROM "RentalDeposits"',
+        'UPDATE "ChatMessages" SET "Body" = ''changed''',
+        'DELETE FROM "ChatMessages"',
+        'UPDATE "Conversations" SET "Title" = ''changed''',
+        'DELETE FROM "Conversations"',
+        'DELETE FROM "ConversationParticipants"'
     ] LOOP
         BEGIN
             EXECUTE operation;
