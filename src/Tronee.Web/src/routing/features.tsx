@@ -16,6 +16,7 @@ import {
 } from '../shell/navigation';
 import { SessionCover } from '../shell/WebShell';
 import { AdminMfaRoute } from './AdminMfaRoute';
+import { listingFeature } from './listingFeature';
 import { NoticeRoutes } from './NoticeRoutes';
 
 const noticeFeature: ShellFeature = {
@@ -63,6 +64,7 @@ const propertyReviewFeature: ShellFeature = {
 const features: readonly ShellFeature[] = [
   noticeFeature,
   accountFeature,
+  listingFeature,
   accessFeature,
   propertyReviewFeature,
 ];
