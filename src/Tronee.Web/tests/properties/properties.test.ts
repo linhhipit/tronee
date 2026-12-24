@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import {
   createIdentityApi,
   IdentityError,
@@ -986,4 +986,95 @@ test('PropertyDetailPage: an image attached by a request with a lost reply joins
   assert.ok(findButton(container, 'Xóa ảnh'));
   assert.ok(!findButton(container, 'Thử gắn lại ảnh vừa tải'));
   assert.doesNotMatch(container.textContent, /đã được gắn trước đó/);
+});
+
+const otherId = 'cccccccc-1111-2222-3333-555555555555';
+
+// Opens the detail page with a button that leads to another property.
+async function openAddress(
+  t: Parameters<typeof mount>[0],
+  catalogFetcher: typeof fetch,
+  overrides: object = {},
+) {
+  const { PropertyDetailPage } = await loadUi();
+  function Page() {
+    const navigate = useNavigate();
+    return createElement(
+      'div',
+      null,
+      createElement(
+        'button',
+        { type: 'button', onClick: () => void navigate(`/tai-san/${otherId}`) },
+        'Hồ sơ khác',
+      ),
+      createElement(PropertyDetailPage, { catalogFetcher }),
+    );
+  }
+  const { container } = await mount(
+    t,
+    `/tai-san/${propertyId}`,
+    '/tai-san/:propertyId',
+    createElement(Page),
+    (path) => {
+      if (path.endsWith('/media'))
+        return Response.json({ coverMediaId: null, items: [] });
+      if (path.endsWith('/rental-policy')) return Response.json(policy);
+      if (path.endsWith('/rooms')) return Response.json([]);
+      return Response.json(
+        path.endsWith(otherId)
+          ? {
+              ...detail({ id: otherId, wardCode: '00777' }),
+              provinceCode: '02',
+            }
+          : detail(overrides),
+      );
+    },
+  );
+  const address = () =>
+    container
+      .querySelectorAll('dd')
+      .find((item) => item.textContent.startsWith('45 Lê Lợi'))?.textContent;
+  return { container, address };
+}
+
+test('PropertyDetailPage: the address names the ward and the province', async (t) => {
+  const { address } = await openAddress(t, catalog);
+  assert.equal(address(), '45 Lê Lợi, Phường Ba Đình, Hà Nội');
+});
+
+test('PropertyDetailPage: a ward out of use keeps its code in the address', async (t) => {
+  const { address } = await openAddress(t, catalog, { wardCode: '00999' });
+  assert.equal(address(), '45 Lê Lợi, mã xã, phường 00999');
+});
+
+for (const [name, list] of [
+  ['is still loading', () => new Promise<Response>(() => {})],
+  ['cannot be read', async () => new Response(null, { status: 500 })],
+] as const) {
+  test(`PropertyDetailPage: the page works while the ward list ${name}`, async (t) => {
+    const { container, address } = await openAddress(t, (input, init) =>
+      String(input).endsWith('/wards') ? list() : catalog(input, init),
+    );
+    assert.equal(address(), '45 Lê Lợi, mã xã, phường 00004');
+    assert.ok(findButton(container, 'Công khai tài sản'));
+    assert.doesNotMatch(container.textContent, /Không thể kết nối/);
+  });
+
+  test(`PropertyDetailPage: the ward is named when the province list ${name}`, async (t) => {
+    const { address } = await openAddress(t, (input, init) =>
+      String(input).endsWith('/provinces') ? list() : catalog(input, init),
+    );
+    assert.equal(address(), '45 Lê Lợi, Phường Ba Đình');
+  });
+}
+
+test('PropertyDetailPage: another property never shows the area of the one before', async (t) => {
+  const { container, address } = await openAddress(t, (input, init) =>
+    String(input).endsWith('/02/wards')
+      ? new Promise<Response>(() => {})
+      : catalog(input, init),
+  );
+  assert.match(address() ?? '', /Phường Ba Đình/);
+  await press(container, 'Hồ sơ khác');
+  assert.equal(address(), '45 Lê Lợi, mã xã, phường 00777');
 });

@@ -12,7 +12,9 @@ import {
   getContractTemplates,
   getOwnedProperty,
   getPropertyTypes,
+  getProvinces,
   getRentalPolicy,
+  getWardsByProvince,
   isMediaAlreadyAttached,
   isPublicationUnsettled,
   listPropertyMedia,
@@ -74,6 +76,54 @@ function formatDateTime(value: string) {
     timeStyle: 'short',
     timeZone: 'Asia/Ho_Chi_Minh',
   }).format(parsed);
+}
+
+// The names of an area from the public catalogue, null until they are known. The
+// catalogue lists only areas in use and may fail: the page does without it.
+function useAreaNames(
+  provinceCode: string | null,
+  wardCode: string | null,
+  catalogFetcher: typeof fetch,
+) {
+  const area = JSON.stringify([provinceCode, wardCode]);
+  const [names, setNames] = useState<{
+    readonly area: string;
+    readonly ward?: string;
+    readonly province?: string;
+  }>({ area });
+  useEffect(() => {
+    if (!provinceCode || !wardCode) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const read = (
+      list: Promise<
+        readonly { readonly code: string; readonly name: string }[]
+      >,
+      code: string,
+      part: 'ward' | 'province',
+    ) =>
+      list.then(
+        (items) => {
+          const name = items.find((item) => item.code === code)?.name;
+          if (signal.aborted || !name) return;
+          setNames((prev) => ({
+            ...(prev.area === area ? prev : { area }),
+            [part]: name,
+          }));
+        },
+        () => {},
+      );
+    void read(
+      getWardsByProvince(provinceCode, signal, catalogFetcher),
+      wardCode,
+      'ward',
+    );
+    void read(getProvinces(signal, catalogFetcher), provinceCode, 'province');
+    return () => controller.abort();
+  }, [area, catalogFetcher, provinceCode, wardCode]);
+  // Names of the area before this one are never shown.
+  const known = names.area === area ? names : null;
+  return { ward: known?.ward ?? null, province: known?.province ?? null };
 }
 
 type DetailProps = {
@@ -244,6 +294,14 @@ function Detail({
     return () => controller.abort();
   }, [catalogFetcher, isLandlord, propertyId, reloadTick, request]);
 
+  const current = loaded?.key === propertyId ? loaded.result : null;
+  const shown = current?.kind === 'ready' ? current.application : null;
+  const areaNames = useAreaNames(
+    shown?.provinceCode ?? null,
+    shown?.property.wardCode ?? null,
+    catalogFetcher,
+  );
+
   if (!propertyId) {
     return (
       <section className="prop-page">
@@ -253,8 +311,6 @@ function Detail({
       </section>
     );
   }
-
-  const current = loaded?.key === propertyId ? loaded.result : null;
 
   function closeDocPreview() {
     if (docUrlRef.current) {
@@ -587,7 +643,12 @@ function Detail({
           <div>
             <dt>Địa chỉ</dt>
             <dd>
-              {property.addressLine}, mã xã, phường {property.wardCode}
+              {property.addressLine},{' '}
+              {areaNames.ward
+                ? [areaNames.ward, areaNames.province]
+                    .filter(Boolean)
+                    .join(', ')
+                : `mã xã, phường ${property.wardCode}`}
             </dd>
           </div>
           <div>

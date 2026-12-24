@@ -169,3 +169,39 @@ test('the application form opened before sign-in opens again after it', async (t
   );
   assert.equal(app.url.pathname, path);
 });
+
+test('another account found by the check never sees the area of the one before', async (t) => {
+  let owner = 'user-1';
+  const app = await openApp(t, {
+    installDom,
+    path: `/tai-san/${propertyId}`,
+    workspaces: landlordWorkspaces,
+    answer: (path, init) => {
+      if (path.includes('/provinces/02/'))
+        return new Promise<Response>(() => {});
+      if (path !== `/api/properties/${propertyId}`) return answer(path, init);
+      return Response.json({
+        property:
+          owner === 'user-1' ? property : { ...property, wardCode: '00777' },
+        applicantCapacity: 'Owner',
+        provinceCode: owner === 'user-1' ? '01' : '02',
+        documents: [],
+        screening: 'Checked',
+      });
+    },
+  });
+  const { container, server } = app;
+  await app.see(
+    () => container.textContent.includes('45 Lê Lợi, Phường Thử, Hà Nội'),
+    'the named area',
+  );
+  const finish = await app.startCheck('rejected');
+  owner = 'user-2';
+  server.user = owner;
+  await finish();
+  await app.see(
+    () => container.textContent.includes('45 Lê Lợi, mã xã, phường 00777'),
+    'the other area',
+  );
+  assert.doesNotMatch(container.textContent, /Phường Thử/);
+});
