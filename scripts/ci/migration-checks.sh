@@ -31,7 +31,8 @@ BEGIN
             '20261221204013_CreateListingMedia',
             '20261222000400_SeparateRoomPublicationFlag',
             '20261223140808_AddAdminMfaAndAudit',
-            '20261223230146_CreateKycTables'
+            '20261223230146_CreateKycTables',
+            '20261224103052_AddListingPublishedAt'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -142,6 +143,10 @@ BEGIN
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'Rooms' AND column_name = 'IsPublished'
           AND data_type = 'boolean' AND is_nullable = 'NO'
+    ) OR 2 <> (
+        SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'
+          AND table_name IN ('RentalProperties', 'Rooms') AND column_name = 'PublishedAt'
+          AND data_type = 'timestamp with time zone' AND is_nullable = 'YES'
     ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'AuthSessions' AND column_name = 'AdminMfaVerifiedAt'

@@ -46,7 +46,8 @@ public sealed partial class PropertyPostgresTests
         var roomPublication = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_SeparateRoomPublicationFlag", StringComparison.Ordinal));
         var adminMfa = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_AddAdminMfaAndAudit", StringComparison.Ordinal));
         var kyc = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateKycTables", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc], db.Database.GetMigrations());
+        var publishedAt = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_AddListingPublishedAt", StringComparison.Ordinal));
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt], db.Database.GetMigrations());
         var sql = db.GetService<IMigrator>().GenerateScript(notifications, property);
         Assert.Contains("CREATE TABLE \"RentalProperties\"", sql, StringComparison.Ordinal);
         Assert.Contains("CREATE UNIQUE INDEX \"IX_Rooms_ActiveNumber\"", sql, StringComparison.Ordinal);
@@ -1511,6 +1512,8 @@ public sealed partial class PropertyPostgresTests
             // Migration history, constraint, and all room rows must remain intact after rejected Down.
             var applied = await db.Database.GetAppliedMigrationsAsync();
             Assert.Contains(separateFlag, applied);
+            // Later migrations were rolled back before the rejected one. Return to the schema the model expects.
+            await db.Database.MigrateAsync();
             var intact = await db.Set<RoomRow>().AsNoTracking().Where(row => row.RentalPropertyId == id)
                 .ToDictionaryAsync(row => row.Id);
             Assert.Equal((RoomStatus.Reserved, false), (intact[reservedRoom].Status, intact[reservedRoom].IsPublished));
@@ -1547,6 +1550,7 @@ public sealed partial class PropertyPostgresTests
             Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: published_parent_hidden=0, fixed_null_rent=1, invalid_status=0, other_legacy_check=0",
                 error.MessageText, StringComparison.Ordinal);
             Assert.Contains(separateFlag, await db.Database.GetAppliedMigrationsAsync());
+            await db.Database.MigrateAsync();
             var reservedState = await db.Set<RoomRow>().AsNoTracking().SingleAsync(row => row.Id == reservedRoom);
             Assert.Equal((RoomStatus.Reserved, false, (decimal?)null), (reservedState.Status, reservedState.IsPublished, reservedState.MonthlyRent));
         }
@@ -1587,6 +1591,7 @@ public sealed partial class PropertyPostgresTests
             Assert.Contains("Cannot roll back SeparateRoomPublicationFlag: published_parent_hidden=0, fixed_null_rent=1, invalid_status=0, other_legacy_check=0",
                 error.MessageText, StringComparison.Ordinal);
             Assert.Contains(separateFlag, await db.Database.GetAppliedMigrationsAsync());
+            await db.Database.MigrateAsync();
             var deletedIntact = await db.Set<RoomRow>().AsNoTracking().SingleAsync(row => row.Id == softDeletedNullRentFixed);
             Assert.Equal((RoomStatus.Reserved, false, (decimal?)null), (deletedIntact.Status, deletedIntact.IsPublished, deletedIntact.MonthlyRent));
             Assert.NotNull(deletedIntact.DeletedAt);
