@@ -170,12 +170,10 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
     {
         var evidence = await LoadEvidenceAsync(property, token);
         var check = await GetScreeningAsync(evidence, token);
-        return Describe(property, evidence, check);
-    }
-
-    private IResult Describe(PropertyRow property, PropertyEvidenceRow evidence, PropertyEvidenceCheck check)
-    {
         var (simulated, notice) = ScreeningMetadata();
+        // The form for a new submission selects the province before the ward.
+        var provinceCode = await db.Set<WardRow>().AsNoTracking().Where(row => row.Code == property.WardCode)
+            .Select(row => row.ProvinceCode).SingleAsync(token);
         return Results.Ok(new
         {
             Property = Project(property),
@@ -183,7 +181,8 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             Documents = ProjectDocuments(evidence),
             Screening = check.ToString(),
             ScreeningSimulated = simulated,
-            ScreeningNotice = notice
+            ScreeningNotice = notice,
+            ProvinceCode = provinceCode
         });
     }
 

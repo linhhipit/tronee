@@ -304,7 +304,8 @@ public sealed class KycPostgresTests
             "wardName", "provinceName"], detail.EnumerateObject().Select(field => field.Name));
 
         var ownerDetail = await fixture.ReadAsync($"/api/properties/{propertyId}", owner.Token);
-        Assert.Equal(ownerFields, ownerDetail.EnumerateObject().Select(field => field.Name));
+        Assert.Equal([.. ownerFields, "provinceCode"], ownerDetail.EnumerateObject().Select(field => field.Name));
+        Assert.Equal("TEST", ownerDetail.GetProperty("provinceCode").GetString());
 
         // A result that is no longer current gives no name to compare.
         await using (var scope = fixture.App.Services.CreateAsyncScope())
