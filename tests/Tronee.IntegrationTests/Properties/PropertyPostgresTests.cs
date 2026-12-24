@@ -2080,7 +2080,7 @@ public sealed partial class PropertyPostgresTests
     private sealed class PropertyFixture(NpgsqlConnection control, string schema, WebApplication app,
         HttpClient client, VerificationFake verification, BarrierCommandInterceptor interceptor) : IAsyncDisposable
     {
-        private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
+        private DateTimeOffset Now => App.Services.GetRequiredService<TimeProvider>().GetUtcNow();
         public WebApplication App { get; } = app;
         public VerificationFake Verification { get; } = verification;
         public BarrierCommandInterceptor Interceptor { get; } = interceptor;
@@ -2379,7 +2379,10 @@ public sealed partial class PropertyPostgresTests
 
         private sealed class FixedClock : TimeProvider
         {
-            public override DateTimeOffset GetUtcNow() => Now;
+            // Tokens last 10 minutes by the system clock, so each fixture needs its own time, not one for the whole class.
+            private readonly DateTimeOffset now = DateTimeOffset.UtcNow;
+
+            public override DateTimeOffset GetUtcNow() => now;
         }
     }
 
