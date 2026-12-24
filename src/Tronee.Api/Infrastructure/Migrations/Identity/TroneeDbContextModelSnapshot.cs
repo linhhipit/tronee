@@ -346,6 +346,142 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.ToTable("RefreshCredentials", (string)null);
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ChatMessageRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Body")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SenderKind")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<Guid?>("SenderParticipantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("SharedRentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SharedRoomId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SharedRentalPropertyId");
+
+                    b.HasIndex("SharedRoomId");
+
+                    b.HasIndex("ConversationId", "SenderParticipantId");
+
+                    b.HasIndex("ConversationId", "SentAt", "Id");
+
+                    b.ToTable("ChatMessages", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ChatMessages_Content", "(\"Body\" IS NULL OR btrim(\"Body\") <> '') AND num_nonnulls(\"SharedRentalPropertyId\", \"SharedRoomId\") <= 1");
+
+                            t.HasCheckConstraint("CK_ChatMessages_Sender", "(\"SenderKind\" = 'User' AND \"SenderParticipantId\" IS NOT NULL)\nOR (\"SenderKind\" = 'System' AND \"SenderParticipantId\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ConversationRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DirectUserHighId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("DirectUserLowId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DirectUserHighId");
+
+                    b.HasIndex(new[] { "DirectUserLowId", "DirectUserHighId" }, "IX_Conversations_DirectPair")
+                        .IsUnique()
+                        .HasFilter("\"Type\" = 'Direct'");
+
+                    b.HasIndex(new[] { "RentalPropertyId" }, "IX_Conversations_PropertyGroup")
+                        .IsUnique()
+                        .HasFilter("\"Type\" = 'PropertyGroup'");
+
+                    b.ToTable("Conversations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Conversations_Type", "(\"Type\" = 'Direct' AND \"DirectUserLowId\" IS NOT NULL AND \"DirectUserHighId\" IS NOT NULL\n    AND \"DirectUserLowId\" < \"DirectUserHighId\" AND \"RentalPropertyId\" IS NULL AND \"Title\" IS NULL)\nOR (\"Type\" = 'PropertyGroup' AND \"DirectUserLowId\" IS NULL AND \"DirectUserHighId\" IS NULL\n    AND \"RentalPropertyId\" IS NOT NULL AND \"Title\" IS NOT NULL AND btrim(\"Title\") <> '')\nOR (\"Type\" = 'Support' AND \"DirectUserLowId\" IS NULL AND \"DirectUserHighId\" IS NULL\n    AND \"RentalPropertyId\" IS NULL AND \"Title\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ParticipantRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("JoinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LastReadMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("LeftAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(15)
+                        .HasColumnType("character varying(15)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("ConversationId", "LastReadMessageId");
+
+                    b.HasIndex(new[] { "ConversationId", "UserId" }, "IX_ConversationParticipants_Active")
+                        .IsUnique()
+                        .HasFilter("\"LeftAt\" IS NULL");
+
+                    b.ToTable("ConversationParticipants", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ConversationParticipants_Role", " \"Role\" IN ('Admin', 'Member') ");
+
+                            t.HasCheckConstraint("CK_ConversationParticipants_Times", " \"LeftAt\" IS NULL OR \"LeftAt\" >= \"JoinedAt\" ");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Communication.Notifications.NotificationRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1337,6 +1473,72 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .HasForeignKey("SessionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ChatMessageRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Communication.Chat.ConversationRow", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("SharedRentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Property.RoomRow", null)
+                        .WithMany()
+                        .HasForeignKey("SharedRoomId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Communication.Chat.ParticipantRow", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId", "SenderParticipantId")
+                        .HasPrincipalKey("ConversationId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ChatMessages_SenderParticipant");
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ConversationRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("DirectUserHighId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("DirectUserLowId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ParticipantRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Communication.Chat.ConversationRow", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Communication.Chat.ChatMessageRow", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId", "LastReadMessageId")
+                        .HasPrincipalKey("ConversationId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ConversationParticipants_LastReadMessage");
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Communication.Notifications.NotificationRow", b =>

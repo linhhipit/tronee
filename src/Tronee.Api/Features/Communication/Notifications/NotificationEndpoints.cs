@@ -102,7 +102,7 @@ internal static class NotificationEndpoints
             _ => "other"
         };
 
-    private static string WriteCursor(NotificationCursor value)
+    internal static string WriteCursor(NotificationCursor value)
     {
         Span<byte> bytes = stackalloc byte[24];
         BinaryPrimitives.WriteInt64BigEndian(bytes, value.CreatedAt.UtcTicks);
@@ -110,7 +110,7 @@ internal static class NotificationEndpoints
         return WebEncoders.Base64UrlEncode(bytes);
     }
 
-    private static bool TryReadCursor(string? encoded, out NotificationCursor? cursor)
+    internal static bool TryReadCursor(string? encoded, out NotificationCursor? cursor)
     {
         cursor = null;
         if (encoded is null)

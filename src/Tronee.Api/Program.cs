@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
+using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
@@ -106,6 +107,7 @@ public static class Program
         builder.AddKycApi();
         builder.AddPropertyApi();
         builder.AddRentalApi();
+        builder.AddChatApi();
 
         var app = builder.Build();
 
@@ -125,6 +127,7 @@ public static class Program
                 context.Response.Headers["X-Trace-Id"] = traceId;
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
+                    context.Request.Path.StartsWithSegments(ChatEndpoints.Path) ||
                     KycEndpoints.OwnsPath(context.Request.Path) ||
                     RentalEndpoints.OwnsPath(context.Request.Path))
                     context.Response.Headers.CacheControl = "no-store";
@@ -175,6 +178,7 @@ public static class Program
         app.MapNotificationEndpoints();
         app.MapPropertyEndpoints();
         app.MapRentalEndpoints();
+        app.MapChatEndpoints();
         app.MapFileEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
         {

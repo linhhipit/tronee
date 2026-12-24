@@ -23,6 +23,7 @@ internal static class PropertyEndpoints
         builder.Services.AddScoped<PropertyListingMedia>();
         builder.Services.AddScoped<PropertyPublication>();
         builder.Services.AddScoped<PublicListings>();
+        builder.Services.AddScoped<PublicListingLookup>();
     }
 
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)
