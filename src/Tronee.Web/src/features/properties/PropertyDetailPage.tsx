@@ -38,6 +38,7 @@ import type {
   PropertyTypeOption,
   RentalPolicyDetail,
 } from './propertyTypes';
+import { DepositPreview } from './DepositPreview';
 import { PropertyRooms } from './PropertyRooms';
 import { PropertyServicePrices } from './PropertyServicePrices';
 import { PropertyAccess } from './PropertyAccess';
@@ -1022,6 +1023,7 @@ function Detail({
                     Số tháng đặt cọc
                     <input
                       id="policy-deposit-months"
+                      aria-describedby="policy-deposit-preview"
                       type="number"
                       min={1}
                       required
@@ -1034,6 +1036,7 @@ function Detail({
                     Số tiền cọc cố định (VND)
                     <input
                       id="policy-deposit-amount"
+                      aria-describedby="policy-deposit-preview"
                       type="number"
                       min={1}
                       required
@@ -1043,6 +1046,18 @@ function Detail({
                   </label>
                 )}
               </div>
+              {type && (
+                <DepositPreview
+                  key={property.id}
+                  request={request}
+                  propertyId={property.id}
+                  byRoom={type.rentalMode === 'ByRoom'}
+                  wholeRent={property.monthlyRent}
+                  mode={depositMode}
+                  months={depositMonths}
+                  amount={depositAmount}
+                />
+              )}
               <label htmlFor="policy-rules">
                 Nội quy tài sản (tùy chọn)
                 <textarea
