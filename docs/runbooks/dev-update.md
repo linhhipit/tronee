@@ -243,6 +243,14 @@ Mong đợi: `Tunnel connected: ... protocol http2` và `OK tunnel`. Sau đó PO
 
 Nếu không có kết nối trong 60 giây: kiểm token và TCP 7844. API và Web không bị ảnh hưởng.
 
+**Sau mỗi lần máy khởi động lại**, kiểm quy tắc chặn đường ra. Nếu dịch vụ này lỗi lúc khởi động thì Docker vẫn chạy mà không có quy tắc:
+
+```bash
+sudo tronee-dev-egress-guard status
+```
+
+Không thấy `OK status` thì ngắt Tunnel ngay bằng khối 6.3, báo TL, rồi mới sửa quy tắc.
+
 ### 3.9. Sao lưu sau đợt 1 và khôi phục thử
 
 Chạy sau khi đợt 1 ổn định, bắt buộc đạt trước đợt 2.
@@ -281,7 +289,7 @@ python3 -B "$update" deploy "$manifest" "$revision"
 RUN
 ```
 
-3. Kiểm: đăng ký tài khoản thử, mở thư ở trang xem thư, bấm link, đăng nhập. Ở trang nộp hồ sơ tài sản, tải một ảnh giấy tờ giả khoảng 2 MB: tệp phải hiện trong danh sách giấy tờ đã tải lên, tức API đã ghi được vào bucket riêng tư. Bấm nộp thì trang phải báo cần xác minh danh tính.
+3. Kiểm: đăng ký tài khoản thử, mở thư ở trang xem thư, bấm link, đăng nhập. Ở trang nộp hồ sơ tài sản, tải một ảnh giấy tờ giả khoảng 2 MB: tệp phải hiện trong danh sách giấy tờ đã tải lên, tức API đã ghi được vào bucket riêng tư. Điền đủ biểu mẫu rồi bấm nộp thì trang phải báo cần xác minh danh tính.
 4. Chưa kiểm được ở đợt này vì KYC tắt và chưa có Admin: nộp hồ sơ, mở lại giấy tờ, tải ảnh tin đăng lên bucket công khai. Kiểm ở đợt 3.
 
 ## 5. Đợt 3
