@@ -281,7 +281,7 @@ RUN
 
 ## 5. Đợt 3
 
-1. Có kết quả chạy bản đợt 2 trên cơ sở dữ liệu mới (mục 2.1).
+1. Nếu bản đợt 3 thêm migration so với đợt 2: có kết quả chạy bản đợt 2 trên cơ sở dữ liệu mới (mục 2.1).
 2. Làm lại 2.1 đến 2.5 với SHA mới, rồi chạy:
 
 ```bash
