@@ -10,6 +10,10 @@ const accountPages = [
   '/kyc',
   '/quan-tri/duyet-tai-san',
   `/quan-tri/duyet-tai-san/${uuid}`,
+  '/tai-san',
+  '/tai-san/nop-ho-so',
+  `/tai-san/${uuid}`,
+  `/tai-san/${uuid}/nop-lai`,
 ].map((pattern) => new RegExp(`^${pattern}$`, 'i'));
 
 type Intent = {
