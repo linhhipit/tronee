@@ -28,6 +28,12 @@ test('D57-148 allows only canonical existing read destinations', () => {
   assert.equal(safeNavigationPath('/hop-dong/' + id.toUpperCase()), path);
   for (const page of [
     '/kyc',
+    '/yeu-cau-thue',
+    '/yeu-cau-thue/' + id,
+    '/yeu-cau-thue/gui/' + id,
+    '/yeu-cau-thue/gui/' + id + '/phong/' + id,
+    '/chu-tro/yeu-cau-thue',
+    '/chu-tro/yeu-cau-thue/' + id,
     '/tai-san',
     '/tai-san/nop-ho-so',
     '/tai-san/' + id,
@@ -47,6 +53,10 @@ test('D57-148 allows only canonical existing read destinations', () => {
     '/quan-tri/duyet-tai-san/' + id + '/decision',
     '/quan-tri/duyet-tai-san/' + id + '\n',
     '/quan-tri/duyet-tai-san?offset=25',
+    '/yeu-cau-thue/gui',
+    '/yeu-cau-thue/gui/' + id + '/phong',
+    '/chu-tro',
+    '/chu-tro/yeu-cau-thue/gui/' + id,
     '//quan-tri/duyet-tai-san',
     'https://example.invalid' + path,
     '//example.invalid',

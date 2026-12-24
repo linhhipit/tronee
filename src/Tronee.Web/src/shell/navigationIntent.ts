@@ -8,6 +8,12 @@ const contractPrefix = '/hop-dong/';
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const accountPages = [
   '/kyc',
+  '/yeu-cau-thue',
+  `/yeu-cau-thue/${uuid}`,
+  `/yeu-cau-thue/gui/${uuid}`,
+  `/yeu-cau-thue/gui/${uuid}/phong/${uuid}`,
+  '/chu-tro/yeu-cau-thue',
+  `/chu-tro/yeu-cau-thue/${uuid}`,
   '/quan-tri/duyet-tai-san',
   `/quan-tri/duyet-tai-san/${uuid}`,
   '/tai-san',
