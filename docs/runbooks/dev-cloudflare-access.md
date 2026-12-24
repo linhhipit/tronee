@@ -236,8 +236,23 @@ ObjectStorage__Public__BaseUrl=https://<public-media-custom-domain>
 ObjectStorage__Private__Bucket=<private-bucket-name>
 ObjectStorage__Private__AccessKeyId=<dev-r2-access-key-id>
 ObjectStorage__Private__SecretAccessKey=<dev-r2-secret-access-key>
+Email__Mode=Smtp
+Email__From=no-reply@<dev-hostname>
+Smtp__Host=mailpit
+Smtp__Port=1025
+Smtp__Security=None
 Kyc__Mode=Simulated
 ```
+
+**Gửi thư vào Mailpit:** năm biến `Email__*` và `Smtp__*` ở trên bật gửi thư xác minh và thông báo. Khi cập nhật theo đợt, `dev-update.py configure --email-from <địa-chỉ>` ghi đúng năm biến này ([đợt 2](dev-update.md#4-đợt-2)).
+
+- `Email__Mode` chỉ nhận `Smtp`. Bỏ hẳn biến này thì thư nằm chờ trong hàng đợi. Giá trị khác, kể cả chuỗi rỗng, làm API dừng khi khởi động.
+- `Email__From` là một địa chỉ email ASCII, không kèm tên hiển thị.
+- `Smtp__Security=None` chỉ dùng cho Mailpit trên `tronee-dev_private`; không đặt `Smtp__Username` và `Smtp__Password`.
+- Link trong thư lấy từ `Notifications__WebOrigin`. Thiếu biến bắt buộc thì API dừng khi khởi động và lỗi ghi tên biến thiếu.
+- Cách xem thư ở mục 6.4. Quy định chung cho mọi môi trường ở [deployment.md](deployment.md).
+
+`Kyc__Mode` bật KYC mô phỏng, dùng từ đợt 3; cách bật và tắt ở [mục 8 của dev-update.md](dev-update.md#8-bật-và-tắt-kyc-mô-phỏng).
 
 API chỉ bật Identity khi có `Identity__SigningKey`; khi đó `Identity__KeyRingPath` ở trên là bắt buộc. Tạo khoá ký ngay trên máy chủ, ghi thẳng vào `api.env`, không in ra màn hình.
 
@@ -615,6 +630,6 @@ Thực hiện trong `flock -n /run/tronee-dev-bootstrap.lock bash -i`:
    ```
 
 3. Nếu trước đó đã áp dụng quy tắc tường lửa mục 5.4, gỡ các quy tắc `tronee-dev-egress-guard` theo bước 4 mục 5.4.
-4. Di chuyển hoặc xoá `/etc/tronee-apps/development/edge.env` (sau khi sao lưu nếu cần) để mục [Development updates and rollback](deployment.md#development-updates-and-rollback) quay về luồng 3 tệp gốc, đồng thời cập nhật `/etc/tronee-apps/development/api.env`: gỡ `ForwardedHeaders__KnownProxies__0` (vì mạng `application` không còn IPAM tĩnh) và gỡ `Identity__*`, `Notifications__WebOrigin`, `ObjectStorage__*`, `Kyc__Mode` khi quay về phiên bản API trước Identity. Giữ nguyên thư mục key ring và bản sao lưu của nó.
+4. Di chuyển hoặc xoá `/etc/tronee-apps/development/edge.env` (sau khi sao lưu nếu cần) để mục [Development updates and rollback](deployment.md#development-updates-and-rollback) quay về luồng 3 tệp gốc, đồng thời cập nhật `/etc/tronee-apps/development/api.env`: gỡ `ForwardedHeaders__KnownProxies__0` (vì mạng `application` không còn IPAM tĩnh) và gỡ `Identity__*`, `Notifications__WebOrigin`, `ObjectStorage__*`, `Email__*`, `Kyc__Mode` khi quay về phiên bản API trước Identity. Giữ nguyên thư mục key ring và bản sao lưu của nó.
 5. Khởi động lại `tronee-dev-apps` chỉ với 3 tệp gốc (`compose.yaml`, `compose.dev.yaml`, `/etc/tronee-apps/development/apps-tls.yaml`) theo mục [Development updates and rollback](deployment.md#development-updates-and-rollback) và chạy `bash infra/delivery/verify-running.sh "$approved_manifest" "$revision"`.
 6. Xác nhận `tronee-dev_private` và các container/volume của `tronee-dev` (`postgres`, `redis`, `mailpit`) hoàn toàn không bị ảnh hưởng.

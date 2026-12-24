@@ -125,6 +125,12 @@ class DevUpdateTests(unittest.TestCase):
         self.assertEqual((second["Email__Mode"], second["Smtp__Security"], second["Kyc__Mode"]),
                          ("Smtp", "None", "Simulated"))
         self.assertEqual(api.stat().st_mode & 0o777, 0o600)
+        # Without the flag a present value stays, and a removed one is neither required nor added again.
+        self.assertEqual(self.configure(), 0)
+        self.assertEqual(dev.read_env(api)["Kyc__Mode"], "Simulated")
+        self.private("api.env", {key: value for key, value in second.items() if not key.startswith("Kyc__")})
+        self.assertEqual(self.configure(), 0)
+        self.assertNotIn("Kyc__Mode", dev.read_env(api))
         shown = "\n".join(self.output)
         for hidden in ("synthetic", first["Identity__SigningKey"]):
             self.assertNotIn(hidden, shown)
@@ -221,6 +227,24 @@ class DevUpdateTests(unittest.TestCase):
             self.assertEqual(self.deploy("172.30.20.0/28", phase=("rollback", LATER), revision=NEW, applied=applied)[0], 0)
             # The receipt keeps what the release needs, not what the database happens to have.
             self.assertEqual(dev.receipt_migrations(dev.RELEASES / "current"), ["m1", "m2"])
+
+    def test_rollback_from_the_third_release_to_the_first_and_its_backup(self):
+        """The order in section 6.1 of docs/runbooks/dev-update.md."""
+        def roll_back(leaving, target, applied):
+            code, calls = self.deploy("172.30.20.0/28", phase=("rollback", leaving), revision=target, applied=applied)
+            return code, bool(calls), dev.read_receipt(dev.RELEASES / "current")[0]
+
+        first, latest = ["m1"], ["m1", "m2", "m3"]
+        for revision, applied in ((OLD, first), (NEW, ["m1", "m2"]), (LATER, latest)):
+            self.assertEqual(self.deploy("172.30.20.0/28", revision=revision, applied=applied)[0], 0)
+        # Restoring the first backup before the images go back stops without a change.
+        self.assertEqual(roll_back(LATER, NEW, first), (1, False, LATER))
+        self.assertEqual(roll_back(LATER, NEW, latest), (0, True, NEW))
+        self.assertEqual(roll_back(NEW, OLD, latest), (0, True, OLD))
+        # The older release cannot be deployed on the newer schema, but the same rollback starts it again.
+        self.assertEqual(self.deploy("172.30.20.0/28", revision=OLD, applied=latest, expected=first), (1, []))
+        for applied in (latest, first):  # The second one follows restore-db with after-wave-1 or before-wave-2.
+            self.assertEqual(roll_back(NEW, OLD, applied), (0, True, OLD))
 
     def test_rollback_accepts_the_first_development_receipt_without_migrations(self):
         current = dev.RELEASES / "current"
