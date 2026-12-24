@@ -826,6 +826,7 @@ async function openPublication(
     if (path.endsWith('/media'))
       return Response.json({ coverMediaId: null, items: [] });
     if (path.endsWith('/rental-policy')) return Response.json(policy);
+    if (path.endsWith('/rooms')) return Response.json([]);
     server.reads++;
     return (
       (server.writes > 0 && read()) ||
