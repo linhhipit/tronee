@@ -159,8 +159,9 @@ internal sealed class FakeSmtpServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await stop.CancelAsync();
-        listener.Stop();
+        // The accept loop must end first: it may be about to call the listener again, which fails once stopped.
         await accepting;
+        listener.Stop();
         await Task.WhenAll(sessions);
         stop.Dispose();
     }
