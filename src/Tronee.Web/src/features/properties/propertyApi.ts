@@ -651,6 +651,14 @@ export function isUnknownOutcome(error: unknown): boolean {
   );
 }
 
+// Another tab or a lost reply may have changed the status already.
+export function isPublicationUnsettled(error: unknown): boolean {
+  return (
+    isUnknownOutcome(error) ||
+    (error instanceof IdentityError && error.code === 'property_state_conflict')
+  );
+}
+
 export function publicationRequirementHint(error: unknown): string | null {
   if (!(error instanceof IdentityError)) return null;
   switch (error.code) {

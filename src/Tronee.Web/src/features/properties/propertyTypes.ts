@@ -63,7 +63,6 @@ export type PropertyDetail = {
   readonly propertyTypeCode: string;
   readonly addressLine: string;
   readonly wardCode: string;
-  readonly provinceCode: string | null;
   readonly latitude: number;
   readonly longitude: number;
   readonly status: PropertyStatus;
@@ -84,6 +83,8 @@ export type PropertyDocumentItem = {
 export type PropertyApplicationDetail = {
   readonly property: PropertyDetail;
   readonly applicantCapacity: ApplicantCapacity;
+  // Null from an API that does not send it yet.
+  readonly provinceCode: string | null;
   readonly documents: readonly PropertyDocumentItem[];
   readonly screening: string;
   readonly screeningSimulated: boolean;
@@ -362,10 +363,6 @@ export function parsePropertyDetail(value: unknown): PropertyDetail | null {
   ) {
     return null;
   }
-  const provinceCode =
-    typeof value.provinceCode === 'string' && value.provinceCode.trim()
-      ? value.provinceCode
-      : null;
   return {
     id: value.id,
     name: value.name,
@@ -373,7 +370,6 @@ export function parsePropertyDetail(value: unknown): PropertyDetail | null {
     propertyTypeCode: value.propertyTypeCode,
     addressLine: value.addressLine,
     wardCode: value.wardCode,
-    provinceCode,
     latitude: value.latitude,
     longitude: value.longitude,
     status: value.status as PropertyStatus,
@@ -432,6 +428,9 @@ export function parsePropertyApplicationDetail(
   return {
     property,
     applicantCapacity: value.applicantCapacity as ApplicantCapacity,
+    provinceCode: isNonEmptyString(value.provinceCode)
+      ? value.provinceCode
+      : null,
     documents,
     screening: value.screening,
     screeningSimulated: value.screeningSimulated === true,

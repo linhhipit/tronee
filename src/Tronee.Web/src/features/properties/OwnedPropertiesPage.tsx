@@ -79,20 +79,44 @@ function OwnedProperties({ request }: { readonly request: AccountRequest }) {
         </div>
       )}
 
-      {current?.kind === 'ready' && current.items.length === 0 && (
-        <div className="prop-card" role="status">
-          <h2>Chưa có hồ sơ tài sản nào</h2>
-          <p className="prop-muted">
-            Xác minh danh tính trước, sau đó nộp hồ sơ tài sản đầu tiên để trở
-            thành Chủ trọ.
-          </p>
-          <div className="prop-actions">
-            <Link className="btn-primary prop-link-btn" to="/tai-san/nop-ho-so">
-              Nộp hồ sơ đầu tiên
-            </Link>
+      {current?.kind === 'ready' &&
+        current.items.length === 0 &&
+        offset === 0 && (
+          <div className="prop-card" role="status">
+            <h2>Chưa có hồ sơ tài sản nào</h2>
+            <p className="prop-muted">
+              Xác minh danh tính trước, sau đó nộp hồ sơ tài sản đầu tiên để trở
+              thành Chủ trọ.
+            </p>
+            <div className="prop-actions">
+              <Link
+                className="btn-primary prop-link-btn"
+                to="/tai-san/nop-ho-so"
+              >
+                Nộp hồ sơ đầu tiên
+              </Link>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+
+      {current?.kind === 'ready' &&
+        current.items.length === 0 &&
+        offset > 0 && (
+          <div className="prop-card">
+            <p role="status">Không còn hồ sơ nào ở trang này.</p>
+            <div className="prop-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() =>
+                  setOffset((value) => Math.max(0, value - pageSize))
+                }
+              >
+                Trang trước
+              </button>
+            </div>
+          </div>
+        )}
 
       {current?.kind === 'ready' && current.items.length > 0 && (
         <div className="prop-card">

@@ -138,8 +138,8 @@ function Submission({
   const [propertyTypeCode, setPropertyTypeCode] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [provinceCode, setProvinceCode] = useState('');
-  const [wardCode, setWardCode] = useState('');
+  const [provinceInput, setProvinceInput] = useState('');
+  const [wardInput, setWardInput] = useState('');
   const [addressLine, setAddressLine] = useState('');
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
@@ -203,6 +203,20 @@ function Submission({
     return () => controller.abort();
   }, [catalogFetcher, catalogTick]);
 
+  // Only a code the catalogue still lists is shown and sent. The API returns
+  // the submitted codes even after the area went out of use.
+  const provinces = catalogState?.provinces ?? [];
+  const provinceCode = provinces.some(({ code }) => code === provinceInput)
+    ? provinceInput
+    : '';
+  const currentWards =
+    provinceCode && wardsState?.provinceCode === provinceCode
+      ? wardsState.wards
+      : [];
+  const wardCode = currentWards.some(({ code }) => code === wardInput)
+    ? wardInput
+    : '';
+
   // Load wards whenever provinceCode changes, aborting superseded requests.
   useEffect(() => {
     if (!provinceCode) return;
@@ -245,10 +259,8 @@ function Submission({
           setName(detail.property.name);
           setDescription(detail.property.description);
           setAddressLine(detail.property.addressLine);
-          if (detail.property.provinceCode) {
-            setProvinceCode(detail.property.provinceCode);
-          }
-          setWardCode(detail.property.wardCode);
+          setProvinceInput(detail.provinceCode ?? '');
+          setWardInput(detail.property.wardCode);
           setLatitude(String(detail.property.latitude));
           setLongitude(String(detail.property.longitude));
           setMonthlyRent(
@@ -304,14 +316,15 @@ function Submission({
   }
 
   const propertyTypes = catalogState?.types ?? [];
-  const provinces = catalogState?.provinces ?? [];
   const selectedType = propertyTypes.find(
     (item) => item.code === propertyTypeCode,
   );
-  const currentWards =
-    provinceCode && wardsState?.provinceCode === provinceCode
-      ? wardsState.wards
-      : [];
+  const areaLost = mode === 'resubmit' && provinces.length > 0 && !provinceCode;
+  const wardLost =
+    Boolean(wardInput) &&
+    !wardCode &&
+    wardsState?.status === 'ready' &&
+    wardsState.provinceCode === provinceCode;
   const wardsLoading =
     Boolean(provinceCode) && wardsState?.provinceCode !== provinceCode;
 
@@ -670,6 +683,16 @@ function Submission({
         )}
 
         <h2>Địa chỉ và tọa độ</h2>
+        {areaLost && (
+          <p role="status">
+            Chưa lấy lại được tỉnh và xã đã nộp. Hãy chọn lại hai ô dưới đây.
+          </p>
+        )}
+        {wardLost && (
+          <p role="status">
+            Xã, phường đã nộp không còn trong danh mục. Hãy chọn lại.
+          </p>
+        )}
 
         <div className="prop-two-col">
           <label htmlFor="prop-province">
@@ -684,8 +707,8 @@ function Submission({
                 fieldErrors.provinceCode ? 'err-provinceCode' : undefined
               }
               onChange={(event) => {
-                setProvinceCode(event.target.value);
-                setWardCode('');
+                setProvinceInput(event.target.value);
+                setWardInput('');
               }}
             >
               <option value="">Chọn tỉnh, thành phố</option>
@@ -713,7 +736,7 @@ function Submission({
               aria-describedby={
                 fieldErrors.wardCode ? 'err-wardCode' : undefined
               }
-              onChange={(event) => setWardCode(event.target.value)}
+              onChange={(event) => setWardInput(event.target.value)}
             >
               <option value="">
                 {wardsLoading ? 'Đang tải xã, phường…' : 'Chọn xã, phường'}
@@ -960,7 +983,9 @@ function Submission({
             )}
             {submitCode === 'property_kyc_required' && (
               <p>
-                <Link to="/kyc">Đi tới xác minh danh tính</Link>
+                <Link to="/kyc" target="_blank">
+                  Đi tới xác minh danh tính trong tab mới
+                </Link>
               </p>
             )}
           </div>

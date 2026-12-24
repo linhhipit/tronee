@@ -405,7 +405,6 @@ const detail = (overrides: object = {}) => ({
     propertyTypeCode: 'ROOMING_HOUSE',
     addressLine: '45 Lê Lợi',
     wardCode: '00004',
-    provinceCode: '01',
     latitude: 21.03,
     longitude: 105.81,
     status: 'Hidden',
@@ -418,8 +417,11 @@ const detail = (overrides: object = {}) => ({
     ...overrides,
   },
   applicantCapacity: 'Owner',
+  provinceCode: '01',
   documents: [],
   screening: 'Checked',
+  screeningSimulated: false,
+  screeningNotice: null,
 });
 const receipt = () =>
   Response.json(
@@ -706,4 +708,245 @@ test('propertyApi: the catalogue is read with the site cookie and without a toke
     assert.equal(init.credentials, 'same-origin');
     assert.equal(new Headers(init.headers).has('Authorization'), false);
   }
+});
+
+async function openResubmission(
+  t: Parameters<typeof mount>[0],
+  application: object,
+  sent: { provinceCode: string; wardCode: string }[] = [],
+) {
+  const { PropertySubmissionPage } = await loadUi();
+  return mount(
+    t,
+    `/tai-san/${propertyId}/nop-lai`,
+    '/tai-san/:propertyId/nop-lai',
+    createElement(PropertySubmissionPage, {
+      mode: 'resubmit',
+      catalogFetcher: catalog,
+    }),
+    (path, init) => {
+      if (path.startsWith('/api/files/')) return receipt();
+      if (path.endsWith('/resubmit')) sent.push(JSON.parse(String(init?.body)));
+      return Response.json(application);
+    },
+  );
+}
+const areaLost = /Chưa lấy lại được tỉnh và xã đã nộp/;
+
+test('PropertySubmissionPage: a resubmission keeps the submitted province and ward', async (t) => {
+  const { container } = await openResubmission(
+    t,
+    detail({ status: 'Rejected' }),
+  );
+  assert.equal(valueOf(container, 'prop-province'), '01');
+  assert.equal(valueOf(container, 'prop-ward'), '00004');
+  assert.doesNotMatch(container.textContent, areaLost);
+});
+
+for (const [name, provinceCode] of [
+  ['no province', undefined],
+  ['a province that left the catalogue', '99'],
+] as const)
+  test(`PropertySubmissionPage: a resubmission with ${name} asks for the area again`, async (t) => {
+    const { container } = await openResubmission(t, {
+      ...detail({ status: 'Rejected' }),
+      provinceCode,
+    });
+    assert.match(container.textContent, areaLost);
+    await change(container, 'prop-province', '01');
+    assert.doesNotMatch(container.textContent, areaLost);
+    assert.equal(valueOf(container, 'prop-ward'), '');
+  });
+
+for (const [name, application, field, message] of [
+  [
+    'ward',
+    detail({ status: 'Rejected', wardCode: '00999' }),
+    'prop-ward',
+    /Xã, phường đã nộp không còn trong danh mục/,
+  ],
+  [
+    'province',
+    { ...detail({ status: 'Rejected' }), provinceCode: '99' },
+    'prop-province',
+    areaLost,
+  ],
+] as const)
+  test(`PropertySubmissionPage: a ${name} no longer in use is left empty and never sent`, async (t) => {
+    const sent: { provinceCode: string; wardCode: string }[] = [];
+    const { container } = await openResubmission(t, application, sent);
+    assert.match(container.textContent, message);
+    await chooseFile(container, 'prop-doc-file');
+    assert.equal(valueOf(container, field), '');
+    await press(container, 'Gửi lại hồ sơ');
+    assert.match(
+      container.textContent,
+      name === 'ward' ? /Hãy chọn xã hoặc phường/ : /Hãy chọn tỉnh/,
+    );
+    assert.equal(sent.length, 0);
+    if (name === 'province') await change(container, 'prop-province', '01');
+    await change(container, 'prop-ward', '00004');
+    assert.doesNotMatch(container.textContent, message);
+    await press(container, 'Gửi lại hồ sơ');
+    assert.deepEqual(
+      sent.map(({ provinceCode, wardCode }) => [provinceCode, wardCode]),
+      [['01', '00004']],
+    );
+  });
+
+test('PropertySubmissionPage: the identity check opens beside the form', async (t) => {
+  const { container } = await openForm(t, (path) =>
+    path.startsWith('/api/files/')
+      ? receipt()
+      : Response.json({ code: 'property_kyc_required' }, { status: 409 }),
+  );
+  await press(container, 'Nộp hồ sơ tài sản');
+  const link = container
+    .querySelectorAll('a')
+    .find((item) => item.getAttribute('href') === '/kyc');
+  assert.equal(link?.getAttribute('target'), '_blank');
+});
+
+const publishLabel = 'Công khai tài sản';
+const hideLabel = 'Gỡ công khai tài sản';
+
+// Opens a property whose status the server changes, or not, on a write.
+async function openPublication(
+  t: Parameters<typeof mount>[0],
+  before: string,
+  write: (server: { status: string }) => Response,
+  read: () => Response | null = () => null,
+) {
+  const server = { status: before, reads: 0, writes: 0 };
+  const { container } = await openDetail(t, (path, init) => {
+    if (init?.method && init.method !== 'GET') {
+      server.writes++;
+      return write(server);
+    }
+    if (path.endsWith('/media'))
+      return Response.json({ coverMediaId: null, items: [] });
+    if (path.endsWith('/rental-policy')) return Response.json(policy);
+    server.reads++;
+    return (
+      (server.writes > 0 && read()) ||
+      Response.json(detail({ status: server.status }))
+    );
+  });
+  return { container, server };
+}
+
+for (const [before, after, button, next, shown] of [
+  ['Hidden', 'Published', publishLabel, hideLabel, /hiện đang công khai/],
+  ['Published', 'Hidden', hideLabel, publishLabel, /hiện đang ẩn/],
+] as const) {
+  test(`PropertyDetailPage: ${after} with a lost reply shows the recorded status`, async (t) => {
+    const { container, server } = await openPublication(t, before, (state) => {
+      state.status = after;
+      throw new TypeError('network');
+    });
+    await press(container, button);
+    assert.equal(server.reads, 2);
+    assert.match(container.textContent, shown);
+    assert.ok(findButton(container, next));
+    assert.ok(!findButton(container, button));
+    assert.doesNotMatch(container.textContent, /Không thể kết nối/);
+  });
+
+  test(`PropertyDetailPage: ${after} done elsewhere shows the recorded status`, async (t) => {
+    const { container } = await openPublication(t, before, (state) => {
+      state.status = after;
+      return Response.json(
+        { code: 'property_state_conflict' },
+        { status: 409 },
+      );
+    });
+    await press(container, button);
+    assert.match(container.textContent, shown);
+    assert.ok(findButton(container, next));
+  });
+
+  test(`PropertyDetailPage: ${after} that never arrived can be sent again`, async (t) => {
+    const { container, server } = await openPublication(t, before, () => {
+      throw new TypeError('network');
+    });
+    await press(container, button);
+    assert.match(container.textContent, /chưa được ghi nhận/);
+    await press(container, button);
+    assert.equal(server.writes, 2);
+  });
+}
+
+test('PropertyDetailPage: an unknown publication stays unknown until the property can be read', async (t) => {
+  let broken = true;
+  const { container } = await openPublication(
+    t,
+    'Hidden',
+    (state) => {
+      state.status = 'Published';
+      throw new TypeError('network');
+    },
+    () => (broken ? new Response(null, { status: 500 }) : null),
+  );
+  await press(container, publishLabel);
+  assert.match(container.textContent, /Chưa rõ yêu cầu/);
+  broken = false;
+  await press(container, 'Thử lại');
+  assert.match(container.textContent, /hiện đang công khai/);
+  assert.ok(findButton(container, hideLabel));
+});
+
+test('PropertyDetailPage: a missing requirement is still shown without another read', async (t) => {
+  const { container, server } = await openPublication(t, 'Hidden', () =>
+    Response.json({ code: 'property_cover_required' }, { status: 409 }),
+  );
+  await press(container, publishLabel);
+  assert.match(container.textContent, /cần thêm ít nhất một ảnh bìa/);
+  assert.equal(server.reads, 1);
+});
+
+for (const [status, offered] of [
+  ['Pending', true],
+  ['Hidden', false],
+  ['Published', false],
+] as const)
+  test(`PropertyDetailPage: replacing documents of a ${status} property is ${offered ? '' : 'not '}offered`, async (t) => {
+    const { container } = await openDetail(t, (path) => {
+      if (path.endsWith('/media'))
+        return Response.json({ coverMediaId: null, items: [] });
+      if (path.endsWith('/rental-policy')) return Response.json(policy);
+      return Response.json({
+        ...detail({ status }),
+        screening: 'RequiresReplacement',
+      });
+    });
+    assert.equal(
+      container.textContent.includes('Sửa và nộp lại hồ sơ'),
+      offered,
+    );
+  });
+
+test('OwnedPropertiesPage: the page after exactly 25 properties says so and leads back', async (t) => {
+  const { OwnedPropertiesPage } = await loadUi();
+  const { container } = await mount(
+    t,
+    '/tai-san',
+    '/tai-san',
+    createElement(OwnedPropertiesPage),
+    (path) =>
+      Response.json(
+        path.includes('offset=25')
+          ? []
+          : Array.from({ length: 25 }, (_, index) => ({
+              id: `p-${index}`,
+              name: `Khu trọ ${index}`,
+              status: 'Hidden',
+              version: 1,
+            })),
+      ),
+  );
+  await press(container, 'Trang sau');
+  assert.match(container.textContent, /Không còn hồ sơ nào/);
+  assert.doesNotMatch(container.textContent, /Chưa có hồ sơ tài sản nào/);
+  await press(container, 'Trang trước');
+  assert.match(container.textContent, /Khu trọ 24/);
 });

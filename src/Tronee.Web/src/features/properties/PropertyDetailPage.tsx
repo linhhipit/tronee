@@ -13,6 +13,7 @@ import {
   getOwnedProperty,
   getPropertyTypes,
   getRentalPolicy,
+  isPublicationUnsettled,
   listPropertyMedia,
   propertyErrorMessage,
   propertyStatusLabels,
@@ -138,6 +139,11 @@ function Detail({
   const [pubBusy, setPubBusy] = useState(false);
   const [pubError, setPubError] = useState<unknown>(null);
   const [pubNotice, setPubNotice] = useState<string | null>(null);
+  // A change whose result only a new read of the property can tell.
+  const [pubCheck, setPubCheck] = useState<{
+    readonly publish: boolean;
+    readonly read: boolean;
+  } | null>(null);
 
   const [rightsBusy, setRightsBusy] = useState(false);
   const [rightsError, setRightsError] = useState<unknown>(null);
@@ -225,6 +231,7 @@ function Detail({
             types,
           },
         });
+        setPubCheck((check) => check && { ...check, read: true });
       },
       (error: unknown) => {
         if (signal.aborted || !mountedRef.current) return;
@@ -446,6 +453,7 @@ function Detail({
     setPubBusy(true);
     setPubError(null);
     setPubNotice(null);
+    setPubCheck(null);
     try {
       const updated = await setPropertyPublication(
         request,
@@ -461,7 +469,12 @@ function Detail({
       setReloadTick((value) => value + 1);
     } catch (error) {
       if (!mountedRef.current) return;
-      setPubError(error);
+      if (isPublicationUnsettled(error)) {
+        setPubCheck({ publish, read: false });
+        setReloadTick((value) => value + 1);
+      } else {
+        setPubError(error);
+      }
     } finally {
       pubInFlightRef.current = false;
       if (mountedRef.current) setPubBusy(false);
@@ -481,6 +494,12 @@ function Detail({
     return (
       <section className="prop-page">
         <h1>Chi tiết tài sản</h1>
+        {pubCheck && !pubCheck.read && (
+          <p role="alert">
+            Chưa rõ yêu cầu {pubCheck.publish ? 'công khai' : 'gỡ công khai'} đã
+            được ghi nhận hay chưa. Tải lại hồ sơ để xem trạng thái.
+          </p>
+        )}
         <p role="alert">{propertyErrorMessage(current.error)}</p>
         <div className="prop-actions">
           <button type="button" className="btn-secondary" onClick={retry}>
@@ -508,7 +527,11 @@ function Detail({
     property.status === 'Hidden' || property.status === 'Published';
   const canResubmit =
     property.status === 'Rejected' ||
-    application.screening === 'RequiresReplacement';
+    (property.status === 'Pending' &&
+      application.screening === 'RequiresReplacement');
+  const published = property.status === 'Published';
+  const pubChecking = pubCheck !== null && !pubCheck.read;
+  const pubLocked = pubBusy || pubChecking;
   const pubHint = publicationRequirementHint(pubError);
 
   return (
@@ -527,11 +550,7 @@ function Detail({
           )}
           {canResubmit && (
             <Link
-              className={
-                approved
-                  ? 'btn-secondary prop-link-btn'
-                  : 'btn-primary prop-link-btn'
-              }
+              className="btn-primary prop-link-btn"
               to={`/tai-san/${property.id}/nop-lai`}
             >
               Sửa và nộp lại hồ sơ
@@ -703,6 +722,21 @@ function Detail({
               nguyên căn) trước khi công khai.
             </p>
             {pubNotice && <p role="status">{pubNotice}</p>}
+            {pubChecking && (
+              <p role="status">Đang đọc lại trạng thái tài sản…</p>
+            )}
+            {pubCheck?.read &&
+              (published === pubCheck.publish ? (
+                <p role="status">
+                  Tài sản hiện đang {published ? 'công khai' : 'ẩn'}.
+                </p>
+              ) : (
+                <p role="alert">
+                  Yêu cầu {pubCheck.publish ? 'công khai' : 'gỡ công khai'} chưa
+                  được ghi nhận. Tài sản vẫn đang{' '}
+                  {published ? 'công khai' : 'ẩn'}, bạn có thể thử lại.
+                </p>
+              ))}
             {pubError !== null && (
               <div className="prop-requirements" role="alert">
                 <p>{propertyErrorMessage(pubError)}</p>
@@ -718,8 +752,8 @@ function Detail({
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={pubBusy}
-                  aria-disabled={pubBusy}
+                  disabled={pubLocked}
+                  aria-disabled={pubLocked}
                   onClick={() => void handleTogglePublication(true)}
                 >
                   {pubBusy ? 'Đang công khai…' : 'Công khai tài sản'}
@@ -728,8 +762,8 @@ function Detail({
                 <button
                   type="button"
                   className="btn-secondary"
-                  disabled={pubBusy}
-                  aria-disabled={pubBusy}
+                  disabled={pubLocked}
+                  aria-disabled={pubLocked}
                   onClick={() => void handleTogglePublication(false)}
                 >
                   {pubBusy ? 'Đang gỡ công khai…' : 'Gỡ công khai tài sản'}
