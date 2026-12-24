@@ -1,6 +1,7 @@
 import type { RouteObject } from 'react-router';
-import { AdminMfaPage } from '../features/access/AdminMfaPage';
 import { adminMfaPath } from '../features/access/adminMfaApi';
+import { PropertyReviewPage } from '../features/administration/PropertyReviewPage';
+import { PropertyReviewQueuePage } from '../features/administration/PropertyReviewQueuePage';
 import {
   AccountPage,
   LoginPage,
@@ -14,6 +15,7 @@ import {
   type ShellFeature,
 } from '../shell/navigation';
 import { SessionCover } from '../shell/WebShell';
+import { AdminMfaRoute } from './AdminMfaRoute';
 import { NoticeRoutes } from './NoticeRoutes';
 
 const noticeFeature: ShellFeature = {
@@ -38,8 +40,23 @@ const accountFeature: ShellFeature = {
 
 const accessFeature: ShellFeature = {
   routes: [],
-  accountRoutes: [{ path: adminMfaPath, element: <AdminMfaPage /> }],
+  accountRoutes: [{ path: adminMfaPath, element: <AdminMfaRoute /> }],
   paths: {},
+};
+
+const propertyReviewFeature: ShellFeature = {
+  routes: [],
+  accountRoutes: [
+    {
+      path: '/quan-tri/duyet-tai-san',
+      element: <PropertyReviewQueuePage mfaPath={adminMfaPath} />,
+    },
+    {
+      path: '/quan-tri/duyet-tai-san/:propertyId',
+      element: <PropertyReviewPage mfaPath={adminMfaPath} />,
+    },
+  ],
+  paths: { 'property-review': '/quan-tri/duyet-tai-san' },
 };
 
 // Add a feature here. Its routes and menu items need no other change.
@@ -47,6 +64,7 @@ const features: readonly ShellFeature[] = [
   noticeFeature,
   accountFeature,
   accessFeature,
+  propertyReviewFeature,
 ];
 
 export const featureRoutes: RouteObject[] = [

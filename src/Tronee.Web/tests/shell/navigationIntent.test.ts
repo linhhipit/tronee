@@ -26,7 +26,19 @@ function browserTab() {
 test('D57-148 allows only canonical existing read destinations', () => {
   assert.equal(safeNavigationPath('/thong-bao'), '/thong-bao');
   assert.equal(safeNavigationPath('/hop-dong/' + id.toUpperCase()), path);
+  for (const page of [
+    '/quan-tri/duyet-tai-san',
+    '/quan-tri/duyet-tai-san/' + id,
+  ])
+    assert.equal(safeNavigationPath(page), page);
   for (const invalid of [
+    '/quan-tri',
+    '/quan-tri/duyet-tai-san/',
+    '/quan-tri/duyet-tai-san/1',
+    '/quan-tri/duyet-tai-san/' + id + '/decision',
+    '/quan-tri/duyet-tai-san/' + id + '\n',
+    '/quan-tri/duyet-tai-san?offset=25',
+    '//quan-tri/duyet-tai-san',
     'https://example.invalid' + path,
     '//example.invalid',
     'javascript:alert(1)',

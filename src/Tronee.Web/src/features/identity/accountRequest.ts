@@ -1,9 +1,9 @@
-import { IdentityError } from './identityApi.ts';
+import { IdentityError, type ApiRequestInit } from './identityApi.ts';
 import type { AccountSession } from './session.ts';
 
 export type AccountRequest = (
   path: string,
-  init?: RequestInit,
+  init?: ApiRequestInit,
 ) => Promise<Response>;
 
 // Sends requests for one session of one account. It keeps working after a token
@@ -33,7 +33,7 @@ export function createAccountRequest(
     }
   }
 
-  async function send(key: number, path: string, init?: RequestInit) {
+  async function send(key: number, path: string, init?: ApiRequestInit) {
     try {
       return await session.request(key, path, init);
     } catch (error) {

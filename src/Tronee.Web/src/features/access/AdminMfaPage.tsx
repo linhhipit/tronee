@@ -18,7 +18,12 @@ import './access.css';
 // it. The form stays mounted while the same session is being checked, so a renewal
 // or a trip to the authenticator app keeps the key and the typed code. Both go when
 // the session ends.
-export function AdminMfaPage() {
+export function AdminMfaPage({
+  keptPath,
+}: {
+  // The page that was open before sign-in, for a visit without a return address.
+  readonly keptPath?: () => string | null;
+}) {
   const { session, state } = useAccountSession();
   const active = state.kind === 'active' ? state.account : null;
   const [last, setLast] = useState(active);
@@ -31,7 +36,13 @@ export function AdminMfaPage() {
   if (last !== account) setLast(account);
 
   if (account?.profile.role === 'Admin')
-    return <AdminMfaFlow key={account.session} sessionId={account.session} />;
+    return (
+      <AdminMfaFlow
+        key={account.session}
+        sessionId={account.session}
+        keptPath={keptPath}
+      />
+    );
   return (
     <div className="access-flow">
       <h1>Xác thực hai lớp</h1>
@@ -51,7 +62,13 @@ export function AdminMfaPage() {
   );
 }
 
-function AdminMfaFlow({ sessionId }: { sessionId: number }) {
+function AdminMfaFlow({
+  sessionId,
+  keptPath,
+}: {
+  sessionId: number;
+  keptPath: (() => string | null) | undefined;
+}) {
   const { session } = useAccountSession();
   const navigate = useNavigate();
   const [search] = useSearchParams();
@@ -67,6 +84,14 @@ function AdminMfaFlow({ sessionId }: { sessionId: number }) {
   const [pending, setPending] = useState(false);
   const running = useRef(false);
   const codeField = useRef<HTMLInputElement>(null);
+  const onPage = useRef(false);
+
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -116,7 +141,9 @@ function AdminMfaFlow({ sessionId }: { sessionId: number }) {
       state.account.workspaces.requiresAdminMfa
     )
       throw new IdentityError(503, 'session_check_interrupted');
-    if (returnTo) void navigate(returnTo, { replace: true });
+    const next = returnTo ?? keptPath?.();
+    // Not after the Admin went to another page by themselves.
+    if (next && onPage.current) void navigate(next, { replace: true });
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -210,6 +237,11 @@ function AdminMfaFlow({ sessionId }: { sessionId: number }) {
         >
           {pending ? 'Đang tạo khóa…' : 'Tạo khóa thiết lập'}
         </button>
+        {error !== null && (
+          <button type="button" onClick={reload}>
+            Tải lại trạng thái
+          </button>
+        )}
       </div>
     );
   }

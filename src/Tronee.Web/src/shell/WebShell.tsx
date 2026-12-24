@@ -18,6 +18,7 @@ import {
   type ShellSession,
 } from './navigation';
 import {
+  accountPagePath,
   createNavigationIntentStore,
   resumeNavigationIntent,
   type NavigationIntentStore,
@@ -239,9 +240,23 @@ export function useWebShell() {
 }
 
 // Hides the pages of an account while its session is being checked. They stay
-// mounted, so their requests, input and focus survive a token renewal.
+// mounted, so their requests, input and focus survive a token renewal. A page that
+// needs a sign-in first opens again after it.
 export function SessionCover() {
-  const { client, auth } = useWebShell();
+  const { client, auth, intent } = useWebShell();
+  const { pathname } = useLocation();
+  const signedIn = client !== null;
+  // Not while the session is being checked: it may still be there.
+  const mustSignIn = !signedIn && (!auth?.recovery || auth.ended === true);
+  // The notice pages keep their own way back.
+  useEffect(() => {
+    const path = accountPagePath(pathname);
+    if (!path) return;
+    if (mustSignIn) intent.remember(path);
+    if (!signedIn) return;
+    const kept = intent.read(path);
+    if (kept.status === 'pending' && kept.intent.path === path) intent.clear();
+  }, [intent, mustSignIn, pathname, signedIn]);
   const recovery = client ? auth?.recovery : null;
   const covered = Boolean(recovery);
   const focused = useRef<HTMLElement | null>(null);
