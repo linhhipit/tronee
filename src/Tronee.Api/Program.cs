@@ -8,6 +8,7 @@ using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Catalog;
+using Tronee.Api.Features.Rental;
 using Tronee.Api.Infrastructure;
 using Tronee.Api.Infrastructure.Composition;
 using Tronee.Api.Infrastructure.MigrationRunner;
@@ -104,6 +105,7 @@ public static class Program
         builder.AddObjectStorage();
         builder.AddKycApi();
         builder.AddPropertyApi();
+        builder.AddRentalApi();
 
         var app = builder.Build();
 
@@ -123,7 +125,8 @@ public static class Program
                 context.Response.Headers["X-Trace-Id"] = traceId;
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
-                    KycEndpoints.OwnsPath(context.Request.Path))
+                    KycEndpoints.OwnsPath(context.Request.Path) ||
+                    RentalEndpoints.OwnsPath(context.Request.Path))
                     context.Response.Headers.CacheControl = "no-store";
                 return Task.CompletedTask;
             });
@@ -149,6 +152,8 @@ public static class Program
             var http = status.HttpContext;
             var result = PropertyEndpoints.OwnsPath(http.Request.Path)
                 ? PropertyEndpoints.FrameworkProblem(http.Response.StatusCode)
+                : RentalEndpoints.OwnsPath(http.Request.Path)
+                ? RentalEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : kycSimulated && KycEndpoints.OwnsPath(http.Request.Path)
                     ? KycEndpoints.FrameworkProblem(http.Response.StatusCode)
                     : Results.Problem(statusCode: http.Response.StatusCode,
@@ -169,6 +174,7 @@ public static class Program
         app.MapKycEndpoints();
         app.MapNotificationEndpoints();
         app.MapPropertyEndpoints();
+        app.MapRentalEndpoints();
         app.MapFileEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
         {
