@@ -11,8 +11,15 @@ internal static class CreateDemoContractTemplate
     internal const string Name = "Mẫu trình diễn, không có giá trị pháp lý";
     internal const string ObjectKey = "demo/contract-templates/no-legal-value-v1";
 
-    public static async Task RunAsync(IConfiguration configuration)
+    public static async Task RunAsync(IConfiguration configuration, params string[] arguments)
     {
+        if (arguments is not [])
+        {
+            Console.Error.WriteLine($"Usage: {Command}");
+            Environment.ExitCode = 1;
+            return;
+        }
+
         var connection = InfrastructureSettings.Postgres(configuration.GetConnectionString("Postgres"));
         await using var source = NpgsqlDataSource.Create(connection.ConnectionString);
         var options = new DbContextOptionsBuilder<TroneeDbContext>();
