@@ -11,10 +11,10 @@ DECLARE
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ContractTemplates', 'ExternalLogins',
         'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
-        'RefreshCredentials', 'RentalProperties', 'RentalPropertyApplications', 'RentalPropertyEvidence',
+        'RefreshCredentials', 'RentalDeposits', 'RentalProperties', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
         'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices', 'RentalPropertyTypes',
-        'RoomPriceTiers', 'Rooms', 'UserIdentities', '__EFMigrationsHistory'
+        'RentalRequests', 'RoomPriceTiers', 'Rooms', 'UserIdentities', '__EFMigrationsHistory'
     ];
     missing text;
 BEGIN
@@ -32,7 +32,8 @@ BEGIN
             '20261222000400_SeparateRoomPublicationFlag',
             '20261223140808_AddAdminMfaAndAudit',
             '20261223230146_CreateKycTables',
-            '20261224103052_AddListingPublishedAt'
+            '20261224103052_AddListingPublishedAt',
+            '20261224155608_CreateRentalRequests'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -72,10 +73,18 @@ BEGIN
         ('OutboxMessages', 'CK_OutboxMessages_Outcome', 'c'),
         ('OutboxMessages', 'FK_OutboxMessages_AuthUsers_RecipientUserId', 'f'),
         ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f'),
+        ('RentalDeposits', 'CK_RentalDeposits_Values', 'c'),
+        ('RentalDeposits', 'FK_RentalDeposits_RentalRequests_RentalRequestId', 'f'),
         ('RentalProperties', 'CK_RentalProperties_Decision', 'c'),
         ('RentalPropertyPolicies', 'CK_RentalPropertyPolicies_Terms', 'c'),
         ('RentalPropertyReviewDecisions', 'CK_RentalPropertyReviewDecisions_ExceptionReason', 'c'),
         ('RentalPropertyServicePrices', 'CK_RentalPropertyServicePrices_Values', 'c'),
+        ('RentalRequests', 'CK_RentalRequests_Status', 'c'),
+        ('RentalRequests', 'CK_RentalRequests_Target', 'c'),
+        ('RentalRequests', 'CK_RentalRequests_Terms', 'c'),
+        ('RentalRequests', 'FK_RentalRequests_AuthUsers_ApplicantUserId', 'f'),
+        ('RentalRequests', 'FK_RentalRequests_RentalProperties_RentalPropertyId', 'f'),
+        ('RentalRequests', 'FK_RentalRequests_Rooms_RoomId', 'f'),
         ('Rooms', 'CK_Rooms_Values', 'c'),
         ('UserIdentities', 'CK_UserIdentities_RevokedAt', 'c'),
         ('UserIdentities', 'CK_UserIdentities_Values', 'c'),
@@ -205,7 +214,9 @@ BEGIN
         'TRUNCATE "AdminAuditEvents"',
         'UPDATE "RentalPropertyReviewDecisions" SET "Reason" = ''changed''',
         'DELETE FROM "RentalPropertyReviewDecisions"',
-        'DELETE FROM "IdentityDocumentClaims"'
+        'DELETE FROM "IdentityDocumentClaims"',
+        'DELETE FROM "RentalRequests"',
+        'DELETE FROM "RentalDeposits"'
     ] LOOP
         BEGIN
             EXECUTE operation;

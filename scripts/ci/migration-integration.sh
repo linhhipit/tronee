@@ -19,8 +19,9 @@ listing_media_migration=20261221204013_CreateListingMedia
 room_publication_migration=20261222000400_SeparateRoomPublicationFlag
 admin_mfa_migration=20261223140808_AddAdminMfaAndAudit
 kyc_migration=20261223230146_CreateKycTables
-migration=20261224103052_AddListingPublishedAt
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$migration")
+add_listing_published_at_migration=20261224103052_AddListingPublishedAt
+migration=20261224155608_CreateRentalRequests
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -148,6 +149,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
 GRANT SELECT, INSERT ON TABLE "AdminAuditEvents", "RentalPropertyReviewDecisions" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "KycSessions", "UserIdentities" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "IdentityDocumentClaims" TO tronee_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE "RentalDeposits", "RentalRequests" TO tronee_runtime;
 GRANT SELECT ON TABLE
     "AdministrativeProvinces", "AdministrativeWards", "BillingServiceTypes",
     "ContractTemplates", "RentalPropertyTypes" TO tronee_runtime;
@@ -184,13 +186,14 @@ run_postgres_tests() (
     local kyc='FullyQualifiedName~Tronee.IntegrationTests.Kyc.KycPostgresTests'
     local notifications='FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests'
     local property='FullyQualifiedName~Tronee.IntegrationTests.Properties.PropertyPostgresTests'
+    local rentals='FullyQualifiedName~Tronee.IntegrationTests.Rentals.RentalPostgresTests'
     test_results=$(mktemp -d "$output/postgres-trx.XXXXXXXX") || return
     trap 'rm -r -- "$test_results"' EXIT
     export TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE=1 TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE=1
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter "$identity|$kyc|$notifications|$property" \
+        --filter "$identity|$kyc|$notifications|$property|$rentals" \
         --results-directory "$test_results" --logger 'trx;LogFileName=postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
     python3 - "$test_results/postgres.trx" <<'PY' || return
@@ -203,6 +206,7 @@ groups = (
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 25),
+    ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 13),
 )
 try:
     root = ET.parse(sys.argv[1]).getroot()
@@ -237,7 +241,7 @@ PY
 )
 
 # Preserve the console and verified TRX counts, without retaining raw TRX or credentials.
-step 'Run Identity, Notifications and Property PostgreSQL integration tests' run_postgres_tests 2>&1 |
+step 'Run Identity, Notifications, Property and Rental PostgreSQL integration tests' run_postgres_tests 2>&1 |
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line//"$migrator_password"/[REDACTED]}
         printf '%s\n' "${line//"$runtime_password"/[REDACTED]}"
