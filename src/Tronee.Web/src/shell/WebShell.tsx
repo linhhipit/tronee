@@ -285,6 +285,13 @@ export function WorkspaceNavigation() {
   const { navigation, paths, changeWorkspace } = useWebShell();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const adminLinks =
+    navigation.workspace === 'admin'
+      ? navigation.items.flatMap(({ id, label }) => {
+          const path = paths[id];
+          return path ? [{ id, label, path }] : [];
+        })
+      : [];
   return (
     <>
       {navigation.workspaces.length > 1 &&
@@ -307,11 +314,11 @@ export function WorkspaceNavigation() {
             </button>
           ),
         )}
-      {navigation.workspace === 'admin' && (
+      {adminLinks.length > 0 && (
         <ul aria-label="Mục quản trị">
-          {navigation.items.map(({ id, label }) => (
+          {adminLinks.map(({ id, label, path }) => (
             <li key={id}>
-              {paths[id] ? <NavLink to={paths[id]}>{label}</NavLink> : label}
+              <NavLink to={path}>{label}</NavLink>
             </li>
           ))}
         </ul>

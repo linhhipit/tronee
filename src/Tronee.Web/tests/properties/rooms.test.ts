@@ -679,3 +679,47 @@ test('RoomManagementPage: an image attached by a request with a lost reply joins
   assert.ok(!findButton(container, 'Thử gắn lại ảnh vừa tải'));
   assert.doesNotMatch(container.textContent, /đã được gắn trước đó/);
 });
+
+test('RoomManagementPage: reading the property status again shows progress, a new failure and the result', async (t) => {
+  const { RoomManagementPage } = await loadRoomUi();
+  const failed = () => new Response(null, { status: 500 });
+  let answer: () => Response | Promise<Response> = failed;
+  let reads = 0;
+  const { container } = await mount(
+    t,
+    roomPath,
+    roomRoute,
+    createElement(RoomManagementPage),
+    (path) => {
+      if (path === `/api/properties/${propertyId}`) {
+        reads++;
+        return answer();
+      }
+      return Response.json(
+        path.endsWith('/media')
+          ? { coverMediaId: null, items: [] }
+          : { ...room, isPublished: true },
+      );
+    },
+  );
+  const again = 'Đọc lại trạng thái tài sản';
+  const reading = 'Đang đọc trạng thái tài sản…';
+  const stillFailed = /Vẫn chưa đọc được trạng thái tài sản/;
+  assert.doesNotMatch(container.textContent, stillFailed);
+
+  const gate = deferred<Response>();
+  answer = () => gate.promise;
+  await press(container, again);
+  assert.equal(findButton(container, reading)?.disabled, true);
+  await press(container, reading);
+  assert.equal(reads, 2);
+  await act(async () => gate.resolve(failed()));
+  await flushUi();
+  assert.match(container.textContent, stillFailed);
+
+  answer = () => Response.json(application('Published'));
+  await press(container, again);
+  assert.match(container.textContent, /đang xem được phòng này/);
+  assert.doesNotMatch(container.textContent, stillFailed);
+  assert.ok(!findButton(container, again));
+});

@@ -157,6 +157,9 @@ function RoomManagement({
   const [pubBusy, setPubBusy] = useState(false);
   const [pubError, setPubError] = useState<unknown>(null);
   const [pubNotice, setPubNotice] = useState<string | null>(null);
+  const [statusRetry, setStatusRetry] = useState<'reading' | 'failed' | null>(
+    null,
+  );
   // A change whose result only a new read of the room can tell.
   const [pubCheck, setPubCheck] = useState<{
     readonly publish: boolean;
@@ -214,10 +217,14 @@ function RoomManagement({
           result: { kind: 'ready', room, gallery, propertyStatus },
         });
         setPubCheck((check) => check && { ...check, read: true });
+        setStatusRetry((retry) =>
+          retry && propertyStatus === null ? 'failed' : null,
+        );
       },
       (error: unknown) => {
         if (signal.aborted || !mountedRef.current) return;
         setLoaded({ key, result: { kind: 'error', error } });
+        setStatusRetry(null);
       },
     );
     return () => controller.abort();
@@ -589,12 +596,12 @@ function RoomManagement({
               : `Quản lý phòng ${room?.roomNumber ?? ''}`}
           </h1>
           {room && visibility && (
-            <>
+            <div className="prop-chips">
               <span className="prop-chip">
                 {roomVisibilityLabels[visibility]}
               </span>
               <span className="prop-chip">{roomStatusLabels[room.status]}</span>
-            </>
+            </div>
           )}
         </div>
         <div className="prop-actions">
@@ -939,13 +946,28 @@ function RoomManagement({
                     : 'Chưa ai ngoài bạn xem được phòng này. Cần có giá, ảnh bìa và tài sản đã công khai.'}
             </p>
             {visibility === 'unknown' && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setReloadTick((value) => value + 1)}
-              >
-                Đọc lại trạng thái tài sản
-              </button>
+              <>
+                {statusRetry === 'failed' && (
+                  <p role="alert">
+                    Vẫn chưa đọc được trạng thái tài sản. Hãy thử lại sau ít
+                    phút.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={statusRetry === 'reading'}
+                  aria-disabled={statusRetry === 'reading'}
+                  onClick={() => {
+                    setStatusRetry('reading');
+                    setReloadTick((value) => value + 1);
+                  }}
+                >
+                  {statusRetry === 'reading'
+                    ? 'Đang đọc trạng thái tài sản…'
+                    : 'Đọc lại trạng thái tài sản'}
+                </button>
+              </>
             )}
             {pubNotice && <p role="status">{pubNotice}</p>}
             {pubChecking && <p role="status">Đang đọc lại trạng thái phòng…</p>}

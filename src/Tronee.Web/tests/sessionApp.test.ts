@@ -422,6 +422,27 @@ test('an admin can reach the account page, with or without permissions', async (
   }
 });
 
+test('the admin menu lists only the pages that exist', async (t) => {
+  for (const [adminPermissions, expected] of [
+    [['landlord-verification', 'property-review'], ['Duyệt tài sản']],
+    [['landlord-verification', 'catalog'], null],
+  ] as const) {
+    await t.test(adminPermissions.join(), async (st) => {
+      const rights = { allowedWorkspaces: ['admin'], adminPermissions };
+      const app = await openApp(st, { ...an, rights }, '/');
+      await app.see(an.name);
+      const menu = app.container
+        .querySelectorAll('ul')
+        .find((list) => list.getAttribute('aria-label') === 'Mục quản trị');
+      assert.deepEqual(
+        menu?.querySelectorAll('li').map((item) => item.textContent) ?? null,
+        expected,
+      );
+      assert.equal(menu?.querySelectorAll('a').length, expected?.length);
+    });
+  }
+});
+
 test('home offers sign-in to a guest and names the account after that', async (t) => {
   const app = await openApp(t, null, '/');
   await app.see('Tạo tài khoản');
