@@ -136,6 +136,8 @@ function Kyc({ request }: { readonly request: AccountRequest }) {
   const mountedRef = useRef(true);
   const startInFlightRef = useRef(false);
   const completeInFlightRef = useRef(false);
+  const statusHeadingRef = useRef<HTMLHeadingElement>(null);
+  const scenarioHeadingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -143,6 +145,19 @@ function Kyc({ request }: { readonly request: AccountRequest }) {
       mountedRef.current = false;
     };
   }, []);
+
+  // The pressed button leaves the page with its block, so the focus goes to the
+  // heading of the block that answers it.
+  const [focusTarget, setFocusTarget] = useState<{
+    readonly block: 'scenario' | 'status';
+  } | null>(null);
+  useEffect(() => {
+    if (!focusTarget) return;
+    (focusTarget.block === 'scenario'
+      ? scenarioHeadingRef
+      : statusHeadingRef
+    ).current?.focus();
+  }, [focusTarget]);
 
   const triggerReload = useCallback(() => {
     setActionError(null);
@@ -188,6 +203,7 @@ function Kyc({ request }: { readonly request: AccountRequest }) {
       const response = await startKycSession(request);
       if (!mountedRef.current) return;
       setActiveSession(response.session);
+      setFocusTarget({ block: 'scenario' });
       setLoaded((current) =>
         current && current.view.kind === 'ready'
           ? {
@@ -236,6 +252,7 @@ function Kyc({ request }: { readonly request: AccountRequest }) {
       );
       if (!mountedRef.current) return;
       setLastOutcome(result);
+      setFocusTarget({ block: 'status' });
       setActiveSession(null);
       setLoaded({
         tick: reloadTick,
@@ -323,7 +340,9 @@ function Kyc({ request }: { readonly request: AccountRequest }) {
       {view.kind === 'ready' && (
         <>
           <div className="kyc-panel" aria-labelledby="kyc-status-heading">
-            <h2 id="kyc-status-heading">Trạng thái hiện tại</h2>
+            <h2 id="kyc-status-heading" ref={statusHeadingRef} tabIndex={-1}>
+              Trạng thái hiện tại
+            </h2>
             <p className="kyc-status-line" role="status">
               <strong>{statusLabels[view.data.status]}</strong>
               <span>
@@ -388,6 +407,8 @@ function Kyc({ request }: { readonly request: AccountRequest }) {
                 <button
                   type="button"
                   className="btn-secondary"
+                  disabled={starting}
+                  aria-disabled={starting}
                   onClick={triggerReload}
                 >
                   Tải lại trạng thái
@@ -401,7 +422,13 @@ function Kyc({ request }: { readonly request: AccountRequest }) {
               aria-labelledby="kyc-scenario-heading"
               aria-busy={completing}
             >
-              <h2 id="kyc-scenario-heading">Chọn kịch bản mô phỏng</h2>
+              <h2
+                id="kyc-scenario-heading"
+                ref={scenarioHeadingRef}
+                tabIndex={-1}
+              >
+                Chọn kịch bản mô phỏng
+              </h2>
               <p className="kyc-meta">
                 Phiên mô phỏng: <code>{activeSession.providerSessionId}</code>
                 {activeSession.expiresAt
