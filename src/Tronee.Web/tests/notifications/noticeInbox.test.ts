@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   announcesNewRights,
+  confirmNoticeOpened,
+  openNotice,
   readNoticeInbox,
 } from '../../src/features/notifications/noticeInbox.ts';
 import { IdentityError } from '../../src/features/identity/identityApi.ts';
@@ -103,4 +105,68 @@ test('a landlord approval asks for the rights only while they are missing', asyn
   assert.equal(announcesNewRights(rows, ['tenant']), true);
   assert.equal(announcesNewRights(rows, ['tenant', 'landlord']), false);
   assert.equal(announcesNewRights([], ['tenant']), false);
+});
+
+const requestId = '22222222-2222-4222-8222-222222222222';
+const resolved = (type: string, workspace: unknown, id: unknown = requestId) =>
+  Response.json({ status: 'available', workspace, hint: { type, id } });
+
+test('a rental or deposit notice opens the request of its own side', async () => {
+  for (const [type, workspace, path] of [
+    ['rental-request', 'landlord', `/chu-tro/yeu-cau-thue/${requestId}`],
+    ['rental-request', 'tenant', `/yeu-cau-thue/${requestId}`],
+    ['deposit', 'tenant', `/yeu-cau-thue/${requestId}`],
+  ] as const) {
+    const asked: string[] = [];
+    const result = await openNotice(
+      async (url) => {
+        asked.push(url);
+        return resolved(type, workspace);
+      },
+      'n1',
+      signal,
+    );
+    assert.deepEqual(result, { kind: 'open', workspace, path });
+    assert.deepEqual(asked, ['/api/notifications/n1/resolve']);
+  }
+});
+
+test('a notice that cannot be opened says why and gives no path', async () => {
+  const problem = (status: number, code: string) =>
+    Response.json({ code, title: 'x' }, { status });
+  for (const [answer, kind] of [
+    [() => problem(403, 'notification_target_forbidden'), 'blocked'],
+    [() => problem(410, 'notification_target_expired'), 'expired'],
+    [() => problem(404, 'notification_target_deleted'), 'deleted'],
+    [() => problem(404, 'notification_target_unavailable'), 'unavailable'],
+    [() => problem(503, 'x'), 'retry'],
+    [() => resolved('contract', 'tenant'), 'unavailable'],
+    [() => resolved('rental-request', 'admin'), 'unavailable'],
+    [() => resolved('rental-request', 'tenant', '../tai-khoan'), 'unavailable'],
+  ] as const)
+    assert.deepEqual(await openNotice(async () => answer(), 'n1', signal), {
+      kind,
+    });
+});
+
+test('an opened notice is confirmed with the target that the server gave', async () => {
+  const calls: [string, string | undefined, unknown][] = [];
+  await confirmNoticeOpened(
+    async (url, init) => {
+      calls.push([url, init?.method, init?.body]);
+      return init?.method === 'POST'
+        ? Response.json({ readAt: '2026-12-24T00:00:00Z' })
+        : resolved('deposit', 'tenant');
+    },
+    'n1',
+    signal,
+  );
+  assert.deepEqual(calls, [
+    ['/api/notifications/n1/resolve', undefined, undefined],
+    [
+      '/api/notifications/n1/confirm-opened',
+      'POST',
+      JSON.stringify({ hint: { type: 'deposit', id: requestId } }),
+    ],
+  ]);
 });

@@ -1,6 +1,11 @@
-import type { AccountNotice } from '../../shell/noticeCenter.ts';
+import type {
+  AccountNotice,
+  NoticeDestination,
+} from '../../shell/noticeCenter.ts';
+import { contractIdFrom } from '../../shell/noticeNavigation.ts';
 import type { AccountRequest } from '../identity/accountRequest.ts';
 import { accountResponse, IdentityError } from '../identity/identityApi.ts';
+import { rentalListPaths } from '../rentals/rentalText.ts';
 
 const pageSize = 100;
 // Ends a cursor chain that never does. No real inbox comes near this.
@@ -61,6 +66,77 @@ export async function readNoticeInbox(
     cursor = nextCursor;
   }
   throw new IdentityError(502, 'response_invalid');
+}
+
+type Resolved = {
+  workspace?: unknown;
+  hint?: { type?: unknown; id?: unknown } | null;
+} | null;
+
+const noticeUrl = (id: string) =>
+  `/api/notifications/${encodeURIComponent(id)}`;
+
+async function resolveNotice(
+  request: AccountRequest,
+  id: string,
+  signal: AbortSignal,
+) {
+  const response = await request(`${noticeUrl(id)}/resolve`, { signal });
+  return accountResponse<Resolved>(response);
+}
+
+// The server checks the rights to the target each time. A deposit has the ID of
+// its rental request.
+export async function openNotice(
+  request: AccountRequest,
+  id: string,
+  signal: AbortSignal,
+): Promise<NoticeDestination> {
+  try {
+    const target = await resolveNotice(request, id, signal);
+    const type = target?.hint?.type;
+    const targetId = contractIdFrom(target?.hint?.id);
+    const workspace = target?.workspace;
+    if (
+      (type !== 'rental-request' && type !== 'deposit') ||
+      !targetId ||
+      (workspace !== 'tenant' && workspace !== 'landlord')
+    )
+      return { kind: 'unavailable' };
+    return {
+      kind: 'open',
+      workspace,
+      path: `${rentalListPaths[workspace]}/${targetId}`,
+    };
+  } catch (error) {
+    if (!(error instanceof IdentityError)) return { kind: 'retry' };
+    if (error.status === 403) return { kind: 'blocked' };
+    if (error.status === 410) return { kind: 'expired' };
+    if (error.status === 404)
+      return {
+        kind:
+          error.code === 'notification_target_deleted'
+            ? 'deleted'
+            : 'unavailable',
+      };
+    return { kind: 'retry' };
+  }
+}
+
+export async function confirmNoticeOpened(
+  request: AccountRequest,
+  id: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const target = await resolveNotice(request, id, signal);
+  await accountResponse(
+    await request(`${noticeUrl(id)}/confirm-opened`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hint: target?.hint }),
+      signal,
+    }),
+  );
 }
 
 // The approval is in the inbox, but this tab still shows the rights from before.
