@@ -5,8 +5,8 @@ Quy trình đưa DEV từ `90c3ee93` lên bản mới (D57-177). PO chạy từn
 | Đợt | Nội dung | Quay về |
 | --- | --- | --- |
 | 1 | Mạng, key ring, role, migration, API và Web từ `develop`, địa giới, Tunnel | `90c3ee93` |
-| 2 | Email vào Mailpit, C5, kho tệp | Bản đợt 1 |
-| 3 | KYC mô phỏng, MFA Admin, màn duyệt khu trọ | Bản đợt 2 |
+| 2 | Email vào Mailpit, C5, kho tệp. Có sẵn migration MFA và KYC | Bản đợt 1, vẫn chạy trên schema của đợt 2 (mục 6.1) |
+| 3 | KYC mô phỏng, MFA Admin, màn duyệt khu trọ | Bản đợt 2, hoặc bản đợt 1 (mục 6.1) |
 
 Mỗi đợt có sao lưu riêng. Khôi phục thử chạy sau đợt 1 và phải đạt trước đợt 2.
 
@@ -28,7 +28,7 @@ Mỗi đợt có sao lưu riêng. Khôi phục thử chạy sau đợt 1 và ph�
 1. SHA đầy đủ đã merge vào `develop`, CI đạt trên đúng SHA đó.
 2. Tệp Git bundle chứa SHA, kèm SHA-256 của tệp.
 3. Xác nhận đã dừng việc nặng trên máy. **PO báo TL trước khối 2.4 ít nhất 15 phút**: máy có 2 CPU và đang chạy các worker.
-4. Riêng đợt 3: kết quả chạy bản đợt 2 trên cơ sở dữ liệu có migration mới. Chưa có thì không bắt đầu.
+4. Kết quả chạy bản đang dùng trên cơ sở dữ liệu có migration của bản mới. Chưa có thì không bắt đầu. Đợt 2: đã có, xem bảng ở mục 6.1. Đợt 3: chỉ cần nếu bản đợt 3 thêm migration so với đợt 2.
 
 ### 2.2. Ghi tham số của đợt
 
@@ -167,7 +167,9 @@ python3 -B "$source/infra/delivery/dev-update.py" configure --r2 \
 RUN
 ```
 
-Khối này cũng đặt địa chỉ Web tin cậy, `Notifications__WebOrigin`, `Identity__KeyRingPath`, và tạo `Identity__SigningKey` nếu chưa có. Màn hình chỉ hiện tên biến. Bản đợt 1 chưa dùng biến R2; đặt sẵn không ảnh hưởng.
+Khối này cũng đặt địa chỉ Web tin cậy, `Notifications__WebOrigin`, `Identity__KeyRingPath`, và tạo `Identity__SigningKey` nếu chưa có. Màn hình chỉ hiện tên biến.
+
+**Khoá R2 là bắt buộc ở bước này.** `configure` dừng và không ghi gì nếu thiếu endpoint, bucket, URL ảnh hoặc khoá R2, và API từ đợt 1 đã dùng kho tệp.
 
 **Từ khối này tới khi xong 3.6, không khởi động lại API bằng cách khác.** Cần dừng ở đây thì cứ dừng: API đang chạy không đọc lại tệp.
 
@@ -360,15 +362,58 @@ Script tự chọn đích và in ra trước khi làm:
 - Không có bản trước: `STOP`.
 - Cơ sở dữ liệu thiếu migration mà bản đích cần: `STOP`, DEV chưa đổi gì. Trường hợp này chỉ xảy ra sau khi khôi phục một bản sao lưu quá cũ, xem 6.2.
 
-Mong đợi: `Rolling back to <sha>`, `Deployed ...`, `OK rollback`. Chạy lại khối này không lùi thêm. Muốn lùi thêm một đợt, đặt lại `revision` trong `next.env` thành bản đang chạy rồi chạy lại. Nếu dòng `Tunnel stopped` hiện ra, bật lại bằng khối 3.8.
+Mong đợi: `Rolling back to <sha>`, `Deployed ...`, `OK rollback`. Chạy lại khối này không lùi thêm mà khởi động lại bản đích. Nếu dòng `Tunnel stopped` hiện ra, bật lại bằng khối 3.8.
 
 Không đổi cơ sở dữ liệu và `api.env`. Vì sao an toàn:
 
 - **Về `90c3ee93`:** bản này không đọc hay ghi bảng nào; kiểm tra sẵn sàng chỉ chạy `SELECT 1`. Các biến mới trong `api.env` bị bỏ qua. Mạng và overlay mới vẫn dùng được với bản này.
-- **Về bản đợt 1 hoặc đợt 2:** migration giữa các đợt chỉ thêm, theo quy tắc của TL. Bản cũ không biết cột và bảng mới nhưng vẫn ghi được. Tệp cần giữ: key ring và `Identity__SigningKey`, để phiên đăng nhập và thư chờ gửi còn dùng được.
+- **Về bản đợt 1 hoặc đợt 2:** migration giữa các đợt chỉ thêm, theo quy tắc của TL. Bản cũ không biết cột và bảng mới nhưng vẫn ghi được; phần đã chạy thử ghi ở dưới. Tệp cần giữ: key ring và `Identity__SigningKey`, để phiên đăng nhập và thư chờ gửi còn dùng được.
 - Khi quay về, giữ Tunnel nếu Access vẫn đúng. Với `90c3ee93`, mọi người dùng chung một hạn mức theo IP vì Nginx cũ không đọc IP từ Cloudflare; bản này chưa có đăng nhập nên không ảnh hưởng.
 
 Chỉ khi chính overlay mạng gây lỗi ở đợt 1, thêm `--without-overlay` vào cuối lệnh `rollback`. Tunnel sẽ bị dừng. Chỉ dùng với `90c3ee93`: các bản có Identity cần key ring do overlay gắn.
+
+#### Từ đợt 2 về đợt 1
+
+Chạy khối 6.1 một lần với `revision` là bản đợt 2. Nếu đợt 2 đã triển khai nhiều bản, lặp lại như bước 3 của phần dưới. Bản đợt 1 khi đó chạy trên schema đã có MFA và KYC.
+
+#### Từ đợt 3 về đợt 1
+
+Công cụ không có lệnh nhảy thẳng về đợt 1. Mỗi lần `rollback` lùi đúng **một bản đã triển khai**, nên phải lùi lần lượt. Nếu một đợt đã triển khai nhiều bản thì số lần lùi nhiều hơn hai.
+
+1. Chuẩn bị SHA của bản đợt 1. Image và thư mục nguồn của các bản đi qua phải còn trên máy.
+2. Chạy khối 6.1 với `revision` là bản đợt 3. Đọc SHA ở dòng `Rolling back to <sha>`.
+3. Nếu SHA đó chưa phải đợt 1: sửa dòng `revision=` trong `next.env` thành đúng SHA vừa in ra, tức bản đang chạy, rồi chạy lại khối 6.1. Các dòng khác giữ nguyên.
+4. Lặp lại bước 3 tới khi `Rolling back to` in ra SHA của đợt 1 và có `OK rollback`. Mỗi lần API và Web đều khởi động lại.
+
+Sau khi đã về đợt 1:
+
+- Cơ sở dữ liệu vẫn có migration của đợt sau. Vì vậy `preflight`, `migrate`, `check-db`, `deploy` và `import-units` của bản đợt 1 sẽ `STOP`. Đây là kết quả đúng, không sửa bảng lịch sử migration.
+- Khởi động lại bản đợt 1, ví dụ sau khi sửa `api.env`: chạy lại khối 6.1 mà không đổi `next.env`.
+- Đi tiếp thì phải bằng một bản có đủ mọi migration đang có trong cơ sở dữ liệu. Bản vá tách từ đợt 1 không triển khai được.
+- `api.env` không đổi. Bản đợt 1 bỏ qua `Kyc__Mode` và vẫn gửi thư bằng các biến `Email__*`, `Smtp__*`.
+- Bản đợt 1 chưa có KYC: không nộp được hồ sơ tài sản mới, và danh sách chờ duyệt của Admin trống. Hồ sơ đang chờ không mất, hiện lại khi quay lên bản mới.
+- Bản đợt 1 chưa có màn nhập mã MFA: Admin đăng nhập mới không vào được phần duyệt. Đăng ký MFA vẫn giữ nguyên; không cần đặt lại.
+
+**Ảnh cũ trên schema có MFA và KYC đã được kiểm tới đâu**
+
+| Ảnh | Schema | Kết quả |
+| --- | --- | --- |
+| Bản đợt 1 `352e62d1`, chưa có MFA và KYC | Migration của `71cab5e8` | Đạt, chi tiết ở dưới |
+| `90c3ee93` | Không đọc hay ghi bảng nào | Không phụ thuộc schema |
+
+Ngày 24/12/2026 đã chạy binary thật của cả hai bản với môi trường Production, chung một `api.env` và key ring, trên PostgreSQL 17 và Redis cô lập, bằng role runtime:
+
+- Bản đợt 1 báo sẵn sàng, rồi làm được: đăng ký, xác minh bằng link trong thư, đăng nhập, gia hạn phiên, đăng xuất, đọc hồ sơ cá nhân, danh sách tài sản, trang công khai của tài sản và phòng, tạo và công khai phòng, sửa chính sách cho thuê.
+- Dữ liệu do bản mới tạo, gồm một Admin đã bật MFA và một kết quả KYC, được bản đợt 1 đọc ra giống hệt và không bị thay đổi.
+- Tài khoản, phiên và phòng do bản đợt 1 tạo dùng được ngay ở bản mới.
+- Chưa kiểm: Web, image Docker, tải tệp lên R2. Hồ sơ tài sản và ảnh mẫu được thêm bằng SQL.
+
+**Khi nào phải khôi phục từ bản sao lưu**
+
+- Không cần khôi phục chỉ vì cơ sở dữ liệu còn bảng MFA hay KYC.
+- Cần khôi phục khi dữ liệu đã bị sửa hoặc mất sai và không vá được, hoặc khi bản cũ báo lỗi vì schema mới (lượt chạy thử không gặp). PO quyết định, vì mọi dữ liệu phát sinh sau bản sao lưu sẽ mất.
+
+Thứ tự khi vừa về đợt 1 vừa khôi phục dữ liệu của đợt 1: **lùi image xong trước**, rồi chạy `restore-db` ở mục 6.2 với `after-wave-1` hoặc `before-wave-2`, rồi chạy lại khối 6.1 mà không đổi `next.env` để bật bản đợt 1. Nếu khôi phục trước khi lùi image, `rollback` chọn bản liền trước là đợt 2 và `STOP` khi bản đó cần migration mà bản sao lưu không có. Nếu `restore-db` dừng giữa chừng trước dòng `Database restored`, cũng chạy lại khối 6.1 để bật bản đợt 1; không dùng khối thứ hai của mục 6.2.
 
 ### 6.2. (b) Khôi phục cơ sở dữ liệu
 
@@ -378,7 +423,7 @@ Chỉ chạy khi PO đã duyệt. Khối hỏi đường dẫn đầy đủ củ
 
 | Muốn chạy | Bản sao lưu | Khởi động lại |
 | --- | --- | --- |
-| Đợt 1 | `after-wave-1` hoặc `before-wave-2` | Khối 6.1, khi đang ở đợt 2 |
+| Đợt 1 | `after-wave-1` hoặc `before-wave-2` | Khối 6.1, khi đang ở đợt 2. Từ đợt 3 thì lùi image về đợt 1 trước, theo mục 6.1 |
 | Đợt 2 | `before-wave-3` | Khối 6.1, khi đang ở đợt 3 |
 | Vẫn bản `revision` hiện tại | Bản bất kỳ có bảng, không mới hơn bản này | Khối thứ hai bên dưới |
 
@@ -432,4 +477,61 @@ Mong đợi: `Còn chạy: 0`. Bật lại bằng khối 3.8.
 
 Ba khối `demo-template`, `create-admin`, `reset-admin-mfa` mới có unit test với Docker giả; các lệnh API bên trong đã chạy trên PostgreSQL 17 cô lập.
 
-Chưa thử, cần xem kỹ khi chạy trên DEV: Docker và Compose thật, nạp image OCI giữ digest, TLS tới PostgreSQL trong khối migration, đổi mạng, Tunnel, thời gian ngừng.
+Đường lùi từ đợt 3 về đợt 1 mới được kiểm bằng unit test của `dev-update.py`, gồm cả thứ tự khôi phục dữ liệu. API bản đợt 1 đã chạy thử trên schema mới, phạm vi ghi ở mục 6.1.
+
+Chưa thử, cần xem kỹ khi chạy trên DEV: các khối ở mục 8, Docker và Compose thật, nạp image OCI giữ digest, TLS tới PostgreSQL trong khối migration, đổi mạng, Tunnel, thời gian ngừng.
+
+## 8. Bật và tắt KYC mô phỏng
+
+Chỉ dùng trên DEV. Bản đợt 2 đã có mã KYC nhưng để tắt; đợt 3 mới bật. KYC mô phỏng không xác minh ai: người dùng tự chọn kết quả, dữ liệu do máy chủ tạo.
+
+**Production không được có biến `Kyc__Mode` hay bất kỳ biến `Kyc__*` nào.** API không xét tên môi trường, nên đặt `Kyc__Mode=Simulated` ở Production là bật mô phỏng ngay tại đó.
+
+### 8.1. Bật
+
+Khối của đợt 3 (mục 5) đã bật sẵn bằng `configure --kyc-simulated`. Chỉ dùng khối dưới để bật lại sau khi đã tắt, khi DEV đang chạy đúng bản `revision` trong `next.env`:
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" configure --kyc-simulated
+python3 -B "$update" deploy "$manifest" "$revision"
+RUN
+```
+
+### 8.2. Dấu hiệu đã bật
+
+```bash
+sudo bash <<'RUN'
+api=$(docker ps -q --filter label=com.docker.compose.project=tronee-dev-apps --filter label=com.docker.compose.service=api)
+test -n "$api" || { echo 'STOP: API không chạy'; exit 1; }
+echo "Dòng cảnh báo KYC: $(docker logs "$api" 2>&1 | grep -c 'KYC simulated mode is enabled')"
+RUN
+```
+
+- `1`: đang bật. API ghi đúng một dòng mức `Warning` mỗi lần khởi động, nên số lớn hơn 1 nghĩa là container đã tự khởi động lại.
+- `0`: đang tắt.
+- API không healthy và log có `Configuration key 'Kyc:Mode' must be omitted or set to 'Simulated'`: giá trị sai hoặc rỗng. Chạy khối 8.1 hoặc 8.3.
+
+### 8.3. Tắt
+
+`dev-update.py` không có tuỳ chọn tắt; chạy `configure` không kèm `--kyc-simulated` vẫn giữ giá trị cũ. Khối dưới xoá mọi dòng `Kyc__*` trong `api.env` rồi khởi động lại API. Phải xoá cả nhóm, vì `Kyc__SimulatedScreeningScenario` còn lại một mình cũng làm API dừng.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+env=/etc/tronee-apps/development/api.env
+flock -n /run/tronee-dev-bootstrap.lock sed -i '/^Kyc__/d' "$env" || { echo 'STOP: không sửa được api.env'; exit 1; }
+test "$(stat -c '%U %a' "$env")" = 'root 600' || { echo 'STOP: sai quyền api.env'; exit 1; }
+python3 -B "$source/infra/delivery/dev-update.py" deploy "$manifest" "$revision"
+RUN
+```
+
+Mong đợi: `OK deploy`, rồi khối 8.2 in `0`. Khi tắt:
+
+- `/api/kyc/*` trả 404. Kết quả mô phỏng đã lưu vẫn còn nhưng không được tính là KYC hợp lệ, nên không nộp được hồ sơ tài sản mới.
+- Hồ sơ đang chờ duyệt không còn kết quả sàng lọc nên Admin không mở hay duyệt được cho tới khi bật lại. Hồ sơ đã duyệt không đổi.
+- `validate_dev_cloudflare.py check-all` báo thiếu `Kyc__Mode`. Lệnh đó đòi cấu hình trình diễn đầy đủ; `configure` và `deploy` không đòi biến này.
