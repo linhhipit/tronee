@@ -173,15 +173,19 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         return Describe(property, evidence, check);
     }
 
-    private static IResult Describe(PropertyRow property, PropertyEvidenceRow evidence, PropertyEvidenceCheck check) =>
-        Results.Ok(new
+    private IResult Describe(PropertyRow property, PropertyEvidenceRow evidence, PropertyEvidenceCheck check)
+    {
+        var (simulated, notice) = ScreeningMetadata();
+        return Results.Ok(new
         {
             Property = Project(property),
             evidence.ApplicantCapacity,
-            Documents = evidence.Documents.OrderBy(document => document.Id).Select(document =>
-                new { document.Id, document.DocumentType, document.UploadedAt }),
-            Screening = check.ToString()
+            Documents = ProjectDocuments(evidence),
+            Screening = check.ToString(),
+            ScreeningSimulated = simulated,
+            ScreeningNotice = notice
         });
+    }
 
     public async Task<IResult> ListOwnedAsync(PropertyActor actor, int offset, CancellationToken token)
     {
@@ -220,6 +224,7 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             select new { Property = property, property.Application, Evidence = evidence };
         const int pageSize = 25;
         var items = new List<object>(pageSize);
+        var (simulated, notice) = ScreeningMetadata();
         (DateTimeOffset CreatedAt, Guid Id)? cursor = null;
         var remainingOffset = offset;
 
@@ -245,7 +250,13 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
                 }
 
                 candidate.Property.Application = candidate.Application;
-                items.Add(new { Property = Project(candidate.Property), Screening = screening.ToString() });
+                items.Add(new
+                {
+                    Property = Project(candidate.Property),
+                    Screening = screening.ToString(),
+                    ScreeningSimulated = simulated,
+                    ScreeningNotice = notice
+                });
                 if (items.Count == pageSize)
                     break;
             }
@@ -267,7 +278,34 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             return error!;
 
         logger.LogInformation("Property application {PropertyId} opened for review by {AdminId}", id, PropertyEndpoints.ActorId(user));
-        return Describe(application.Property, application.Evidence, application.Check);
+        return await DescribeForReviewAsync(application, token);
+    }
+
+    /// <summary>Adds what a reviewer compares with the documents. The owner's response stays without these fields.</summary>
+    private async Task<IResult> DescribeForReviewAsync(ReviewableApplication application, CancellationToken token)
+    {
+        var (property, evidence, check) = application;
+        var (screeningSimulated, screeningNotice) = ScreeningMetadata();
+        var metadata = verification as IPropertyVerificationMetadata;
+        var verifiedName = metadata is null
+            ? null : await metadata.GetVerifiedNameAsync(property.OwnerUserId, clock.GetUtcNow(), token);
+        var identitySimulated = verifiedName is not null && metadata!.IsSimulated;
+        var location = await db.Set<WardRow>().AsNoTracking().Where(row => row.Code == property.WardCode)
+            .Select(row => new { WardName = row.Name, ProvinceName = row.Province.Name }).SingleAsync(token);
+        return Results.Ok(new
+        {
+            Property = Project(property),
+            evidence.ApplicantCapacity,
+            Documents = ProjectDocuments(evidence),
+            Screening = check.ToString(),
+            ScreeningSimulated = screeningSimulated,
+            ScreeningNotice = screeningNotice,
+            ApplicantVerifiedName = verifiedName,
+            ApplicantIdentitySimulated = identitySimulated,
+            ApplicantIdentityNotice = identitySimulated ? metadata!.IdentityNotice : null,
+            location.WardName,
+            location.ProvinceName
+        });
     }
 
     /// <summary>Finds a document of the evidence under review with the same access rules as the application itself.</summary>
@@ -418,6 +456,11 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
     private static IResult FirstApplicationExists() =>
         PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");
 
+    private (bool Simulated, string? Notice) ScreeningMetadata() =>
+        verification is IPropertyVerificationMetadata { IsSimulated: true } metadata
+            ? (true, metadata.ScreeningNotice)
+            : (false, null);
+
     private static IResult ReviewError(PropertyReviewOutcome outcome) => outcome switch
     {
         PropertyReviewOutcome.ResourceUnavailable => PropertyEndpoints.NotFound(),
@@ -428,6 +471,10 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
             "property_stale_application", "Hồ sơ đã thay đổi. Vui lòng tải lại trước khi tiếp tục."),
         _ => PropertyEndpoints.Conflict("property_state_conflict", "Trạng thái hồ sơ hiện tại không cho phép thao tác.")
     };
+
+    private static IEnumerable<object> ProjectDocuments(PropertyEvidenceRow evidence) =>
+        evidence.Documents.OrderBy(document => document.Id).Select(document =>
+            new { document.Id, document.DocumentType, document.UploadedAt });
 
     internal static object Project(PropertyRow row) => new
     {

@@ -10,10 +10,11 @@ DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ContractTemplates', 'ExternalLogins',
-        'ListingMedia', 'Notifications', 'OutboxMessages', 'RefreshCredentials', 'RentalProperties',
-        'RentalPropertyApplications', 'RentalPropertyEvidence', 'RentalPropertyLegalDocuments',
-        'RentalPropertyPolicies', 'RentalPropertyReviewDecisions', 'RentalPropertyServicePricePublications',
-        'RentalPropertyServicePrices', 'RentalPropertyTypes', 'RoomPriceTiers', 'Rooms', '__EFMigrationsHistory'
+        'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
+        'RefreshCredentials', 'RentalProperties', 'RentalPropertyApplications', 'RentalPropertyEvidence',
+        'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
+        'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices', 'RentalPropertyTypes',
+        'RoomPriceTiers', 'Rooms', 'UserIdentities', '__EFMigrationsHistory'
     ];
     missing text;
 BEGIN
@@ -29,7 +30,8 @@ BEGIN
             '20261221155522_CreatePropertyFoundation',
             '20261221204013_CreateListingMedia',
             '20261222000400_SeparateRoomPublicationFlag',
-            '20261223140808_AddAdminMfaAndAudit'
+            '20261223140808_AddAdminMfaAndAudit',
+            '20261223230146_CreateKycTables'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -50,6 +52,13 @@ BEGIN
         ('AuthUsers', 'CK_AuthUsers_Role', 'c'),
         ('AuthUsers', 'CK_AuthUsers_Verification', 'c'),
         ('ExternalLogins', 'FK_ExternalLogins_AuthUsers_UserId', 'f'),
+        ('IdentityDocumentClaims', 'AK_IdentityDocumentClaims_UserId_DocumentFingerprint', 'u'),
+        ('IdentityDocumentClaims', 'CK_IdentityDocumentClaims_Fingerprint', 'c'),
+        ('IdentityDocumentClaims', 'FK_IdentityDocumentClaims_AuthUsers_UserId', 'f'),
+        ('KycSessions', 'CK_KycSessions_Status', 'c'),
+        ('KycSessions', 'CK_KycSessions_Times', 'c'),
+        ('KycSessions', 'CK_KycSessions_Values', 'c'),
+        ('KycSessions', 'FK_KycSessions_AuthUsers_UserId', 'f'),
         ('ListingMedia', 'CK_ListingMedia_CoverImage', 'c'),
         ('ListingMedia', 'CK_ListingMedia_MediaType', 'c'),
         ('ListingMedia', 'CK_ListingMedia_ObjectKey', 'c'),
@@ -66,7 +75,11 @@ BEGIN
         ('RentalPropertyPolicies', 'CK_RentalPropertyPolicies_Terms', 'c'),
         ('RentalPropertyReviewDecisions', 'CK_RentalPropertyReviewDecisions_ExceptionReason', 'c'),
         ('RentalPropertyServicePrices', 'CK_RentalPropertyServicePrices_Values', 'c'),
-        ('Rooms', 'CK_Rooms_Values', 'c')
+        ('Rooms', 'CK_Rooms_Values', 'c'),
+        ('UserIdentities', 'CK_UserIdentities_RevokedAt', 'c'),
+        ('UserIdentities', 'CK_UserIdentities_Values', 'c'),
+        ('UserIdentities', 'FK_UserIdentities_AuthUsers_UserId', 'f'),
+        ('UserIdentities', 'FK_UserIdentities_IdentityDocumentClaims', 'f')
     ) AS want(table_name, name, kind)
     WHERE NOT EXISTS (
         SELECT FROM pg_constraint c
@@ -113,6 +126,18 @@ BEGIN
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_ListingMedia_RoomCover'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_KycSessions_ActiveUser'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE ("CompletedAt" IS NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_KycSessions_Provider_ProviderSessionId'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE ("ProviderSessionId" IS NOT NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_UserIdentities_Provider_ProviderReference'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%'
     ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'Rooms' AND column_name = 'IsPublished'
@@ -172,7 +197,8 @@ BEGIN
         'SELECT * FROM "__EFMigrationsHistory"',
         'UPDATE "AdminAuditEvents" SET "Reason" = ''changed''',
         'DELETE FROM "AdminAuditEvents"',
-        'TRUNCATE "AdminAuditEvents"'
+        'TRUNCATE "AdminAuditEvents"',
+        'DELETE FROM "IdentityDocumentClaims"'
     ] LOOP
         BEGIN
             EXECUTE operation;
