@@ -1,0 +1,15 @@
+[Unit]
+Description=Tronee DEV egress guard (metadata, host, VPC, tailnet)
+Documentation=file:///usr/local/sbin/tronee-dev-egress-guard
+# Before Docker, so the rules exist before any container restarts after a reboot.
+After=ufw.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/tronee-dev-egress-guard apply
+ExecReload=/usr/local/sbin/tronee-dev-egress-guard apply
+
+[Install]
+WantedBy=multi-user.target docker.service

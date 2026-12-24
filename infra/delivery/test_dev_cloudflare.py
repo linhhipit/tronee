@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -9,6 +10,7 @@ import validate_dev_cloudflare as validator
 
 
 APP_DIR = Path(__file__).resolve().parent.parent / "app"
+GUARD_DIR = Path(__file__).resolve().parent / "egress-guard"
 
 
 def sample_env():
@@ -457,6 +459,46 @@ class RuntimeParametersValidationTests(unittest.TestCase):
                 "Kyc__Mode": "Simulated",
                 "ObjectStorage__Public__BaseUrl": "https://media.example.invalid?a=b",
             })
+
+
+class EgressGuardTests(unittest.TestCase):
+    """The guard names bridges, networks and an image that the compose files own."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.path = GUARD_DIR / "tronee-dev-egress-guard"
+        cls.script = cls.path.read_text(encoding="utf-8")
+        cls.apps, cls.tunnel, _ = validator.validate_repository_compose(APP_DIR)
+
+    def test_script_parses(self):
+        subprocess.run(["bash", "-n", str(self.path)], check=True)
+
+    def test_every_bridge_and_network_matches_compose(self):
+        expected = {}
+        for project in (self.apps, self.tunnel):
+            for key, network in project["networks"].items():
+                bridge = (network.get("driver_opts") or {}).get("com.docker.network.bridge.name")
+                if bridge:
+                    expected[bridge] = network.get("name", f"{project['name']}_{key}")
+        self.assertEqual(len(expected), 2)
+        declared = re.search(r"^declare -A network=\((.+)\)$", self.script, re.M).group(1)
+        self.assertEqual(dict(re.findall(r"\[([^]]+)\]=(\S+)", declared)), expected)
+        bridges = re.search(r"^bridges=\((.+)\)$", self.script, re.M).group(1)
+        self.assertEqual(set(bridges.split()), set(expected))
+
+    def test_probe_image_is_the_one_already_on_the_host(self):
+        image = re.search(r"^nginx_img='(.+)'$", self.script, re.M).group(1)
+        self.assertEqual(image, self.apps["services"]["r2-egress"]["image"])
+
+    def test_example_config_has_every_setting_and_no_value(self):
+        example = (GUARD_DIR / "tronee-dev-egress-guard.env.example").read_text(encoding="utf-8")
+        settings = [line for line in example.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(settings, ["host_ip=", "vpc_cidr=", "vpc_probe=", "block_tailnet_early="])
+
+    def test_service_applies_the_installed_script_before_docker(self):
+        unit = (GUARD_DIR / "tronee-dev-egress-guard.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/local/sbin/tronee-dev-egress-guard apply\n", unit)
+        self.assertIn("Before=docker.service\n", unit)
 
 
 if __name__ == "__main__":
