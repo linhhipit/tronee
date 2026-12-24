@@ -1,0 +1,140 @@
+.kyc-page,
+.kyc-header,
+.kyc-panel,
+.kyc-form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.kyc-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.kyc-sim-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+  border: 2px solid var(--color-focus);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-bold);
+}
+
+.kyc-sim-banner {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-focus);
+  border-inline-start: 4px solid var(--color-focus);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--fs-small);
+}
+
+.kyc-panel {
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-card);
+}
+
+.kyc-panel h2 {
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+}
+
+.kyc-status-line {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.kyc-status-line span,
+.kyc-meta,
+.kyc-radio-copy span {
+  color: var(--color-text-muted);
+  font-size: var(--fs-small);
+}
+
+.kyc-details {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.kyc-details dt {
+  color: var(--color-text-muted);
+  font-size: var(--fs-small);
+}
+
+.kyc-details dd {
+  margin: 0;
+  font-weight: var(--fw-semibold);
+  overflow-wrap: anywhere;
+}
+
+.kyc-fieldset {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.kyc-fieldset legend {
+  margin-block-end: var(--space-2);
+  font-weight: var(--fw-semibold);
+}
+
+.kyc-radio-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-block-size: 44px;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.kyc-radio-option input {
+  inline-size: 20px;
+  block-size: 20px;
+  margin-block-start: 2px;
+  flex-shrink: 0;
+  accent-color: var(--color-focus);
+}
+
+.kyc-radio-copy {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.kyc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.kyc-actions a {
+  margin: 0;
+}
+
+.kyc-link-cta {
+  text-decoration: none;
+}
+
+.kyc-result-note {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-weight: var(--fw-medium);
+}

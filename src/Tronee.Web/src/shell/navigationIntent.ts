@@ -7,6 +7,7 @@ const contractPrefix = '/hop-dong/';
 // Pages of an account that open again after sign-in, one pattern for each route.
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const accountPages = [
+  '/kyc',
   '/quan-tri/duyet-tai-san',
   `/quan-tri/duyet-tai-san/${uuid}`,
 ].map((pattern) => new RegExp(`^${pattern}$`, 'i'));
