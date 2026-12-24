@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import type { AccountRequest } from '../identity/accountRequest';
 import { PropertyAccess } from '../properties/PropertyAccess';
+import { useOpenedNotice } from '../../shell/WebShell';
 import '../listings/listings.css';
 import '../properties/properties.css';
 import { LoadFailure, RentalTerms } from './RentalParts';
@@ -172,6 +173,7 @@ function RentalRequestDetail({
   );
   const { data: item, error, reload, replace } = useRentalData(load);
   const [failure, setFailure] = useState<string | null>(null);
+  useOpenedNotice(Boolean(item));
 
   async function run(action: RentalAction) {
     setFailure(null);

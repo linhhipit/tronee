@@ -91,10 +91,11 @@ async function open(
   side: Side = 'tenant',
 ) {
   loadTsx();
-  const [send, list, detail] = await Promise.all([
+  const [send, list, detail, shell] = await Promise.all([
     import('../../src/features/rentals/SendRentalRequestPage.tsx'),
     import('../../src/features/rentals/RentalRequestsPage.tsx'),
     import('../../src/features/rentals/RentalRequestPage.tsx'),
+    import('../../src/shell/WebShell.tsx'),
   ]);
   const pages = {
     send: [
@@ -115,8 +116,13 @@ async function open(
     t,
     path,
     route,
-    createElement(component as unknown as ComponentType<{ side: Side }>, {
-      side,
+    createElement(shell.WebShellProvider, {
+      client: null,
+      auth: undefined,
+      children: createElement(
+        component as unknown as ComponentType<{ side: Side }>,
+        { side },
+      ),
     }),
     (to, init) => {
       sent.push({
