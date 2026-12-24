@@ -137,6 +137,12 @@
   padding: 0;
 }
 
+/* A row that opens is as tall as a button. */
+.prop-list-item summary {
+  padding-block: calc((44px - 1lh) / 2);
+  cursor: pointer;
+}
+
 .prop-list-item {
   display: grid;
   gap: var(--space-2);
@@ -162,6 +168,13 @@
   padding: var(--space-4);
   border-radius: var(--radius-md);
   background: var(--color-surface);
+}
+
+/* Inside another box the facts keep to its padding and never set its width. */
+.prop-list-item .prop-details,
+.prop-doc-preview .prop-details {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  padding: 0;
 }
 
 .prop-details dt {

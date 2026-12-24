@@ -99,7 +99,7 @@ async function readUploadResponse(response: Response): Promise<UploadReceipt> {
 
 // The catalogue is public, so no token goes with the request. Cookies do:
 // Development sits behind Cloudflare Access, which knows a visitor by a cookie.
-async function readCatalogJson(
+export async function readCatalogJson(
   path: string,
   signal: AbortSignal | undefined,
   fetcher: typeof fetch,
@@ -579,6 +579,12 @@ export function propertyErrorMessage(error: unknown): string {
         return 'Mẫu hợp đồng đã ngừng hoạt động. Hãy chọn mẫu khác.';
       case 'property_invalid_policy':
         return 'Chính sách cho thuê chưa hợp lệ. Hãy kiểm tra số tháng thuê, ngày thanh toán (1 đến 28) và tiền cọc.';
+      case 'property_service_price_overlap':
+        return 'Dịch vụ này đã có một mức giá trong khoảng thời gian đó. Bảng giá đã được tải lại, hãy xem mức giá hiện có.';
+      case 'property_service_price_missing':
+        return 'Dịch vụ này không còn mức giá nào để thay hoặc ngừng thu. Bảng giá đã được tải lại.';
+      case 'property_invalid_service_price':
+        return 'Giá dịch vụ chưa được lưu. Hãy kiểm tra dịch vụ, cách tính và đơn giá. Nếu vừa sang tháng mới, hãy tải lại trang.';
       case 'room_duplicate_number':
         return 'Số phòng đã tồn tại trong tài sản này. Hãy nhập số phòng khác.';
       case 'room_property_ineligible':

@@ -39,6 +39,7 @@ import type {
   RentalPolicyDetail,
 } from './propertyTypes';
 import { PropertyRooms } from './PropertyRooms';
+import { PropertyServicePrices } from './PropertyServicePrices';
 import { PropertyAccess } from './PropertyAccess';
 import './properties.css';
 
@@ -1079,6 +1080,13 @@ function Detail({
               </div>
             </form>
           )}
+
+          <PropertyServicePrices
+            key={property.id}
+            request={request}
+            propertyId={property.id}
+            catalogFetcher={catalogFetcher}
+          />
 
           {type?.rentalMode === 'WholeProperty' && (
             <form
