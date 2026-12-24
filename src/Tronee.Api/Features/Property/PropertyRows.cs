@@ -23,6 +23,8 @@ internal sealed class PropertyRow
     public decimal? MonthlyRent { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; set; }
+    // The last change from hidden to public. Null when never public or published before this column existed.
+    public DateTimeOffset? PublishedAt { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public PropertyApplicationRow Application { get; set; } = null!;
 
@@ -112,6 +114,8 @@ internal sealed class RoomRow
     public bool IsPublished { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; set; }
+    // The last change from hidden to public. Null when never public or published before this column existed.
+    public DateTimeOffset? PublishedAt { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public List<RoomPriceTierRow> PriceTiers { get; init; } = [];
 

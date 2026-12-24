@@ -55,6 +55,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
 
         property.Status = published.Status;
         property.UpdatedAt = clock.GetUtcNow();
+        property.PublishedAt = property.UpdatedAt;
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return Results.Ok(ProjectPropertyStatus(property));
@@ -107,8 +108,10 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         if (outcome != VisibilityChange.Applied)
             return PropertyEndpoints.Conflict("room_state_conflict", "Trạng thái hiện tại của phòng không cho phép công khai.");
 
-        room.IsPublished = published.IsPublished;
         room.UpdatedAt = clock.GetUtcNow();
+        if (!room.IsPublished)
+            room.PublishedAt = room.UpdatedAt;
+        room.IsPublished = published.IsPublished;
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return Results.Ok(ProjectRoomStatus(room));
