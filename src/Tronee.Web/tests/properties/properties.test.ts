@@ -395,6 +395,7 @@ const catalog: typeof fetch = async (input) => {
     return Response.json([{ code: '01', name: 'Hà Nội' }]);
   if (url.endsWith('/contract-templates'))
     return Response.json([{ id: 'tpl-1', name: 'Mẫu cơ bản' }]);
+  if (url.endsWith('/billing-service-types')) return Response.json([]);
   return new Response(null, { status: 404 });
 };
 
@@ -628,6 +629,7 @@ test('PropertyDetailPage: a maximum term below the minimum is not sent', async (
     if (init?.method === 'POST') posts++;
     if (path.endsWith('/media'))
       return Response.json({ coverMediaId: null, items: [] });
+    if (path.endsWith('/service-prices')) return Response.json([]);
     if (path.endsWith('/rental-policy')) return Response.json(policy);
     return Response.json(detail());
   });
@@ -651,6 +653,7 @@ test('PropertyDetailPage: whole-property rent is sent once and the page stays wh
     }
     if (path.endsWith('/media'))
       return Response.json({ coverMediaId: null, items: [] });
+    if (path.endsWith('/service-prices')) return Response.json([]);
     if (path.endsWith('/rental-policy')) return Response.json(policy);
     return ++reads > 1
       ? new Promise<Response>(() => {})
@@ -679,6 +682,7 @@ test('PropertyDetailPage: after approval the applicant can take the new landlord
     (path) => {
       if (path.endsWith('/media'))
         return Response.json({ coverMediaId: null, items: [] });
+      if (path.endsWith('/service-prices')) return Response.json([]);
       if (path.endsWith('/rental-policy')) return Response.json(policy);
       return Response.json(detail());
     },
@@ -826,6 +830,7 @@ async function openPublication(
     }
     if (path.endsWith('/media'))
       return Response.json({ coverMediaId: null, items: [] });
+    if (path.endsWith('/service-prices')) return Response.json([]);
     if (path.endsWith('/rental-policy')) return Response.json(policy);
     if (path.endsWith('/rooms')) return Response.json([]);
     server.reads++;
@@ -915,6 +920,7 @@ for (const [status, offered] of [
     const { container } = await openDetail(t, (path) => {
       if (path.endsWith('/media'))
         return Response.json({ coverMediaId: null, items: [] });
+      if (path.endsWith('/service-prices')) return Response.json([]);
       if (path.endsWith('/rental-policy')) return Response.json(policy);
       return Response.json({
         ...detail({ status }),
@@ -977,6 +983,7 @@ test('PropertyDetailPage: an image attached by a request with a lost reply joins
             }
           : { coverMediaId: null, items: [] },
       );
+    if (path.endsWith('/service-prices')) return Response.json([]);
     if (path.endsWith('/rental-policy')) return Response.json(policy);
     if (path.endsWith('/rooms')) return Response.json([]);
     return Response.json(detail());
@@ -1018,6 +1025,7 @@ async function openAddress(
     (path) => {
       if (path.endsWith('/media'))
         return Response.json({ coverMediaId: null, items: [] });
+      if (path.endsWith('/service-prices')) return Response.json([]);
       if (path.endsWith('/rental-policy')) return Response.json(policy);
       if (path.endsWith('/rooms')) return Response.json([]);
       return Response.json(

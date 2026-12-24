@@ -65,6 +65,9 @@ function answer(path: string, init?: RequestInit) {
   if (path.endsWith('/media'))
     return Response.json({ coverMediaId: null, items: [] });
   if (path.endsWith('/rooms')) return Response.json([]);
+  if (path.endsWith('/service-prices')) return Response.json([]);
+  if (path.startsWith('/api/catalog/billing-service-types'))
+    return Response.json([]);
   if (path === '/api/properties' && init?.method === 'POST')
     return Response.json({ code: 'property_kyc_required' }, { status: 409 });
   return Response.json({
