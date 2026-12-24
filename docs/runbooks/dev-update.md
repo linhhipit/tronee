@@ -263,7 +263,9 @@ Nếu lỗi, cơ sở dữ liệu tạm được giữ lại để TL xem. Khôn
 
 ## 4. Đợt 2
 
-1. Làm lại 2.1 đến 2.5 với SHA mới. Giữ nguyên thư mục nguồn, build và image của đợt 1.
+Bản này đã có mã KYC, MFA Admin và màn duyệt, nhưng chưa dùng: không chạy `configure --kyc-simulated` và mục 5.1 cho tới đợt 3. Chưa có Admin thì chưa duyệt được hồ sơ tài sản.
+
+1. Khối 3.9 đã báo `OK rehearse`. Làm lại 2.1 đến 2.5 với SHA mới. Giữ nguyên thư mục nguồn, build và image của đợt 1.
 2. Chạy khối dưới. Khối này không đổi mạng nên không ngắt Tunnel; API và Web khởi động lại, gián đoạn ngắn.
 
 ```bash
@@ -400,8 +402,19 @@ Sau khi đã về đợt 1:
 
 | Ảnh | Schema | Kết quả |
 | --- | --- | --- |
-| Bản đợt 1 `352e62d1`, chưa có MFA và KYC | Migration của `71cab5e8` | Đạt, chi tiết ở dưới |
+| Bản đợt 1 `352e62d1`, chưa có MFA và KYC | Migration của `71cab5e8`, với cả hai bộ quyền ở dưới | Đạt, chi tiết ở dưới |
 | `90c3ee93` | Không đọc hay ghi bảng nào | Không phụ thuộc schema |
+
+Hai bộ quyền đã thử, mỗi bộ một lượt đầy đủ, khác nhau ở bảng `RentalPropertyReviewDecisions`:
+
+- Bộ của `71cab5e8`: role runtime còn `UPDATE` và `DELETE` trên bảng này.
+- Bộ của `50de9e1c` (#79), `develop` vẫn dùng tới `391ed44e`: role runtime chỉ có `SELECT` và `INSERT`. Đây là bộ mà bước `migrate` của đợt 2 đặt lên DEV.
+
+Migration và bộ quyền của `71cab5e8` và `50de9e1c` giống nhau ở mọi điểm khác. Nếu SHA đợt 2 có thêm migration hoặc đổi quyền so với `391ed44e` thì phải chạy thử lại trước khi triển khai. So bằng lệnh sau, không in gì là giống:
+
+```bash
+git diff --stat 391ed44e <sha-dot-2> -- src/Tronee.Api/Infrastructure/Migrations scripts/ci/migration-integration.sh
+```
 
 Ngày 24/12/2026 đã chạy binary thật của cả hai bản với môi trường Production, chung một `api.env` và key ring, trên PostgreSQL 17 và Redis cô lập, bằng role runtime:
 
