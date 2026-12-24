@@ -20,7 +20,7 @@ internal static class AdminOperatorCommands
 
     public static async Task RunAsync(IConfiguration configuration, string[] args)
     {
-        var connection = InfrastructureSettings.Postgres(configuration.GetConnectionString("Postgres"));
+        var connection = InfrastructureSettings.OperatorPostgres(configuration.GetConnectionString("Postgres"));
         await using var source = NpgsqlDataSource.Create(connection.ConnectionString);
         var options = new DbContextOptionsBuilder<TroneeDbContext>();
         TroneeDbContext.ConfigurePostgres(options, source);

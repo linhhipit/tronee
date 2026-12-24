@@ -1,6 +1,9 @@
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Tronee.Api.Infrastructure;
+using Tronee.Api.Infrastructure.MigrationRunner;
 
 namespace Tronee.UnitTests;
 
@@ -19,6 +22,41 @@ public sealed class InfrastructureSettingsTests
         Assert.False(options.IncludeErrorDetail);
         Assert.False(options.LogParameters);
         Assert.False(options.PersistSecurityInfo);
+    }
+
+    [Fact]
+    public void OperatorCommandsWaitLongerThanTheApiAndKeepItsOtherLimits()
+    {
+        const string value = "Host=127.0.0.1;Database=fixture;Username=fixture;Timeout=999;Command Timeout=0;Include Error Detail=true";
+        var options = InfrastructureSettings.OperatorPostgres(value);
+
+        Assert.Equal(15, options.Timeout);
+        Assert.Equal(60, options.CommandTimeout);
+        options.Timeout = 2;
+        options.CommandTimeout = 2;
+        Assert.Equal(InfrastructureSettings.Postgres(value).ConnectionString, options.ConnectionString);
+    }
+
+    [Fact]
+    public async Task MigrationCommandOutlastsTheConnectionLimitOfTheApi()
+    {
+        // This server accepts the connection and answers nothing, like a server that is too busy.
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var port = ((IPEndPoint)server.LocalEndpoint).Port;
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Postgres"] = $"Host=127.0.0.1;Port={port};Database=fixture;Username=fixture;SSL Mode=Disable"
+        }).Build();
+
+        var migration = ApplyMigrations.RunAsync(configuration);
+        using (var client = await server.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10)))
+        {
+            Assert.NotSame(migration, await Task.WhenAny(migration, Task.Delay(TimeSpan.FromSeconds(4))));
+            server.Stop();
+        }
+
+        await Assert.ThrowsAnyAsync<Exception>(() => migration);
     }
 
     [Fact]
