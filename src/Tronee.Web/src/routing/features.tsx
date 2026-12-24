@@ -8,6 +8,7 @@ import {
   RegisterPage,
   VerifyEmailPage,
 } from '../features/identity/AccountPages';
+import { KycPage } from '../features/kyc/KycPage';
 import {
   signInPath,
   switchAccountPath,
@@ -59,12 +60,19 @@ const propertyReviewFeature: ShellFeature = {
   paths: { 'property-review': '/quan-tri/duyet-tai-san' },
 };
 
+const kycFeature: ShellFeature = {
+  routes: [],
+  accountRoutes: [{ path: '/kyc', element: <KycPage /> }],
+  paths: {},
+};
+
 // Add a feature here. Its routes and menu items need no other change.
 const features: readonly ShellFeature[] = [
   noticeFeature,
   accountFeature,
   accessFeature,
   propertyReviewFeature,
+  kycFeature,
 ];
 
 export const featureRoutes: RouteObject[] = [
