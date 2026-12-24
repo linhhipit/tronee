@@ -35,9 +35,9 @@ public static class Program
             return;
         }
 
-        if (args is [CreateDemoContractTemplate.Command])
+        if (args is [CreateDemoContractTemplate.Command, ..])
         {
-            await CreateDemoContractTemplate.RunAsync(WebApplication.CreateBuilder([]).Configuration);
+            await CreateDemoContractTemplate.RunAsync(WebApplication.CreateBuilder([]).Configuration, args[1..]);
             return;
         }
 
