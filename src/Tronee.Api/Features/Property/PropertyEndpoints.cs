@@ -27,11 +27,13 @@ internal static class PropertyEndpoints
         builder.Services.AddScoped<PropertyPublication>();
         builder.Services.AddScoped<PublicListings>();
         builder.Services.AddScoped<PublicListingLookup>();
+        builder.Services.AddScoped<FavoriteListings>();
     }
 
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapCatalogEndpoints();
+        endpoints.MapFavoriteEndpoints();
 
         var owners = endpoints.MapGroup("/api/properties").WithTags("Property").RequireAuthorization(IdentityPolicies.Tenant);
         owners.AddEndpointFilter(NoStore).AddEndpointFilter(FileEndpoints.ReportStorageFailure);
@@ -170,7 +172,8 @@ internal static class PropertyEndpoints
         path.StartsWithSegments("/api/admin/property-applications") ||
         path.StartsWithSegments(AdminAmenitiesPath) ||
         path.StartsWithSegments("/api/public/properties") ||
-        path.StartsWithSegments(PublicListingsPath);
+        path.StartsWithSegments(PublicListingsPath) ||
+        path.StartsWithSegments(FavoriteEndpoints.Path);
 
     private static Task<IResult> Page(int? offset, Func<int, Task<IResult>> read) =>
         offset is < 0 ? Task.FromResult(Invalid("property_invalid_offset", "Vị trí bắt đầu danh sách không hợp lệ."))

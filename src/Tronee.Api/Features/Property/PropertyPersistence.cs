@@ -14,6 +14,7 @@ internal static class PropertyPersistence
         ConfigureRentalSettings(model);
         ConfigureListingMedia(model);
         ConfigureAmenities(model);
+        FavoriteListingRow.Configure(model);
     }
 
     private static void ConfigureCatalogs(ModelBuilder model)

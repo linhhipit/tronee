@@ -15,6 +15,8 @@ internal sealed record PublicListingFilter(string? ProvinceCode, string? WardCod
     public const int DefaultLimit = 24;
     private const int MaximumCodeLength = 20;
 
+    public static readonly PublicListingFilter None = new(null, null, null, null, false, 0, DefaultLimit);
+
     public static bool TryParse(PublicListingParameters input, out PublicListingFilter filter)
     {
         filter = new(input.ProvinceCode, input.WardCode, null, null, false, 0, DefaultLimit);
