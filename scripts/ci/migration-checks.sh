@@ -9,13 +9,13 @@ DO $$
 DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
-        'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessages', 'ContractTemplates',
+        'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessages', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins',
         'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
-        'RefreshCredentials', 'RentalDeposits', 'RentalProperties', 'RentalPropertyApplications', 'RentalPropertyEvidence',
+        'RefreshCredentials', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
         'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices', 'RentalPropertyTypes',
-        'RentalRequests', 'RoomPriceTiers', 'Rooms', 'UserIdentities', '__EFMigrationsHistory'
+        'RentalRequests', 'RoomAmenities', 'RoomPriceTiers', 'Rooms', 'UserIdentities', '__EFMigrationsHistory'
     ];
     missing text;
 BEGIN
@@ -35,7 +35,8 @@ BEGIN
             '20261223230146_CreateKycTables',
             '20261224103052_AddListingPublishedAt',
             '20261224155608_CreateRentalRequests',
-            '20261224163004_CreateChat'
+            '20261224163004_CreateChat',
+            '20261225025556_CreateAmenities'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -51,6 +52,7 @@ BEGIN
         ('AdminPermissionGrants', 'CK_AdminPermissionGrants_Scope', 'c'),
         ('AdminPermissionGrants', 'CK_AdminPermissionGrants_Times', 'c'),
         ('AdminPermissionGrants', 'FK_AdminPermissionGrants_AuthUsers_AdminUserId', 'f'),
+        ('Amenities', 'CK_Amenities_Values', 'c'),
         ('AuthSessions', 'CK_AuthSessions_Times', 'c'),
         ('AuthSessions', 'FK_AuthSessions_AuthUsers_UserId', 'f'),
         ('AuthUsers', 'CK_AuthUsers_Role', 'c'),
@@ -85,6 +87,8 @@ BEGIN
         ('RentalDeposits', 'CK_RentalDeposits_Values', 'c'),
         ('RentalDeposits', 'FK_RentalDeposits_RentalRequests_RentalRequestId', 'f'),
         ('RentalProperties', 'CK_RentalProperties_Decision', 'c'),
+        ('RentalPropertyAmenities', 'FK_RentalPropertyAmenities_Amenities_AmenityId', 'f'),
+        ('RentalPropertyAmenities', 'FK_RentalPropertyAmenities_RentalProperties_RentalPropertyId', 'f'),
         ('RentalPropertyPolicies', 'CK_RentalPropertyPolicies_Terms', 'c'),
         ('RentalPropertyReviewDecisions', 'CK_RentalPropertyReviewDecisions_ExceptionReason', 'c'),
         ('RentalPropertyServicePrices', 'CK_RentalPropertyServicePrices_Values', 'c'),
@@ -94,6 +98,8 @@ BEGIN
         ('RentalRequests', 'FK_RentalRequests_AuthUsers_ApplicantUserId', 'f'),
         ('RentalRequests', 'FK_RentalRequests_RentalProperties_RentalPropertyId', 'f'),
         ('RentalRequests', 'FK_RentalRequests_Rooms_RoomId', 'f'),
+        ('RoomAmenities', 'FK_RoomAmenities_Amenities_AmenityId', 'f'),
+        ('RoomAmenities', 'FK_RoomAmenities_Rooms_RoomId', 'f'),
         ('Rooms', 'CK_Rooms_Values', 'c'),
         ('UserIdentities', 'CK_UserIdentities_RevokedAt', 'c'),
         ('UserIdentities', 'CK_UserIdentities_Values', 'c'),
@@ -117,6 +123,10 @@ BEGIN
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_Rooms_ActiveNumber'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE ("DeletedAt" IS NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_Amenities_NormalizedName'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%'
     ) OR NOT EXISTS (
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_RentalPropertyApplications_FirstOwner'
@@ -238,7 +248,10 @@ BEGIN
         'DELETE FROM "ChatMessages"',
         'UPDATE "Conversations" SET "Title" = ''changed''',
         'DELETE FROM "Conversations"',
-        'DELETE FROM "ConversationParticipants"'
+        'DELETE FROM "ConversationParticipants"',
+        'DELETE FROM "Amenities"',
+        'UPDATE "RentalPropertyAmenities" SET "AmenityId" = 1',
+        'UPDATE "RoomAmenities" SET "AmenityId" = 1'
     ] LOOP
         BEGIN
             EXECUTE operation;
