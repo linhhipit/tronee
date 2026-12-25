@@ -55,7 +55,7 @@ internal sealed class RentalPolicyConfiguration(IRentalPolicyRepository reposito
             input.MaxRentalMonths is { } max && (max < input.MinRentalMonths || max > short.MaxValue))
             return new(RentalPolicyStatus.InvalidRentalMonths);
 
-        if (!RentalPolicyValues.IsPaymentDay(input.PaymentDay))
+        if (!RentalPolicyValues.CanChoosePaymentDay(input.PaymentDay))
             return new(RentalPolicyStatus.InvalidPaymentDay);
 
         if (input.TemplateId == Guid.Empty)
@@ -88,5 +88,8 @@ internal static class RentalPolicyValues
     public static bool IsWholePositiveVnd(decimal? amount) =>
         amount is > 0m and <= MaxWholeVnd && amount.Value == decimal.Truncate(amount.Value);
 
+    // Day 1 is no longer offered, but requests already sent and contracts already signed keep it (D57-188).
     public static bool IsPaymentDay(int? day) => day is >= 1 and <= 28;
+
+    public static bool CanChoosePaymentDay(int day) => day is >= 2 and <= 28;
 }

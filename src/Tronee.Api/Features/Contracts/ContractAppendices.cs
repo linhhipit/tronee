@@ -252,7 +252,9 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
             }
 
             var today = RentalContract.LocalDate(clock.GetUtcNow());
-            if (today >= contract.Terms.EndDate || effectiveDate < today || effectiveDate < contract.Terms.StartDate)
+            // A new payment day starts at 2. A contract signed with day 1 keeps it until an appendix changes it.
+            if (changes.PaymentDay is < 2 or > 28 ||
+                today >= contract.Terms.EndDate || effectiveDate < today || effectiveDate < contract.Terms.StartDate)
             {
                 return null;
             }

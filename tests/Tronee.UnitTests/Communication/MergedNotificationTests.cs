@@ -155,7 +155,7 @@ public sealed class MergedNotificationTests
         Assert.Equal((Landlord, NotificationKind.RentalRequested, NotificationWorkspace.Landlord),
             (notice.RecipientAccountId, notice.Kind, notice.Workspace!.Value));
         Assert.Equal(new("rental-request", id), notice.TargetHint);
-        Assert.Equal(("Yêu cầu thuê đã hết hạn đóng cọc", "Tronee chưa xác nhận được khoản cọc đúng hạn nên kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu."),
+        Assert.Equal(("Yêu cầu thuê đã hết hạn thanh toán tiền cọc", "Tronee chưa xác nhận được khoản cọc đúng hạn nên kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu."),
             (notice.Title, notice.Body));
         await Assert.ThrowsAsync<ArgumentException>(() =>
             publisher.PublishAsync(released with { Workspace = RentalWorkspace.Tenant }, default));

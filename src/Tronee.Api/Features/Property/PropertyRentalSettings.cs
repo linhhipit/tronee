@@ -36,7 +36,7 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
             RentalPolicyStatus.PropertyIneligible => PropertyEndpoints.Conflict("property_not_approved", "Tài sản chưa được duyệt."),
             RentalPolicyStatus.MissingTemplate => PropertyEndpoints.Invalid("property_invalid_template",
                 "Vui lòng chọn mẫu hợp đồng đang hoạt động."),
-            _ => PropertyEndpoints.Invalid("property_invalid_policy", "Vui lòng kiểm tra thời hạn thuê, ngày thanh toán và tiền cọc.")
+            _ => PropertyEndpoints.Invalid("property_invalid_policy", "Vui lòng kiểm tra thời hạn thuê, hạn thanh toán (ngày 2 đến 28) và tiền cọc.")
         };
     }
 

@@ -11,10 +11,11 @@ public sealed class RentalPolicyTests
 
     [Theory]
     [InlineData(0, false)]
-    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
     [InlineData(28, true)]
     [InlineData(29, false)]
-    public async Task PaymentDayMustBeBetweenOneAndTwentyEight(int day, bool valid)
+    public async Task PaymentDayMustBeBetweenTwoAndTwentyEight(int day, bool valid)
     {
         var repository = new PolicyRepository(Property);
         var result = await Save(repository, Valid with { PaymentDay = day });

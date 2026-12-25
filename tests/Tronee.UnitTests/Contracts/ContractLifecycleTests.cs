@@ -263,6 +263,34 @@ public sealed class ContractLifecycleTests
         Assert.Equal<AppendixSigningReady>(pendingNotices, f.Events.OfType<AppendixSigningReady>());
     }
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(28, true)]
+    [InlineData(29, false)]
+    public async Task Appendix_accepts_a_new_payment_day_from_2_to_28(int day, bool accepted)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var appendix = await Appendices(f).CreateAsync(f.Id, f.Landlord, new DateOnly(2027, 4, 1), new(PaymentDay: day));
+        Assert.Equal(accepted ? day : (int?)null, appendix?.Changes.PaymentDay);
+    }
+
+    [Fact]
+    public async Task Contract_signed_with_payment_day_1_keeps_it_when_an_appendix_changes_other_terms()
+    {
+        var f = new ContractFixture();
+        f.Input = f.Input with { Terms = f.Input.Terms with { PaymentDay = 1 } };
+        await Activate(f);
+        var service = Appendices(f);
+        var appendix = (await service.CreateAsync(f.Id, f.Landlord, new DateOnly(2027, 4, 1), new(MonthlyRent: 4_000_000m)))!;
+        await service.SignAsync(f.Id, appendix.Id, f.Tenant);
+        await service.SignAsync(f.Id, appendix.Id, f.Landlord);
+        f.Clock.Now = new(2027, 3, 31, 17, 0, 0, TimeSpan.Zero);
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
+        Assert.Equal((4_000_000m, 1), (f.Contract!.Terms.MonthlyRent, f.Contract.Terms.PaymentDay));
+    }
+
     [Fact]
     public async Task Concurrent_appendices_recheck_old_values_and_apply_only_one()
     {
