@@ -293,9 +293,12 @@ function RoomManagement({
       : visibility === 'hidden'
         ? 'ẩn'
         : 'bật công khai';
+  // The API derives Reserved from an accepted request and still accepts changes to such a room.
   const canEditDraft =
     isCreateMode ||
-    (room !== null && !room.isPublished && room.status === 'Available');
+    (room !== null &&
+      !room.isPublished &&
+      (room.status === 'Available' || room.status === 'Reserved'));
 
   function collectPricingPayload(
     maxOcc: number,
