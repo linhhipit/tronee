@@ -18,6 +18,10 @@ public sealed class FileNamesTests
     [InlineData("  .. giay . .pdf", "giay.pdf")]
     [InlineData(".pdf", "tep-dinh-kem.pdf")]
     [InlineData(" giay.pdf. ", "giay.pdf")]
+    [InlineData("giay\uFFFE to.pdf", "giay to.pdf")]
+    [InlineData("giay\uFFFF to.pdf", "giay to.pdf")]
+    [InlineData("giay\uFDD0\uFFFD to\U0001FFFE.pdf", "giay to.pdf")]
+    [InlineData("\uFFFE.pdf", "tep-dinh-kem.pdf")]
     [InlineData("", "tep-dinh-kem.pdf")]
     [InlineData("\u200B/\u0000", "tep-dinh-kem.pdf")]
     [InlineData(null, "tep-dinh-kem.pdf")]
@@ -41,6 +45,12 @@ public sealed class FileNamesTests
         var name = FileNames.Clean(new string('a', 250) + "😀.pdf", FileFormat.Pdf);
         Assert.Equal(new string('a', 250) + ".pdf", name);
         Assert.Equal(FileNames.MaximumLength, FileNames.Clean(new string('ệ', 400), FileFormat.WebP).Length);
-        Assert.Equal("a\uFFFD.pdf", FileNames.Clean("a\uD83D.pdf", FileFormat.Pdf));
     }
+
+    // Built from numbers, because half of a surrogate pair does not survive as test data in an attribute.
+    [Theory]
+    [InlineData(0xD83D)]
+    [InlineData(0xDE00)]
+    public void HalfOfASurrogatePairIsRemoved(int half) =>
+        Assert.Equal("ab.pdf", FileNames.Clean($"a{(char)half}b.pdf", FileFormat.Pdf));
 }

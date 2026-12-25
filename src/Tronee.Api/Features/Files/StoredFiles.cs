@@ -23,9 +23,9 @@ internal sealed record FileBuckets(S3ObjectStore? Public, S3ObjectStore? Private
 internal sealed record UploadScope(Guid OwnerId, GalleryAssetPurpose Purpose, Guid? PropertyId, Guid? RoomId,
     Guid? ConversationId = null);
 
-/// <summary>File is null when the upload cannot be used, or when another request is using it now.</summary>
-internal sealed record ChatFileResult(StoredChatFile? File, bool IsBusy = false);
-internal sealed record StoredChatFile(string ObjectKey, FileFormat Format, long Size);
+/// <summary>Busy: another request is using an upload now. Used: a saved message already has one of them.</summary>
+internal enum ChatUploadState { Free, Busy, Used }
+internal sealed record ChatFile(Guid UploadId, string ObjectKey, FileFormat Format, long Size);
 
 internal sealed record StagedUpload(Guid UploadId, DateTimeOffset ExpiresAt);
 
@@ -81,9 +81,45 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
     public Task<PrivatePropertyObject?> ResolveAsync(Guid ownerId, Guid propertyId, Guid uploadId, CancellationToken token) =>
         WithinBudgetAsync(limited => AttachEvidenceAsync(ownerId, propertyId, uploadId, limited), token);
 
-    /// <summary>Copies an upload to its permanent key. The caller saves the message in the same transaction.</summary>
-    public Task<ChatFileResult> AttachChatFileAsync(Guid ownerId, Guid conversationId, Guid uploadId, CancellationToken token) =>
-        WithinBudgetAsync(limited => CopyChatFileAsync(ownerId, conversationId, uploadId, limited), token);
+    /// <summary>Keeps the uploads for the current transaction. It asks only the database, never storage.</summary>
+    public async Task<ChatUploadState> ReserveChatUploadsAsync(IReadOnlyList<Guid> uploadIds, CancellationToken token)
+    {
+        foreach (var uploadId in uploadIds)
+        {
+            if (!await TryLockAsync(uploadId, token))
+                return ChatUploadState.Busy;
+        }
+
+        string[] keys = [.. uploadIds.Select(ChatKey)];
+        return await db.Set<ChatAttachmentRow>().AnyAsync(row => keys.Contains(row.ObjectKey), token)
+            ? ChatUploadState.Used : ChatUploadState.Free;
+    }
+
+    /// <summary>Checks every reserved upload and copies none. Returns null when one of them cannot be used.</summary>
+    public Task<IReadOnlyList<ChatFile>?> CheckChatFilesAsync(Guid ownerId, Guid conversationId, IReadOnlyList<Guid> uploadIds,
+        CancellationToken token) =>
+        WithinBudgetAsync<IReadOnlyList<ChatFile>?>(async limited =>
+        {
+            var scope = new UploadScope(ownerId, GalleryAssetPurpose.ChatAttachment, null, null, conversationId);
+            var checkedFiles = new List<ChatFile>(uploadIds.Count);
+            foreach (var uploadId in uploadIds)
+            {
+                if (await PrivateBucket.HeadAsync(Key(StagedPrefix, uploadId), limited) is not { } staged ||
+                    CheckStaged(staged, scope) is not { } check)
+                    return null;
+                checkedFiles.Add(new(uploadId, ChatKey(uploadId), check.Format, staged.Length));
+            }
+
+            return checkedFiles;
+        }, token);
+
+    /// <summary>Copies a checked upload to its permanent key. The caller saves the message in the same transaction.</summary>
+    public Task CopyChatFileAsync(ChatFile file, CancellationToken token) =>
+        WithinBudgetAsync(async limited =>
+        {
+            await PrivateBucket.CopyAsync(Key(StagedPrefix, file.UploadId), file.ObjectKey, limited);
+            return true;
+        }, token);
 
     public static string ChatKey(Guid uploadId) => Key(ChatPrefix, uploadId);
 
@@ -205,24 +241,6 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
         if (usedBy is null)
             await PrivateBucket.CopyAsync(stagedKey, key, token);
         return new(key, check.Value.UploadedAt);
-    }
-
-    private async Task<ChatFileResult> CopyChatFileAsync(Guid ownerId, Guid conversationId, Guid uploadId, CancellationToken token)
-    {
-        if (!await TryLockAsync(uploadId, token))
-            return new(null, IsBusy: true);
-
-        var key = ChatKey(uploadId);
-        if (await db.Set<ChatAttachmentRow>().AnyAsync(row => row.ObjectKey == key, token))
-            return new(null);
-
-        var stagedKey = Key(StagedPrefix, uploadId);
-        if (await PrivateBucket.HeadAsync(stagedKey, token) is not { } staged ||
-            CheckStaged(staged, new(ownerId, GalleryAssetPurpose.ChatAttachment, null, null, conversationId)) is not { } check)
-            return new(null);
-
-        await PrivateBucket.CopyAsync(stagedKey, key, token);
-        return new(new StoredChatFile(key, check.Format, staged.Length));
     }
 
     /// <summary>Opens submitted evidence. The caller authorizes access to the document record first.</summary>

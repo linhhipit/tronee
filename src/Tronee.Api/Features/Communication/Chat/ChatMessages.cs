@@ -101,35 +101,37 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
     {
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         // Slow storage must not keep the other members waiting, so files are copied before the conversation is locked.
-        var stored = new List<StoredChatFile>();
+        IReadOnlyList<ChatFile> stored = [];
         if (draft.Attachments.Count > 0)
         {
             if (await access.FindMembershipAsync(userId, conversationId, token) is not { } sender)
                 return (ChatConversations.NotFound(), false);
             if (await FindRepeatedAsync(userId, conversationId, sender, draft, token) is { } early)
                 return (early, false);
-            if (!limits.HasMessageLeft(userId) && !limits.AllowsMessage(userId, out var wait))
-                return (TooMany(wait), false);
 
-            foreach (var attachment in draft.Attachments)
+            Guid[] uploads = [.. draft.Attachments.Select(attachment => attachment.UploadId)];
+            var state = await files.ReserveChatUploadsAsync(uploads, token);
+            if (state == ChatUploadState.Busy)
+                return (Busy(), false);
+            // The first attempt of this message may have been saved since the check above.
+            if (state == ChatUploadState.Used)
+                return (await FindRepeatedAsync(userId, conversationId, sender, draft, token) ?? FileUnavailable(), false);
+
+            // From here the request costs storage calls, so it counts even when it is refused later. A repeated message
+            // never gets here: its files are in use, and nobody else can save them while this transaction holds them.
+            if (!limits.AllowsMessage(userId, out var wait))
+                return (TooMany(wait), false);
+            if (await files.CheckChatFilesAsync(userId, conversationId, uploads, token) is not { } usable)
+                return (FileUnavailable(), false);
+
+            foreach (var file in usable)
             {
                 // A copy that times out may still exist, so it is recorded before it starts.
-                copied.Add(attachment.UploadId);
-                var (file, isBusy) = await files.AttachChatFileAsync(userId, conversationId, attachment.UploadId, token);
-                if (file is not null)
-                {
-                    stored.Add(file);
-                    continue;
-                }
-
-                copied.Remove(attachment.UploadId);
-                if (isBusy)
-                    return (Busy(), false);
-                // The first attempt of this message may have been saved since the check above.
-                return (await FindRepeatedAsync(userId, conversationId, sender, draft, token) ??
-                    IdentityEndpoints.Problem(409, "chat_attachment_unavailable",
-                        "Có tệp đã hết hạn hoặc không dùng được. Vui lòng tải tệp lên lại."), false);
+                copied.Add(file.UploadId);
+                await files.CopyChatFileAsync(file, token);
             }
+
+            stored = usable;
         }
 
         if (!await TryLockConversationAsync(conversationId, token))
@@ -138,7 +140,7 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
             return (ChatConversations.NotFound(), false);
         if (await FindRepeatedAsync(userId, conversationId, me, draft, token) is { } repeated)
             return (repeated, false);
-        if (!limits.AllowsMessage(userId, out var retryAfter))
+        if (draft.Attachments.Count == 0 && !limits.AllowsMessage(userId, out var retryAfter))
             return (TooMany(retryAfter), false);
         if (draft.Listing is { } listing && await ChatListings.FindOneAsync(listings, listing.PropertyId, listing.RoomId, token) is null)
             return (IdentityEndpoints.Problem(409, "chat_listing_unavailable", "Chỗ này không còn công khai nên chưa thể gửi kèm."), false);
@@ -242,7 +244,7 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
         }
     }
 
-    // Nothing was saved or counted, so the same request can come again. Only a member may learn that the conversation is busy.
+    // Nothing was saved, so the same request can come again. Only a member may learn that the conversation is busy.
     private async Task<IResult> RefuseBusyAsync(Guid userId, Guid conversationId, IDbContextTransaction transaction, CancellationToken token)
     {
         await transaction.RollbackAsync(token);
@@ -253,6 +255,9 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
 
     private static ChatRetryLater Busy() =>
         new(503, "chat_busy", "Cuộc trò chuyện đang bận. Vui lòng thử lại sau giây lát.", TimeSpan.FromSeconds(1));
+
+    private static IResult FileUnavailable() => IdentityEndpoints.Problem(409, "chat_attachment_unavailable",
+        "Có tệp đã hết hạn hoặc không dùng được. Vui lòng tải tệp lên lại.");
 
     private static ChatRetryLater TooMany(TimeSpan retryAfter) =>
         new(429, "chat_rate_limited", "Bạn gửi tin quá nhanh. Vui lòng thử lại sau ít phút.", retryAfter);

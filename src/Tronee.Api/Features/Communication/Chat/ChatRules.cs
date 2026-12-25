@@ -41,8 +41,6 @@ internal sealed class ChatLimits(ChatLimitSettings settings) : IDisposable
         Create(settings.NewConversationsPerDay, TimeSpan.FromDays(1)));
 
     public bool AllowsMessage(Guid userId, out TimeSpan retryAfter) => Allows(messages, userId, out retryAfter);
-    /// <summary>Lets a sender over the limit know before any file is copied. It does not count a message.</summary>
-    public bool HasMessageLeft(Guid userId) => messages.GetStatistics(userId) is not { CurrentAvailablePermits: <= 0 };
     public bool AllowsNewConversation(Guid userId, out TimeSpan retryAfter) => Allows(openings, userId, out retryAfter);
 
     public void Dispose()
