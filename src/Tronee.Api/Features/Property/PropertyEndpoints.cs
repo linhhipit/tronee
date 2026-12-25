@@ -10,6 +10,7 @@ namespace Tronee.Api.Features.Property;
 
 internal static class PropertyEndpoints
 {
+    private const string AdminAmenitiesPath = "/api/admin/amenities";
     private const string PublicListingsPath = "/api/public/listings";
 
     public static void AddPropertyApi(this WebApplicationBuilder builder)
@@ -21,6 +22,8 @@ internal static class PropertyEndpoints
         builder.Services.AddScoped<PropertyRooms>();
         builder.Services.AddScoped<PropertyRentalSettings>();
         builder.Services.AddScoped<PropertyListingMedia>();
+        builder.Services.AddScoped<PropertyAmenities>();
+        builder.Services.AddScoped<AmenityCatalog>();
         builder.Services.AddScoped<PropertyPublication>();
         builder.Services.AddScoped<PublicListings>();
         builder.Services.AddScoped<PublicListingLookup>();
@@ -90,6 +93,17 @@ internal static class PropertyEndpoints
         landlord.MapDelete("/rooms/{roomId:guid}/media/{mediaId:guid}", (Guid propertyId, Guid roomId, Guid mediaId,
             ClaimsPrincipal user, PropertyListingMedia media, CancellationToken token) =>
             media.DeleteRoomMediaAsync(Actor(user), propertyId, roomId, mediaId, token));
+        landlord.MapGet("/amenities", (Guid propertyId, ClaimsPrincipal user, PropertyAmenities amenities,
+            CancellationToken token) => amenities.GetPropertyAsync(Actor(user), propertyId, token));
+        landlord.MapPost("/amenities", (Guid propertyId, SaveAmenitiesRequest input, ClaimsPrincipal user,
+            PropertyAmenities amenities, CancellationToken token) =>
+            amenities.SavePropertyAsync(Actor(user), propertyId, input, token));
+        landlord.MapGet("/rooms/{roomId:guid}/amenities", (Guid propertyId, Guid roomId, ClaimsPrincipal user,
+            PropertyAmenities amenities, CancellationToken token) =>
+            amenities.GetRoomAsync(Actor(user), propertyId, roomId, token));
+        landlord.MapPost("/rooms/{roomId:guid}/amenities", (Guid propertyId, Guid roomId, SaveAmenitiesRequest input,
+            ClaimsPrincipal user, PropertyAmenities amenities, CancellationToken token) =>
+            amenities.SaveRoomAsync(Actor(user), propertyId, roomId, input, token));
         landlord.MapPost("/publication", (Guid propertyId, SetPublicationRequest input, ClaimsPrincipal user,
             PropertyPublication publication, CancellationToken token) =>
             publication.SetPropertyPublicationAsync(Actor(user), propertyId, input, token));
@@ -115,6 +129,15 @@ internal static class PropertyEndpoints
             apps.GetForReviewAsync(user, id, token));
         review.MapPost("/{id:guid}/decision", (Guid id, ReviewPropertyRequest input, ClaimsPrincipal user,
             PropertyApplications apps, CancellationToken token) => apps.ReviewAsync(user, id, input, token));
+
+        var adminAmenities = endpoints.MapGroup(AdminAmenitiesPath).WithTags("Amenity catalog")
+            .RequireAuthorization(IdentityPolicies.ForAdmin(AdminPermissions.Catalog));
+        adminAmenities.AddEndpointFilter(NoStore);
+        adminAmenities.MapGet("", (AmenityCatalog amenities, CancellationToken token) => amenities.ListAsync(token));
+        adminAmenities.MapPost("", (CreateAmenityRequest input, ClaimsPrincipal user, AmenityCatalog amenities,
+            CancellationToken token) => amenities.CreateAsync(user, input, token));
+        adminAmenities.MapPost("/{id:int}", (int id, UpdateAmenityRequest input, ClaimsPrincipal user, AmenityCatalog amenities,
+            CancellationToken token) => amenities.UpdateAsync(user, id, input, token));
     }
 
     internal static Guid ActorId(ClaimsPrincipal user) => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -139,6 +162,7 @@ internal static class PropertyEndpoints
     internal static bool OwnsPath(PathString path) => path.StartsWithSegments("/api/properties") ||
         path.StartsWithSegments("/api/files") ||
         path.StartsWithSegments("/api/admin/property-applications") ||
+        path.StartsWithSegments(AdminAmenitiesPath) ||
         path.StartsWithSegments("/api/public/properties") ||
         path.StartsWithSegments(PublicListingsPath);
 

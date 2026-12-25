@@ -49,6 +49,12 @@ public static class Program
             return;
         }
 
+        if (args is [CreateAmenities.Command, ..])
+        {
+            await CreateAmenities.RunAsync(WebApplication.CreateBuilder([]).Configuration, args[1..]);
+            return;
+        }
+
         await CreateApplication(args).RunAsync();
     }
 

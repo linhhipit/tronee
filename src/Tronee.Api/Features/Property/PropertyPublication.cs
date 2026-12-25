@@ -209,7 +209,8 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
             property.MonthlyRent,
             Cover = gallery.FirstOrDefault(item => item.IsCover),
             Media = gallery,
-            Rooms = rooms
+            Rooms = rooms,
+            Amenities = await PropertyAmenities.ReadPublicPropertyAsync(db, id, token)
         });
     }
 
@@ -252,6 +253,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         }
 
         var held = await ListingHolds.FindAsync(db, clock.GetUtcNow(), [roomId], [], token);
+        var amenities = await PropertyAmenities.ReadPublicRoomAsync(db, propertyId, roomId, token);
         var gallery = await media.ProjectItemsAsync(galleryRows, token);
 
         return Results.Ok(new
@@ -268,7 +270,9 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
             PriceTiers = room.PriceTiers.OrderBy(tier => tier.OccupantCount)
                 .Select(tier => new { tier.OccupantCount, tier.MonthlyRent }),
             Cover = gallery.FirstOrDefault(item => item.IsCover),
-            Media = gallery
+            Media = gallery,
+            SharedAmenities = amenities.Shared,
+            PrivateAmenities = amenities.Private
         });
     }
 

@@ -13,6 +13,8 @@ internal sealed record CatalogContractTemplate(Guid Id, string Name);
 
 internal sealed record CatalogBillingServiceType(Guid Id, string Name, string? MeterUnit);
 
+internal sealed record CatalogAmenity(int Id, string Name, string Scope);
+
 internal static class CatalogEndpoints
 {
     private const string CacheControl = "public, max-age=3600";
@@ -38,6 +40,10 @@ internal static class CatalogEndpoints
             Cached(http, await db.Set<BillingServiceTypeRow>().Where(row => row.IsActive).OrderBy(row => row.Name).ThenBy(row => row.Id)
                 .Select(row => new CatalogBillingServiceType(row.Id, row.Name, row.MeterUnit)).ToArrayAsync(token)))
             .Produces<CatalogBillingServiceType[]>();
+        catalog.MapGet("/amenities", async (HttpContext http, [FromServices] TroneeDbContext db, CancellationToken token) =>
+            Cached(http, await db.Set<AmenityRow>().Where(row => row.IsActive).OrderBy(row => row.Name).ThenBy(row => row.Id)
+                .Select(row => new CatalogAmenity(row.Id, row.Name, row.Scope.ToString())).ToArrayAsync(token)))
+            .Produces<CatalogAmenity[]>();
     }
 
     private static async Task<IResult> ListWardsAsync(string provinceCode, HttpContext http, [FromServices] TroneeDbContext db,

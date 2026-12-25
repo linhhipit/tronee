@@ -676,6 +676,41 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Property.AmenityRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+                    NpgsqlPropertyBuilderExtensions.HasIdentityOptions(b.Property<int>("Id"), 1000L, null, null, null, null, null);
+
+                    b.Property<string>("IconKey")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Amenities", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Amenities_Values", "btrim(\"Name\") <> '' AND btrim(\"IconKey\") <> '' AND \"Scope\" IN ('Property', 'Room', 'Both')");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Property.BillingServiceTypeRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -789,6 +824,21 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
 
                             t.HasCheckConstraint("CK_ListingMedia_Owner", "(\"RentalPropertyId\" IS NOT NULL) <> (\"RoomId\" IS NOT NULL)");
                         });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyAmenityRow", b =>
+                {
+                    b.Property<Guid>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AmenityId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("RentalPropertyId", "AmenityId");
+
+                    b.HasIndex("AmenityId");
+
+                    b.ToTable("RentalPropertyAmenities", (string)null);
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Property.PropertyApplicationRow", b =>
@@ -1172,6 +1222,21 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         {
                             t.HasCheckConstraint("CK_AdministrativeProvinces_Names", "btrim(\"Code\") <> '' AND btrim(\"Name\") <> ''");
                         });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.RoomAmenityRow", b =>
+                {
+                    b.Property<Guid>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AmenityId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("RoomId", "AmenityId");
+
+                    b.HasIndex("AmenityId");
+
+                    b.ToTable("RoomAmenities", (string)null);
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Property.RoomPriceTierRow", b =>
@@ -1598,6 +1663,21 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Property.PropertyAmenityRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.AmenityRow", null)
+                        .WithMany()
+                        .HasForeignKey("AmenityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Property.PropertyApplicationRow", b =>
                 {
                     b.HasOne("Tronee.Api.Features.Property.PropertyEvidenceRow", null)
@@ -1703,6 +1783,21 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.HasOne("Tronee.Api.Features.Property.BillingServiceTypeRow", null)
                         .WithMany()
                         .HasForeignKey("ServiceTypeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.RoomAmenityRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.AmenityRow", null)
+                        .WithMany()
+                        .HasForeignKey("AmenityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Property.RoomRow", null)
+                        .WithMany()
+                        .HasForeignKey("RoomId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
