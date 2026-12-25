@@ -3,6 +3,9 @@ namespace Tronee.Api.Features.Communication.Notifications;
 internal sealed record NotificationPolicy(
     NotificationContext Context, string TargetType, string Title, string Body, bool Email)
 {
+    internal static readonly (string Title, string Body) RentalWithdrawnText =
+        ("Khách đã rút yêu cầu thuê đã được chấp nhận", "Kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu.");
+
     internal static NotificationPolicy For(NotificationKind kind) => kind switch
     {
         NotificationKind.ContractReady => new(NotificationContext.Contract, "contract",
