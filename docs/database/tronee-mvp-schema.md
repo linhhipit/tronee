@@ -427,10 +427,10 @@ Nguồn schema vận hành tài sản (tài liệu tham chiếu gốc: `property
 | `DepositMode` | `varchar(20)` NOT NULL | `ByRentMonths` hoặc `FixedAmount`; quyết định field cọc nào có hiệu lực. |
 | `DepositMonths` | `smallint` NULL | Số tháng tiền thuê dùng tính cọc khi mode `ByRentMonths`. |
 | `DepositAmount` | `numeric(14,2)` NULL | Số tiền cọc chung cho tài sản khi mode `FixedAmount`. |
-| `PaymentDay` | `smallint` NOT NULL | Ngày đến hạn thanh toán tiền thuê hằng tháng theo lịch, từ 1 đến 28. |
+| `PaymentDay` | `smallint` NOT NULL | Ngày đến hạn thanh toán tiền thuê hằng tháng theo lịch, từ 1 đến 28. Tiền thuê trả sau, nên đây là hạn trả cho kỳ đã kết thúc (D57-187). |
 | `ContractTemplateId` | `uuid` NOT NULL, FK → `ContractTemplates.Id` | Bố cục hợp đồng bắt buộc chọn khi cấu hình chính sách; Tronee dùng mẫu này để tự tạo hợp đồng sau cọc. |
 
-`MinRentalMonths > 0`; `MaxRentalMonths IS NULL OR MaxRentalMonths >= MinRentalMonths`; `PaymentDay BETWEEN 1 AND 28`. Giới hạn 28 tránh tháng không có ngày 29–31; nếu muốn chọn các ngày đó, cần chốt quy tắc chuyển sang ngày cuối tháng. `DepositMonths` hiện là số tháng nguyên dương; chỉ đổi sang số thập phân nếu cần cọc nửa tháng. `PaymentDay` là quy tắc hiện hành để lập hợp đồng mới; lịch thanh toán của hợp đồng đã chốt dùng snapshot của hợp đồng, không đọc lại bảng này. Kỳ thanh toán đầu tiên và trường hợp ngày bắt đầu thuê không trùng `PaymentDay` sẽ được chốt cùng luồng hợp đồng/hóa đơn.
+`MinRentalMonths > 0`; `MaxRentalMonths IS NULL OR MaxRentalMonths >= MinRentalMonths`; `PaymentDay BETWEEN 1 AND 28`. Giới hạn 28 tránh tháng không có ngày 29–31; nếu muốn chọn các ngày đó, cần chốt quy tắc chuyển sang ngày cuối tháng. `DepositMonths` hiện là số tháng nguyên dương; chỉ đổi sang số thập phân nếu cần cọc nửa tháng. `PaymentDay` là quy tắc hiện hành để lập hợp đồng mới; lịch thanh toán của hợp đồng đã chốt dùng snapshot của hợp đồng, không đọc lại bảng này. Kỳ đầu tính từ ngày bắt đầu thuê theo BILL-01. Hạn trả tính từ ngày phát hành theo [business flow](../business-flow.md#tạo-và-phát-hành), kể cả khi ngày bắt đầu thuê không trùng `PaymentDay`.
 
 Không thêm `Id`, `IsActive`, `DeletedAt`, `CreatedAt` hoặc `UpdatedAt` khi chưa có luồng riêng cần chúng. `RenewalNoticeDays` và `AllowShortTermRenewal` chờ chốt quy tắc gia hạn. Cần phân biệt “báo trước ít nhất N ngày” với “chỉ được gia hạn trong N ngày cuối” trước khi thiết kế field gia hạn.
 
@@ -747,9 +747,11 @@ Nguồn mẫu hợp đồng (tài liệu tham chiếu gốc: `contract-template-
 
 - `BillingMonth` là ngày 1 của tháng, lưu kiểu `date` để DB có thể ràng buộc và làm phép tính tháng; format `MM/YYYY` là biểu diễn ở API/FE. Mọi dòng phải nằm trong `[BillingMonth, BillingMonth + 1 month)`. Tiền thuê và dịch vụ tính theo phần thời gian thuê trong tháng, nên một kỳ cuối có thể kết thúc ngày 15. Dòng theo đồng hồ cần chỉ số đầu/cuối của khoảng thực tính. `SUM(InvoiceItems.Amount)` là tổng hiển thị và số phải thanh toán; không nhận tổng từ FE.
 - Khi **tạo hóa đơn**, Landlord được gửi **0..N** khoản phụ thu/khấu trừ; mỗi khoản thành một `InvoiceItem` riêng với mô tả cụ thể, không ghi đè đơn giá tiền thuê/dịch vụ. Chủ trọ nhập dữ liệu trên biểu mẫu. Khi dữ liệu hợp lệ, BE lưu các dòng cùng lúc tạo và phát hành hóa đơn. Thay đổi sau phát hành thực hiện theo quy tắc khóa cấp QR với hóa đơn Unpaid.
+- Chỉ phát hành từ 00:00 giờ Việt Nam của ngày kết thúc khoảng tính, ngày này không thuộc khoảng (INV-15, INV-16, D57-187).
 - Tạo và phát hành ở trạng thái `Unpaid`: khi chủ trọ phát hành và hóa đơn có đủ dữ liệu cùng tháng với tổng dương, backend kiểm tra lại giá/chỉ số, cấp mã, lưu `IssuedAt` và `DueDate` trong cùng transaction. Hạn trả là mốc `PaymentDay` gần nhất của hợp đồng sau ngày phát hành theo giờ Việt Nam. Từ đây chỉ cập nhật nội dung hóa đơn Unpaid qua quy tắc khóa cấp QR ở business flow.
 - Tổng bằng 0 được phát hành ở trạng thái **Không cần thanh toán**, khóa nội dung và đủ điều kiện hoàn thành nghĩa vụ hóa đơn kỳ cuối. Không ghi `PaidAt`, không tạo giao dịch hay nguồn doanh thu. Nếu tổng âm hoặc thiếu dữ liệu bắt buộc, trả lỗi và chưa tạo hóa đơn.
 - `Unpaid → Paid` khi chủ trọ có quyền xác nhận đã nhận đủ tiền mặt, hoặc khi webhook/đối soát công nhận một giao dịch chuyển khoản trả đủ `SUM(InvoiceItems.Amount)` cho đúng hóa đơn và người nhận. Ghi `PaidAt` cùng lần chuyển trạng thái. Thao tác lặp giữ nguyên kết quả. Hóa đơn `Paid` được giữ cố định.
+- Phát hành bản sửa của hóa đơn `Unpaid` tính lại `DueDate` theo ngày phát hành bản sửa. Mỗi bản phát hành phải lưu bền thời điểm, người phát hành và hạn thanh toán của bản đó, để đối chiếu hạn cũ (INV-17, D57-187). Tên bảng và cột chốt cùng migration hóa đơn.
 - `Unpaid → Cancelled`: chỉ cho hủy hóa đơn chưa nhận tiền hợp lệ, giữ mã, `IssuedAt` và mọi dòng cũ; `CancelledAt` và `CancellationReason` bắt buộc. Tạo hóa đơn thay thế với mã mới. `Cancelled` là trạng thái kết thúc.
 - Đề xuất một hóa đơn chưa hủy cho mỗi `(RentalContractId, BillToUserId, BillingMonth)`; unique partial có thể thực thi khi chốt luồng hủy/thay thế. Một hợp đồng có thể có hai `BillToUserId` trong cùng tháng do phụ lục chuyển giao; các dòng phải chia khoảng trong tháng theo nghĩa vụ mỗi bên. Không đặt unique chỉ trên `(RentalContractId, BillingMonth)`.
 - Mọi hóa đơn có `IssuedAt` và `InvoiceNumber`. Hóa đơn `Unpaid` và `Paid` có `DueDate`. Hóa đơn `Cancelled` có `CancelledAt` và `CancellationReason`. Chỉ `Paid` có `PaidAt`. Tổng tiền lấy từ các dòng hóa đơn. Quá hạn suy từ `DueDate < today AND Status = Unpaid`.
@@ -768,7 +770,7 @@ Quyền xem theo nghĩa vụ, quan hệ hợp đồng và chứng cứ lịch s�
 | `PeriodStart` | `date` NOT NULL | Đầu khoảng được tính, inclusive. |
 | `PeriodEnd` | `date` NOT NULL | Cuối khoảng được tính, exclusive. |
 | `Details` | `jsonb` NOT NULL | Bản chụp đầu vào và đơn giá cần để diễn giải phép tính. |
-| `Amount` | `numeric(14,2)` NOT NULL | Thành tiền do BE tính và làm tròn tại lúc phát hành. |
+| `Amount` | `numeric(14,2)` NOT NULL | Thành tiền của dòng do BE tính và phân bổ tại lúc phát hành, sao cho tổng các dòng bằng tổng hóa đơn đã làm tròn một lần (BILL-01, D57-125). |
 
 ### `Details` — cấu trúc đã chốt
 
@@ -784,7 +786,7 @@ Quyền xem theo nghĩa vụ, quan hệ hợp đồng và chứng cứ lịch s�
 }
 ```
 
-Bốn key `quantity`, `unit`, `unitPrice`, `inputs` ở cấp đầu luôn có mặt; đây là **schema JSONB đã chốt**, không thêm key `v`, `method` hoặc `amount`. `quantity` và `unitPrice` là chuỗi decimal chuẩn; `unit` là mã đơn vị ổn định cho tiền thuê/dịch vụ, hoặc `""` cho phụ thu/khấu trừ; `inputs` là object. `Amount = round(quantity × unitPrice)` theo quy tắc làm tròn VND của Tronee. `Amount` ở cột riêng, không lặp trong JSON. Nếu thay cấu trúc JSON không tương thích về sau, cần migration hoặc mở rộng tương thích ngược.
+Bốn key `quantity`, `unit`, `unitPrice`, `inputs` ở cấp đầu luôn có mặt; đây là **schema JSONB đã chốt**, không thêm key `v`, `method` hoặc `amount`. `quantity` và `unitPrice` là chuỗi decimal chuẩn; `unit` là mã đơn vị ổn định cho tiền thuê/dịch vụ, hoặc `""` cho phụ thu/khấu trừ; `inputs` là object. Giá trị chính xác của dòng là `quantity × unitPrice` trước khi làm tròn. Tổng hóa đơn làm tròn một lần, nên `Amount` của một dòng có thể lệch 1 đồng so với tự làm tròn dòng đó (BILL-01, D57-125). Phần tháng lẻ được dựng lại chính xác từ `PeriodStart`, `PeriodEnd` và số ngày của tháng. `Amount` ở cột riêng, không lặp trong JSON. Nếu thay cấu trúc JSON không tương thích về sau, cần migration hoặc mở rộng tương thích ngược.
 
 | `ItemType` | `ServiceTypeId` | `unit` | `inputs` | Nguồn `unitPrice` / cách xác định `quantity` |
 | --- | --- | --- | --- | --- |
@@ -810,19 +812,19 @@ Với phòng trong Khu trọ, dòng `Service` dùng `RentalPropertyServicePrices
 
 ### Ràng buộc và giới hạn
 
-- `PeriodStart < PeriodEnd`; `quantity > 0`; `Amount` và `unitPrice` dương với `Rent`/`Service`/`Surcharge`, âm với `Deduction`. Dịch vụ không thu không có dòng 0 đồng. **Đề xuất chưa chốt:** tổng các dòng phải dương khi phát hành; nếu cho tổng bằng 0 cần cách kết thúc nghĩa vụ mà không giả làm giao dịch `Paid`.
+- `PeriodStart < PeriodEnd`; `unitPrice` dương với `Rent`/`Service`/`Surcharge`, âm với `Deduction`, và `Amount` không trái dấu với `unitPrice`. `quantity > 0`, trừ dòng theo đồng hồ có hai chỉ số bằng nhau: đây là dòng hợp lệ với `quantity` và `Amount` bằng 0 (D57-121). Dịch vụ không thu không có dòng. Tổng bằng 0 phát hành ở trạng thái **Không cần thanh toán** (BILL-04). Tổng âm thì không tạo hóa đơn.
 - Mọi `PeriodStart/PeriodEnd` phải nằm trong tháng `Invoices.BillingMonth`; tiền thuê và dịch vụ trên cùng hóa đơn đều thuộc tháng đó. Nếu tháng có hai người đứng tên, chia các dòng theo khoảng trách nhiệm của từng người và tạo hóa đơn tương ứng.
 - BE tạo `Details` cho `Rent`/`Service` từ hợp đồng, bảng giá và chỉ số đã nhập; không chấp nhận JSON tùy ý từ FE. `ServiceTypeId`, `unit` và hình dạng `inputs` của `Service` phải phù hợp `RentalPropertyServicePrices.PricingUnit` được chọn. Dòng theo đồng hồ phải có đúng hai chỉ số, `endReading >= startReading` và `quantity = endReading - startReading`. `Rent`/dịch vụ không đo có `inputs = {}`; điều chỉnh có `quantity = 1`, `unit = ""`, `inputs = {}` và BE lấy tiền từ lệnh nhập khoản điều chỉnh đã validate.
 - `DescriptionSnapshot` không rỗng. Khi tạo và phát hành, BE chụp tên từ nguồn hiện hành cùng các giá trị tiền. `BillingServiceTypes.Name` có thể đổi về sau mà không viết lại hóa đơn cũ.
 - Hóa đơn `Unpaid` chỉ sửa theo [quy tắc khóa cấp QR](../business-flow.md#sửa-hóa-đơn-unpaid-và-khóa-cấp-qr). Trong lúc sửa, nội dung đang có hiệu lực không đổi. Hóa đơn `Paid` hoặc `Cancelled` giữ nguyên chứng từ. Thay bảng giá không tự đổi đơn giá đã lưu trong `Details`.
 - MVP ghi một cặp chỉ số đầu/cuối theo dòng dịch vụ. Thay đồng hồ giữa kỳ thuộc phạm vi sau MVP.
-- Quy tắc làm tròn tiền, tính tháng lẻ/người-tháng và đổi giá giữa kỳ vẫn là quyết định nghiệp vụ mở; không mặc định số ngày chia 30. Schema này không tự chốt các công thức đó.
+- Tháng lẻ và người-tháng tính theo số ngày thực của tháng, làm tròn một lần ở tổng (BILL-01, D57-125). Giá dịch vụ mới chỉ có hiệu lực từ đầu tháng (BILL-03).
 
 ### Phụ thu và khấu trừ — đã chốt cấu trúc dòng
 
 `ItemType` có `Rent`, `Service`, `Surcharge`, `Deduction`. Không dùng `ServiceTypeId = NULL` để suy ra mọi dòng là tiền thuê nữa: `Rent`, `Surcharge`, `Deduction` có FK null; `Service` có FK tới `BillingServiceTypes`. `DescriptionSnapshot` của hai loại điều chỉnh do Landlord nhập trên biểu mẫu và BE kiểm tra không rỗng/độ dài.
 
-Vẫn dùng đúng bốn key chung của `Details`. Phụ thu VND 150.000: `{"quantity":"1.0000","unit":"","unitPrice":"150000.00","inputs":{}}`, `Amount = 150000.00`. Khấu trừ VND 100.000: `{"quantity":"1.0000","unit":"","unitPrice":"-100000.00","inputs":{}}`, `Amount = -100000.00`. Công thức `Amount = round(quantity × unitPrice)` áp dụng cho mọi dòng. `ItemType` và dấu của `unitPrice`/`Amount` phải khớp. Các dòng Rent/Service vẫn dương. Tổng hóa đơn là tổng có dấu của mọi dòng. Nếu tổng bằng 0, phát hành ở trạng thái **Không cần thanh toán**.
+Vẫn dùng đúng bốn key chung của `Details`. Phụ thu VND 150.000: `{"quantity":"1.0000","unit":"","unitPrice":"150000.00","inputs":{}}`, `Amount = 150000.00`. Khấu trừ VND 100.000: `{"quantity":"1.0000","unit":"","unitPrice":"-100000.00","inputs":{}}`, `Amount = -100000.00`. Quy tắc phân bổ `Amount` ở trên áp dụng cho mọi dòng. `ItemType` và dấu của `unitPrice`/`Amount` phải khớp. Các dòng Rent/Service không âm. Tổng hóa đơn là tổng có dấu của mọi dòng. Nếu tổng bằng 0, phát hành ở trạng thái **Không cần thanh toán**.
 
 Khi tạo hóa đơn, Landlord có thể gửi **0..N dòng phụ thu hoặc khấu trừ**. BE lưu các dòng trong cùng transaction tạo và phát hành hóa đơn. Tiền thuê và dịch vụ do BE tính. Khoản điều chỉnh có mô tả riêng, còn `Details.inputs` giữ `{}`. FE hiển thị tổng trước khi phát hành. Sau khi phát hành, áp dụng quy tắc chỉnh sửa hóa đơn `Unpaid` và khóa QR.
 
@@ -935,7 +937,7 @@ Nguồn chat (tài liệu tham chiếu gốc: `chat-schema-proposal.md`) và th�
 
 ## 9. Thanh toán — 10 bảng đã chốt
 
-Tiền thuê và dịch vụ đi từ người thuê vào ngân hàng chủ trọ, SePay hỗ trợ đối soát. Chủ trọ thanh toán phí nền tảng theo kỳ qua payOS. `CommissionPolicies.RatePercent` khởi điểm là **5%**, áp dụng lên tổng `Amount` của các dòng `Rent` trong hóa đơn đã thanh toán. Dòng dịch vụ, phụ thu và khấu trừ không tham gia căn cứ tính. Ví dụ, hóa đơn có 2.500.000 đồng tiền thuê và 500.000 đồng dịch vụ phát sinh 125.000 đồng hoa hồng sau khi thu. Tronee giữ cọc và chi cho người hưởng theo quyết định nghiệp vụ. Tingee là ứng viên kết nối ngân hàng cho cọc, còn phụ thuộc quyền thu và chi trên tài khoản thực tế.
+Tiền thuê và dịch vụ đi từ người thuê vào ngân hàng chủ trọ, SePay hỗ trợ đối soát. Chủ trọ thanh toán phí nền tảng theo kỳ qua payOS. `CommissionPolicies.RatePercent` khởi điểm là **5%**, áp dụng lên tổng giá trị chính xác, trước khi làm tròn, của các dòng `Rent` trong hóa đơn đã thanh toán (D57-125). Dòng dịch vụ, phụ thu và khấu trừ không tham gia căn cứ tính. Ví dụ, hóa đơn có 2.500.000 đồng tiền thuê và 500.000 đồng dịch vụ phát sinh 125.000 đồng hoa hồng sau khi thu. Tronee giữ cọc và chi cho người hưởng theo quyết định nghiệp vụ. Tingee là ứng viên kết nối ngân hàng cho cọc, còn phụ thuộc quyền thu và chi trên tài khoản thực tế.
 
 | Bảng | Fields |
 | --- | --- |
