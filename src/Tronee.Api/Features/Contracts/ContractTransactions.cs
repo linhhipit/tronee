@@ -30,7 +30,9 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
             }
 
             var contract = await contracts.LoadAsync(tx, rentalRequestId, cancellationToken);
-            return await change(contract, request);
+            var result = await change(contract, request);
+            await contract.SaveAsync(cancellationToken);
+            return result;
         }, cancellationToken);
     }
 }
@@ -41,14 +43,7 @@ internal sealed class HeldRentalRequestSource : IHeldRentalRequestSource
         CancellationToken cancellationToken)
     {
         var deposit = await transaction.GetDepositAsync(request.Id, cancellationToken);
-        if (deposit is null || GenerateRentalContract.FromHeld(request, deposit) is not { } snapshot)
-        {
-            return null;
-        }
-
-        var terms = snapshot.Terms;
-        return new(snapshot.RentalRequestId, snapshot.Target, snapshot.LandlordUserId, snapshot.ApplicantUserId,
-            terms.DepositAmount, snapshot.MaxOccupantsSnapshot, new(terms.Period.Start,
-                terms.Period.EndExclusive, terms.MonthlyRent, terms.PaymentDay, terms.Occupants, terms.RulesText));
+        return deposit is not null && GenerateRentalContract.FromHeld(request, deposit) is not null
+            ? HeldRentalRequest.From(request) : null;
     }
 }

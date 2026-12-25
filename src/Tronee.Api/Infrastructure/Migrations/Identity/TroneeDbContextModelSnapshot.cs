@@ -535,6 +535,159 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.ContractFileRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FileKind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("ObjectKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("RentalContractId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Sha256Hash")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ObjectKey")
+                        .IsUnique();
+
+                    b.HasIndex("RentalContractId");
+
+                    b.ToTable("ContractFiles", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractFiles_Values", "\"FileKind\" IN ('SigningOriginal', 'FullySigned') AND btrim(\"ObjectKey\") <> '' AND octet_length(\"Sha256Hash\") = 32");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.ContractSignatureRow", b =>
+                {
+                    b.Property<Guid>("SigningSessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SignerParty")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("SignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SignerUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SigningSessionId", "SignerParty");
+
+                    b.HasIndex("SignerUserId");
+
+                    b.ToTable("ContractSignatures", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractSignatures_Party", "\"SignerParty\" IN ('Tenant', 'Landlord', 'IncomingTenant')");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.ContractSigningSessionRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("FirstIssueAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("FullySignedFileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SigningOriginalFileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FullySignedFileId")
+                        .IsUnique();
+
+                    b.HasIndex("SigningOriginalFileId");
+
+                    b.ToTable("ContractSigningSessions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractSigningSessions_Status", "\"Status\" IN ('DocumentRecovery', 'AwaitingSignatures', 'VerifyingSignatures', 'Finalizing', 'OperationalReview',\n    'Completed', 'Expired')\nAND (\"Status\" = 'Completed') = (\"FullySignedFileId\" IS NOT NULL)\nAND \"FullySignedFileId\" IS DISTINCT FROM \"SigningOriginalFileId\"");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", b =>
+                {
+                    b.Property<Guid>("RentalRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DocumentIssueAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("DocumentIssueEscalated")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateOnly>("EndDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("MonthlyRent")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<int>("OccupantCount")
+                        .HasColumnType("integer");
+
+                    b.Property<short>("PaymentDay")
+                        .HasColumnType("smallint");
+
+                    b.Property<Guid>("PrimaryTenantUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("SigningDeadlineAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("RentalRequestId");
+
+                    b.HasIndex("PrimaryTenantUserId");
+
+                    b.ToTable("RentalContracts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RentalContracts_Status", "\"Status\" IN ('Preparing', 'PendingSignatures', 'Signed', 'Active', 'AwaitingHandover', 'AwaitingSettlement',\n    'Completed', 'SigningExpired')\nAND (\"Status\" = 'Preparing') = (\"SigningDeadlineAt\" IS NULL)\nAND (\"DocumentIssueAt\" IS NOT NULL OR NOT \"DocumentIssueEscalated\")\nAND \"UpdatedAt\" >= \"CreatedAt\"");
+
+                            t.HasCheckConstraint("CK_RentalContracts_Terms", "\"EndDate\" > \"StartDate\" AND \"MonthlyRent\" > 0 AND \"PaymentDay\" BETWEEN 1 AND 28 AND \"OccupantCount\" > 0");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Kyc.IdentityDocumentClaimRow", b =>
                 {
                     b.Property<byte[]>("DocumentFingerprint")
@@ -1652,6 +1805,59 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
                         .WithMany()
                         .HasForeignKey("RecipientUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.ContractFileRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalContractId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.ContractSignatureRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("SignerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.ContractSigningSessionRow", null)
+                        .WithMany()
+                        .HasForeignKey("SigningSessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.ContractSigningSessionRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.ContractFileRow", null)
+                        .WithOne()
+                        .HasForeignKey("Tronee.Api.Features.Contracts.Persistence.ContractSigningSessionRow", "FullySignedFileId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.ContractFileRow", null)
+                        .WithMany()
+                        .HasForeignKey("SigningOriginalFileId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("PrimaryTenantUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Rental.Persistence.RentalRequestRow", null)
+                        .WithOne()
+                        .HasForeignKey("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", "RentalRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

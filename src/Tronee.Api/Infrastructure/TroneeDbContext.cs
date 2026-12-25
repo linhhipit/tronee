@@ -3,6 +3,7 @@ using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental.Persistence;
@@ -21,6 +22,7 @@ public sealed class TroneeDbContext(DbContextOptions<TroneeDbContext> options) :
         NotificationRow.Configure(modelBuilder);
         PropertyPersistence.Configure(modelBuilder);
         RentalPersistence.Configure(modelBuilder);
+        ContractPersistence.Configure(modelBuilder);
         ChatPersistence.Configure(modelBuilder);
     }
 }

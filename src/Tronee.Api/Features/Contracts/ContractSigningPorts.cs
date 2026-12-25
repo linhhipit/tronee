@@ -23,6 +23,11 @@ internal sealed record HeldRentalRequest(Guid RentalRequestId, RentalTarget Targ
         (Target.Kind != RentalTargetKind.Room || MaxOccupants is > 0) &&
         DepositAmount is > 0 and <= 999_999_999_999.99m && decimal.Round(DepositAmount, 2) == DepositAmount &&
         Terms is not null && Terms.IsValid(MaxOccupants);
+
+    internal static HeldRentalRequest From(RentalRequest request) =>
+        new(request.Id, request.Target, request.LandlordUserId, request.ApplicantUserId, request.Terms.DepositAmount,
+            request.MaxOccupantsSnapshot, new(request.Terms.Period.Start, request.Terms.Period.EndExclusive,
+                request.Terms.MonthlyRent, request.Terms.PaymentDay, request.Terms.Occupants, request.Terms.RulesText));
 }
 
 internal interface IHeldRentalRequestSource
@@ -32,7 +37,8 @@ internal interface IHeldRentalRequestSource
         CancellationToken cancellationToken);
 }
 
-public sealed record SigningDocument(Guid Id, string ObjectKey)
+// Sha256 is the hex digest of the stored bytes. A document without it cannot be saved.
+public sealed record SigningDocument(Guid Id, string ObjectKey, string? Sha256 = null)
 {
     internal bool IsValid() => Id != Guid.Empty && !string.IsNullOrWhiteSpace(ObjectKey);
 }
@@ -63,8 +69,9 @@ internal interface IContractTransaction
     IRentalTransaction Rental { get; }
     RentalContract? Contract { get; }
     void Create(RentalContract contract);
-    // Rental.GetSigningResolutionAsync must see this staged value before commit.
-    void StageSigningResolution(SigningResolution resolution);
+    // Writes the changes made so far, so that Rental.GetSigningResolutionAsync sees them before commit.
+    // Without changes it writes nothing. It throws for a state that has no storage, and the owner then rolls back.
+    Task SaveAsync(CancellationToken cancellationToken);
     void Enqueue(ContractEvent intent);
 }
 

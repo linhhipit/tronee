@@ -25,7 +25,12 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
 
         public void Create(RentalContract contract) => store.Contracts.Add(id, contract);
 
-        public void StageSigningResolution(SigningResolution resolution) => rentals.Resolutions[id] = resolution;
+        public Task SaveAsync(CancellationToken cancellationToken)
+        {
+            if (Contract is { } contract)
+                rentals.Resolutions[id] = contract.SigningResolution;
+            return Task.CompletedTask;
+        }
 
         public void Enqueue(ContractEvent intent) => store.Events.Add(intent);
     }

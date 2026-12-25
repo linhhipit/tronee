@@ -1,3 +1,5 @@
+using Tronee.Api.Features.Rental.Application;
+
 namespace Tronee.Api.Features.Contracts;
 
 public sealed partial class RentalContract
@@ -19,6 +21,37 @@ public sealed partial class RentalContract
     internal SigningSession? Session { get; private set; }
     internal DateTimeOffset? DocumentIssueAt { get; set; }
     internal bool DocumentIssueEscalated { get; set; }
+    internal SigningResolution SigningResolution =>
+        ResolutionOf(Status, Session?.Stage, DocumentIssueAt is not null, DocumentIssueEscalated);
+
+    // The tables hold one signing session and no appendix, occupant or handover yet.
+    internal bool HasUnstoredState => Session is { HasUnstoredState: true } || previousSessions.Count != 0 ||
+        appendices.Count != 0 || termsHistory.Count != 0 || invitations.Count != 0 || occupants.Count != 0 ||
+        PhysicalReturn is not null || depositProposals.Count != 0;
+
+    internal static RentalContract Restore(HeldRentalRequest source, Guid primaryTenantUserId, ContractTerms terms,
+        RentalContractStatus status, DateTimeOffset? documentIssueAt, bool documentIssueEscalated, SigningSession? session) =>
+        new(source)
+        {
+            PrimaryTenantUserId = primaryTenantUserId,
+            Terms = terms,
+            Status = status,
+            DocumentIssueAt = documentIssueAt,
+            DocumentIssueEscalated = documentIssueEscalated,
+            Session = session
+        };
+
+    internal static SigningResolution ResolutionOf(RentalContractStatus status, SigningStage? stage,
+        bool hasDocumentIssue, bool documentIssueEscalated) => (status, stage) switch
+        {
+            (RentalContractStatus.SigningExpired, _) => SigningResolution.ExpiredConfirmed,
+            (not (RentalContractStatus.Preparing or RentalContractStatus.PendingSignatures), _) => SigningResolution.Finalized,
+            (_, SigningStage.OperationalReview) => SigningResolution.NeedsReview,
+            (_, SigningStage.AwaitingSignatures) => SigningResolution.Pending,
+            (_, not null) => SigningResolution.Finalizing,
+            _ when documentIssueEscalated => SigningResolution.NeedsReview,
+            _ => hasDocumentIssue ? SigningResolution.Finalizing : SigningResolution.Pending
+        };
 
     internal SigningSession? FindPreviousSigningSession(Guid sessionId) =>
         previousSessions.Find(session => session.Id == sessionId);
