@@ -1,0 +1,123 @@
+.chat-inbox,
+.chat-messages {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.chat-inbox li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.chat-inbox a {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  font-weight: var(--fw-semibold);
+}
+
+.chat-preview {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-muted {
+  color: var(--color-text-muted);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+}
+
+/* The newest messages and the form stay on one screen. */
+.chat-log {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  justify-items: start;
+  gap: var(--space-3);
+  max-block-size: max(16rem, 55vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-messages {
+  inline-size: 100%;
+}
+
+.chat-messages li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  justify-self: start;
+  max-inline-size: 88%;
+  box-sizing: border-box;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.chat-messages .chat-mine {
+  justify-self: end;
+  background: var(--color-card);
+  border-color: var(--color-focus);
+}
+
+.chat-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-card {
+  padding-block: var(--space-1);
+}
+
+.chat-card a {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  font-weight: var(--fw-semibold);
+}
+
+.chat-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.chat-composer label {
+  font-weight: var(--fw-semibold);
+}
+
+.chat-composer textarea {
+  inline-size: 100%;
+  min-block-size: 96px;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-md);
+  background: var(--color-card);
+  color: var(--color-text);
+  font: inherit;
+  resize: vertical;
+}
+
+/* For screen readers. The message itself is in the list. */
+.chat-announcement {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
