@@ -230,6 +230,37 @@ test('RoomManagementPage: the price form keeps the saved pricing mode while the 
   assert.deepEqual(sent, [{ monthlyRent: 3_450_000, priceTiers: [] }]);
 });
 
+for (const [status, label, editable] of [
+  ['Available', /Còn trống/, true],
+  ['Reserved', /Đã giữ chỗ/, true],
+  ['Occupied', /Đang thuê/, false],
+  ['Maintenance', /Đang bảo trì/, false],
+] as const)
+  test(`RoomManagementPage: a hidden room that is ${status} ${editable ? 'can' : 'cannot'} be edited`, async (t) => {
+    const { RoomManagementPage } = await loadRoomUi();
+    const { container } = await mount(
+      t,
+      roomPath,
+      roomRoute,
+      createElement(RoomManagementPage),
+      (path) =>
+        Response.json(
+          path.endsWith('/media')
+            ? { coverMediaId: null, items: [] }
+            : { ...room, status },
+        ),
+    );
+    assert.match(container.textContent, label);
+    assert.equal(
+      Boolean(findButton(container, 'Lưu thông tin nháp')),
+      editable,
+    );
+    assert.equal(
+      /Chỉ có thể sửa thông tin nháp/.test(container.textContent),
+      !editable,
+    );
+  });
+
 test('RoomManagementPage: an area with three decimals is not sent', async (t) => {
   const { RoomManagementPage } = await loadRoomUi();
   let posts = 0;

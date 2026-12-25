@@ -7,7 +7,8 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.Api.Features.Property;
 
 /// <summary>
-/// The one rule for a held place, shared by the public search and the public detail pages.
+/// The one rule for a held place, shared by the public search, the public detail pages and the rooms of the landlord.
+/// It is worked out on every read and never stored, so commands keep deciding on the stored status of the room.
 /// Its result may reach a guest only as a status, never the period, the applicant or the number of requests.
 /// </summary>
 internal static class ListingHolds
@@ -36,6 +37,9 @@ internal static class ListingHolds
         await Current(db, now)
             .Where(request => roomIds.Contains(request.RoomId!.Value) || wholePropertyIds.Contains(request.RentalPropertyId!.Value))
             .Select(request => (request.RoomId ?? request.RentalPropertyId)!.Value).ToHashSetAsync(token);
+
+    public static async Task<RoomStatus> RoomStatusAsync(TroneeDbContext db, DateTimeOffset now, RoomRow room, CancellationToken token) =>
+        Status(room.Status, (await FindAsync(db, now, [room.Id], [], token)).Contains(room.Id));
 
     /// <summary>A hold only changes a place that is otherwise available. Occupied and Maintenance stay as they are.</summary>
     public static RoomStatus Status(RoomStatus operational, bool held) =>

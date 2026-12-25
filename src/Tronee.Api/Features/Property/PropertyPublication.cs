@@ -80,7 +80,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         if (!publish)
         {
             if (!room.IsPublished)
-                return Results.Ok(ProjectRoomStatus(room));
+                return Results.Ok(ProjectRoomStatus(room, await ShownStatusAsync(room, token)));
 
             var hideOutcome = PropertyVisibility.SetRoomPublication(actor, propertyId, roomId, property.Visibility(),
                 room.Visibility(), publish: false, requirementsMet: false, out var hidden);
@@ -89,9 +89,10 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
 
             room.IsPublished = hidden.IsPublished;
             room.UpdatedAt = clock.GetUtcNow();
+            var hiddenStatus = await ShownStatusAsync(room, token);
             await db.SaveChangesAsync(token);
             await transaction.CommitAsync(token);
-            return Results.Ok(ProjectRoomStatus(room));
+            return Results.Ok(ProjectRoomStatus(room, hiddenStatus));
         }
 
         var hasPolicy = await db.Set<PropertyPolicyRow>().AnyAsync(row => row.RentalPropertyId == propertyId, token);
@@ -112,9 +113,10 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         if (!room.IsPublished)
             room.PublishedAt = room.UpdatedAt;
         room.IsPublished = published.IsPublished;
+        var status = await ShownStatusAsync(room, token);
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
-        return Results.Ok(ProjectRoomStatus(room));
+        return Results.Ok(ProjectRoomStatus(room, status));
     }
 
     public async Task<IResult> GetPublicPropertyAsync(Guid id, CancellationToken token)
@@ -277,11 +279,14 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
         property.UpdatedAt
     };
 
-    private static object ProjectRoomStatus(RoomRow room) => new
+    private Task<RoomStatus> ShownStatusAsync(RoomRow room, CancellationToken token) =>
+        ListingHolds.RoomStatusAsync(db, clock.GetUtcNow(), room, token);
+
+    private static object ProjectRoomStatus(RoomRow room, RoomStatus shown) => new
     {
         room.Id,
         room.RentalPropertyId,
-        Status = room.Status.ToString(),
+        Status = shown.ToString(),
         room.IsPublished,
         room.UpdatedAt
     };

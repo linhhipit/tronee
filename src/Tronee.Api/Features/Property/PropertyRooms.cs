@@ -69,6 +69,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         room.MonthlyRent = input.MonthlyRent;
         room.UpdatedAt = now;
         ApplyPriceTiers(room, tiers);
+        var shown = await ShownStatusAsync(room, token);
         try
         {
             await db.SaveChangesAsync(token);
@@ -80,7 +81,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
             return RoomNumberConflict();
         }
 
-        return roomId is null ? Results.Created($"/api/properties/{propertyId}/rooms/{room.Id}", Project(room)) : Results.Ok(Project(room));
+        return roomId is null ? Results.Created($"/api/properties/{propertyId}/rooms/{room.Id}", Project(room, shown)) : Results.Ok(Project(room, shown));
     }
 
     public async Task<IResult> SavePricingAsync(PropertyActor actor, Guid propertyId, Guid roomId,
@@ -114,9 +115,10 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         room.MonthlyRent = input.MonthlyRent;
         room.UpdatedAt = clock.GetUtcNow();
         ApplyPriceTiers(room, tiers);
+        var shown = await ShownStatusAsync(room, token);
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
-        return Results.Ok(Project(room));
+        return Results.Ok(Project(room, shown));
     }
 
     private static void ApplyPriceTiers(RoomRow room, IReadOnlyList<RoomPriceRequest> tiers)
@@ -137,7 +139,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
     {
         var property = await applications.FindOwnedAsync(actor, propertyId, forUpdate: false, token);
         var room = property is null ? null : await LoadRoomAsync(propertyId, id, token);
-        return room is null ? PropertyEndpoints.NotFound() : Results.Ok(Project(room));
+        return room is null ? PropertyEndpoints.NotFound() : Results.Ok(Project(room, await ShownStatusAsync(room, token)));
     }
 
     /// <summary>Every room that is not deleted, hidden rooms included.</summary>
@@ -148,17 +150,21 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         var rooms = await db.Set<RoomRow>().AsNoTracking().Include(row => row.PriceTiers)
             .Where(row => row.RentalPropertyId == propertyId && row.DeletedAt == null)
             .OrderBy(row => row.RoomNumber).ThenBy(row => row.Id).ToListAsync(token);
-        return Results.Ok(rooms.Select(Project));
+        var held = await ListingHolds.FindAsync(db, clock.GetUtcNow(), [.. rooms.Select(room => room.Id)], [], token);
+        return Results.Ok(rooms.Select(room => Project(room, ListingHolds.Status(room.Status, held.Contains(room.Id)))));
     }
 
     private Task<RoomRow?> LoadRoomAsync(Guid propertyId, Guid id, CancellationToken token) =>
         db.Set<RoomRow>().Include(row => row.PriceTiers).SingleOrDefaultAsync(row =>
             row.Id == id && row.RentalPropertyId == propertyId && row.DeletedAt == null, token);
 
+    private Task<RoomStatus> ShownStatusAsync(RoomRow room, CancellationToken token) =>
+        ListingHolds.RoomStatusAsync(db, clock.GetUtcNow(), room, token);
+
     private static IResult RoomNumberConflict() =>
         PropertyEndpoints.Conflict("room_duplicate_number", "Số phòng đã được sử dụng trong tài sản này.");
 
-    private static object Project(RoomRow row) => new
+    private static object Project(RoomRow row, RoomStatus shown) => new
     {
         row.Id,
         row.RentalPropertyId,
@@ -166,7 +172,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
         row.Floor,
         row.AreaM2,
         row.MaxOccupants,
-        Status = row.Status.ToString(),
+        Status = shown.ToString(),
         row.IsPublished,
         PricingMode = row.PricingMode.ToString(),
         row.MonthlyRent,
