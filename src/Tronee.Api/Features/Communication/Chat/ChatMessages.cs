@@ -108,6 +108,8 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
                 return (ChatConversations.NotFound(), false);
             if (await FindRepeatedAsync(userId, conversationId, sender, draft, token) is { } early)
                 return (early, false);
+            if (await access.RefuseClosedAsync(conversationId, token) is { } closedEarly)
+                return (closedEarly, false);
 
             Guid[] uploads = [.. draft.Attachments.Select(attachment => attachment.UploadId)];
             var state = await files.ReserveChatUploadsAsync(uploads, token);
@@ -140,6 +142,8 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
             return (ChatConversations.NotFound(), false);
         if (await FindRepeatedAsync(userId, conversationId, me, draft, token) is { } repeated)
             return (repeated, false);
+        if (await access.RefuseClosedAsync(conversationId, token) is { } closed)
+            return (closed, false);
         if (draft.Attachments.Count == 0 && !limits.AllowsMessage(userId, out var retryAfter))
             return (TooMany(retryAfter), false);
         if (draft.Listing is { } listing && await ChatListings.FindOneAsync(listings, listing.PropertyId, listing.RoomId, token) is null)

@@ -53,7 +53,9 @@ internal sealed class FileUploads(FileBuckets buckets, StoredFiles files, FileUp
     public async Task<IResult> UploadChatAttachmentAsync(Guid userId, Guid conversationId, HttpRequest request, CancellationToken token) =>
         await chat.FindMembershipAsync(userId, conversationId, token) is null
             ? ChatConversations.NotFound()
-            : await UploadAsync(new(userId, GalleryAssetPurpose.ChatAttachment, null, null, conversationId), request, token);
+            // Sending checks again under the lock. This saves a transfer that could not be used.
+            : await chat.RefuseClosedAsync(conversationId, token) ??
+              await UploadAsync(new(userId, GalleryAssetPurpose.ChatAttachment, null, null, conversationId), request, token);
 
     private async Task<IResult> UploadAsync(UploadScope scope, HttpRequest request, CancellationToken token)
     {

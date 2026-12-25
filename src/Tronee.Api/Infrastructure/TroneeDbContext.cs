@@ -4,6 +4,7 @@ using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Communication.Support;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
@@ -26,5 +27,6 @@ public sealed class TroneeDbContext(DbContextOptions<TroneeDbContext> options) :
         ContractPersistence.Configure(modelBuilder);
         InvoicePersistence.Configure(modelBuilder);
         ChatPersistence.Configure(modelBuilder);
+        SupportPersistence.Configure(modelBuilder);
     }
 }
