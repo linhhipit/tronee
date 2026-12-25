@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Billing.Domain;
+using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property.Domain;
 using Tronee.Api.Infrastructure;
 
@@ -11,6 +12,8 @@ internal sealed record SaveWholePropertyRentRequest(decimal? MonthlyRent);
 internal sealed record PublishServicePriceRequest(string? PricingUnit, decimal UnitPrice, DateOnly EffectiveFrom,
     DateOnly? EffectiveTo, bool ClosePreviousPrice = false);
 internal sealed record EndServicePriceRequest(DateOnly EffectiveTo);
+internal sealed record ReviseServicePriceRequest(string? PricingUnit, decimal UnitPrice, DateOnly EffectiveFrom, DateOnly? EffectiveTo);
+internal sealed record WithdrawServicePriceRequest(DateOnly EffectiveFrom, bool? ResumePreviousPrice);
 
 internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplications applications, TimeProvider clock)
 {
@@ -53,16 +56,9 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
     public async Task<IResult> SavePriceAsync(PropertyActor actor, Guid id, Guid serviceTypeId,
         PublishServicePriceRequest input, CancellationToken token)
     {
-        var unit = input.PricingUnit switch
-        {
-            "MeterReading" => ServicePricing.MeterReading,
-            "PerMonth" => ServicePricing.PerMonth,
-            "PerPersonPerMonth" => ServicePricing.PerPersonPerMonth,
-            _ => (ServicePricing)(-1)
-        };
         var service = new PropertyServicePrices(new PriceRepository(db, applications, actor), clock);
         return PriceResult(await service.PublishAsync(actor, id,
-            new(serviceTypeId, unit, input.UnitPrice, input.EffectiveFrom, input.EffectiveTo, input.ClosePreviousPrice), token));
+            new(serviceTypeId, ParseUnit(input.PricingUnit), input.UnitPrice, input.EffectiveFrom, input.EffectiveTo, input.ClosePreviousPrice), token));
     }
 
     public async Task<IResult> EndPriceAsync(PropertyActor actor, Guid id, Guid serviceTypeId,
@@ -70,6 +66,22 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
     {
         var service = new PropertyServicePrices(new PriceRepository(db, applications, actor), clock);
         return PriceResult(await service.EndAsync(actor, id, serviceTypeId, input.EffectiveTo, token));
+    }
+
+    public async Task<IResult> RevisePriceAsync(PropertyActor actor, Guid id, Guid serviceTypeId,
+        ReviseServicePriceRequest input, CancellationToken token)
+    {
+        var service = new PropertyServicePrices(new PriceRepository(db, applications, actor), clock);
+        return PriceResult(await service.ReviseAsync(actor, id,
+            new(serviceTypeId, input.EffectiveFrom, ParseUnit(input.PricingUnit), input.UnitPrice, input.EffectiveTo), token));
+    }
+
+    public async Task<IResult> WithdrawPriceAsync(PropertyActor actor, Guid id, Guid serviceTypeId,
+        WithdrawServicePriceRequest input, CancellationToken token)
+    {
+        var service = new PropertyServicePrices(new PriceRepository(db, applications, actor), clock);
+        return PriceResult(await service.WithdrawAsync(actor, id,
+            new(serviceTypeId, input.EffectiveFrom, input.ResumePreviousPrice), token));
     }
 
     public async Task<IResult> GetPricesAsync(PropertyActor actor, Guid id, DateOnly? day, CancellationToken token)
@@ -124,6 +136,14 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
         DepositAmount = terms.DepositAmountVnd
     };
 
+    private static ServicePricing ParseUnit(string? unit) => unit switch
+    {
+        "MeterReading" => ServicePricing.MeterReading,
+        "PerMonth" => ServicePricing.PerMonth,
+        "PerPersonPerMonth" => ServicePricing.PerPersonPerMonth,
+        _ => (ServicePricing)(-1)
+    };
+
     private static object? ProjectPrice(ServicePriceVersion? price) => price is null ? null : new
     {
         price.ServiceTypeId,
@@ -136,6 +156,9 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
 
     private static IResult PriceResult(PropertyServicePriceChange result) => result.Status switch
     {
+        PropertyServicePriceStatus.Applied when result.Revised is { } revised => Results.Ok(new { Revised = ProjectPrice(revised) }),
+        PropertyServicePriceStatus.Applied when result.Withdrawn is { } withdrawn =>
+            Results.Ok(new { Withdrawn = ProjectPrice(withdrawn), Resumed = ProjectPrice(result.Resumed) }),
         PropertyServicePriceStatus.Applied => Results.Ok(new { Added = ProjectPrice(result.Added), Closed = ProjectPrice(result.Closed) }),
         PropertyServicePriceStatus.ResourceUnavailable => PropertyEndpoints.NotFound(),
         PropertyServicePriceStatus.PropertyIneligible => PropertyEndpoints.Conflict("property_not_approved", "Tài sản chưa được duyệt."),
@@ -143,6 +166,14 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
             "Khoảng hiệu lực trùng với một mức giá đã lưu."),
         PropertyServicePriceStatus.NoPriceToEnd => PropertyEndpoints.Conflict("property_service_price_missing",
             "Không có mức giá đang áp dụng để kết thúc vào ngày này."),
+        PropertyServicePriceStatus.PriceNotFound => IdentityEndpoints.Problem(404, "property_service_price_not_found",
+            "Không tìm thấy mức giá bắt đầu từ ngày này."),
+        PropertyServicePriceStatus.AlreadyEffective => PropertyEndpoints.Conflict("property_service_price_started",
+            "Mức giá này đã tới ngày áp dụng nên không thể sửa hoặc rút."),
+        PropertyServicePriceStatus.PreviousPriceChoiceRequired => PropertyEndpoints.Conflict("property_service_price_choice_required",
+            "Hãy chọn để giá trước tiếp tục áp dụng hoặc ngừng thu từ ngày này."),
+        PropertyServicePriceStatus.NoPriceToResume => PropertyEndpoints.Conflict("property_service_price_no_previous",
+            "Không có mức giá trước để tiếp tục áp dụng."),
         _ => PropertyEndpoints.Invalid("property_invalid_service_price", "Vui lòng kiểm tra dịch vụ, đơn giá và ngày hiệu lực.")
     };
 
@@ -204,6 +235,24 @@ internal sealed class PropertyRentalSettings(TroneeDbContext db, PropertyApplica
 
             if (change.Closed is { } closed)
                 history.Single(row => row.EffectiveFrom == closed.EffectiveFrom).EffectiveTo = closed.EffectiveToExclusive;
+            if (change.Resumed is { } resumed)
+                history.Single(row => row.EffectiveFrom == resumed.EffectiveFrom).EffectiveTo = resumed.EffectiveToExclusive;
+            if (change.Withdrawn is { } withdrawn)
+            {
+                var row = history.Single(item => item.EffectiveFrom == withdrawn.EffectiveFrom);
+                if (row.Publication is { } publication)
+                    db.Remove(publication);
+                db.Remove(row);
+            }
+            if (change.Revised is { } revised)
+            {
+                var row = history.Single(item => item.EffectiveFrom == revised.EffectiveFrom);
+                row.PricingUnit = revised.Method;
+                row.UnitPrice = revised.UnitPriceVnd;
+                row.EffectiveTo = revised.EffectiveToExclusive;
+                row.Publication ??= new() { RentalPropertyId = id, ServiceTypeId = serviceTypeId, EffectiveFrom = revised.EffectiveFrom };
+                row.Publication.PublishedAt = revised.PublishedAt!.Value;
+            }
             if (change.Added is { } added)
             {
                 db.Add(new PropertyServicePriceRow

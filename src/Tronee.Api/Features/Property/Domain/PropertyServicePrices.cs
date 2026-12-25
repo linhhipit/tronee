@@ -12,6 +12,20 @@ internal sealed record PublishServicePrice(
     DateOnly? EffectiveToExclusive,
     bool ClosePreviousPrice = false);
 
+/// <summary>New terms for the upcoming price that starts on EffectiveFrom. The start itself never moves.</summary>
+internal sealed record ReviseServicePrice(
+    Guid ServiceTypeId,
+    DateOnly EffectiveFrom,
+    ServicePricing PricingUnit,
+    decimal UnitPriceVnd,
+    DateOnly? EffectiveToExclusive);
+
+/// <summary>
+/// ResumePreviousPrice is the choice between charging the price that ends on EffectiveFrom again (true) and charging
+/// nothing from that day (false). Null means that the caller has not chosen.
+/// </summary>
+internal sealed record WithdrawServicePrice(Guid ServiceTypeId, DateOnly EffectiveFrom, bool? ResumePreviousPrice);
+
 internal enum PropertyServicePriceStatus
 {
     Applied,
@@ -22,13 +36,20 @@ internal enum PropertyServicePriceStatus
     InvalidUnitPrice,
     InvalidEffectivePeriod,
     OverlappingPeriod,
-    NoPriceToEnd
+    NoPriceToEnd,
+    PriceNotFound,
+    AlreadyEffective,
+    PreviousPriceChoiceRequired,
+    NoPriceToResume
 }
 
 internal readonly record struct PropertyServicePriceChange(
     PropertyServicePriceStatus Status,
     ServicePriceVersion? Added = null,
-    ServicePriceVersion? Closed = null);
+    ServicePriceVersion? Closed = null,
+    ServicePriceVersion? Revised = null,
+    ServicePriceVersion? Withdrawn = null,
+    ServicePriceVersion? Resumed = null);
 
 internal sealed record PropertyServicePriceState(
     RoomingProperty? Property, BillingServiceType? ServiceType, IReadOnlyList<ServicePriceVersion> History);
@@ -36,7 +57,7 @@ internal sealed record PropertyServicePriceState(
 internal interface IPropertyServicePriceRepository
 {
     // Serialize by property and service even when there are no prices yet. Evaluate with authoritative
-    // property, catalog and service history inside the transaction. Commit the publication and both
+    // property, catalog and service history inside the transaction. Commit the publication and all
     // changes together only when Applied.
     Task<PropertyServicePriceChange> UpdateAsync(
         Guid propertyId, Guid serviceTypeId, Func<PropertyServicePriceState, PropertyServicePriceChange> evaluate,
@@ -60,6 +81,16 @@ internal sealed class PropertyServicePrices(IPropertyServicePriceRepository repo
         CancellationToken cancellationToken) =>
         repository.UpdateAsync(propertyId, serviceTypeId, state => End(actor, propertyId, serviceTypeId,
             effectiveToExclusive, state), cancellationToken);
+
+    public Task<PropertyServicePriceChange> ReviseAsync(
+        PropertyActor actor, Guid propertyId, ReviseServicePrice input, CancellationToken cancellationToken) =>
+        repository.UpdateAsync(propertyId, input.ServiceTypeId, state => Revise(actor, propertyId, input, state),
+            cancellationToken);
+
+    public Task<PropertyServicePriceChange> WithdrawAsync(
+        PropertyActor actor, Guid propertyId, WithdrawServicePrice input, CancellationToken cancellationToken) =>
+        repository.UpdateAsync(propertyId, input.ServiceTypeId, state => Withdraw(actor, propertyId, input, state),
+            cancellationToken);
 
     public async Task<IReadOnlyList<ServicePriceVersion>?> GetEffectivePricesAsync(
         Guid propertyId, DateOnly day, CancellationToken cancellationToken)
@@ -104,21 +135,10 @@ internal sealed class PropertyServicePrices(IPropertyServicePriceRepository repo
         if (CheckAccess(actor, propertyId, state.Property) is { } denied)
             return new(denied);
 
-        if (input.ServiceTypeId == Guid.Empty || state.ServiceType is not { IsActive: true } service ||
-            service.Id != input.ServiceTypeId)
-            return new(PropertyServicePriceStatus.InvalidServiceType);
-
-        if (!Enum.IsDefined(input.PricingUnit) ||
-            input.PricingUnit == ServicePricing.MeterReading && string.IsNullOrWhiteSpace(service.MeterUnit))
-            return new(PropertyServicePriceStatus.InvalidPricingUnit);
-
-        if (InvoiceMoney.ValidateInput(input.UnitPriceVnd) is not null)
-            return new(PropertyServicePriceStatus.InvalidUnitPrice);
-
         var publishedAt = clock.GetUtcNow();
-        if (!IsNextBusinessMonth(input.EffectiveFrom, publishedAt) ||
-            input.EffectiveToExclusive is { } end && (end.Day != 1 || end <= input.EffectiveFrom))
-            return new(PropertyServicePriceStatus.InvalidEffectivePeriod);
+        if (CheckTerms(input.ServiceTypeId, state.ServiceType, input.PricingUnit, input.UnitPriceVnd,
+                input.EffectiveFrom, input.EffectiveToExclusive, publishedAt) is { } invalid)
+            return new(invalid);
 
         ServicePriceVersion? closed = null;
         if (input.ClosePreviousPrice)
@@ -151,6 +171,90 @@ internal sealed class PropertyServicePrices(IPropertyServicePriceRepository repo
             return new(PropertyServicePriceStatus.InvalidEffectivePeriod);
 
         return CloseAt(state.History, end);
+    }
+
+    private PropertyServicePriceChange Revise(
+        PropertyActor actor, Guid propertyId, ReviseServicePrice input, PropertyServicePriceState state)
+    {
+        if (CheckAccess(actor, propertyId, state.Property) is { } denied)
+            return new(denied);
+
+        var now = clock.GetUtcNow();
+        if (FindUpcoming(state.History, input.EffectiveFrom, now, out var current) is { } refused)
+            return new(refused);
+
+        if (CheckTerms(input.ServiceTypeId, state.ServiceType, input.PricingUnit, input.UnitPriceVnd,
+                input.EffectiveFrom, input.EffectiveToExclusive, now) is { } invalid)
+            return new(invalid);
+
+        var revised = current! with
+        {
+            Method = input.PricingUnit,
+            UnitPriceVnd = input.UnitPriceVnd,
+            EffectiveToExclusive = input.EffectiveToExclusive,
+            PublishedAt = now
+        };
+        return state.History.Any(other => other.EffectiveFrom != revised.EffectiveFrom && Overlaps(other, revised))
+            ? new(PropertyServicePriceStatus.OverlappingPeriod)
+            : new(PropertyServicePriceStatus.Applied, Revised: revised);
+    }
+
+    private PropertyServicePriceChange Withdraw(
+        PropertyActor actor, Guid propertyId, WithdrawServicePrice input, PropertyServicePriceState state)
+    {
+        if (CheckAccess(actor, propertyId, state.Property) is { } denied)
+            return new(denied);
+
+        // The catalog entry may be inactive by now: that must not keep an unwanted price alive.
+        if (FindUpcoming(state.History, input.EffectiveFrom, clock.GetUtcNow(), out var withdrawn) is { } refused)
+            return new(refused);
+
+        // Either choice changes what tenants pay, so it is never guessed for the caller.
+        var previous = state.History.FirstOrDefault(price => price.EffectiveToExclusive == input.EffectiveFrom);
+        if (previous is null)
+            return input.ResumePreviousPrice == true
+                ? new(PropertyServicePriceStatus.NoPriceToResume)
+                : new(PropertyServicePriceStatus.Applied, Withdrawn: withdrawn);
+
+        if (input.ResumePreviousPrice is not { } resume)
+            return new(PropertyServicePriceStatus.PreviousPriceChoiceRequired);
+
+        if (!resume)
+            return new(PropertyServicePriceStatus.Applied, Withdrawn: withdrawn);
+
+        var resumed = previous with { EffectiveToExclusive = null };
+        return state.History.Any(other => other != previous && other != withdrawn && Overlaps(other, resumed))
+            ? new(PropertyServicePriceStatus.OverlappingPeriod)
+            : new(PropertyServicePriceStatus.Applied, Withdrawn: withdrawn, Resumed: resumed);
+    }
+
+    private static PropertyServicePriceStatus? FindUpcoming(
+        IReadOnlyList<ServicePriceVersion> history, DateOnly effectiveFrom, DateTimeOffset now, out ServicePriceVersion? price)
+    {
+        price = history.SingleOrDefault(row => row.EffectiveFrom == effectiveFrom);
+        if (price is null)
+            return PropertyServicePriceStatus.PriceNotFound;
+
+        return now.UtcTicks + VietnamOffsetTicks < effectiveFrom.ToDateTime(TimeOnly.MinValue).Ticks
+            ? null
+            : PropertyServicePriceStatus.AlreadyEffective;
+    }
+
+    private static PropertyServicePriceStatus? CheckTerms(Guid serviceTypeId, BillingServiceType? serviceType,
+        ServicePricing unit, decimal unitPrice, DateOnly from, DateOnly? toExclusive, DateTimeOffset publishedAt)
+    {
+        if (serviceTypeId == Guid.Empty || serviceType is not { IsActive: true } service || service.Id != serviceTypeId)
+            return PropertyServicePriceStatus.InvalidServiceType;
+
+        if (!Enum.IsDefined(unit) || unit == ServicePricing.MeterReading && string.IsNullOrWhiteSpace(service.MeterUnit))
+            return PropertyServicePriceStatus.InvalidPricingUnit;
+
+        if (InvoiceMoney.ValidateInput(unitPrice) is not null)
+            return PropertyServicePriceStatus.InvalidUnitPrice;
+
+        return !IsNextBusinessMonth(from, publishedAt) || toExclusive is { } end && (end.Day != 1 || end <= from)
+            ? PropertyServicePriceStatus.InvalidEffectivePeriod
+            : null;
     }
 
     private static PropertyServicePriceChange CloseAt(IReadOnlyList<ServicePriceVersion> history, DateOnly end)

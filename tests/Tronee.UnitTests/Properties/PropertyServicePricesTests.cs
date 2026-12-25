@@ -223,6 +223,144 @@ public sealed class PropertyServicePricesTests
         Assert.Equal(PropertyServicePriceStatus.Applied, (await Publish(prices, input)).Status);
     }
 
+    [Fact]
+    public async Task RevisingAnUpcomingPriceKeepsItsStartAndFollowsThePublicationRules()
+    {
+        var (repository, clock, prices) = UpcomingJunePrice();
+        var before = repository.History.ToArray();
+        var input = new ReviseServicePrice(Electricity.Id, June, ServicePricing.PerMonth, 90_000m, July);
+        foreach (var (invalid, expected) in new[]
+        {
+            (input with { UnitPriceVnd = 0m }, PropertyServicePriceStatus.InvalidUnitPrice),
+            (input with { PricingUnit = (ServicePricing)99 }, PropertyServicePriceStatus.InvalidPricingUnit),
+            (input with { EffectiveToExclusive = June }, PropertyServicePriceStatus.InvalidEffectivePeriod),
+            (input with { EffectiveToExclusive = July.AddDays(1) }, PropertyServicePriceStatus.InvalidEffectivePeriod),
+            (input with { EffectiveFrom = July }, PropertyServicePriceStatus.PriceNotFound),
+            (input with { EffectiveFrom = May }, PropertyServicePriceStatus.AlreadyEffective)
+        })
+        {
+            Assert.Equal(expected, (await prices.ReviseAsync(Owner, Property.Id, invalid, default)).Status);
+        }
+        repository.Catalog[Electricity.Id] = Electricity with { IsActive = false };
+        Assert.Equal(PropertyServicePriceStatus.InvalidServiceType, (await prices.ReviseAsync(Owner, Property.Id, input, default)).Status);
+        repository.Catalog[Electricity.Id] = Electricity with { MeterUnit = null };
+        Assert.Equal(PropertyServicePriceStatus.InvalidPricingUnit,
+            (await prices.ReviseAsync(Owner, Property.Id, input with { PricingUnit = ServicePricing.MeterReading }, default)).Status);
+        Assert.Equal(PropertyServicePriceStatus.ResourceUnavailable,
+            (await prices.ReviseAsync(Owner with { UserId = Guid.NewGuid() }, Property.Id, input, default)).Status);
+        Assert.Equal(before, repository.History);
+
+        clock.UtcNow = clock.UtcNow.AddDays(1);
+        var change = await prices.ReviseAsync(Owner, Property.Id, input, default);
+        Assert.Equal(PropertyServicePriceStatus.Applied, change.Status);
+        Assert.Equal(new(Property.Id, Electricity.Id, 90_000m, June, July, clock.UtcNow, ServicePricing.PerMonth), change.Revised);
+        Assert.Equal(new[] { before[0], change.Revised! }, repository.History.OrderBy(price => price.EffectiveFrom));
+        await AssertBillAsync(prices, May, 2_500m);
+        await AssertBillAsync(prices, June, 90_000m);
+        await AssertBillAsync(prices, July);
+    }
+
+    [Fact]
+    public async Task Cfg02ARevisedPriceCannotReachALaterOne()
+    {
+        var (repository, _, prices) = UpcomingJunePrice();
+        // Only imported data can hold a price after the upcoming one.
+        repository.History[1] = repository.History[1] with { EffectiveToExclusive = July };
+        repository.History.Add(repository.History[1] with { EffectiveFrom = July, EffectiveToExclusive = null });
+        var before = repository.History.ToArray();
+        var input = new ReviseServicePrice(Electricity.Id, June, ServicePricing.MeterReading, 3_100m, null);
+        Assert.Equal(PropertyServicePriceStatus.OverlappingPeriod, (await prices.ReviseAsync(Owner, Property.Id, input, default)).Status);
+        Assert.Equal(PropertyServicePriceStatus.OverlappingPeriod,
+            (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, June, true), default)).Status);
+        Assert.Equal(before, repository.History);
+        Assert.Equal(PropertyServicePriceStatus.Applied,
+            (await prices.ReviseAsync(Owner, Property.Id, input with { EffectiveToExclusive = July }, default)).Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithdrawingAnUpcomingPriceNeedsAChoiceAboutThePreviousOne(bool resume)
+    {
+        var (repository, _, prices) = UpcomingJunePrice();
+        // An inactive service must not keep an unwanted price alive.
+        repository.Catalog[Electricity.Id] = Electricity with { IsActive = false };
+        var before = repository.History.ToArray();
+        Assert.Equal(PropertyServicePriceStatus.PreviousPriceChoiceRequired,
+            (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, June, null), default)).Status);
+        Assert.Equal(PropertyServicePriceStatus.AlreadyEffective,
+            (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, May, resume), default)).Status);
+        Assert.Equal(PropertyServicePriceStatus.ResourceUnavailable, (await prices.WithdrawAsync(
+            Owner with { UserId = Guid.NewGuid() }, Property.Id, new(Electricity.Id, June, resume), default)).Status);
+        Assert.Equal(before, repository.History);
+
+        var change = await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, June, resume), default);
+        Assert.Equal((PropertyServicePriceStatus.Applied, before[1]), (change.Status, change.Withdrawn));
+        var kept = Assert.Single(repository.History);
+        Assert.Equal(before[0] with { EffectiveToExclusive = resume ? null : June }, kept);
+        Assert.Equal(resume ? kept : null, change.Resumed);
+        await AssertBillAsync(prices, May, 2_500m);
+        await AssertBillAsync(prices, June, resume ? [2_500m] : []);
+        Assert.Equal(PropertyServicePriceStatus.PriceNotFound,
+            (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, June, resume), default)).Status);
+    }
+
+    [Fact]
+    public async Task WithdrawingAFirstPriceHasNothingToResume()
+    {
+        var repository = new ServicePriceRepository();
+        var prices = new PropertyServicePrices(repository, new ManualClock(AprilNotice));
+        var input = new PublishServicePrice(Electricity.Id, ServicePricing.MeterReading, 2_500m, May, null);
+        foreach (var choice in new bool?[] { null, false })
+        {
+            Assert.Equal(PropertyServicePriceStatus.Applied, (await Publish(prices, input)).Status);
+            Assert.Equal(PropertyServicePriceStatus.NoPriceToResume,
+                (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, May, true), default)).Status);
+            Assert.Single(repository.History);
+            Assert.Equal(PropertyServicePriceStatus.Applied,
+                (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, May, choice), default)).Status);
+            Assert.Empty(repository.History);
+        }
+    }
+
+    [Fact]
+    public async Task AnUpcomingPriceCanChangeOnlyBeforeMidnightInVietnamOnItsFirstDay()
+    {
+        var (repository, clock, prices) = UpcomingJunePrice();
+        var midnight = new DateTimeOffset(2027, 5, 31, 17, 0, 0, TimeSpan.Zero);
+        var before = repository.History.ToArray();
+        var input = new ReviseServicePrice(Electricity.Id, June, ServicePricing.MeterReading, 3_100m, null);
+        clock.UtcNow = midnight;
+        Assert.Equal(PropertyServicePriceStatus.AlreadyEffective, (await prices.ReviseAsync(Owner, Property.Id, input, default)).Status);
+        Assert.Equal(PropertyServicePriceStatus.AlreadyEffective,
+            (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, June, true), default)).Status);
+        Assert.Equal(before, repository.History);
+
+        clock.UtcNow = midnight.AddTicks(-1);
+        Assert.Equal(PropertyServicePriceStatus.Applied, (await prices.ReviseAsync(Owner, Property.Id, input, default)).Status);
+        await AssertBillAsync(prices, June, 3_100m);
+        Assert.Equal(PropertyServicePriceStatus.Applied,
+            (await prices.WithdrawAsync(Owner, Property.Id, new(Electricity.Id, June, true), default)).Status);
+        await AssertBillAsync(prices, June, 2_500m);
+    }
+
+    private static (ServicePriceRepository Repository, ManualClock Clock, PropertyServicePrices Prices) UpcomingJunePrice()
+    {
+        var repository = new ServicePriceRepository();
+        var clock = new ManualClock(new(2027, 5, 10, 0, 0, 0, TimeSpan.Zero));
+        repository.History.AddRange([
+            new(Property.Id, Electricity.Id, 2_500m, May, June, AprilNotice, ServicePricing.MeterReading),
+            new(Property.Id, Electricity.Id, 3_000m, June, null, clock.UtcNow, ServicePricing.MeterReading)]);
+        return (repository, clock, new(repository, clock));
+    }
+
+    private static async Task AssertBillAsync(PropertyServicePrices prices, DateOnly month, params decimal[] expected)
+    {
+        var bill = ServicePeriodPrices.Select(Property.Id, month, await prices.GetBillingSourceAsync(Property.Id, month, default));
+        Assert.Equal(ServicePeriodPriceStatus.Selected, bill.Status);
+        Assert.Equal(expected, bill.Prices.Select(price => price.UnitPriceVnd));
+    }
+
     private static Task<PropertyServicePriceChange> Publish(PropertyServicePrices prices, PublishServicePrice input) =>
         prices.PublishAsync(Owner, Property.Id, input, default);
 
@@ -249,15 +387,13 @@ public sealed class PropertyServicePricesTests
             var change = evaluate(new(Target, Catalog.GetValueOrDefault(serviceTypeId), scoped));
             if (change.Status == PropertyServicePriceStatus.Applied)
             {
-                if (change.Closed is { } closed)
+                foreach (var old in new[] { change.Closed, change.Revised, change.Resumed, change.Withdrawn }.OfType<ServicePriceVersion>())
                 {
-                    History.RemoveAll(row => row.PropertyId == closed.PropertyId &&
-                        row.ServiceTypeId == closed.ServiceTypeId && row.EffectiveFrom == closed.EffectiveFrom);
-                    History.Add(closed);
+                    History.RemoveAll(row => row.PropertyId == old.PropertyId &&
+                        row.ServiceTypeId == old.ServiceTypeId && row.EffectiveFrom == old.EffectiveFrom);
                 }
 
-                if (change.Added is { } added)
-                    History.Add(added);
+                History.AddRange(new[] { change.Closed, change.Revised, change.Resumed, change.Added }.OfType<ServicePriceVersion>());
             }
 
             return Task.FromResult(change);
