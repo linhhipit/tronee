@@ -220,7 +220,7 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
             items[index] = new(room is null ? "WholeProperty" : "Room", property.Id, room?.Id, property.Name, room?.RoomNumber,
                 property.PropertyTypeCode, property.ProvinceCode, property.ProvinceName, property.WardCode, property.WardName,
                 room is null ? new(property.MonthlyRent!.Value, null, false) : RoomRent(room, filter.Occupants),
-                room?.AreaM2, room?.Floor, room?.MaxOccupants, ListingHolds.Status(room?.Status ?? RoomStatus.Available, held.Contains(match.Id)).ToString(),
+                room?.AreaM2, room?.Floor, room?.MaxOccupants, ListingHolds.Status(room?.Status ?? RoomStatus.Available, held, match.Id).ToString(),
                 new(cover.Id, cover.Url), match.PublishedAt);
         }
 

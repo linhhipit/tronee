@@ -24,6 +24,9 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
             return PropertyEndpoints.NotFound();
         if (room is not null && (room.IsPublished || room.Status != RoomStatus.Available))
             return PropertyEndpoints.Conflict("room_state_conflict", "Chỉ có thể sửa thông tin nháp của phòng trống đang ẩn.");
+        // The stored status never becomes Occupied. Signing a contract waits for the property lock taken above.
+        if (room is not null && await ShownStatusAsync(room, token) == RoomStatus.Occupied)
+            return PropertyEndpoints.Conflict("room_state_conflict", "Phòng đang có hợp đồng thuê nên chưa thể sửa thông tin.");
 
         var pricing = input.PricingMode switch
         {
@@ -151,7 +154,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
             .Where(row => row.RentalPropertyId == propertyId && row.DeletedAt == null)
             .OrderBy(row => row.RoomNumber).ThenBy(row => row.Id).ToListAsync(token);
         var held = await ListingHolds.FindAsync(db, clock.GetUtcNow(), [.. rooms.Select(room => room.Id)], [], token);
-        return Results.Ok(rooms.Select(room => Project(room, ListingHolds.Status(room.Status, held.Contains(room.Id)))));
+        return Results.Ok(rooms.Select(room => Project(room, ListingHolds.Status(room.Status, held, room.Id))));
     }
 
     private Task<RoomRow?> LoadRoomAsync(Guid propertyId, Guid id, CancellationToken token) =>
