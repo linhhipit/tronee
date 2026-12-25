@@ -316,6 +316,12 @@ public sealed class RentalPostgresTests
         Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (accepted.StatusCode, withdrawn.StatusCode));
         Assert.Equal((RentalRequestStatus.Cancelled, RentalDepositStatus.Cancelled), (await StatusAsync(fixture, id), await DepositAsync(fixture, id)));
 
+        var notice = Assert.Single(await NoticesAsync(fixture), notice => notice.Title.StartsWith("Khách đã rút", StringComparison.Ordinal));
+        Assert.Equal((owner.Id, NotificationKind.RentalRequested, NotificationWorkspace.Landlord, (Guid?)id),
+            (notice.RecipientUserId, notice.Type, notice.Workspace, notice.TargetId));
+        AssertNoPersonalData(notice.Title + notice.Body, tenant);
+        await AssertOpensAsync(fixture, notice, owner);
+
         // The withdrawal released the period, so the same period can be requested and accepted again.
         var next = await fixture.SendRequestAsync(tenant, place);
         Assert.NotEqual(id, next);
@@ -324,6 +330,8 @@ public sealed class RentalPostgresTests
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         await AssertProblemAsync(late, 409, "rental_state_conflict");
         Assert.Null(await DepositAsync(fixture, next));
+        // Withdrawing a pending request releases nothing: the landlord has the notice above and one per sent request.
+        Assert.Equal(3, (await NoticesAsync(fixture)).Count(row => row.RecipientUserId == owner.Id));
     }
 
     [FixtureFact(OptIn)]
@@ -366,6 +374,53 @@ public sealed class RentalPostgresTests
         Assert.Equal((1, RentalOutcome.Expired), (swept, accepted.Outcome));
         Assert.Equal(RentalRequestStatus.Expired, await StatusAsync(fixture, id));
         Assert.Null(await DepositAsync(fixture, id));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Rent14_ExpiryTellsTheApplicantOnceAcrossProcesses()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var tenant = await fixture.AccountAsync();
+        var id = await fixture.SendRequestAsync(tenant, await fixture.PlaceAsync(owner));
+        var sentAt = fixture.Clock.Now;
+        fixture.Clock.Now = sentAt.AddDays(11);
+        var other = fixture.CreateApp();
+        await fixture.RaceAsync("UPDATE \"RentalRequests\"", () => fixture.SweepAsync(), () => fixture.SweepAsync(other));
+        Assert.Equal(0, await fixture.SweepAsync());
+
+        Assert.Equal(RentalRequestStatus.Expired, await StatusAsync(fixture, id));
+        var notice = Assert.Single(await NoticesAsync(fixture), notice => notice.RecipientUserId == tenant.Id);
+        Assert.Equal((NotificationKind.RentalResult, NotificationWorkspace.Tenant, (Guid?)id), (notice.Type, notice.Workspace, notice.TargetId));
+        Assert.Single(await NoticesAsync(fixture), notice => notice.RecipientUserId == owner.Id);
+        // Access tokens follow the real clock.
+        fixture.Clock.Now = sentAt;
+        await AssertOpensAsync(fixture, notice, tenant);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task ExpiryContinuesPastARecordThatFails()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var tenant = await fixture.AccountAsync();
+        // The sweep takes the earliest start first, so the failing record comes before the healthy ones.
+        var failing = await fixture.SendRequestAsync(tenant, await fixture.PlaceAsync(owner));
+        var pending = await fixture.SendRequestAsync(tenant, await fixture.PlaceAsync(owner), startAfterDays: 1);
+        var unpaid = await fixture.SendRequestAsync(tenant, await fixture.PlaceAsync(owner), startAfterDays: 2);
+        Assert.Equal(HttpStatusCode.OK, (await fixture.AcceptAsync(owner, unpaid)).StatusCode);
+        await fixture.ExecuteTableAsync("RentalRequests", $"""ADD CONSTRAINT fixture_reject CHECK ("Id" <> '{failing}' OR "Status" <> 'Expired')""");
+
+        fixture.Clock.Now = fixture.Clock.Now.AddDays(12);
+        Assert.Equal(2, await fixture.SweepAsync());
+        Assert.Equal((RentalRequestStatus.Pending, RentalRequestStatus.Expired, RentalRequestStatus.Expired),
+            (await StatusAsync(fixture, failing), await StatusAsync(fixture, pending), await StatusAsync(fixture, unpaid)));
+        Assert.DoesNotContain(await NoticesAsync(fixture), notice => notice.RecipientUserId == tenant.Id && notice.TargetId == failing);
+
+        await fixture.ExecuteTableAsync("RentalRequests", "DROP CONSTRAINT fixture_reject");
+        Assert.Equal(1, await fixture.SweepAsync());
+        Assert.Equal(RentalRequestStatus.Expired, await StatusAsync(fixture, failing));
+        Assert.Single(await NoticesAsync(fixture), notice => notice.RecipientUserId == tenant.Id && notice.TargetId == failing);
     }
 
     [FixtureFact(OptIn)]
@@ -441,6 +496,15 @@ public sealed class RentalPostgresTests
         Assert.Equal(RentalRequestStatus.Pending, await StatusAsync(fixture, id));
         Assert.Null(await DepositAsync(fixture, id));
         Assert.Single(await NoticesAsync(fixture));
+    }
+
+    // The notice opens for its recipient and leads to the detail page of that side.
+    private static async Task AssertOpensAsync(RentalPostgresFixture fixture, NotificationRow notice, RentalPostgresFixture.Account recipient)
+    {
+        var opened = await fixture.ReadAsync($"/api/notifications/{notice.Id}/resolve", recipient.Token);
+        Assert.Equal("available", opened.GetProperty("status").GetString());
+        var detail = notice.Workspace == NotificationWorkspace.Landlord ? Received : Mine;
+        Assert.Equal(notice.TargetId, (await fixture.ReadAsync($"{detail}/{notice.TargetId}", recipient.Token)).GetProperty("id").GetGuid());
     }
 
     // Access tokens follow the real clock, so a test that moved its clock calls the service.
