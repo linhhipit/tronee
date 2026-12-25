@@ -17,6 +17,7 @@ internal static class NotificationServiceRegistration
         services.AddScoped<BusinessNotificationPublisher>();
         services.TryAddScoped<INotificationTargetAccess, NotificationTargetSources>();
         services.AddScoped<INotificationTargetSource, ContractNotificationTargets>();
+        services.AddScoped<INotificationTargetSource, InvoiceNotificationTargets>();
         services.AddScoped<INotificationTargetSource, RentalRequestNotificationTargets>();
         services.AddScoped<INotificationTargetSource, PropertyNotificationTargets>();
         services.AddScoped<OutboxEmailLeases>();
