@@ -24,6 +24,7 @@ internal static class RentalEndpoints
         builder.Services.AddScoped<IRentalRepository, PostgresRentalRepository>();
         builder.Services.AddScoped<RentalRequestService>();
         builder.Services.AddScoped<RentalRequestQueries>();
+        builder.Services.AddScoped<RentalRequestParties>();
         builder.Services.AddSingleton<RentalExpiry>();
         builder.Services.AddHostedService<RentalExpiryHost>();
     }
