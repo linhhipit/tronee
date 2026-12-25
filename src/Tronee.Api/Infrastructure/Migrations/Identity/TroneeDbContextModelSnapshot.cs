@@ -771,6 +771,47 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Property.FavoriteListingRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RentalPropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RentalPropertyId");
+
+                    b.HasIndex("RoomId");
+
+                    b.HasIndex("UserId", "CreatedAt", "Id")
+                        .IsDescending(false, true, true);
+
+                    b.HasIndex(new[] { "UserId", "RentalPropertyId" }, "IX_FavoriteListings_UserProperty")
+                        .IsUnique()
+                        .HasFilter("\"RentalPropertyId\" IS NOT NULL");
+
+                    b.HasIndex(new[] { "UserId", "RoomId" }, "IX_FavoriteListings_UserRoom")
+                        .IsUnique()
+                        .HasFilter("\"RoomId\" IS NOT NULL");
+
+                    b.ToTable("FavoriteListings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_FavoriteListings_Target", " num_nonnulls(\"RentalPropertyId\", \"RoomId\") = 1 ");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Property.ListingMediaRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1648,6 +1689,25 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_UserIdentities_IdentityDocumentClaims");
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Property.FavoriteListingRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.PropertyRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalPropertyId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Property.RoomRow", null)
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Property.ListingMediaRow", b =>

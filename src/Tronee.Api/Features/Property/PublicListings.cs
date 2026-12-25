@@ -16,6 +16,14 @@ internal sealed record PublicListingRent(decimal Amount, int? Occupants, bool Is
 
 internal sealed record PublicListingCover(Guid Id, string? Url);
 
+/// <summary>A public property rented by room. Its rents and statuses belong to its rooms.</summary>
+internal sealed record PublicRoomingHouse(Guid PropertyId, string PropertyName, string PropertyTypeCode, string ProvinceCode,
+    string ProvinceName, string WardCode, string WardName, PublicListingCover Cover);
+
+/// <summary>Cards of the places that are public now, by property or room ID. A missing ID means not available.</summary>
+internal sealed record PublicListingCards(IReadOnlyDictionary<Guid, PublicListingItem> Listings,
+    IReadOnlyDictionary<Guid, PublicRoomingHouse> RoomingHouses);
+
 internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia media, TimeProvider clock)
 {
     public async Task<IResult> SearchAsync(PublicListingParameters input, CancellationToken token)
@@ -32,6 +40,42 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
             .OrderByDescending(match => match.PublishedAt).ThenBy(match => match.Id)
             .Skip(filter.Offset).Take(filter.Limit).ToArrayAsync(token);
         return Results.Ok(new PublicListingPage(await ProjectAsync(page, filter, now, token), total, filter.Offset, filter.Limit));
+    }
+
+    /// <summary>Reads the cards of the given places, by the rules of the search. The caller holds the snapshot.</summary>
+    public async Task<PublicListingCards> FindAsync(IReadOnlyCollection<Guid> propertyIds, IReadOnlyCollection<Guid> roomIds,
+        CancellationToken token)
+    {
+        var now = clock.GetUtcNow();
+        var matches = await Rooms(PublicListingFilter.None, now).Where(match => roomIds.Contains(match.Id))
+            .Concat(WholeProperties(PublicListingFilter.None, now).Where(match => propertyIds.Contains(match.Id)))
+            .ToArrayAsync(token);
+        var items = await ProjectAsync(matches, PublicListingFilter.None, now, token);
+        var houses = await (from property in PublicProperties()
+                            join ward in db.Set<WardRow>() on property.WardCode equals ward.Code
+                            join cover in db.Set<ListingMediaRow>().Where(row => row.IsCover && row.MediaType == ListingMediaType.Image)
+                                on property.Id equals cover.RentalPropertyId
+                            where propertyIds.Contains(property.Id) && property.Type.RentalMode != "WholeProperty"
+                            select new
+                            {
+                                property.Id,
+                                property.Name,
+                                property.PropertyTypeCode,
+                                ward.ProvinceCode,
+                                ProvinceName = ward.Province.Name,
+                                WardCode = ward.Code,
+                                WardName = ward.Name,
+                                Cover = cover
+                            }).ToArrayAsync(token);
+        var roomingHouses = new Dictionary<Guid, PublicRoomingHouse>(houses.Length);
+        foreach (var house in houses)
+        {
+            var cover = await media.ProjectItemAsync(house.Cover, token);
+            roomingHouses[house.Id] = new(house.Id, house.Name, house.PropertyTypeCode, house.ProvinceCode, house.ProvinceName,
+                house.WardCode, house.WardName, new(cover.Id, cover.Url));
+        }
+
+        return new(items.ToDictionary(item => item.RoomId ?? item.PropertyId), roomingHouses);
     }
 
     // Separate queries for the two pricing modes let PostgreSQL join the tiers instead of probing them for each room.
