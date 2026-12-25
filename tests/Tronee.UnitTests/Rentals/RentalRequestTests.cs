@@ -418,6 +418,33 @@ public sealed class RentalRequestTests
             (notice.Kind, notice.Workspace, notice.RecipientRole));
     }
 
+    [Theory]
+    [InlineData("sweep")]
+    [InlineData("withdraw")]
+    [InlineData("open payment")]
+    public async Task Q15_EveryWayAnUnpaidDepositExpiresTellsBothParties(string way)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var before = fixture.Notices.Count;
+        fixture.Clock.Now = fixture.Deposits[id].PaymentDeadlineAt;
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal(RentalOutcome.Expired, (await (way switch
+            {
+                "sweep" => fixture.Service.ReconcileDepositAsync(id),
+                "withdraw" => fixture.Service.WithdrawAsync(id, fixture.Applicant),
+                _ => fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant)
+            })).Outcome);
+        }
+
+        Assert.Equal(before + 2, fixture.Notices.Count);
+        var tenant = fixture.Notices[(new(id, RentalNotificationEvent.DepositExpired), fixture.Applicant)];
+        Assert.Equal((RentalNotificationKind.DepositReconciled, RentalWorkspace.Tenant), (tenant.Kind, tenant.Workspace));
+        var landlord = fixture.Notices[(new(id, RentalNotificationEvent.ReleasedUnpaid), fixture.Owner)];
+        Assert.Equal((RentalNotificationKind.RentalDepositExpired, RentalWorkspace.Landlord, RentalNotificationPartyRole.Landlord),
+            (landlord.Kind, landlord.Workspace, landlord.RecipientRole));
+    }
+
     [Fact]
     public async Task Rent14_D57_115_HoldsUntilSigningExpiryIsAuthoritative()
     {
