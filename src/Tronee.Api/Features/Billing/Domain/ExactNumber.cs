@@ -73,6 +73,16 @@ internal readonly record struct ExactNumber : IComparable<ExactNumber>
         return whole;
     }
 
+    // For display. A quotient such as 14/30 has no finite decimal form, so never calculate with this text.
+    public string ToDecimalText(int maxFractionDigits)
+    {
+        var scaled = new ExactNumber(Numerator * BigInteger.Pow(10, maxFractionDigits), Denominator).RoundToWholeVnd();
+        var digits = BigInteger.Abs(scaled).ToString(CultureInfo.InvariantCulture).PadLeft(maxFractionDigits + 1, '0');
+        var fraction = digits[^maxFractionDigits..].TrimEnd('0');
+        var sign = scaled.Sign < 0 ? "-" : "";
+        return $"{sign}{digits[..^maxFractionDigits]}{(fraction.Length == 0 ? "" : ".")}{fraction}";
+    }
+
     public BigInteger RoundToWholeVnd()
     {
         var whole = BigInteger.DivRem(BigInteger.Abs(Numerator), Denominator, out var remainder);
