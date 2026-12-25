@@ -20,4 +20,9 @@ internal static class AdminAuditActions
     public const string MfaReset = "mfa-reset";
     public const string PropertyApplicationViewed = "property-application-viewed";
     public const string PropertyDocumentViewed = "property-document-viewed";
+    public const string AmenityCreated = "amenity-created";
+    public const string AmenityRenamed = "amenity-renamed";
+    public const string AmenityScopeChanged = "amenity-scope-changed";
+    public const string AmenityActivated = "amenity-activated";
+    public const string AmenityDeactivated = "amenity-deactivated";
 }
