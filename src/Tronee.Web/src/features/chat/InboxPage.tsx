@@ -3,9 +3,14 @@ import { Link } from 'react-router';
 import type { AccountRequest } from '../identity/accountRequest';
 import { isTemporary } from '../identity/identityApi';
 import { PropertyAccess } from '../properties/PropertyAccess';
-import { listConversations, type ConversationPage } from './chatApi';
 import {
-  addNewer,
+  listConversations,
+  readErrorMessage,
+  type ConversationPage,
+} from './chatApi';
+import { hasFocus, leaveRetry } from './chatFocus';
+import {
+  addMissing,
   previewText,
   refreshInbox,
   timeText,
@@ -20,8 +25,12 @@ const interval = 30_000;
 function Inbox({ request }: { readonly request: AccountRequest }) {
   const [inbox, setInbox] = useState<ConversationPage | null>(null);
   const [failed, setFailed] = useState(false);
+  const [readError, setReadError] = useState<unknown>(null);
   const [more, setMore] = useState<'idle' | 'loading' | 'failed'>('idle');
   const polling = useRef<ReturnType<typeof startPolling> | null>(null);
+  const list = useRef<HTMLUListElement | null>(null);
+  const moreButton = useRef<HTMLButtonElement | null>(null);
+  const retryButton = useRef<HTMLButtonElement | null>(null);
   const leaving = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -39,10 +48,12 @@ function Inbox({ request }: { readonly request: AccountRequest }) {
               }
             : first,
         );
+        leaveRetry(retryButton.current);
         setFailed(false);
         return true;
       } catch (error) {
         if (!signal.aborted) {
+          setReadError(error);
           setFailed(true);
           // Private messages leave the page when the server refuses them.
           if (!isTemporary(error)) setInbox(null);
@@ -64,10 +75,14 @@ function Inbox({ request }: { readonly request: AccountRequest }) {
     try {
       const page = await listConversations(request, cursor, signal);
       if (signal.aborted) return;
+      // The button goes away with the last page. From the last conversation
+      // above it, the next Tab reaches the first new one.
+      if (!page.nextCursor && hasFocus(moreButton.current))
+        [...(list.current?.querySelectorAll('a') ?? [])].at(-1)?.focus();
       setInbox(
         (open) =>
           open && {
-            items: addNewer(open.items, page.items),
+            items: addMissing(open.items, page.items),
             nextCursor: page.nextCursor,
           },
       );
@@ -84,11 +99,18 @@ function Inbox({ request }: { readonly request: AccountRequest }) {
       {failed && (
         <div role="alert">
           <p>
-            {inbox
-              ? 'Chưa cập nhật được tin nhắn mới.'
-              : 'Chưa tải được tin nhắn. Hãy kiểm tra kết nối.'}
+            {readErrorMessage(
+              readError,
+              inbox
+                ? 'Chưa cập nhật được tin nhắn mới.'
+                : 'Chưa tải được tin nhắn. Hãy kiểm tra kết nối.',
+            )}
           </p>
-          <button type="button" onClick={() => polling.current?.now()}>
+          <button
+            ref={retryButton}
+            type="button"
+            onClick={() => polling.current?.now()}
+          >
             Thử lại
           </button>
         </div>
@@ -100,7 +122,7 @@ function Inbox({ request }: { readonly request: AccountRequest }) {
         </p>
       )}
       {inbox && inbox.items.length > 0 && (
-        <ul className="chat-inbox">
+        <ul ref={list} className="chat-inbox">
           {inbox.items.map(({ id, title, lastMessage, unreadCount }) => (
             <li key={id}>
               <Link to={`/tin-nhan/${id}`}>{title}</Link>
@@ -123,6 +145,7 @@ function Inbox({ request }: { readonly request: AccountRequest }) {
       {inbox?.nextCursor && (
         <div className="prop-actions">
           <button
+            ref={moreButton}
             type="button"
             aria-disabled={more === 'loading'}
             onClick={() => void loadMore(inbox.nextCursor!)}

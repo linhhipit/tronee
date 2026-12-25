@@ -8,12 +8,15 @@ import {
   getConversation,
   isMissing,
   markRead,
+  readErrorMessage,
   readMessages,
   sendErrorMessage,
   sendMessage,
   type Message,
 } from './chatApi';
+import { hasFocus, leaveRetry } from './chatFocus';
 import {
+  addMissing,
   addNewer,
   addOlder,
   draftFor,
@@ -45,6 +48,7 @@ function ThreadView({
   const { pathname } = useLocation();
   const [thread, setThread] = useState<Thread | null>(null);
   const [state, setState] = useState<'ok' | 'failed' | 'missing'>('ok');
+  const [readError, setReadError] = useState<unknown>(null);
   const [announcement, setAnnouncement] = useState('');
   const [older, setOlder] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [body, setBody] = useState('');
@@ -54,7 +58,10 @@ function ThreadView({
   const polling = useRef<ReturnType<typeof startPolling> | null>(null);
   const leaving = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement | null>(null);
+  const olderButton = useRef<HTMLButtonElement | null>(null);
+  const retryButton = useRef<HTMLButtonElement | null>(null);
   const atEnd = useRef(true);
+  const reachedEnd = useRef<(() => void) | null>(null);
   // Set while older messages go in above the one that somebody is reading.
   const fromEnd = useRef<number | null>(null);
 
@@ -92,6 +99,25 @@ function ThreadView({
       };
     }
 
+    // Only what somebody has in view at the end of the list counts as read.
+    async function markSeen() {
+      const shown = seen;
+      if (
+        !shown ||
+        shown === marked ||
+        !atEnd.current ||
+        document.visibilityState === 'hidden'
+      )
+        return;
+      try {
+        await markRead(request, id, shown);
+        marked = shown;
+      } catch {
+        // The next read tries again: an unread count is not worth an error.
+      }
+    }
+    reachedEnd.current = () => void markSeen();
+
     const current = startPolling(async (signal) => {
       try {
         const opening = title === null;
@@ -107,35 +133,24 @@ function ThreadView({
           messages: addNewer(open?.messages ?? [], items),
           olderCursor: fresh ? olderCursor : (open?.olderCursor ?? null),
         }));
+        leaveRetry(retryButton.current);
         setState('ok');
         const waiting = draft.current;
         if (waiting && items.some((item) => item.id === waiting.id)) {
-          // The answer to this send was lost, but the message did arrive.
+          // The answer to this send is lost or late, but the message did arrive.
           draft.current = null;
           setBody((text) => (text === waiting.body ? '' : text));
           setError(null);
         }
         if (!opening && items.some(({ isMine }) => !isMine))
           setAnnouncement(newMessagesText(name, items));
-        const shown = items.filter(({ isMine }) => !isMine).at(-1)?.id ?? seen;
-        seen = shown;
-        if (
-          shown !== marked &&
-          shown &&
-          document.visibilityState !== 'hidden'
-        ) {
-          // The next read tries again: an unread count is not worth an error.
-          await markRead(request, id, shown).then(
-            () => {
-              marked = shown;
-            },
-            () => {},
-          );
-        }
+        seen = items.filter(({ isMine }) => !isMine).at(-1)?.id ?? seen;
+        await markSeen();
         return !signal.aborted;
       } catch (problem) {
         if (signal.aborted) return false;
         if (isMissing(problem)) {
+          leaveRetry(retryButton.current);
           setThread(null);
           setState('missing');
           return false;
@@ -144,8 +159,10 @@ function ThreadView({
           // Private messages leave the page. The next read starts from nothing.
           title = null;
           latest = null;
+          atEnd.current = true;
           setThread(null);
         }
+        setReadError(problem);
         setState('failed');
         throw problem;
       }
@@ -157,11 +174,14 @@ function ThreadView({
     };
   }, [id, request]);
 
-  const heading = thread?.title ?? 'Cuộc trò chuyện';
+  const heading =
+    state === 'missing'
+      ? 'Không tìm thấy cuộc trò chuyện'
+      : (thread?.title ?? 'Cuộc trò chuyện');
   useEffect(() => {
-    // The layout names the tab before the conversation has loaded.
-    if (thread) document.title = formatPageTitle(pathname, heading);
-  }, [heading, pathname, thread]);
+    // The tab names the other person only while the page does.
+    document.title = formatPageTitle(pathname, heading);
+  }, [heading, pathname]);
 
   const messages = thread?.messages;
   useLayoutEffect(() => {
@@ -176,9 +196,11 @@ function ThreadView({
   function rememberScroll() {
     const element = log.current;
     if (!element) return;
+    const wasAtEnd = atEnd.current;
     // Someone who reads the end follows new messages. Others keep their place.
     atEnd.current =
       element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    if (atEnd.current && !wasAtEnd) reachedEnd.current?.();
   }
 
   async function loadOlder(cursor: string) {
@@ -190,6 +212,8 @@ function ThreadView({
       if (signal.aborted) return;
       const element = log.current;
       if (element) fromEnd.current = element.scrollHeight - element.scrollTop;
+      // The button goes away with the last page. The list goes on from there.
+      if (!page.olderCursor && hasFocus(olderButton.current)) element?.focus();
       setThread(
         (open) =>
           open && {
@@ -212,23 +236,31 @@ function ThreadView({
     setSending(true);
     setError(null);
     setAnnouncement('');
-    try {
-      const sent = await sendMessage(request, id, {
-        id: next.id,
-        body: next.body,
-      });
-      if (signal.aborted) return;
+    const showSent = (sent: readonly Message[]) => {
       draft.current = null;
       atEnd.current = true;
       setBody('');
       setAnnouncement('Đã gửi tin nhắn.');
       setThread(
         (open) =>
-          open && { ...open, messages: addNewer(open.messages, [sent]) },
+          open && { ...open, messages: addMissing(open.messages, sent) },
       );
       polling.current?.now();
+    };
+    try {
+      const sent = await sendMessage(request, id, {
+        id: next.id,
+        body: next.body,
+      });
+      if (signal.aborted) return;
+      showSent([sent]);
     } catch (problem) {
       if (signal.aborted) return;
+      if (draft.current !== next) {
+        // A read already found the message, so only its answer was lost.
+        showSent([]);
+        return;
+      }
       if (spentDraft(problem)) draft.current = null;
       setError(sendErrorMessage(problem));
       // An unclear result shows up in the list when the message did arrive.
@@ -241,7 +273,7 @@ function ThreadView({
   if (state === 'missing') {
     return (
       <section className="prop-page">
-        <h1>Không tìm thấy cuộc trò chuyện</h1>
+        <h1>{heading}</h1>
         <p role="status">
           Cuộc trò chuyện này không tồn tại hoặc bạn không tham gia.
         </p>
@@ -259,11 +291,18 @@ function ThreadView({
       {state === 'failed' && (
         <div role="alert">
           <p>
-            {thread
-              ? 'Mất kết nối. Tin mới sẽ hiện khi có kết nối lại.'
-              : 'Chưa tải được cuộc trò chuyện. Hãy kiểm tra kết nối.'}
+            {readErrorMessage(
+              readError,
+              thread
+                ? 'Mất kết nối. Tin mới sẽ hiện khi có kết nối lại.'
+                : 'Chưa tải được cuộc trò chuyện. Hãy kiểm tra kết nối.',
+            )}
           </p>
-          <button type="button" onClick={() => polling.current?.now()}>
+          <button
+            ref={retryButton}
+            type="button"
+            onClick={() => polling.current?.now()}
+          >
             Thử lại
           </button>
         </div>
@@ -284,6 +323,7 @@ function ThreadView({
             )}
             {thread.olderCursor && (
               <button
+                ref={olderButton}
                 type="button"
                 aria-disabled={older === 'loading'}
                 onClick={() => void loadOlder(thread.olderCursor!)}

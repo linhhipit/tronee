@@ -20,6 +20,7 @@ export function FirstMessage({
   open,
   place,
   autoFocus = false,
+  closed = false,
   children,
 }: {
   readonly label: string;
@@ -27,6 +28,8 @@ export function FirstMessage({
   readonly open: () => Promise<Conversation>;
   readonly place?: Place;
   readonly autoFocus?: boolean;
+  // A closed form keeps its text and the id of a send with an unclear result.
+  readonly closed?: boolean;
   readonly children?: ReactNode;
 }) {
   const navigate = useNavigate();
@@ -68,6 +71,7 @@ export function FirstMessage({
     }
   }
 
+  if (closed) return null;
   return (
     <Composer
       label={label}
@@ -102,36 +106,38 @@ export function RentalRequestMessage({
   useEffect(() => {
     if (closed.current && !writing) button.current?.focus();
   }, [writing]);
-  if (!writing)
-    return (
-      <div className="prop-actions">
+  return (
+    <>
+      {!writing && (
+        <div className="prop-actions">
+          <button
+            ref={button}
+            type="button"
+            className="btn-secondary"
+            onClick={() => setWriting(true)}
+          >
+            {action}
+          </button>
+        </div>
+      )}
+      <FirstMessage
+        label={`Nhắn cho ${name}`}
+        request={request}
+        open={() => openRentalConversation(request, requestId)}
+        autoFocus
+        closed={!writing}
+      >
         <button
-          ref={button}
           type="button"
           className="btn-secondary"
-          onClick={() => setWriting(true)}
+          onClick={() => {
+            closed.current = true;
+            setWriting(false);
+          }}
         >
-          {action}
+          Đóng
         </button>
-      </div>
-    );
-  return (
-    <FirstMessage
-      label={`Nhắn cho ${name}`}
-      request={request}
-      open={() => openRentalConversation(request, requestId)}
-      autoFocus
-    >
-      <button
-        type="button"
-        className="btn-secondary"
-        onClick={() => {
-          closed.current = true;
-          setWriting(false);
-        }}
-      >
-        Đóng
-      </button>
-    </FirstMessage>
+      </FirstMessage>
+    </>
   );
 }

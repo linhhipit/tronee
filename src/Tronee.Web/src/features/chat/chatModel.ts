@@ -15,6 +15,13 @@ export const addNewer = <T extends Item>(
 ): readonly T[] =>
   page.length === 0 ? items : [...without(items, page), ...page];
 
+// For an answer that may be late: what is already on screen is as new or newer
+// and keeps its place.
+export const addMissing = <T extends Item>(
+  items: readonly T[],
+  late: readonly T[],
+): readonly T[] => [...items, ...without(late, items)];
+
 export const addOlder = <T extends Item>(
   items: readonly T[],
   page: readonly T[],

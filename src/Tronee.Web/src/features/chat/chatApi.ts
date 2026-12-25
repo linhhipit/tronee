@@ -256,6 +256,14 @@ export function isMissing(error: unknown) {
   return error instanceof IdentityError && error.status === 404;
 }
 
+const signInAgain = 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.';
+
+export function readErrorMessage(error: unknown, otherwise: string): string {
+  const status = error instanceof IdentityError ? error.status : null;
+  if (status === 401) return signInAgain;
+  return status === 403 ? 'Bạn không có quyền xem tin nhắn ở đây.' : otherwise;
+}
+
 function waitText(seconds: number) {
   if (seconds <= 0) return 'Hãy chờ một lát rồi gửi lại.';
   return seconds < 60
@@ -289,8 +297,7 @@ export function sendErrorMessage(error: unknown): string {
     }
     if (error.status === 429)
       return `Bạn gửi quá nhanh. ${waitText(error.retryAfter)}`;
-    if (error.status === 401)
-      return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.';
+    if (error.status === 401) return signInAgain;
   }
   // The message may have arrived. The same id keeps a second send harmless.
   return 'Chưa rõ tin đã tới chưa. Hãy kiểm tra kết nối rồi gửi lại, tin sẽ không bị lặp.';
