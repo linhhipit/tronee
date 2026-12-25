@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts.Persistence;
@@ -23,6 +24,7 @@ public sealed class TroneeDbContext(DbContextOptions<TroneeDbContext> options) :
         PropertyPersistence.Configure(modelBuilder);
         RentalPersistence.Configure(modelBuilder);
         ContractPersistence.Configure(modelBuilder);
+        InvoicePersistence.Configure(modelBuilder);
         ChatPersistence.Configure(modelBuilder);
     }
 }

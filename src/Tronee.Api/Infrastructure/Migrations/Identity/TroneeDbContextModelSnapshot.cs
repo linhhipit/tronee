@@ -346,6 +346,155 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.ToTable("RefreshCredentials", (string)null);
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Billing.Persistence.InvoiceItemRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<string>("DescriptionSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid>("InvoiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ItemType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateOnly>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("PeriodStart")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("ServiceTypeId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ServiceTypeId");
+
+                    b.HasIndex("InvoiceId", "Revision");
+
+                    b.ToTable("InvoiceItems", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InvoiceItems_Details", "(\"Details\" ->> 'quantity') IS NOT NULL AND (\"Details\" ->> 'unit') IS NOT NULL\nAND (\"Details\" ->> 'unitPrice') IS NOT NULL AND (\"Details\" -> 'inputs') IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_InvoiceItems_Values", "\"ItemType\" IN ('Rent', 'Service', 'Surcharge', 'Deduction')\nAND (\"ItemType\" = 'Service') = (\"ServiceTypeId\" IS NOT NULL)\nAND btrim(\"DescriptionSnapshot\") <> '' AND \"PeriodStart\" < \"PeriodEnd\"\nAND CASE WHEN \"ItemType\" = 'Deduction' THEN \"Amount\" <= 0 ELSE \"Amount\" >= 0 END");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Billing.Persistence.InvoiceRevisionRow", b =>
+                {
+                    b.Property<Guid>("InvoiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("DueDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("IssuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("IssuedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("InvoiceId", "Revision");
+
+                    b.HasIndex("IssuedByUserId");
+
+                    b.ToTable("InvoiceRevisions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InvoiceRevisions_Revision", " \"Revision\" >= 1 ");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Billing.Persistence.InvoiceRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BillToUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("BillingMonth")
+                        .HasColumnType("date");
+
+                    b.Property<string>("CancellationReason")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("DueDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("EditingStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("InvoiceNumber")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTimeOffset>("IssuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("PaidAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RentalContractId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InvoiceNumber")
+                        .IsUnique();
+
+                    b.HasIndex("BillToUserId", "BillingMonth");
+
+                    b.HasIndex("RentalContractId", "BillToUserId", "BillingMonth")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Invoices_OneInForcePerMonth")
+                        .HasFilter("\"Status\" <> 'Cancelled'");
+
+                    b.ToTable("Invoices", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Invoices_PaymentsClosed", " \"Status\" <> 'Paid' ");
+
+                            t.HasCheckConstraint("CK_Invoices_Status", "\"Status\" IN ('Unpaid', 'Paid', 'NoPaymentRequired', 'Cancelled')\nAND (\"Status\" = 'NoPaymentRequired') = (\"DueDate\" IS NULL)\nAND (\"Status\" = 'Paid') = (\"PaidAt\" IS NOT NULL)\nAND (\"Status\" = 'Cancelled') = (\"CancelledAt\" IS NOT NULL)\nAND (\"Status\" = 'Cancelled') = (\"CancellationReason\" IS NOT NULL)\nAND (\"CancellationReason\" IS NULL OR btrim(\"CancellationReason\") <> '')\nAND (\"EditingStartedAt\" IS NULL OR \"Status\" = 'Unpaid')");
+
+                            t.HasCheckConstraint("CK_Invoices_Values", "btrim(\"InvoiceNumber\") <> '' AND EXTRACT(DAY FROM \"BillingMonth\") = 1 AND \"Revision\" >= 1\nAND \"IssuedAt\" >= \"CreatedAt\"");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ChatAttachmentRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1773,6 +1922,50 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .WithMany()
                         .HasForeignKey("SessionId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Billing.Persistence.InvoiceItemRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Property.BillingServiceTypeRow", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceTypeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Billing.Persistence.InvoiceRevisionRow", null)
+                        .WithMany()
+                        .HasForeignKey("InvoiceId", "Revision")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Billing.Persistence.InvoiceRevisionRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Billing.Persistence.InvoiceRow", null)
+                        .WithMany()
+                        .HasForeignKey("InvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("IssuedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Billing.Persistence.InvoiceRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("BillToUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalContractId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 
