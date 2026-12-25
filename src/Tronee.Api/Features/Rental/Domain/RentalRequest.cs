@@ -98,4 +98,7 @@ internal static class VietnamCalendar
 
     internal static DateOnly Today(DateTimeOffset now) =>
         DateOnly.FromDateTime(now.ToOffset(UtcOffset).DateTime);
+
+    internal static DateTimeOffset StartOf(DateOnly day) =>
+        new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), UtcOffset).ToUniversalTime();
 }
