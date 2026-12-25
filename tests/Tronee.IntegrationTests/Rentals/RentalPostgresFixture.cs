@@ -111,6 +111,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
 
     public Task ExecuteTableAsync(string table, string action) => ExecuteAsync($"""ALTER TABLE "{schema}"."{table}" {action}""");
 
+    public Task ExecuteTableUpdateAsync(string table, string change) => ExecuteAsync($"""UPDATE "{schema}"."{table}" SET {change}""");
+
     public async Task<Account> AccountAsync(string role = AuthRoles.Tenant, bool verified = true, string displayName = "Khách mẫu")
     {
         var id = Guid.NewGuid();
