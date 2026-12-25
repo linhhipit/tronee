@@ -291,6 +291,8 @@ public sealed class RentalRequestTests
         Assert.Equal(RentalRequestStatus.Expired, fixture.Requests[id].Status);
         Assert.Equal(RentalRequestStatus.Pending, fixture.Requests[contender].Status);
         Assert.Empty(fixture.Jobs);
+        // The landlord hears the same neutral text in both cases.
+        Assert.Single(fixture.Notices.Values, notice => notice.Kind == RentalNotificationKind.RentalDepositExpired);
     }
 
     [Fact]
