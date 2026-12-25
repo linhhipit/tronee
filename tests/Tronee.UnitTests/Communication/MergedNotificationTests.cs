@@ -140,6 +140,27 @@ public sealed class MergedNotificationTests
     }
 
     [Fact]
+    public async Task An_unpaid_deposit_tells_the_landlord_under_a_stored_kind_that_opens_the_request()
+    {
+        var store = new Store();
+        var publisher = new BusinessNotificationPublisher(new(store));
+        var id = Guid.NewGuid();
+        var released = new RentalNotification(new(id, RentalNotificationEvent.ReleasedUnpaid), RentalNotificationKind.RentalDepositExpired,
+            Landlord, RentalWorkspace.Landlord, Now);
+        await publisher.PublishAsync(released, default);
+        await publisher.PublishAsync(released, default);
+
+        Assert.Equal(0, store.EmailCount);
+        var notice = Assert.Single(store.Notices);
+        Assert.Equal((Landlord, NotificationKind.RentalRequested, NotificationWorkspace.Landlord),
+            (notice.RecipientAccountId, notice.Kind, notice.Workspace!.Value));
+        Assert.Equal(new("rental-request", id), notice.TargetHint);
+        Assert.Equal("Yêu cầu thuê đã hết hạn đóng cọc", notice.Title);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            publisher.PublishAsync(released with { Workspace = RentalWorkspace.Tenant }, default));
+    }
+
+    [Fact]
     public async Task Invoice_and_payment_notices_follow_BillTo_and_receipt_attribution()
     {
         var store = new Store();

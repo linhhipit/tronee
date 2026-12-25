@@ -5,6 +5,8 @@ internal sealed record NotificationPolicy(
 {
     internal static readonly (string Title, string Body) RentalWithdrawnText =
         ("Khách đã rút yêu cầu thuê đã được chấp nhận", "Kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu.");
+    internal static readonly (string Title, string Body) RentalDepositExpiredText =
+        ("Yêu cầu thuê đã hết hạn đóng cọc", "Khách chưa đóng cọc đúng hạn nên kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu.");
 
     internal static NotificationPolicy For(NotificationKind kind) => kind switch
     {

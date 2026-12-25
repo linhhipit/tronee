@@ -201,9 +201,16 @@ public sealed class RentalReviewTests
         fixture.FailNotification = null;
         await fixture.Service.AcceptAsync(id, fixture.Owner);
         fixture.Clock.Now = fixture.Deposits[id].PaymentDeadlineAt;
+        // Neither party may learn of an expiry that was rolled back.
+        fixture.FailNotification = RentalNotificationEvent.ReleasedUnpaid;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.ReconcileDepositAsync(id));
+        Assert.Equal((RentalRequestStatus.Accepted, RentalDepositStatus.PendingPayment), (fixture.Requests[id].Status, fixture.Deposits[id].Status));
+        Assert.DoesNotContain(fixture.Notices.Values, n => n.SourceKey.Event is RentalNotificationEvent.DepositExpired or RentalNotificationEvent.ReleasedUnpaid);
+        fixture.FailNotification = null;
         for (var i = 0; i < 2; i++)
             await fixture.Service.ReconcileDepositAsync(id);
         Assert.Single(fixture.Notices.Values, n => n.SourceKey == new RentalNotificationKey(id, RentalNotificationEvent.DepositExpired));
+        Assert.Single(fixture.Notices.Values, n => n.SourceKey == new RentalNotificationKey(id, RentalNotificationEvent.ReleasedUnpaid));
         var late = fixture.Pay(id);
         for (var i = 0; i < 2; i++)
             await fixture.Service.ApplyReconciledTransactionAsync(id, late);

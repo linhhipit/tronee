@@ -382,6 +382,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         await tx.SaveDepositAsync(deposit.Transition(RentalDepositStatus.Expired, now), token);
         await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Expired, now), token);
         await StageNoticeAsync(tx, request, RentalNotificationEvent.DepositExpired, now, token);
+        await StageNoticeAsync(tx, request, RentalNotificationEvent.ReleasedUnpaid, now, token);
     }
 
     private static async Task RejectRequestAsync(
@@ -422,6 +423,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         {
             RentalNotificationEvent.Requested => (RentalNotificationKind.RentalRequested, request.LandlordUserId, RentalWorkspace.Landlord),
             RentalNotificationEvent.Withdrawn => (RentalNotificationKind.RentalWithdrawn, request.LandlordUserId, RentalWorkspace.Landlord),
+            RentalNotificationEvent.ReleasedUnpaid => (RentalNotificationKind.RentalDepositExpired, request.LandlordUserId, RentalWorkspace.Landlord),
             RentalNotificationEvent.Accepted or RentalNotificationEvent.Rejected or RentalNotificationEvent.Expired =>
                 (RentalNotificationKind.RentalResult, request.ApplicantUserId, RentalWorkspace.Tenant),
             RentalNotificationEvent.DepositDue => (RentalNotificationKind.DepositDue, request.ApplicantUserId, RentalWorkspace.Tenant),
