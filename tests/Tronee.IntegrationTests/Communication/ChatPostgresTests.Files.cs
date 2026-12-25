@@ -180,7 +180,7 @@ public sealed partial class ChatPostgresTests
     public async Task AnUploadServesOneSenderOneConversationAndOneMessage()
     {
         await using var s3 = await FakeS3Server.StartAsync();
-        await using var chat = await ChatFixture.StartAsync(new(MessagesPerMinute: 3), s3);
+        await using var chat = await ChatFixture.StartAsync(new(MessagesPerMinute: 6), s3);
         var (owner, tenant, _, id) = await chat.ConversationAsync();
         var otherPlace = await chat.ListingAsync((await chat.AccountAsync(AuthRoles.Landlord, "Chủ khác")).Id);
         var other = (await chat.ReadAsync(tenant, HttpMethod.Post, Chat, new { otherPlace.PropertyId }, HttpStatusCode.Created)).GetProperty("id").GetGuid();
@@ -190,7 +190,7 @@ public sealed partial class ChatPostgresTests
 
         await chat.FailsAsync(owner, HttpMethod.Post, path, Message((upload, "a")), HttpStatusCode.Conflict, Unavailable);
         await chat.FailsAsync(tenant, HttpMethod.Post, $"{Chat}/{other}/messages", Message((upload, "a")), HttpStatusCode.Conflict, Unavailable);
-        // One bad file refuses the whole message and leaves no copy of the good one.
+        // One bad file refuses the whole message before the good one is copied.
         await chat.FailsAsync(tenant, HttpMethod.Post, path, Message((upload, "a"), (Guid.NewGuid(), "b")), HttpStatusCode.Conflict, Unavailable);
         var old = $"{FakeS3Server.PrivateBucket}/{StoredFiles.StagedPrefix}{second:N}";
         var fresh = s3.Objects[old];
@@ -198,7 +198,7 @@ public sealed partial class ChatPostgresTests
         s3.Objects[old] = fresh with { Metadata = new(fresh.Metadata) { ["x-amz-meta-uploaded"] = expired } };
         await chat.FailsAsync(tenant, HttpMethod.Post, path, Message((second, "a")), HttpStatusCode.Conflict, Unavailable);
         s3.Objects[old] = fresh;
-        Assert.Empty(s3.Keys(FakeS3Server.PrivateBucket, StoredFiles.ChatPrefix));
+        Assert.Equal(0, Copies());
         Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessages" """));
 
         const string invalid = "chat_attachments_invalid";
@@ -208,15 +208,22 @@ public sealed partial class ChatPostgresTests
         await chat.FailsAsync(tenant, HttpMethod.Post, path, new { Id = Guid.NewGuid(), Attachments = new object?[] { null } }, HttpStatusCode.BadRequest, invalid);
         await chat.FailsAsync(tenant, HttpMethod.Post, path, new { Id = Guid.NewGuid(), Attachments = Array.Empty<object>() }, HttpStatusCode.BadRequest, "chat_message_invalid");
 
-        // None of the refusals above counted as a message.
-        var message = Message((upload, "giay.pdf"), (second, null));
-        await chat.ReadAsync(tenant, HttpMethod.Post, path, message, HttpStatusCode.Created);
+        // The three refusals of this sender that asked storage counted. An invalid request did not.
+        // A name with an invalid character does not stop the message.
+        var message = Message((upload, "giay\uFFFE.pdf"), (second, null));
+        var saved = await chat.ReadAsync(tenant, HttpMethod.Post, path, message, HttpStatusCode.Created);
+        Assert.Equal("giay.pdf", saved.GetProperty("attachments")[0].GetProperty("fileName").GetString());
+        Assert.Equal(2, Copies());
+        // Repeating a saved message and using its file again are answered without storage, so they do not count.
+        await chat.ReadAsync(tenant, HttpMethod.Post, path, message);
         await chat.FailsAsync(tenant, HttpMethod.Post, path, Message((upload, "giay.pdf")), HttpStatusCode.Conflict, Unavailable);
         await chat.PostMessageAsync(tenant, id, "Hai");
         await chat.PostMessageAsync(tenant, id, "Ba");
         var waiting = await StageAsync(chat, tenant, id, Pdf);
+        var requests = s3.Requests.Count;
         await chat.FailsAsync(tenant, HttpMethod.Post, path, Message((waiting, "a")), HttpStatusCode.TooManyRequests, "chat_rate_limited");
-        Assert.Equal(2, s3.Keys(FakeS3Server.PrivateBucket, StoredFiles.ChatPrefix).Length);
+        Assert.Equal(requests, s3.Requests.Count);
+        Assert.Equal(2, Copies());
 
         // The same request is answered from the database, also after the staged files are gone and at the limit.
         foreach (var key in s3.Keys(FakeS3Server.PrivateBucket, StoredFiles.StagedPrefix))
@@ -234,6 +241,9 @@ public sealed partial class ChatPostgresTests
                 changed.Length == 0 ? "chat_message_invalid" : conflict);
         }
         await chat.FailsAsync(tenant, HttpMethod.Post, path, message with { Body = "Khác", Attachments = [] }, HttpStatusCode.Conflict, conflict);
+
+        int Copies() => s3.Requests.Count(request =>
+            request.StartsWith($"PUT {FakeS3Server.PrivateBucket}/{StoredFiles.ChatPrefix}", StringComparison.Ordinal));
     }
 
     [FixtureFact(OptIn)]
