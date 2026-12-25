@@ -9,6 +9,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
+using Tronee.Api.Features.Rental.Domain;
+using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Infrastructure;
 
 namespace Tronee.IntegrationTests.Properties;
@@ -88,6 +90,78 @@ public sealed partial class PropertyPostgresTests
             Assert.True((detail.StatusCode == HttpStatusCode.OK) == expected, $"{name}: detail returned {detail.StatusCode}");
             Assert.True(listed.Contains(place.ListedId) == expected, $"{name}: expected listed={expected}");
         }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_SearchAndDetailShowTheSameStatusForAHeldPlace()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var seeds = await SearchSeeds.CreateAsync(fixture);
+        var today = DateOnly.FromDateTime(fixture.App.Services.GetRequiredService<TimeProvider>().GetUtcNow()
+            .ToOffset(TimeSpan.FromHours(7)).DateTime);
+        var (enough, tooShort) = (today.AddMonths(1), today.AddMonths(1).AddDays(-1));
+        var soon = Accepted(today.AddDays(2));
+        (string Case, RoomStatus Expected, Place Place)[] cases =
+        [
+            ("free", RoomStatus.Available, new()),
+            ("held soon", RoomStatus.Reserved, new() { Holds = [soon] }),
+            ("one day short of the shortest rental", RoomStatus.Reserved, new() { Holds = [Accepted(tooShort)] }),
+            ("exactly the shortest rental", RoomStatus.Available, new() { Holds = [Accepted(enough)] }),
+            ("shortest rental of three months", RoomStatus.Reserved, new() { MinRentalMonths = 3, Holds = [Accepted(enough)] }),
+            ("period already started", RoomStatus.Reserved, new() { Holds = [new(today.AddMonths(-2), today.AddDays(1), RentalRequestStatus.Accepted)] }),
+            ("period ends today", RoomStatus.Available, new() { Holds = [new(today.AddMonths(-2), today, RentalRequestStatus.Accepted)] }),
+            ("later hold listed first", RoomStatus.Reserved, new() { Holds = [Accepted(today.AddYears(1)), soon] }),
+            ("not accepted", RoomStatus.Available, new()
+            {
+                Holds = [soon with { Status = RentalRequestStatus.Pending }, soon with { Status = RentalRequestStatus.Rejected },
+                    soon with { Status = RentalRequestStatus.Cancelled }, soon with { Status = RentalRequestStatus.Expired }]
+            }),
+            ("occupied and held", RoomStatus.Occupied, new() { RoomStatus = RoomStatus.Occupied, Holds = [soon] }),
+            ("maintenance and held", RoomStatus.Maintenance, new() { RoomStatus = RoomStatus.Maintenance, Holds = [soon] }),
+            ("stored as reserved", RoomStatus.Reserved, new() { RoomStatus = RoomStatus.Reserved }),
+            ("whole free", RoomStatus.Available, new() { Whole = true }),
+            ("whole held soon", RoomStatus.Reserved, new() { Whole = true, Holds = [soon] }),
+            ("whole one day short", RoomStatus.Reserved, new() { Whole = true, Holds = [Accepted(tooShort)] }),
+            ("whole exactly the shortest rental", RoomStatus.Available, new() { Whole = true, Holds = [Accepted(enough)] })
+        ];
+        for (var index = 0; index < cases.Length; index++)
+            cases[index].Place = await seeds.AddAsync(cases[index].Place);
+        // A hold on one room must not reach another room of the same property.
+        var sibling = await seeds.AddAsync(new(), cases[1].Place.PropertyId);
+        cases = [.. cases, ("sibling of a held room", RoomStatus.Available, sibling)];
+
+        var page = await fixture.ReadPublicAsync($"{SearchPath}?limit=48");
+        var items = page.GetProperty("items").EnumerateArray().ToDictionary(ListedId);
+        Assert.Equal(cases.Length, items.Count);
+        foreach (var (name, expected, place) in cases)
+        {
+            var property = await fixture.ReadPublicAsync($"/api/public/properties/{place.PropertyId}");
+            string?[] shown = place.Whole
+                ? [Text(items[place.ListedId], "status"), Text(property, "rentalStatus")]
+                : [Text(items[place.ListedId], "status"),
+                    Text(await fixture.ReadPublicAsync($"/api/public/properties/{place.PropertyId}/rooms/{place.RoomId}"), "status"),
+                    Text(property.GetProperty("rooms").EnumerateArray().Single(room => room.GetProperty("id").GetGuid() == place.RoomId), "status")];
+            Assert.True(shown.All(status => status == expected.ToString()), $"{name}: {string.Join(", ", shown)}");
+            Assert.Equal("Published", Text(property, "status"));
+            if (!place.Whole)
+                Assert.Null(Text(property, "rentalStatus"));
+        }
+
+        var available = await fixture.ReadPublicAsync($"{SearchPath}?limit=48&availableOnly=true");
+        var free = cases.Where(item => item.Expected == RoomStatus.Available).Select(item => item.Place.ListedId).ToHashSet();
+        Assert.True(free.SetEquals(ListedIds(available)));
+        Assert.Equal(free.Count, available.GetProperty("total").GetInt32());
+
+        // A guest learns the status only: a held place has the same fields as a free one.
+        Assert.Equal(Fields(items[cases[0].Place.ListedId]), Fields(items[cases[1].Place.ListedId]));
+        Assert.Equal(Fields(await RoomAsync(cases[0].Place)), Fields(await RoomAsync(cases[1].Place)));
+        var held = page.GetRawText() + (await RoomAsync(cases[1].Place)).GetRawText();
+        Assert.DoesNotContain(seeds.ApplicantId.ToString(), held, StringComparison.OrdinalIgnoreCase);
+
+        static Hold Accepted(DateOnly start) => new(start, start.AddMonths(6), RentalRequestStatus.Accepted);
+        static string? Text(JsonElement item, string name) => item.GetProperty(name).GetString();
+        static string[] Fields(JsonElement item) => [.. item.EnumerateObject().Select(field => field.Name)];
+        Task<JsonElement> RoomAsync(Place place) => fixture.ReadPublicAsync($"/api/public/properties/{place.PropertyId}/rooms/{place.RoomId}");
     }
 
     [FixtureFact(OptIn)]
@@ -360,6 +434,8 @@ public sealed partial class PropertyPostgresTests
         ? item.GetProperty("roomId").GetGuid()
         : item.GetProperty("propertyId").GetGuid();
 
+    private sealed record Hold(DateOnly Start, DateOnly End, RentalRequestStatus Status);
+
     // A place that passes every public rule until a test changes one value.
     private sealed record Place
     {
@@ -367,6 +443,8 @@ public sealed partial class PropertyPostgresTests
         public PropertyStatus Status { get; init; } = PropertyStatus.Published;
         public bool PropertyDeleted { get; init; }
         public bool Policy { get; init; } = true;
+        public short MinRentalMonths { get; init; } = 1;
+        public Hold[] Holds { get; init; } = [];
         public bool PropertyCover { get; init; } = true;
         public decimal? WholeRent { get; init; } = 8_000_000m;
         public string WardCode { get; init; } = "TEST1";
@@ -393,6 +471,8 @@ public sealed partial class PropertyPostgresTests
         private int count;
 
         public string OwnerToken => ownerToken;
+        // Any account can stand in for the applicant here.
+        public Guid ApplicantId => adminId;
 
         public static async Task<SearchSeeds> CreateAsync(PropertyFixture fixture)
         {
@@ -423,6 +503,23 @@ public sealed partial class PropertyPostgresTests
                 AddProperty(db, seeded);
             if (!seeded.Whole)
                 AddRoom(db, seeded);
+            db.AddRange(seeded.Holds.Select(hold => new RentalRequestRow
+            {
+                Id = Guid.NewGuid(),
+                RoomId = seeded.Whole ? null : seeded.RoomId,
+                RentalPropertyId = seeded.Whole ? seeded.PropertyId : null,
+                ApplicantUserId = ApplicantId,
+                DesiredStartDate = hold.Start,
+                ExpectedEndDate = hold.End,
+                ExpectedOccupantCount = 1,
+                MonthlyRentSnapshot = 3_000_000m,
+                DepositAmountSnapshot = 3_000_000m,
+                PaymentDaySnapshot = 5,
+                Status = hold.Status,
+                RejectedReason = hold.Status == RentalRequestStatus.Rejected ? "Đã có người thuê" : null,
+                CreatedAt = SearchEpoch,
+                UpdatedAt = SearchEpoch
+            }));
             await db.SaveChangesAsync();
             return seeded;
         }
@@ -456,7 +553,7 @@ public sealed partial class PropertyPostgresTests
                 db.Add(new PropertyPolicyRow
                 {
                     RentalPropertyId = place.PropertyId,
-                    MinRentalMonths = 1,
+                    MinRentalMonths = place.MinRentalMonths,
                     DepositMode = RentalDepositMode.ByRentMonths,
                     DepositMonths = 1,
                     PaymentDay = 5,

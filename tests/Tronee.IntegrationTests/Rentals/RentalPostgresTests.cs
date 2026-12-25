@@ -160,6 +160,48 @@ public sealed class RentalPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task T03_GuestsSeeAPlaceAsReservedFromAcceptanceUntilItIsReleased()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var tenant = await fixture.AccountAsync();
+        foreach (var whole in new[] { false, true })
+        {
+            var place = await fixture.PlaceAsync(owner, whole);
+            var id = await fixture.SendRequestAsync(tenant, place);
+            Assert.Equal("Available", await PublicStatusAsync(fixture, place));
+            Assert.Equal(HttpStatusCode.OK, (await fixture.AcceptAsync(owner, id)).StatusCode);
+            Assert.Equal("Reserved", await PublicStatusAsync(fixture, place));
+            Assert.Equal(HttpStatusCode.OK, (await fixture.WithdrawAsync(tenant, id)).StatusCode);
+            Assert.Equal("Available", await PublicStatusAsync(fixture, place));
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_AFutureHoldTakesThePlaceAtMidnightInVietnam()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var tenant = await fixture.AccountAsync();
+        var place = await fixture.PlaceAsync(owner);
+        Assert.Equal(HttpStatusCode.OK, (await fixture.AcceptAsync(owner, await fixture.SendRequestAsync(tenant, place, startAfterDays: 60))).StatusCode);
+        // A paid deposit, so that the expiry of unpaid ones cannot release the period while the clock moves.
+        await fixture.QueryAsync(db => db.Set<RentalDepositRow>()
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RentalDepositStatus.Held)));
+
+        // The first day that leaves less than the one month minimum before the period.
+        var start = fixture.Start.AddDays(60);
+        var first = start.AddMonths(-2);
+        while (first.AddMonths(1) <= start)
+            first = first.AddDays(1);
+        var midnight = new DateTimeOffset(first.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        fixture.Clock.Now = midnight.AddSeconds(-1);
+        Assert.Equal("Available", await PublicStatusAsync(fixture, place));
+        fixture.Clock.Now = midnight;
+        Assert.Equal("Reserved", await PublicStatusAsync(fixture, place));
+    }
+
+    [FixtureFact(OptIn)]
     public async Task Rent03_ChangedTermsNeedAnotherLookAndASentRequestKeepsItsTerms()
     {
         await using var fixture = await RentalPostgresFixture.StartAsync();
@@ -411,6 +453,27 @@ public sealed class RentalPostgresTests
 
     private static Task<RentalRequestStatus> StatusAsync(RentalPostgresFixture fixture, Guid id) =>
         fixture.QueryAsync(db => db.Set<RentalRequestRow>().Where(row => row.Id == id).Select(row => row.Status).SingleAsync());
+
+    // The search and the detail page must agree, and availableOnly must follow them.
+    private static async Task<string?> PublicStatusAsync(RentalPostgresFixture fixture, RentalPostgresFixture.Place place)
+    {
+        var listed = Assert.Single(await SearchAsync(""));
+        var detail = await GetAsync($"/api/public/properties/{place.PropertyId}" + (place.RoomId is { } room ? $"/rooms/{room}" : ""));
+        var status = listed.GetProperty("status").GetString();
+        Assert.Equal(status, detail.GetProperty(place.RoomId is null ? "rentalStatus" : "status").GetString());
+        Assert.Equal(status == "Available" ? 1 : 0, (await SearchAsync("?availableOnly=true")).Length);
+        return status;
+
+        async Task<JsonElement[]> SearchAsync(string query) => [.. (await GetAsync($"/api/public/listings{query}")).GetProperty("items")
+            .EnumerateArray().Where(item => item.GetProperty("propertyId").GetGuid() == place.PropertyId)];
+
+        async Task<JsonElement> GetAsync(string path)
+        {
+            using var response = await fixture.SendAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+    }
 
     private static Task<RentalDepositStatus?> DepositAsync(RentalPostgresFixture fixture, Guid id) =>
         fixture.QueryAsync(db => db.Set<RentalDepositRow>().Where(row => row.RentalRequestId == id)
