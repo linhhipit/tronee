@@ -17,7 +17,7 @@ internal static class FileNames
         foreach (var rune in last.EnumerateRunes())
         {
             if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
-                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator || IsInvalid(rune))
                 continue;
             text.Append(rune.Value is '<' or '>' or ':' or '"' or '|' or '?' or '*' ? "_" : rune.ToString());
         }
@@ -37,6 +37,12 @@ internal static class FileNames
         clean = Trim(clean[..length]);
         return (clean.Length == 0 ? "tep-dinh-kem" : clean) + extension;
     }
+
+    /// <summary>
+    /// Unicode noncharacters, some of which Normalize refuses, and U+FFFD, which stands here for half of a surrogate pair.
+    /// </summary>
+    private static bool IsInvalid(Rune rune) =>
+        rune.Value is 0xFFFD or (>= 0xFDD0 and <= 0xFDEF) || (rune.Value & 0xFFFE) == 0xFFFE;
 
     private static string Trim(string text) => text.Trim().Trim('.', ' ');
 
