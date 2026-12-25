@@ -32,6 +32,9 @@ import './chat.css';
 
 const interval = 10_000;
 
+const showsEnd = (list: HTMLElement) =>
+  list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+
 type Thread = {
   readonly title: string;
   readonly messages: readonly Message[];
@@ -101,6 +104,9 @@ function ThreadView({
 
     // Only what somebody has in view at the end of the list counts as read.
     async function markSeen() {
+      // A larger window can bring the end into view without a scroll event.
+      // A smaller one leaves a reader of the end there: new messages scroll to it.
+      if (log.current && showsEnd(log.current)) atEnd.current = true;
       const shown = seen;
       if (
         !shown ||
@@ -198,8 +204,7 @@ function ThreadView({
     if (!element) return;
     const wasAtEnd = atEnd.current;
     // Someone who reads the end follows new messages. Others keep their place.
-    atEnd.current =
-      element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    atEnd.current = showsEnd(element);
     if (atEnd.current && !wasAtEnd) reachedEnd.current?.();
   }
 
