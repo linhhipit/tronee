@@ -215,7 +215,7 @@ groups = (
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
-    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 44),
+    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 46),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 13),
 )
 try:
