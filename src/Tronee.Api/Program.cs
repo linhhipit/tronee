@@ -11,6 +11,7 @@ using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Features.Rental;
+using Tronee.Api.Features.WorkItems;
 using Tronee.Api.Infrastructure;
 using Tronee.Api.Infrastructure.Composition;
 using Tronee.Api.Infrastructure.MigrationRunner;
@@ -116,6 +117,7 @@ public static class Program
         builder.AddRentalApi();
         builder.Services.AddContracts();
         builder.AddChatApi();
+        builder.AddWorkItemsApi();
 
         var app = builder.Build();
 
@@ -138,7 +140,8 @@ public static class Program
                     context.Request.Path.StartsWithSegments(ChatEndpoints.Path) ||
                     KycEndpoints.OwnsPath(context.Request.Path) ||
                     RentalEndpoints.OwnsPath(context.Request.Path) ||
-                    ContractEndpoints.OwnsPath(context.Request.Path))
+                    ContractEndpoints.OwnsPath(context.Request.Path) ||
+                    WorkItemEndpoints.OwnsPath(context.Request.Path))
                     context.Response.Headers.CacheControl = "no-store";
                 return Task.CompletedTask;
             });
@@ -168,6 +171,8 @@ public static class Program
                 ? RentalEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : ContractEndpoints.OwnsPath(http.Request.Path)
                 ? ContractEndpoints.FrameworkProblem(http.Response.StatusCode)
+                : WorkItemEndpoints.OwnsPath(http.Request.Path)
+                ? WorkItemEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : kycSimulated && KycEndpoints.OwnsPath(http.Request.Path)
                     ? KycEndpoints.FrameworkProblem(http.Response.StatusCode)
                     : Results.Problem(statusCode: http.Response.StatusCode,
@@ -192,6 +197,7 @@ public static class Program
         app.MapContractEndpoints();
         app.MapChatEndpoints();
         app.MapFileEndpoints();
+        app.MapWorkItemEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
         {
             app.MapOpenApi();
