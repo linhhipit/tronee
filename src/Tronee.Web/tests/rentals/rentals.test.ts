@@ -366,7 +366,11 @@ test('accepting asks first, holds the place and offers no payment', async (t) =>
   ]);
   assert.match(container.textContent, /Đã chấp nhận, đang giữ chỗ/);
   assert.match(container.textContent, /Thanh toán cọc chưa mở trên Tronee\./);
-  assert.deepEqual(container.querySelectorAll('button'), []);
+  // Writing to the tenant is the only thing left to do here.
+  assert.deepEqual(
+    container.querySelectorAll('button').map((b) => b.textContent.trim()),
+    ['Nhắn khách'],
+  );
 });
 
 test('rejecting needs a reason', async (t) => {
@@ -504,3 +508,62 @@ test('an unknown request and an invalid answer are not shown as a request', asyn
   await press(container, 'Thử lại');
   assert.match(container.textContent, /Máy chủ trả về dữ liệu chưa đúng/);
 });
+
+for (const [side, action, item, label] of [
+  ['landlord', 'Nhắn khách', received, 'Nhắn cho Mèo Xanh'],
+  ['tenant', 'Nhắn chủ trọ', mine, 'Nhắn cho chủ trọ'],
+] as const)
+  test(`the ${side} writes from the request, also after a refusal`, async (t) => {
+    const chat = 'bbbbbbbb-1111-2222-3333-444444444444';
+    let refusal: string | null = 'chat_message_characters_invalid';
+    const { container, writes } = await open(
+      t,
+      'detail',
+      (path, init) => {
+        if (init?.method !== 'POST') return Response.json(item);
+        if (path.endsWith('/from-rental-request'))
+          return Response.json({
+            id: chat,
+            title: 'Mèo Xanh',
+            lastMessage: null,
+            unreadCount: 0,
+            activityAt: '2026-12-24T03:00:00Z',
+          });
+        if (refusal) return problem(400, refusal);
+        const { id, body } = JSON.parse(String(init.body)) as Record<
+          string,
+          string
+        >;
+        return Response.json({
+          id,
+          body,
+          isMine: true,
+          sentAt: '2026-12-24T03:00:00Z',
+          listing: null,
+        });
+      },
+      side,
+    );
+    await press(container, action);
+    // Opening the form writes nothing, so the other side gets no empty conversation.
+    assert.equal(writes().length, 0);
+    assert.ok(container.textContent.includes(label));
+    await press(container, 'Đóng');
+    await press(container, action);
+    await change(container, 'chat-message', 'Mời bạn xem phòng');
+    await press(container, 'Gửi tin nhắn');
+    assert.match(container.textContent, /ký tự ẩn/);
+    assert.equal(valueOf(container, 'chat-message'), 'Mời bạn xem phòng');
+    refusal = null;
+    await press(container, 'Gửi tin nhắn');
+    const [opened, , , sent] = writes();
+    assert.deepEqual(opened, {
+      path: '/api/conversations/from-rental-request',
+      method: 'POST',
+      body: { rentalRequestId: requestId },
+    });
+    assert.equal(sent?.path, `/api/conversations/${chat}/messages`);
+    // No place card: the place may be hidden by now.
+    assert.deepEqual(Object.keys(sent?.body as object).sort(), ['body', 'id']);
+    assert.ok(!container.textContent.includes(action));
+  });

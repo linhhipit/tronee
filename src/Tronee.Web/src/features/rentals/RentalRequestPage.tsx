@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { RentalRequestMessage } from '../chat/FirstMessage';
 import type { AccountRequest } from '../identity/accountRequest';
 import { PropertyAccess } from '../properties/PropertyAccess';
 import { useOpenedNotice } from '../../shell/WebShell';
@@ -252,6 +253,12 @@ function RentalRequestDetail({
           {kinds.length > 0 && (
             <RentalDecision key={item.status} kinds={kinds} run={run} />
           )}
+          <RentalRequestMessage
+            requestId={requestId}
+            action={side === 'landlord' ? 'Nhắn khách' : 'Nhắn chủ trọ'}
+            name={side === 'landlord' ? applicantName(item) : 'chủ trọ'}
+            request={request}
+          />
         </article>
       )}
     </section>
