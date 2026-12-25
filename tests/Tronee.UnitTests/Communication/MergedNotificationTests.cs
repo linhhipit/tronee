@@ -116,6 +116,30 @@ public sealed class MergedNotificationTests
     }
 
     [Fact]
+    public async Task Expired_and_withdrawn_requests_reuse_stored_kinds_that_open_the_request()
+    {
+        var store = new Store();
+        var publisher = new BusinessNotificationPublisher(new(store));
+        var id = Guid.NewGuid();
+        var expired = new RentalNotification(new(id, RentalNotificationEvent.Expired), RentalNotificationKind.RentalResult,
+            Tenant, RentalWorkspace.Tenant, Now);
+        var withdrawn = new RentalNotification(new(id, RentalNotificationEvent.Withdrawn), RentalNotificationKind.RentalWithdrawn,
+            Landlord, RentalWorkspace.Landlord, Now);
+        foreach (var source in new[] { expired, withdrawn, expired, withdrawn })
+            await publisher.PublishAsync(source, default);
+
+        Assert.Equal((2, 0), (store.Notices.Count, store.EmailCount));
+        Assert.All(store.Notices, notice => Assert.Equal(new("rental-request", id), notice.TargetHint));
+        var tenant = Assert.Single(store.Notices, notice => notice.RecipientAccountId == Tenant);
+        Assert.Equal((NotificationKind.RentalResult, NotificationWorkspace.Tenant), (tenant.Kind, tenant.Workspace!.Value));
+        var landlord = Assert.Single(store.Notices, notice => notice.RecipientAccountId == Landlord);
+        Assert.Equal((NotificationKind.RentalRequested, NotificationWorkspace.Landlord), (landlord.Kind, landlord.Workspace!.Value));
+        Assert.Equal("Khách đã rút yêu cầu thuê đã được chấp nhận", landlord.Title);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            publisher.PublishAsync(withdrawn with { Workspace = RentalWorkspace.Tenant }, default));
+    }
+
+    [Fact]
     public async Task Invoice_and_payment_notices_follow_BillTo_and_receipt_attribution()
     {
         var store = new Store();

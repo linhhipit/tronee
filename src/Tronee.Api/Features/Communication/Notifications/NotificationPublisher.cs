@@ -51,7 +51,8 @@ internal sealed class NotificationPublisher(INotificationTransaction transaction
     }
 
     internal Task StageAsync(string sourceKey, NotificationKind kind, Guid targetId, Guid accountId,
-        NotificationWorkspace? workspace, DateTimeOffset occurredAt, DateTimeOffset? deadline, CancellationToken token)
+        NotificationWorkspace? workspace, DateTimeOffset occurredAt, DateTimeOffset? deadline, CancellationToken token,
+        (string Title, string Body)? text = null)
     {
         if (string.IsNullOrWhiteSpace(sourceKey) || sourceKey.Length > 255 ||
             targetId == Guid.Empty || accountId == Guid.Empty || occurredAt == default)
@@ -60,7 +61,7 @@ internal sealed class NotificationPublisher(INotificationTransaction transaction
         }
 
         var policy = NotificationPolicy.For(kind);
-        var body = policy.Body;
+        var (title, body) = text ?? (policy.Title, policy.Body);
         if (kind is NotificationKind.ContractReady or NotificationKind.ContractSigningRecovered)
         {
             if (deadline is not { } signingDeadline || signingDeadline <= occurredAt)
@@ -74,7 +75,7 @@ internal sealed class NotificationPublisher(INotificationTransaction transaction
         }
 
         var notice = new Notification(NoticeId(sourceKey, accountId), sourceKey, accountId, workspace, kind, policy.Context,
-            new(policy.TargetType, targetId), policy.Title, body, occurredAt);
+            new(policy.TargetType, targetId), title, body, occurredAt);
         return transaction.StageOnceAsync(notice, policy.Email ? CreateOutboxMessage(notice, deadline) : null, token);
     }
 
