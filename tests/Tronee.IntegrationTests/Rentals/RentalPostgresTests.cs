@@ -160,6 +160,32 @@ public sealed class RentalPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task APolicyWithPaymentDayOneIsRefusedAndTheSavedPolicyStays()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var route = $"/api/properties/{(await fixture.PlaceAsync(owner)).PropertyId}/rental-policy";
+        var saved = (await fixture.ReadAsync(route, owner.Token)).GetRawText();
+
+        await AssertProblemAsync(await SaveAsync(paymentDay: 1), 400, "property_invalid_policy");
+        Assert.Equal(saved, (await fixture.ReadAsync(route, owner.Token)).GetRawText());
+
+        // The same terms with day 2 are saved, so only the day was wrong.
+        Assert.Equal(HttpStatusCode.OK, (await SaveAsync(paymentDay: 2)).StatusCode);
+        Assert.Equal(2, (await fixture.ReadAsync(route, owner.Token)).GetProperty("paymentDay").GetInt32());
+
+        Task<HttpResponseMessage> SaveAsync(int paymentDay) => fixture.SendAsync(route, owner.Token, new
+        {
+            MinRentalMonths = 2,
+            PaymentDay = paymentDay,
+            ContractTemplateId = fixture.Template,
+            RulesText = "Nội quy mới.",
+            DepositMode = "ByRentMonths",
+            DepositMonths = 1
+        });
+    }
+
+    [FixtureFact(OptIn)]
     public async Task T03_GuestsSeeAPlaceAsReservedFromAcceptanceUntilItIsReleased()
     {
         await using var fixture = await RentalPostgresFixture.StartAsync();
