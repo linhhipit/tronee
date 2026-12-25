@@ -203,11 +203,11 @@ internal sealed class PropertyServicePriceRow
 {
     public Guid RentalPropertyId { get; init; }
     public Guid ServiceTypeId { get; init; }
-    public ServicePricing PricingUnit { get; init; }
-    public decimal UnitPrice { get; init; }
+    public ServicePricing PricingUnit { get; set; }
+    public decimal UnitPrice { get; set; }
     public DateOnly EffectiveFrom { get; init; }
     public DateOnly? EffectiveTo { get; set; }
-    public ServicePricePublicationRow? Publication { get; init; }
+    public ServicePricePublicationRow? Publication { get; set; }
 
     public ServicePriceVersion ToDomain() => new(RentalPropertyId, ServiceTypeId, UnitPrice, EffectiveFrom,
         EffectiveTo, Publication?.PublishedAt, PricingUnit);
@@ -218,7 +218,7 @@ internal sealed class ServicePricePublicationRow
     public Guid RentalPropertyId { get; init; }
     public Guid ServiceTypeId { get; init; }
     public DateOnly EffectiveFrom { get; init; }
-    public DateTimeOffset PublishedAt { get; init; }
+    public DateTimeOffset PublishedAt { get; set; }
 }
 
 internal sealed class ListingMediaRow

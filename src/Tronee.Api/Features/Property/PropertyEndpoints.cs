@@ -70,6 +70,12 @@ internal static class PropertyEndpoints
         landlord.MapPost("/service-prices/{serviceTypeId:guid}/end", (Guid propertyId, Guid serviceTypeId, EndServicePriceRequest input,
             ClaimsPrincipal user, PropertyRentalSettings settings, CancellationToken token) =>
             settings.EndPriceAsync(Actor(user), propertyId, serviceTypeId, input, token));
+        landlord.MapPost("/service-prices/{serviceTypeId:guid}/revise", (Guid propertyId, Guid serviceTypeId, ReviseServicePriceRequest input,
+            ClaimsPrincipal user, PropertyRentalSettings settings, CancellationToken token) =>
+            settings.RevisePriceAsync(Actor(user), propertyId, serviceTypeId, input, token));
+        landlord.MapPost("/service-prices/{serviceTypeId:guid}/withdraw", (Guid propertyId, Guid serviceTypeId, WithdrawServicePriceRequest input,
+            ClaimsPrincipal user, PropertyRentalSettings settings, CancellationToken token) =>
+            settings.WithdrawPriceAsync(Actor(user), propertyId, serviceTypeId, input, token));
         landlord.MapGet("/media", (Guid propertyId, ClaimsPrincipal user, PropertyListingMedia media,
             CancellationToken token) => media.ListPropertyMediaAsync(Actor(user), propertyId, token));
         landlord.MapPost("/media", (Guid propertyId, RegisterListingMediaRequest input, ClaimsPrincipal user,
