@@ -42,4 +42,11 @@ internal static class RentalHolds
             End = contract == null ? request.ExpectedEndDate : contract.EndDate,
             IsSigned = contract != null
         };
+
+    /// <summary>
+    /// Places that an earlier tenant should have returned by today. They block whoever starts today or earlier. A request
+    /// with an unpaid deposit has no signed contract, so its own hold is never one of them.
+    /// </summary>
+    public static IQueryable<RentalHold> NotReturned(IQueryable<RentalHold> holds, DateOnly today) =>
+        holds.Where(hold => hold.IsSigned && hold.End <= today);
 }
