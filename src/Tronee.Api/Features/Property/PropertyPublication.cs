@@ -179,7 +179,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
                 room.Floor,
                 room.AreaM2,
                 room.MaxOccupants,
-                Status = ListingHolds.Status(room.Status, held.Contains(room.Id)).ToString(),
+                Status = ListingHolds.Status(room.Status, held, room.Id).ToString(),
                 PricingMode = room.PricingMode.ToString(),
                 room.MonthlyRent,
                 PriceTiers = room.PriceTiers.OrderBy(tier => tier.OccupantCount)
@@ -205,7 +205,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
             property.Longitude,
             Status = property.Status.ToString(),
             // Status above is the publication state. A property rented by room has a rental status on each room instead.
-            RentalStatus = whole ? ListingHolds.Status(RoomStatus.Available, held.Contains(id)).ToString() : null,
+            RentalStatus = whole ? ListingHolds.Status(RoomStatus.Available, held, id).ToString() : null,
             property.MonthlyRent,
             Cover = gallery.FirstOrDefault(item => item.IsCover),
             Media = gallery,
@@ -264,7 +264,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
             room.Floor,
             room.AreaM2,
             room.MaxOccupants,
-            Status = ListingHolds.Status(room.Status, held.Contains(roomId)).ToString(),
+            Status = ListingHolds.Status(room.Status, held, roomId).ToString(),
             PricingMode = room.PricingMode.ToString(),
             room.MonthlyRent,
             PriceTiers = room.PriceTiers.OrderBy(tier => tier.OccupantCount)
