@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Files.Domain;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Kyc;
@@ -19,6 +20,7 @@ using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
 using Tronee.Api.Features.Rental;
 using Tronee.Api.Infrastructure;
+using Tronee.IntegrationTests.Files;
 
 namespace Tronee.IntegrationTests.Rentals;
 
@@ -31,10 +33,12 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     private readonly List<WebApplication> apps = [];
     private readonly PauseInterceptor pauses = new();
     private readonly Dictionary<string, string?> settings;
+    private readonly FakeS3Server? storage;
     private HttpClient client = null!;
 
-    private RentalPostgresFixture(NpgsqlConnection control, string schema, string connection)
+    private RentalPostgresFixture(NpgsqlConnection control, string schema, string connection, FakeS3Server? storage)
     {
+        this.storage = storage;
         this.control = control;
         this.schema = schema;
         settings = new()
@@ -43,20 +47,30 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
             ["Identity:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
             ["Kyc:Mode"] = "Simulated"
         };
+        if (storage is null)
+            return;
+        settings["ObjectStorage:Endpoint"] = $"https://{FakeS3Server.Host}";
+        settings["ObjectStorage:Public:BaseUrl"] = "https://images.example.invalid";
+        foreach (var (section, bucket) in new[] { ("Public", FakeS3Server.PublicBucket), ("Private", FakeS3Server.PrivateBucket) })
+        {
+            settings[$"ObjectStorage:{section}:Bucket"] = bucket;
+            settings[$"ObjectStorage:{section}:AccessKeyId"] = FakeS3Server.Credentials[bucket].Id;
+            settings[$"ObjectStorage:{section}:SecretAccessKey"] = FakeS3Server.Credentials[bucket].Secret;
+        }
     }
 
     public TestClock Clock { get; } = new();
     public Guid Template { get; } = Guid.NewGuid();
     public DateOnly Start => DateOnly.FromDateTime(Clock.Now.ToOffset(TimeSpan.FromHours(7)).DateTime).AddDays(10);
 
-    public static async Task<RentalPostgresFixture> StartAsync()
+    public static async Task<RentalPostgresFixture> StartAsync(FakeS3Server? storage = null)
     {
         var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres") ??
             throw new InvalidOperationException("Cần PostgreSQL Testing cô lập.");
         var control = new NpgsqlConnection(connection);
         await control.OpenAsync();
         Assert.Equal(17, control.PostgreSqlVersion.Major);
-        var fixture = new RentalPostgresFixture(control, $"rental_{Guid.NewGuid():N}", connection);
+        var fixture = new RentalPostgresFixture(control, $"rental_{Guid.NewGuid():N}", connection, storage);
         try
         {
             await fixture.ExecuteAsync($"""CREATE SCHEMA "{fixture.schema}" """);
@@ -86,6 +100,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     {
         var app = ApiTests.CreateApp(overrides: settings, configure: builder =>
         {
+            if (storage is not null)
+                builder.Services.AddSingleton(new ObjectStorageTransport(storage.CreateHandler()));
             builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
             builder.Services.AddSingleton<TimeProvider>(Clock);
             builder.Services.AddDbContext<TroneeDbContext>(options => options.AddInterceptors(pauses));
