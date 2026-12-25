@@ -15,7 +15,7 @@ using Tronee.IntegrationTests.Rentals;
 namespace Tronee.IntegrationTests.Billing;
 
 // The product cannot sign a contract yet, so these tests write a signed one into the database.
-public sealed class InvoicePostgresTests
+public sealed partial class InvoicePostgresTests
 {
     private const string OptIn = "TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE";
     private static readonly DateOnly April = new(2027, 4, 1);
@@ -28,14 +28,14 @@ public sealed class InvoicePostgresTests
 
         var invoice = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.Equal(issued, invoice);
-        Assert.Equal((test.Contract, test.Tenant, April, new DateOnly(2027, 6, 5), InvoiceStatus.Unpaid, 1),
+        Assert.Equal((test.Contract, test.Tenant.Id, April, new DateOnly(2027, 6, 5), InvoiceStatus.Unpaid, 1),
             (invoice.RentalContractId, invoice.BillToUserId, invoice.BillingMonth, invoice.DueDate!.Value, invoice.Status, invoice.Revision));
         Assert.Equal(new InvoiceRevisionRow
         {
             InvoiceId = invoice.Id,
             Revision = 1,
             IssuedAt = invoice.IssuedAt,
-            IssuedByUserId = test.Landlord,
+            IssuedByUserId = test.Landlord.Id,
             DueDate = invoice.DueDate
         }, Assert.Single(await test.RowsAsync<InvoiceRevisionRow>()));
         Assert.Matches("^HD2704[2-9A-HJKMNP-TV-Z]{8}$", invoice.InvoiceNumber);
@@ -185,8 +185,8 @@ public sealed class InvoicePostgresTests
     {
         public RentalPostgresFixture Rentals => rentals;
         public Guid Contract { get; private set; }
-        public Guid Tenant { get; private set; }
-        public Guid Landlord { get; private set; }
+        public RentalPostgresFixture.Account Tenant { get; private set; } = null!;
+        public RentalPostgresFixture.Account Landlord { get; private set; } = null!;
         public Guid Power { get; private set; }
 
         /// <summary>A signed contract for two people in a room that charges for power by meter and waste by person.</summary>
@@ -195,8 +195,8 @@ public sealed class InvoicePostgresTests
             var test = new InvoiceTest(await RentalPostgresFixture.StartAsync());
             var (landlord, tenant) = (await test.Rentals.AccountAsync(AuthRoles.Landlord), await test.Rentals.AccountAsync());
             var place = await test.Rentals.PlaceAsync(landlord);
-            (test.Contract, test.Tenant) = (await test.Rentals.SendRequestAsync(tenant, place), tenant.Id);
-            test.Landlord = landlord.Id;
+            (test.Contract, test.Tenant) = (await test.Rentals.SendRequestAsync(tenant, place), tenant);
+            test.Landlord = landlord;
             (await test.Rentals.AcceptAsync(landlord, test.Contract)).EnsureSuccessStatusCode();
             await test.Rentals.QueryAsync(async db =>
             {
@@ -287,7 +287,7 @@ public sealed class InvoicePostgresTests
                         return null;
                     var draft = InvoiceDraft.Create(source, readings, charges ?? []);
                     seen?.Invoke(draft);
-                    return await store.IssueAsync(Guid.NewGuid(), Landlord, tx.Contract!, source, change?.Invoke(draft) ?? draft,
+                    return await store.IssueAsync(Guid.NewGuid(), Landlord.Id, tx.Contract!, source, change?.Invoke(draft) ?? draft,
                         DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture), default);
                 }, default);
             });
