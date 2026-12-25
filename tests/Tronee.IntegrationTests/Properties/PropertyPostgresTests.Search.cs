@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
@@ -355,11 +356,11 @@ public sealed partial class PropertyPostgresTests
         await fixture.ReadPublicAsync($"{SearchPath}?limit=6");
         Assert.Equal(small, commands);
 
-        // Hide a room between the first query, which counts, and the page.
+        // Hide a room after the properties and the total were read, before the page.
         commands = 0;
         fixture.Interceptor.OnCommandExecuting = async (_, token) =>
         {
-            if (++commands != 2)
+            if (++commands != 3)
                 return;
             await using var scope = fixture.App.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
@@ -371,6 +372,62 @@ public sealed partial class PropertyPostgresTests
         Assert.Null(fixture.Interceptor.OnCommandExecuting);
         Assert.Equal((6, 6), (during.GetProperty("total").GetInt32(), during.GetProperty("items").GetArrayLength()));
         Assert.Equal(5, (await fixture.ReadPublicAsync(SearchPath)).GetProperty("total").GetInt32());
+    }
+
+    // PostgreSQL once paired every cover with every property and read 494,000 pages for 1,000 rooms. Pages do not depend on the load.
+    [FixtureFact(OptIn)]
+    public async Task T03_SearchReadsAFewPagesForEachRoom()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var seeds = await SearchSeeds.CreateAsync(fixture);
+        const int properties = 100, roomsEach = 10;
+        var rooms = new List<Guid>();
+        var houses = new List<Guid>();
+        for (var index = 0; index < properties; index++)
+        {
+            var first = await seeds.AddAsync(RoomAt(0));
+            rooms.Add(first.RoomId);
+            for (var number = 1; number < roomsEach; number++)
+                await seeds.AddAsync(RoomAt(number), first.PropertyId);
+            if (index % 2 == 0)
+                houses.Add((await seeds.AddAsync(new() { Whole = true })).PropertyId);
+        }
+        await UseDbAsync(fixture, db => db.Database.ExecuteSqlRawAsync("""
+            ANALYZE "Rooms", "RoomPriceTiers", "RentalProperties", "RentalPropertyPolicies", "ListingMedia"
+            """));
+
+        long pages = 0;
+        fixture.Interceptor.OnCommandExecuting = async (command, token) =>
+        {
+            await using var explain = new NpgsqlCommand($"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {command.CommandText}",
+                (NpgsqlConnection)command.Connection!, (NpgsqlTransaction?)command.Transaction);
+            explain.CommandTimeout = 60;
+            foreach (NpgsqlParameter parameter in command.Parameters)
+                explain.Parameters.Add(parameter.Clone());
+            using var result = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(token))!);
+            var plan = result.RootElement[0].GetProperty("Plan");
+            pages = Math.Max(pages, plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64());
+        };
+        foreach (var (query, total) in new[] { ("", 1050), ("maxRent=3000000", 1000), ("maxRent=3000000&occupants=2", 1000), ("provinceCode=TEST", 1050) })
+        {
+            pages = 0;
+            var page = await fixture.ReadPublicAsync($"{SearchPath}?{query}");
+            Assert.Equal(total, page.GetProperty("total").GetInt32());
+            AssertFewPages(query);
+        }
+
+        // Saved places and conversations read their cards by ID.
+        pages = 0;
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var cards = await scope.ServiceProvider.GetRequiredService<PublicListings>().FindAsync([.. houses.Take(24)], [.. rooms.Take(24)], default);
+        Assert.Equal(48, cards.Listings.Count);
+        AssertFewPages("cards");
+
+        void AssertFewPages(string what) => Assert.True(pages is > 0 and < 20 * properties * roomsEach, $"{what}: {pages} pages");
+
+        static Place RoomAt(int number) => number % 3 == 0
+            ? new() { RoomExtraImage = true, Tiers = [(1, 2_000_000m), (2, 2_500_000m)] }
+            : new() { RoomExtraImage = true };
     }
 
     [FixtureFact(OptIn)]
