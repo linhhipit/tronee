@@ -17,7 +17,7 @@ namespace Tronee.IntegrationTests.Contracts;
 
 // The product has no way to hold a deposit or to sign. These tests set the deposit in the database
 // and build the signing service themselves, with synthetic documents.
-public sealed class ContractPostgresTests
+public sealed partial class ContractPostgresTests
 {
     private const string OptIn = "TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE";
 
@@ -236,7 +236,7 @@ public sealed class ContractPostgresTests
         }
     }
 
-    private sealed class ContractTest : ISigningDocumentFixture, IAsyncDisposable
+    private sealed partial class ContractTest : ISigningDocumentFixture, IAsyncDisposable
     {
         private ContractTest(RentalPostgresFixture rentals) => Rentals = rentals;
 
@@ -250,13 +250,13 @@ public sealed class ContractPostgresTests
         public bool DocumentReady { get; set; } = true;
         public bool HashDocuments { get; set; } = true;
 
-        public static async Task<ContractTest> StartAsync()
+        public static async Task<ContractTest> StartAsync(bool whole = false)
         {
             var test = new ContractTest(await RentalPostgresFixture.StartAsync());
             test.App = test.Rentals.CreateApp();
             test.Landlord = await test.Rentals.AccountAsync(AuthRoles.Landlord);
             test.Tenant = await test.Rentals.AccountAsync();
-            test.Place = await test.Rentals.PlaceAsync(test.Landlord);
+            test.Place = await test.Rentals.PlaceAsync(test.Landlord, whole);
             test.Id = await test.Rentals.SendRequestAsync(test.Tenant, test.Place);
             (await test.Rentals.AcceptAsync(test.Landlord, test.Id)).EnsureSuccessStatusCode();
             await test.Rentals.QueryAsync(db => db.Set<RentalDepositRow>().Where(row => row.RentalRequestId == test.Id)
@@ -305,6 +305,14 @@ public sealed class ContractPostgresTests
         {
             var id = Guid.NewGuid();
             return new(id, $"fixtures/contracts/{id:N}", HashDocuments ? Convert.ToHexString(SHA256.HashData(id.ToByteArray())) : null);
+        }
+
+        public async Task<ContractSigningView> CompleteAsync()
+        {
+            var opened = (await GenerateAsync())!;
+            await SignAsync(opened, Tenant);
+            await SignAsync(opened, Landlord);
+            return (await ReconcileAsync(opened, [], Final(opened)))!;
         }
 
         public Task<RentalContractRow?> ContractAsync() =>
