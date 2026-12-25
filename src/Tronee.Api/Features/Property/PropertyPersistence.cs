@@ -13,6 +13,7 @@ internal static class PropertyPersistence
         ConfigureRooms(model);
         ConfigureRentalSettings(model);
         ConfigureListingMedia(model);
+        ConfigureAmenities(model);
     }
 
     private static void ConfigureCatalogs(ModelBuilder model)
@@ -193,6 +194,31 @@ internal static class PropertyPersistence
         publications.HasKey(row => new { row.RentalPropertyId, row.ServiceTypeId, row.EffectiveFrom });
         prices.HasOne(row => row.Publication).WithOne().HasForeignKey<ServicePricePublicationRow>(row =>
             new { row.RentalPropertyId, row.ServiceTypeId, row.EffectiveFrom }).OnDelete(DeleteBehavior.Restrict);
+    }
+
+    private static void ConfigureAmenities(ModelBuilder model)
+    {
+        // The migration also adds a unique index on the normalized name, which EF cannot describe.
+        var amenities = model.Entity<AmenityRow>();
+        amenities.ToTable("Amenities", table => table.HasCheckConstraint("CK_Amenities_Values",
+            """btrim("Name") <> '' AND btrim("IconKey") <> '' AND "Scope" IN ('Property', 'Room', 'Both')"""));
+        amenities.Property(row => row.Id).UseIdentityByDefaultColumn()
+            .HasIdentityOptions(startValue: AmenityRow.FirstGeneratedId);
+        amenities.Property(row => row.Name).HasMaxLength(AmenityRow.MaximumNameLength);
+        amenities.Property(row => row.Scope).HasConversion<string>().HasMaxLength(10);
+        amenities.Property(row => row.IconKey).HasMaxLength(512);
+
+        var shared = model.Entity<PropertyAmenityRow>();
+        shared.ToTable("RentalPropertyAmenities");
+        shared.HasKey(row => new { row.RentalPropertyId, row.AmenityId });
+        shared.HasOne<PropertyRow>().WithMany().HasForeignKey(row => row.RentalPropertyId).OnDelete(DeleteBehavior.Restrict);
+        shared.HasOne<AmenityRow>().WithMany().HasForeignKey(row => row.AmenityId).OnDelete(DeleteBehavior.Restrict);
+
+        var own = model.Entity<RoomAmenityRow>();
+        own.ToTable("RoomAmenities");
+        own.HasKey(row => new { row.RoomId, row.AmenityId });
+        own.HasOne<RoomRow>().WithMany().HasForeignKey(row => row.RoomId).OnDelete(DeleteBehavior.Restrict);
+        own.HasOne<AmenityRow>().WithMany().HasForeignKey(row => row.AmenityId).OnDelete(DeleteBehavior.Restrict);
     }
 
     private static void ConfigureListingMedia(ModelBuilder model)

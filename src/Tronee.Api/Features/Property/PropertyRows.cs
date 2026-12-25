@@ -158,6 +158,47 @@ internal sealed class BillingServiceTypeRow
     public bool IsActive { get; init; }
 }
 
+internal enum AmenityScope
+{
+    Property,
+    Room,
+    Both
+}
+
+internal static class AmenityScopes
+{
+    /// <summary>Whether an amenity with this scope can be attached at the given level.</summary>
+    public static bool Allows(this AmenityScope scope, AmenityScope level) => scope == AmenityScope.Both || scope == level;
+}
+
+internal sealed class AmenityRow
+{
+    public const int MaximumNameLength = 100;
+    // Smaller ids belong to the amenities of CreateAmenities.
+    public const int FirstGeneratedId = 1000;
+    // Marks an icon key that names no stored file.
+    public const string IconPrefix = "builtin/amenities/";
+
+    public int Id { get; init; }
+    public string Name { get; set; } = "";
+    public AmenityScope Scope { get; set; }
+    public string IconKey { get; init; } = "";
+    public bool IsActive { get; set; }
+}
+
+internal sealed class PropertyAmenityRow
+{
+    public Guid RentalPropertyId { get; init; }
+    public int AmenityId { get; init; }
+}
+
+/// <summary>Only what belongs to the room itself. The amenities of its property are added when reading.</summary>
+internal sealed class RoomAmenityRow
+{
+    public Guid RoomId { get; init; }
+    public int AmenityId { get; init; }
+}
+
 internal sealed class PropertyServicePriceRow
 {
     public Guid RentalPropertyId { get; init; }
