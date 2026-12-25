@@ -726,6 +726,101 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Support.SupportCaseRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CaseNumber")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<Guid?>("ContextId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContextType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DiagnosticRef")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RequesterUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Workspace")
+                        .IsRequired()
+                        .HasMaxLength(15)
+                        .HasColumnType("character varying(15)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CaseNumber")
+                        .IsUnique();
+
+                    b.HasIndex("ConversationId")
+                        .IsUnique();
+
+                    b.HasIndex("RequesterUserId", "CreatedAt", "Id")
+                        .IsDescending(false, true, true);
+
+                    b.HasIndex("Status", "CreatedAt", "Id");
+
+                    b.ToTable("SupportCases", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SupportCases_Status", " \"Status\" IN ('Received', 'InProgress', 'AwaitingRequester', 'Closed') ");
+
+                            t.HasCheckConstraint("CK_SupportCases_Text", " btrim(\"CaseNumber\") <> '' AND btrim(\"ContextType\") <> '' ");
+
+                            t.HasCheckConstraint("CK_SupportCases_Workspace", " \"Workspace\" IN ('Tenant', 'Landlord') ");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Support.SupportCaseStatusRow", b =>
+                {
+                    b.Property<Guid>("SupportCaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("ChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ChangedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("SupportCaseId", "Sequence");
+
+                    b.HasIndex("ChangedByUserId");
+
+                    b.ToTable("SupportCaseStatusHistory", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SupportCaseStatusHistory_Sequence", " \"Sequence\" >= 1 ");
+
+                            t.HasCheckConstraint("CK_SupportCaseStatusHistory_Status", " \"Status\" IN ('Received', 'InProgress', 'AwaitingRequester', 'Closed') ");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.ContractFileRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2049,6 +2144,35 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
                         .WithMany()
                         .HasForeignKey("RecipientUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Support.SupportCaseRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Communication.Chat.ConversationRow", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("RequesterUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Support.SupportCaseStatusRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("ChangedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Communication.Support.SupportCaseRow", null)
+                        .WithMany()
+                        .HasForeignKey("SupportCaseId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

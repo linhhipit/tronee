@@ -16,7 +16,7 @@ DECLARE
         'RefreshCredentials', 'RentalContracts', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
         'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices', 'RentalPropertyTypes',
-        'RentalRequests', 'RoomAmenities', 'RoomPriceTiers', 'Rooms', 'UserIdentities', '__EFMigrationsHistory'
+        'RentalRequests', 'RoomAmenities', 'RoomPriceTiers', 'Rooms', 'SupportCaseStatusHistory', 'SupportCases', 'UserIdentities', '__EFMigrationsHistory'
     ];
     missing text;
 BEGIN
@@ -41,7 +41,8 @@ BEGIN
             '20261225065610_CreateFavoriteListings',
             '20261225085057_CreateRentalContracts',
             '20261225132213_CreateChatMessageAttachments',
-            '20261225170549_CreateInvoices'
+            '20261225170549_CreateInvoices',
+            '20261225215459_CreateSupportCases'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -132,6 +133,15 @@ BEGIN
         ('RentalRequests', 'FK_RentalRequests_AuthUsers_ApplicantUserId', 'f'),
         ('RentalRequests', 'FK_RentalRequests_RentalProperties_RentalPropertyId', 'f'),
         ('RentalRequests', 'FK_RentalRequests_Rooms_RoomId', 'f'),
+        ('SupportCaseStatusHistory', 'CK_SupportCaseStatusHistory_Sequence', 'c'),
+        ('SupportCaseStatusHistory', 'CK_SupportCaseStatusHistory_Status', 'c'),
+        ('SupportCaseStatusHistory', 'FK_SupportCaseStatusHistory_AuthUsers_ChangedByUserId', 'f'),
+        ('SupportCaseStatusHistory', 'FK_SupportCaseStatusHistory_SupportCases_SupportCaseId', 'f'),
+        ('SupportCases', 'CK_SupportCases_Status', 'c'),
+        ('SupportCases', 'CK_SupportCases_Text', 'c'),
+        ('SupportCases', 'CK_SupportCases_Workspace', 'c'),
+        ('SupportCases', 'FK_SupportCases_AuthUsers_RequesterUserId', 'f'),
+        ('SupportCases', 'FK_SupportCases_Conversations_ConversationId', 'f'),
         ('RoomAmenities', 'FK_RoomAmenities_Amenities_AmenityId', 'f'),
         ('RoomAmenities', 'FK_RoomAmenities_Rooms_RoomId', 'f'),
         ('Rooms', 'CK_Rooms_Values', 'c'),
@@ -229,6 +239,14 @@ BEGIN
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_ContractSigningSessions_FullySignedFileId'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_SupportCases_CaseNumber'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%("CaseNumber")'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_SupportCases_ConversationId'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%("ConversationId")'
     ) OR NOT EXISTS (
         SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_Invoices_InvoiceNumber'
@@ -333,7 +351,10 @@ BEGIN
         'UPDATE "InvoiceItems" SET "Amount" = 0',
         'DELETE FROM "InvoiceItems"',
         'UPDATE "InvoiceRevisions" SET "IssuedAt" = now()',
-        'DELETE FROM "InvoiceRevisions"'
+        'DELETE FROM "InvoiceRevisions"',
+        'DELETE FROM "SupportCases"',
+        'UPDATE "SupportCaseStatusHistory" SET "ChangedAt" = now()',
+        'DELETE FROM "SupportCaseStatusHistory"'
     ] LOOP
         BEGIN
             EXECUTE operation;
@@ -370,6 +391,7 @@ BEGIN
     PERFORM FROM "RentalContracts", "ContractFiles", "ContractSigningSessions", "ContractSignatures";
     RAISE NOTICE 'PASS runtime reads the contract tables';
     PERFORM FROM "Invoices", "InvoiceItems", "InvoiceRevisions";
+    PERFORM FROM "SupportCases", "SupportCaseStatusHistory";
     RAISE NOTICE 'PASS runtime reads the invoice tables';
 END;
 $$;
