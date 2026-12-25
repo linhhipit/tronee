@@ -9,10 +9,11 @@ DO $$
 DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
-        'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessages', 'ContractTemplates',
+        'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessages',
+        'ContractFiles', 'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
         'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
-        'RefreshCredentials', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
+        'RefreshCredentials', 'RentalContracts', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
         'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices', 'RentalPropertyTypes',
         'RentalRequests', 'RoomAmenities', 'RoomPriceTiers', 'Rooms', 'UserIdentities', '__EFMigrationsHistory'
@@ -37,7 +38,8 @@ BEGIN
             '20261224155608_CreateRentalRequests',
             '20261224163004_CreateChat',
             '20261225025556_CreateAmenities',
-            '20261225065610_CreateFavoriteListings'
+            '20261225065610_CreateFavoriteListings',
+            '20261225085057_CreateRentalContracts'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -61,6 +63,11 @@ BEGIN
         ('ChatMessages', 'CK_ChatMessages_Content', 'c'),
         ('ChatMessages', 'CK_ChatMessages_Sender', 'c'),
         ('ChatMessages', 'FK_ChatMessages_SenderParticipant', 'f'),
+        ('ContractFiles', 'CK_ContractFiles_Values', 'c'),
+        ('ContractFiles', 'FK_ContractFiles_RentalContracts_RentalContractId', 'f'),
+        ('ContractSignatures', 'CK_ContractSignatures_Party', 'c'),
+        ('ContractSignatures', 'FK_ContractSignatures_AuthUsers_SignerUserId', 'f'),
+        ('ContractSigningSessions', 'CK_ContractSigningSessions_Status', 'c'),
         ('ConversationParticipants', 'CK_ConversationParticipants_Role', 'c'),
         ('ConversationParticipants', 'CK_ConversationParticipants_Times', 'c'),
         ('ConversationParticipants', 'FK_ConversationParticipants_LastReadMessage', 'f'),
@@ -89,6 +96,10 @@ BEGIN
         ('OutboxMessages', 'CK_OutboxMessages_Outcome', 'c'),
         ('OutboxMessages', 'FK_OutboxMessages_AuthUsers_RecipientUserId', 'f'),
         ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f'),
+        ('RentalContracts', 'CK_RentalContracts_Status', 'c'),
+        ('RentalContracts', 'CK_RentalContracts_Terms', 'c'),
+        ('RentalContracts', 'FK_RentalContracts_AuthUsers_PrimaryTenantUserId', 'f'),
+        ('RentalContracts', 'FK_RentalContracts_RentalRequests_RentalRequestId', 'f'),
         ('RentalDeposits', 'CK_RentalDeposits_Values', 'c'),
         ('RentalDeposits', 'FK_RentalDeposits_RentalRequests_RentalRequestId', 'f'),
         ('RentalProperties', 'CK_RentalProperties_Decision', 'c'),
@@ -189,6 +200,14 @@ BEGIN
           AND indexname = 'IX_FavoriteListings_UserRoom'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%("UserId", "RoomId") WHERE ("RoomId" IS NOT NULL)'
     ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ContractFiles_ObjectKey'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ContractSigningSessions_FullySignedFileId'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%'
+    ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'Rooms' AND column_name = 'IsPublished'
           AND data_type = 'boolean' AND is_nullable = 'NO'
@@ -265,7 +284,19 @@ BEGIN
         'DELETE FROM "Amenities"',
         'UPDATE "RentalPropertyAmenities" SET "AmenityId" = 1',
         'UPDATE "RoomAmenities" SET "AmenityId" = 1',
-        'UPDATE "FavoriteListings" SET "CreatedAt" = now()'
+        'UPDATE "FavoriteListings" SET "CreatedAt" = now()',
+        'INSERT INTO "ContractFiles" DEFAULT VALUES',
+        'UPDATE "ContractFiles" SET "ObjectKey" = NULL',
+        'DELETE FROM "ContractFiles"',
+        'INSERT INTO "ContractSignatures" DEFAULT VALUES',
+        'UPDATE "ContractSignatures" SET "SignedAt" = NULL',
+        'DELETE FROM "ContractSignatures"',
+        'INSERT INTO "ContractSigningSessions" DEFAULT VALUES',
+        'UPDATE "ContractSigningSessions" SET "Status" = NULL',
+        'DELETE FROM "ContractSigningSessions"',
+        'INSERT INTO "RentalContracts" DEFAULT VALUES',
+        'UPDATE "RentalContracts" SET "Status" = NULL',
+        'DELETE FROM "RentalContracts"'
     ] LOOP
         BEGIN
             EXECUTE operation;
@@ -299,6 +330,8 @@ BEGIN
         RAISE EXCEPTION 'Runtime delete did not complete';
     END IF;
     RAISE NOTICE 'PASS runtime INSERT, UPDATE, SELECT and DELETE';
+    PERFORM FROM "RentalContracts", "ContractFiles", "ContractSigningSessions", "ContractSignatures";
+    RAISE NOTICE 'PASS runtime reads the contract tables';
 END;
 $$;
 

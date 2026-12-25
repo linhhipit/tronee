@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Kyc;
@@ -113,6 +114,7 @@ public static class Program
         builder.AddKycApi();
         builder.AddPropertyApi();
         builder.AddRentalApi();
+        builder.Services.AddContracts();
         builder.AddChatApi();
 
         var app = builder.Build();
