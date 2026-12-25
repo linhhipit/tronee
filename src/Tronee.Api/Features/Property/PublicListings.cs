@@ -104,6 +104,14 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
         }
         if (filter.Occupants is { } occupants)
             rooms = rooms.Where(room => room.MaxOccupants >= occupants);
+        // Every amenity must belong to this one room, from its own list or from the list of its property.
+        // Contains gives PostgreSQL one hashed list per amenity. EXISTS made it run a subquery for each room.
+        foreach (var amenity in filter.AmenityIds)
+        {
+            var own = db.Set<RoomAmenityRow>().Where(link => link.AmenityId == amenity).Select(link => link.RoomId);
+            var shared = db.Set<PropertyAmenityRow>().Where(link => link.AmenityId == amenity).Select(link => link.RentalPropertyId);
+            rooms = rooms.Where(room => own.Contains(room.Id) || shared.Contains(room.RentalPropertyId));
+        }
         return from room in rooms
                join property in InArea(PublicProperties(), filter) on room.RentalPropertyId equals property.Id
                select new Match { Id = room.Id, IsRoom = true, PublishedAt = room.PublishedAt ?? room.CreatedAt };
@@ -115,6 +123,13 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
         var properties = InArea(PublicProperties(), filter).Where(property => property.Type.RentalMode == "WholeProperty");
         if (filter.MaxRent is { } maxRent)
             properties = properties.Where(property => property.MonthlyRent <= maxRent);
+        if (filter.AmenityIds.Count > 0)
+        {
+            // One count, not one condition for each amenity: PostgreSQL took too long to plan that many joins.
+            var amenities = filter.AmenityIds.ToArray();
+            properties = properties.Where(property => db.Set<PropertyAmenityRow>()
+                .Count(link => link.RentalPropertyId == property.Id && amenities.Contains(link.AmenityId)) >= amenities.Length);
+        }
         if (filter.AvailableOnly)
         {
             var holds = ListingHolds.Current(db, now);
@@ -155,9 +170,10 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
         room.PricingMode == RoomDraftCreation.PricingMode.Fixed && room.MonthlyRent > 0 && !room.PriceTiers.Any());
 
     // The key of RoomPriceTiers keeps head counts distinct, so MaxOccupants tiers within range cover each one.
+    // There are never more, but PostgreSQL expects almost no match from "=" and then picks a quadratic join.
     private IQueryable<RoomRow> TieredRooms() => ShownRooms().Where(room =>
         room.PricingMode == RoomDraftCreation.PricingMode.ByOccupancy && room.MonthlyRent == null &&
-        room.PriceTiers.Count == room.MaxOccupants && !room.PriceTiers.Any(tier => tier.OccupantCount > room.MaxOccupants));
+        room.PriceTiers.Count >= room.MaxOccupants && !room.PriceTiers.Any(tier => tier.OccupantCount > room.MaxOccupants));
 
     private IQueryable<RoomRow> ShownRooms() => db.Set<RoomRow>().AsNoTracking().Where(room =>
         room.DeletedAt == null && room.IsPublished &&
