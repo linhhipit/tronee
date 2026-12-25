@@ -24,8 +24,9 @@ rental_requests_migration=20261224155608_CreateRentalRequests
 chat_migration=20261224163004_CreateChat
 amenities_migration=20261225025556_CreateAmenities
 favorites_migration=20261225065610_CreateFavoriteListings
-migration=20261225085057_CreateRentalContracts
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$migration")
+contracts_migration=20261225085057_CreateRentalContracts
+migration=20261225132213_CreateChatMessageAttachments
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -156,7 +157,7 @@ GRANT SELECT, INSERT ON TABLE "AdminAuditEvents", "RentalPropertyReviewDecisions
 GRANT SELECT, INSERT, UPDATE ON TABLE "KycSessions", "UserIdentities" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "IdentityDocumentClaims" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "RentalDeposits", "RentalRequests" TO tronee_runtime;
-GRANT SELECT, INSERT ON TABLE "ChatMessages", "Conversations" TO tronee_runtime;
+GRANT SELECT, INSERT ON TABLE "ChatMessageAttachments", "ChatMessages", "Conversations" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "ConversationParticipants" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "Amenities" TO tronee_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE "RentalPropertyAmenities", "RoomAmenities" TO tronee_runtime;
@@ -218,7 +219,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 groups = (
-    ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 12),
+    ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 25),
     ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 21),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),

@@ -17,11 +17,12 @@ using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
 using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Infrastructure;
+using Tronee.IntegrationTests.Files;
 using static Tronee.IntegrationTests.Identity.AuthPostgresTests;
 
 namespace Tronee.IntegrationTests.Communication;
 
-public sealed class ChatPostgresTests
+public sealed partial class ChatPostgresTests
 {
     private const string OptIn = "TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE";
     private const string Chat = "/api/conversations";
@@ -604,7 +605,7 @@ public sealed class ChatPostgresTests
 
         public IEnumerable<string> Logs => logs.Lines;
 
-        public static async Task<ChatFixture> StartAsync(ChatLimitSettings? limits = null)
+        public static async Task<ChatFixture> StartAsync(ChatLimitSettings? limits = null, FakeS3Server? s3 = null)
         {
             var logs = new LogSink();
             var identity = await IdentityFixture.StartAsync(
@@ -613,6 +614,8 @@ public sealed class ChatPostgresTests
                 {
                     if (limits is not null)
                         builder.Services.AddSingleton(limits);
+                    if (s3 is not null)
+                        UseStorage(builder, s3);
                 });
             var chat = new ChatFixture(identity, logs);
             await chat.ExecuteAsync("""
@@ -621,6 +624,8 @@ public sealed class ChatPostgresTests
                 """);
             return chat;
         }
+
+        public IServiceProvider Services => identity.App.Services;
 
         public async Task<Account> AccountAsync(string role, string name)
         {
@@ -742,6 +747,16 @@ public sealed class ChatPostgresTests
         public async Task<HttpResponseMessage> SendAsync(Account? account, HttpMethod method, string path, object? body = null)
         {
             using var request = new HttpRequestMessage(method, path) { Content = body is null ? null : JsonContent.Create(body) };
+            if (account is not null)
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.Token);
+            return await client.SendAsync(request);
+        }
+
+        /// <summary>Uploads raw bytes with a misleading type, which the API must ignore.</summary>
+        public async Task<HttpResponseMessage> UploadAsync(Account? account, string path, byte[] content)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new ByteArrayContent(content) };
+            request.Content.Headers.ContentType = new("text/html");
             if (account is not null)
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.Token);
             return await client.SendAsync(request);

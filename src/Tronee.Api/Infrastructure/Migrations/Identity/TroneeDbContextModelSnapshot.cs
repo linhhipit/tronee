@@ -346,6 +346,48 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.ToTable("RefreshCredentials", (string)null);
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ChatAttachmentRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ChatMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("MimeType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ObjectKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChatMessageId");
+
+                    b.HasIndex("ObjectKey")
+                        .IsUnique();
+
+                    b.ToTable("ChatMessageAttachments", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ChatMessageAttachments_FileName", " btrim(\"FileName\") <> '' ");
+
+                            t.HasCheckConstraint("CK_ChatMessageAttachments_MimeType", " \"MimeType\" IN ('image/jpeg', 'image/png', 'image/webp', 'application/pdf') ");
+
+                            t.HasCheckConstraint("CK_ChatMessageAttachments_SizeBytes", " \"SizeBytes\" BETWEEN 1 AND 10485760 ");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ChatMessageRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1731,6 +1773,15 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .WithMany()
                         .HasForeignKey("SessionId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Communication.Chat.ChatAttachmentRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Communication.Chat.ChatMessageRow", null)
+                        .WithMany()
+                        .HasForeignKey("ChatMessageId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

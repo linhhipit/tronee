@@ -6,8 +6,9 @@ internal static class ChatRules
 {
     /// <summary>Counted in UTF-16 units, the same as the length limit of an HTML text field.</summary>
     public const int MaximumBodyLength = 2000;
-    /// <summary>Fits the longest body when a client escapes every character as \uXXXX.</summary>
-    public const int MaximumRequestBytes = 16 * 1024;
+    public const int MaximumAttachments = 4;
+    /// <summary>Fits the longest body and file names when a client escapes every character as \uXXXX.</summary>
+    public const int MaximumRequestBytes = 24 * 1024;
     public const int DefaultPageSize = 30;
     public const int MaximumPageSize = 50;
 
@@ -40,6 +41,8 @@ internal sealed class ChatLimits(ChatLimitSettings settings) : IDisposable
         Create(settings.NewConversationsPerDay, TimeSpan.FromDays(1)));
 
     public bool AllowsMessage(Guid userId, out TimeSpan retryAfter) => Allows(messages, userId, out retryAfter);
+    /// <summary>Lets a sender over the limit know before any file is copied. It does not count a message.</summary>
+    public bool HasMessageLeft(Guid userId) => messages.GetStatistics(userId) is not { CurrentAvailablePermits: <= 0 };
     public bool AllowsNewConversation(Guid userId, out TimeSpan retryAfter) => Allows(openings, userId, out retryAfter);
 
     public void Dispose()

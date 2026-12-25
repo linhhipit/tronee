@@ -42,7 +42,7 @@ public sealed class FileStorageRegistrationTests
         [
             "GET /api/admin/property-applications/{propertyId:guid}/documents/{documentId:guid}",
             "GET /api/properties/{propertyId:guid}/documents/{documentId:guid}",
-            "POST /api/files/uploads/listing-media", "POST /api/files/uploads/property-documents"
+            "POST /api/files/uploads/chat-attachments", "POST /api/files/uploads/listing-media", "POST /api/files/uploads/property-documents"
         ], routes);
     }
 

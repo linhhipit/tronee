@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Files.Domain;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Infrastructure;
@@ -19,7 +20,12 @@ internal sealed record FileBuckets(S3ObjectStore? Public, S3ObjectStore? Private
 }
 
 /// <summary>Who may use a staged upload and for what. PropertyId is null for a first application.</summary>
-internal sealed record UploadScope(Guid OwnerId, GalleryAssetPurpose Purpose, Guid? PropertyId, Guid? RoomId);
+internal sealed record UploadScope(Guid OwnerId, GalleryAssetPurpose Purpose, Guid? PropertyId, Guid? RoomId,
+    Guid? ConversationId = null);
+
+/// <summary>File is null when the upload cannot be used, or when another request is using it now.</summary>
+internal sealed record ChatFileResult(StoredChatFile? File, bool IsBusy = false);
+internal sealed record StoredChatFile(string ObjectKey, FileFormat Format, long Size);
 
 internal sealed record StagedUpload(Guid UploadId, DateTimeOffset ExpiresAt);
 
@@ -36,10 +42,13 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
     public const string EvidencePrefix = "evidence/";
     public const string ListingPrefix = "listing/";
     public const string ContractPrefix = "contracts/";
+    public const string ChatPrefix = "chat/";
     // The bucket lifecycle rule removes staged objects after two days, always later than this limit.
     public static readonly TimeSpan StagedLifetime = TimeSpan.FromHours(24);
 
     private static readonly TimeSpan RemovalTimeout = TimeSpan.FromSeconds(8);
+    // Together with the request budget this stays below the 15 seconds that the web proxy waits.
+    private static readonly TimeSpan ChatRemovalTimeout = TimeSpan.FromSeconds(3);
     private CancellationTokenSource? budget;
 
     private S3ObjectStore PrivateBucket => buckets.Private ?? throw new ObjectStorageException("is not configured");
@@ -50,15 +59,18 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
     {
         var uploadId = Guid.NewGuid();
         var now = DateTimeOffset.FromUnixTimeMilliseconds(clock.GetUtcNow().ToUnixTimeMilliseconds());
-        await PrivateBucket.PutAsync(Key(StagedPrefix, uploadId), content, FileFormats.ContentType(format),
-            new Dictionary<string, string>
-            {
-                [S3ObjectStore.MetadataHeader("owner")] = Text(scope.OwnerId),
-                [S3ObjectStore.MetadataHeader("purpose")] = scope.Purpose.ToString(),
-                [S3ObjectStore.MetadataHeader("property")] = Text(scope.PropertyId),
-                [S3ObjectStore.MetadataHeader("room")] = Text(scope.RoomId),
-                [S3ObjectStore.MetadataHeader("uploaded")] = now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
-            }, token);
+        var metadata = new Dictionary<string, string>
+        {
+            [S3ObjectStore.MetadataHeader("owner")] = Text(scope.OwnerId),
+            [S3ObjectStore.MetadataHeader("purpose")] = scope.Purpose.ToString(),
+            [S3ObjectStore.MetadataHeader("property")] = Text(scope.PropertyId),
+            [S3ObjectStore.MetadataHeader("room")] = Text(scope.RoomId),
+            [S3ObjectStore.MetadataHeader("uploaded")] = now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
+        };
+        // Only chat files carry this value, so uploads staged by an earlier version stay valid.
+        if (scope.ConversationId is { } conversationId)
+            metadata[S3ObjectStore.MetadataHeader("conversation")] = Text(conversationId);
+        await PrivateBucket.PutAsync(Key(StagedPrefix, uploadId), content, FileFormats.ContentType(format), metadata, token);
         return new(uploadId, now + StagedLifetime);
     }
 
@@ -68,6 +80,12 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
 
     public Task<PrivatePropertyObject?> ResolveAsync(Guid ownerId, Guid propertyId, Guid uploadId, CancellationToken token) =>
         WithinBudgetAsync(limited => AttachEvidenceAsync(ownerId, propertyId, uploadId, limited), token);
+
+    /// <summary>Copies an upload to its permanent key. The caller saves the message in the same transaction.</summary>
+    public Task<ChatFileResult> AttachChatFileAsync(Guid ownerId, Guid conversationId, Guid uploadId, CancellationToken token) =>
+        WithinBudgetAsync(limited => CopyChatFileAsync(ownerId, conversationId, uploadId, limited), token);
+
+    public static string ChatKey(Guid uploadId) => Key(ChatPrefix, uploadId);
 
     public void Dispose() => budget?.Dispose();
 
@@ -120,21 +138,41 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
         if (!IsKey(objectKey, ListingPrefix))
             return;
 
-        var uploadId = Guid.ParseExact(objectKey[ListingPrefix.Length..], "N");
         using var deadline = new CancellationTokenSource(RemovalTimeout);
+        await RemoveUnusedAsync("Listing image", Guid.ParseExact(objectKey[ListingPrefix.Length..], "N"),
+            limited => db.Set<ListingMediaRow>().AnyAsync(row => row.ObjectKey == objectKey, limited),
+            limited => PublicBucket.DeleteAsync(objectKey, limited), deadline.Token);
+    }
+
+    /// <summary>Removes copies made for a message that was not saved. A file of a saved message always stays.</summary>
+    public async Task RemoveUnusedChatFilesAsync(IEnumerable<Guid> uploadIds)
+    {
+        using var deadline = new CancellationTokenSource(ChatRemovalTimeout);
+        foreach (var uploadId in uploadIds)
+        {
+            var key = ChatKey(uploadId);
+            await RemoveUnusedAsync("Chat file", uploadId,
+                limited => db.Set<ChatAttachmentRow>().AnyAsync(row => row.ObjectKey == key, limited),
+                limited => PrivateBucket.DeleteAsync(key, limited), deadline.Token);
+        }
+    }
+
+    private async Task RemoveUnusedAsync(string kind, Guid uploadId, Func<CancellationToken, Task<bool>> isUsed,
+        Func<CancellationToken, Task> delete, CancellationToken token)
+    {
         try
         {
             // The lock keeps a concurrent registration of the same upload from losing its object.
-            await using var transaction = await db.Database.BeginTransactionAsync(deadline.Token);
-            if (!await TryLockAsync(uploadId, deadline.Token))
-                logger.LogWarning("Listing image {UploadId} was not removed from storage: the upload is in use", uploadId);
-            else if (!await db.Set<ListingMediaRow>().AnyAsync(row => row.ObjectKey == objectKey, deadline.Token))
-                await PublicBucket.DeleteAsync(objectKey, deadline.Token);
+            await using var transaction = await db.Database.BeginTransactionAsync(token);
+            if (!await TryLockAsync(uploadId, token))
+                logger.LogWarning("{Kind} {UploadId} was not removed from storage: the upload is in use", kind, uploadId);
+            else if (!await isUsed(token))
+                await delete(token);
         }
         catch (Exception error)
         {
             // Only storage messages are known to be free of keys and addresses.
-            logger.LogWarning("Listing image {UploadId} was not removed from storage: {Reason}", uploadId,
+            logger.LogWarning("{Kind} {UploadId} was not removed from storage: {Reason}", kind, uploadId,
                 error is ObjectStorageException ? error.Message : error.GetType().Name);
         }
     }
@@ -169,10 +207,35 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
         return new(key, check.Value.UploadedAt);
     }
 
-    /// <summary>Opens submitted evidence. The caller authorizes access to the document record first.</summary>
-    public async Task<StoredObject?> OpenEvidenceAsync(string objectKey, CancellationToken token)
+    private async Task<ChatFileResult> CopyChatFileAsync(Guid ownerId, Guid conversationId, Guid uploadId, CancellationToken token)
     {
-        if (!IsKey(objectKey, EvidencePrefix))
+        if (!await TryLockAsync(uploadId, token))
+            return new(null, IsBusy: true);
+
+        var key = ChatKey(uploadId);
+        if (await db.Set<ChatAttachmentRow>().AnyAsync(row => row.ObjectKey == key, token))
+            return new(null);
+
+        var stagedKey = Key(StagedPrefix, uploadId);
+        if (await PrivateBucket.HeadAsync(stagedKey, token) is not { } staged ||
+            CheckStaged(staged, new(ownerId, GalleryAssetPurpose.ChatAttachment, null, null, conversationId)) is not { } check)
+            return new(null);
+
+        await PrivateBucket.CopyAsync(stagedKey, key, token);
+        return new(new StoredChatFile(key, check.Format, staged.Length));
+    }
+
+    /// <summary>Opens submitted evidence. The caller authorizes access to the document record first.</summary>
+    public Task<StoredObject?> OpenEvidenceAsync(string objectKey, CancellationToken token) =>
+        OpenPrivateAsync(objectKey, EvidencePrefix, token);
+
+    /// <summary>Opens a file of a saved message. The caller authorizes access to the message first.</summary>
+    public Task<StoredObject?> OpenChatFileAsync(string objectKey, CancellationToken token) =>
+        OpenPrivateAsync(objectKey, ChatPrefix, token);
+
+    private async Task<StoredObject?> OpenPrivateAsync(string objectKey, string prefix, CancellationToken token)
+    {
+        if (!IsKey(objectKey, prefix))
             return null;
 
         var file = await PrivateBucket.GetAsync(objectKey, token);
@@ -210,6 +273,7 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
             data.GetValueOrDefault("purpose") != expected.Purpose.ToString() ||
             data.GetValueOrDefault("property") != Text(expected.PropertyId) ||
             data.GetValueOrDefault("room") != Text(expected.RoomId) ||
+            data.GetValueOrDefault("conversation") != expected.ConversationId?.ToString("N") ||
             staged.Length is < 1 or > MaximumBytes ||
             FileFormats.FromContentType(staged.ContentType) is not { } format ||
             !long.TryParse(data.GetValueOrDefault("uploaded"), NumberStyles.None, CultureInfo.InvariantCulture, out var uploaded))

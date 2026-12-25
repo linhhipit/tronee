@@ -41,6 +41,9 @@ internal static class FileEndpoints
             files.UploadListingImageAsync(PropertyEndpoints.Actor(user), propertyId, roomId, request, token))
             .RequireAuthorization(IdentityPolicies.Landlord);
 
+        uploads.MapPost("/chat-attachments", (Guid conversationId, HttpRequest request, ClaimsPrincipal user, FileUploads files,
+            CancellationToken token) => files.UploadChatAttachmentAsync(PropertyEndpoints.ActorId(user), conversationId, request, token));
+
         const string document = "/{propertyId:guid}/documents/{documentId:guid}";
         endpoints.MapGet($"/api/properties{document}", (Guid propertyId, Guid documentId, ClaimsPrincipal user,
             EvidenceDownloads downloads, CancellationToken token) =>
