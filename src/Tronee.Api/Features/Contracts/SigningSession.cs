@@ -17,7 +17,24 @@ internal sealed class SigningSession
         signingWindows = [(at, at.AddHours(48))];
     }
 
-    internal Guid Id { get; } = Guid.NewGuid();
+    internal static SigningSession Restore(Guid id, SigningDocument original, DateTimeOffset openedAt, SigningStage stage,
+        DateTimeOffset? firstIssueAt, IEnumerable<ContractSignature> signatures, SigningDocument? final)
+    {
+        var session = new SigningSession(original, openedAt)
+        {
+            Id = id,
+            Stage = stage,
+            FirstIssueAt = firstIssueAt,
+            FinalDocument = final,
+            finalCandidate = final is null ? null : new(final, id, original.Id)
+        };
+        foreach (var signature in signatures)
+            session.signatures.Add(signature.Party, signature);
+        return session;
+    }
+
+    internal Guid Id { get; private init; } = Guid.NewGuid();
+    internal DateTimeOffset OpenedAt => signingWindows[0].OpensAt;
     internal SigningDocument Original { get; }
     internal SigningDocument? FinalDocument { get; private set; }
     internal SigningStage Stage { get; private set; } = SigningStage.AwaitingSignatures;
@@ -26,6 +43,11 @@ internal sealed class SigningSession
     internal bool Recovered => recoveredAt is not null;
     internal IReadOnlyCollection<ContractSignature> Signatures => signatures.Values;
     internal bool IsTerminal => Stage is SigningStage.Completed or SigningStage.Expired;
+
+    // The signing integration must add append-only storage for these before signing opens.
+    internal bool HasUnstoredState => Recovered || interruptionIds.Count != 0 || reviewSignatures.Count != 0 ||
+        reviewDocuments.Count != 0 || (finalCandidate is not null && Stage != SigningStage.Completed);
+
     internal bool HasUnresolvedEvidence =>
         finalCandidate is not null || reviewDocuments.Count != 0 || reviewSignatures.Count != 0;
 

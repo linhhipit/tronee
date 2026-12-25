@@ -23,7 +23,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
 
             if (contract.Session is null && !contract.DocumentIssueEscalated)
             {
-                var now = clock.GetUtcNow();
+                var now = Now();
                 if (contract.DocumentIssueAt is { } first && now >= first.AddHours(24))
                 {
                     ObserveMissingDocument(tx, contract, now);
@@ -31,11 +31,10 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
                 }
 
                 var original = documents.RenderOriginal(contract.Source);
-                now = clock.GetUtcNow();
+                now = Now();
                 if (original is not null && original.IsValid())
                 {
                     contract.OpenSigning(original, now);
-                    tx.StageSigningResolution(SigningResolution.Pending);
                     EnqueueReady(tx, contract, isRecovery: false);
                 }
                 else
@@ -83,7 +82,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
         SigningInterruption interruption, CancellationToken cancellationToken = default) =>
         Change(rentalRequestId, sessionId, (_, session, now) =>
         {
-            session.Interrupt(interruption, now);
+            session.Interrupt(interruption with { OccurredAt = DatabaseTime(interruption.OccurredAt) }, now);
             return true;
         }, cancellationToken);
 
@@ -145,7 +144,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
                     return false;
                 }
 
-                evidence.Add((party, receipt));
+                evidence.Add((party, receipt with { SignedAt = DatabaseTime(receipt.SignedAt) }));
             }
 
             var current = contract.Session!;
@@ -195,7 +194,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
 
             var prior = current.Stage;
             var wasRecovered = current.Recovered;
-            var now = clock.GetUtcNow();
+            var now = Now();
             if (!change(contract, session, now))
             {
                 return null;
@@ -222,45 +221,34 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
         if (session.Stage == SigningStage.Completed)
         {
             contract.CompleteSigning(now);
-            await ApplyRentalResolutionAsync(tx, contract, SigningResolution.Finalized,
-                RentalOutcome.SigningFinalized, cancellationToken);
+            await ApplyRentalResolutionAsync(tx, contract, RentalOutcome.SigningFinalized, cancellationToken);
             tx.Enqueue(new ContractSigned(input.RentalRequestId, session.Id, input.Target,
                 input.Terms.StartDate, input.Terms.EndDate));
         }
         else if (session.Stage == SigningStage.Expired)
         {
             contract.ExpireSigning();
-            await ApplyRentalResolutionAsync(tx, contract, SigningResolution.ExpiredConfirmed,
-                RentalOutcome.Expired, cancellationToken);
+            await ApplyRentalResolutionAsync(tx, contract, RentalOutcome.Expired, cancellationToken);
             var disposition = session.Signatures.Any(s => s.Party == SignerParty.Landlord)
                 ? SigningExpiryDisposition.TransferToLandlord : SigningExpiryDisposition.RefundTenant;
             tx.Enqueue(new SigningExpired(input.RentalRequestId, session.Id, input.DepositId, disposition));
         }
-        else
+        else if (session.FirstIssueAt is { } issue)
         {
-            tx.StageSigningResolution(session.Stage switch
-            {
-                SigningStage.AwaitingSignatures => SigningResolution.Pending,
-                SigningStage.OperationalReview => SigningResolution.NeedsReview,
-                _ => SigningResolution.Finalizing
-            });
-            if (session.FirstIssueAt is { } issue)
-            {
-                tx.Enqueue(new SigningAttention(input.RentalRequestId, session.Id, input.TenantUserId,
-                    input.LandlordUserId, session.Stage, issue));
-            }
+            tx.Enqueue(new SigningAttention(input.RentalRequestId, session.Id, input.TenantUserId,
+                input.LandlordUserId, session.Stage, issue));
         }
     }
 
     private async Task ApplyRentalResolutionAsync(IContractTransaction tx, RentalContract contract,
-        SigningResolution resolution, RentalOutcome expected, CancellationToken cancellationToken)
+        RentalOutcome expected, CancellationToken cancellationToken)
     {
-        tx.StageSigningResolution(resolution);
+        await tx.SaveAsync(cancellationToken);
         var outcome = await rentalSigning.ApplyLockedSigningResolutionAsync(tx.Rental, contract.Source.Target,
             contract.RentalRequestId, cancellationToken);
         if (outcome != expected)
         {
-            throw new InvalidOperationException($"Unexpected rental outcome {outcome} after signing resolution {resolution}.");
+            throw new InvalidOperationException($"Unexpected rental outcome {outcome} after signing resolution {contract.SigningResolution}.");
         }
     }
 
@@ -269,7 +257,6 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
         if (contract.DocumentIssueAt is null)
         {
             contract.DocumentIssueAt = now;
-            tx.StageSigningResolution(SigningResolution.Finalizing);
             var input = contract.Source;
             tx.Enqueue(new SigningAttention(input.RentalRequestId, null, input.TenantUserId, input.LandlordUserId,
                 SigningStage.DocumentRecovery, now));
@@ -277,7 +264,6 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
         else if (!contract.DocumentIssueEscalated && now >= contract.DocumentIssueAt.Value.AddHours(24))
         {
             contract.DocumentIssueEscalated = true;
-            tx.StageSigningResolution(SigningResolution.NeedsReview);
             var input = contract.Source;
             tx.Enqueue(new SigningAttention(input.RentalRequestId, null, input.TenantUserId, input.LandlordUserId,
                 SigningStage.OperationalReview, contract.DocumentIssueAt.Value));
@@ -291,6 +277,12 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
         tx.Enqueue(new SigningReady(input.RentalRequestId, session.Id, input.TenantUserId, input.LandlordUserId,
             session.Deadline, isRecovery));
     }
+
+    private DateTimeOffset Now() => DatabaseTime(clock.GetUtcNow());
+
+    // PostgreSQL keeps microseconds. A finer time would make a replayed receipt differ from its stored signature.
+    private static DateTimeOffset DatabaseTime(DateTimeOffset value) =>
+        new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
 
     private static SignerParty? PartyFor(RentalContract contract, Guid actor)
     {
