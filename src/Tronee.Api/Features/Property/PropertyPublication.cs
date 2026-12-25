@@ -155,6 +155,8 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
                     row.MediaType == ListingMediaType.Image && row.IsCover)
                 .ToDictionaryAsync(row => row.RoomId!.Value, token);
 
+        var whole = property.Type.RentalMode == "WholeProperty";
+        var held = await ListingHolds.FindAsync(db, clock.GetUtcNow(), roomIds, whole ? [id] : [], token);
         var gallery = await media.ProjectItemsAsync(galleryRows, token);
         var rooms = new List<object>(candidateRooms.Count);
         foreach (var room in candidateRooms)
@@ -175,7 +177,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
                 room.Floor,
                 room.AreaM2,
                 room.MaxOccupants,
-                Status = room.Status.ToString(),
+                Status = ListingHolds.Status(room.Status, held.Contains(room.Id)).ToString(),
                 PricingMode = room.PricingMode.ToString(),
                 room.MonthlyRent,
                 PriceTiers = room.PriceTiers.OrderBy(tier => tier.OccupantCount)
@@ -200,6 +202,8 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
             property.Latitude,
             property.Longitude,
             Status = property.Status.ToString(),
+            // Status above is the publication state. A property rented by room has a rental status on each room instead.
+            RentalStatus = whole ? ListingHolds.Status(RoomStatus.Available, held.Contains(id)).ToString() : null,
             property.MonthlyRent,
             Cover = gallery.FirstOrDefault(item => item.IsCover),
             Media = gallery,
@@ -245,6 +249,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
             return PropertyEndpoints.NotFound();
         }
 
+        var held = await ListingHolds.FindAsync(db, clock.GetUtcNow(), [roomId], [], token);
         var gallery = await media.ProjectItemsAsync(galleryRows, token);
 
         return Results.Ok(new
@@ -255,7 +260,7 @@ internal sealed class PropertyPublication(TroneeDbContext db, PropertyApplicatio
             room.Floor,
             room.AreaM2,
             room.MaxOccupants,
-            Status = room.Status.ToString(),
+            Status = ListingHolds.Status(room.Status, held.Contains(roomId)).ToString(),
             PricingMode = room.PricingMode.ToString(),
             room.MonthlyRent,
             PriceTiers = room.PriceTiers.OrderBy(tier => tier.OccupantCount)
