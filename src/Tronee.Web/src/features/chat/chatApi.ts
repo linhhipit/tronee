@@ -188,6 +188,21 @@ export async function openConversation(
   );
 }
 
+// The two sides of a rental request can write also when its place is hidden.
+export async function openRentalConversation(
+  request: AccountRequest,
+  rentalRequestId: string,
+): Promise<Conversation> {
+  return readConversation(
+    await accountResponse(
+      await request(
+        `${conversations}/from-rental-request`,
+        write({ rentalRequestId }),
+      ),
+    ),
+  );
+}
+
 export async function readMessages(
   request: AccountRequest,
   id: string,
@@ -257,6 +272,12 @@ export function sendErrorMessage(error: unknown): string {
         return 'Đây là chỗ cho thuê của bạn nên không thể tự nhắn tin.';
       case 'chat_message_invalid':
         return `Tin nhắn cần có nội dung và không quá ${maxBodyLength} ký tự.`;
+      case 'chat_message_characters_invalid':
+        return 'Tin nhắn có ký tự ẩn không gửi được. Hãy xóa phần vừa dán rồi gõ lại.';
+      case 'chat_message_id_missing':
+        return 'Tin chưa được gửi vì thiếu mã tin. Hãy tải lại trang rồi gửi lại.';
+      case 'chat_rental_request_not_found':
+        return 'Không tìm thấy yêu cầu thuê này nên chưa gửi được tin.';
       case 'chat_conversation_not_found':
         return 'Bạn không còn ở trong cuộc trò chuyện này.';
       case 'chat_message_id_conflict':

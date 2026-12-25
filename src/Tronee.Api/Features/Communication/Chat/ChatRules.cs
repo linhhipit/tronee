@@ -17,9 +17,12 @@ internal static class ChatRules
         body = input?.ReplaceLineEndings("\n").Trim();
         if (string.IsNullOrEmpty(body))
             body = null;
-        return body is null ||
-            body.Length <= MaximumBodyLength && !body.Any(character => char.IsControl(character) && character is not ('\n' or '\t'));
+        return body is null || body.Length <= MaximumBodyLength && !HasForbiddenCharacter(body);
     }
+
+    /// <summary>Control characters are refused, except line breaks and tabs.</summary>
+    public static bool HasForbiddenCharacter(string? text) =>
+        text?.ReplaceLineEndings("\n").Trim().Any(character => char.IsControl(character) && character is not ('\n' or '\t')) == true;
 
     public static (Guid Low, Guid High) Pair(Guid first, Guid second)
     {

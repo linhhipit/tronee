@@ -57,7 +57,11 @@ internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listi
 
     public async Task<IResult> SendAsync(Guid userId, Guid conversationId, SendMessageRequest input, CancellationToken token)
     {
-        if (input.Id == Guid.Empty || !ChatRules.TryNormalizeBody(input.Body, out var body) || body is null && input.Listing is null ||
+        if (input.Id == Guid.Empty)
+            return IdentityEndpoints.Problem(400, "chat_message_id_missing", "Tin nhắn chưa có mã. Vui lòng gửi lại.");
+        if (ChatRules.HasForbiddenCharacter(input.Body))
+            return IdentityEndpoints.Problem(400, "chat_message_characters_invalid", "Tin nhắn có ký tự điều khiển không gửi được.");
+        if (!ChatRules.TryNormalizeBody(input.Body, out var body) || body is null && input.Listing is null ||
             input.Listing is { } shape && (shape.PropertyId == Guid.Empty || shape.RoomId == Guid.Empty))
         {
             return IdentityEndpoints.Problem(400, "chat_message_invalid",

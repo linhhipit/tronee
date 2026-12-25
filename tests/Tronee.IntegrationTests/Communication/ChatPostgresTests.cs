@@ -15,6 +15,7 @@ using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
+using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Infrastructure;
 using static Tronee.IntegrationTests.Identity.AuthPostgresTests;
 
@@ -24,6 +25,7 @@ public sealed class ChatPostgresTests
 {
     private const string OptIn = "TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE";
     private const string Chat = "/api/conversations";
+    private const string FromRequest = Chat + "/from-rental-request";
 
     [Fact]
     public async Task ChatModelAndMigrationAgreeAndTheMigrationOnlyAddsTables()
@@ -191,11 +193,16 @@ public sealed class ChatPostgresTests
         const string invalid = "chat_message_invalid";
         foreach (var body in new object[]
         {
-            new { Id = Guid.NewGuid(), Body = "  " }, new { Id = Guid.Empty, Body = "a" }, new { Id = Guid.NewGuid(), Body = "a\0b" },
+            new { Id = Guid.NewGuid(), Body = "  " },
             new { Id = Guid.NewGuid(), Body = new string('a', ChatRules.MaximumBodyLength + 1) },
             new { Id = Guid.NewGuid(), Body = "a", Listing = new { PropertyId = Guid.Empty } }
         })
             await chat.FailsAsync(tenant, HttpMethod.Post, path, body, HttpStatusCode.BadRequest, invalid);
+        await chat.FailsAsync(tenant, HttpMethod.Post, path, new { Id = Guid.Empty, Body = "a" }, HttpStatusCode.BadRequest, "chat_message_id_missing");
+        await chat.FailsAsync(tenant, HttpMethod.Post, path, new { Body = "a" }, HttpStatusCode.BadRequest, "chat_message_id_missing");
+        await chat.FailsAsync(tenant, HttpMethod.Post, path, new { Id = Guid.NewGuid(), Body = "a\0b" }, HttpStatusCode.BadRequest,
+            "chat_message_characters_invalid");
+        Assert.Equal(1L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessages" """));
         // The longest text still fits the request limit when the client escapes every character.
         await chat.PostMessageAsync(tenant, id, new string('ệ', ChatRules.MaximumBodyLength));
         using var oversized = await chat.SendAsync(tenant, HttpMethod.Post, path, new { Id = Guid.NewGuid(), Body = new string('a', 20_000) });
@@ -236,6 +243,68 @@ public sealed class ChatPostgresTests
 
         async Task<JsonElement[]> CardsAsync() => [.. (await chat.ReadAsync(owner, HttpMethod.Get, path)).GetProperty("items")
             .EnumerateArray().Select(item => item.GetProperty("listing")).Where(card => card.ValueKind == JsonValueKind.Object)];
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task CardsShowTheLowestRentByOccupancyAndTheRentOfAWholeHouse()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var (owner, tenant, place, id) = await chat.ConversationAsync();
+        var house = await chat.ListingAsync(owner.Id);
+        await chat.ExecuteAsync($"""
+            UPDATE "Rooms" SET "PricingMode" = 'ByOccupancy', "MonthlyRent" = NULL WHERE "Id" = '{place.RoomId}';
+            INSERT INTO "RoomPriceTiers" ("RoomId", "OccupantCount", "MonthlyRent")
+            VALUES ('{place.RoomId}', 1, 3200000), ('{place.RoomId}', 2, 4100000);
+            DELETE FROM "ListingMedia" WHERE "RoomId" = '{house.RoomId}';
+            DELETE FROM "Rooms" WHERE "Id" = '{house.RoomId}';
+            UPDATE "RentalProperties" SET "PropertyTypeCode" = 'ENTIRE_HOUSE', "MonthlyRent" = 9000000 WHERE "Id" = '{house.PropertyId}';
+            """);
+        Assert.Equal((3_200_000m, true), await CardAsync(new { place.PropertyId, place.RoomId }));
+        // One price for every number of people is a price, not a starting price.
+        await chat.ExecuteAsync("""UPDATE "RoomPriceTiers" SET "MonthlyRent" = 3200000""");
+        Assert.Equal((3_200_000m, false), await CardAsync(new { place.PropertyId, place.RoomId }));
+        Assert.Equal((9_000_000m, false), await CardAsync(new { house.PropertyId }));
+
+        async Task<(decimal, bool)> CardAsync(object listing)
+        {
+            var card = (await chat.ReadAsync(tenant, HttpMethod.Post, $"{Chat}/{id}/messages", new { Id = Guid.NewGuid(), Listing = listing },
+                HttpStatusCode.Created)).GetProperty("listing");
+            Assert.True(card.GetProperty("available").GetBoolean());
+            return (card.GetProperty("monthlyRent").GetDecimal(), card.GetProperty("rentIsFrom").GetBoolean());
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task BothSidesOfARentalRequestOpenTheirOneConversationAlsoWhenThePlaceIsHidden()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var owner = await chat.AccountAsync(AuthRoles.Landlord, "Chủ trọ mẫu");
+        var tenant = await chat.AccountAsync(AuthRoles.Tenant, "Khách mẫu");
+        var stranger = await chat.AccountAsync(AuthRoles.Tenant, "Người lạ");
+        var otherOwner = await chat.AccountAsync(AuthRoles.Landlord, "Chủ khác");
+        var place = await chat.ListingAsync(owner.Id);
+        var forRoom = await chat.RentalRequestAsync(tenant.Id, null, place.RoomId);
+        var forHouse = await chat.RentalRequestAsync(tenant.Id, place.PropertyId, null);
+        await chat.ExecuteAsync("""UPDATE "RentalProperties" SET "Status" = 'Hidden'; UPDATE "Rooms" SET "IsPublished" = false""");
+
+        // Nobody else learns that the request exists.
+        foreach (var (account, request) in new[] { (stranger, forRoom), (otherOwner, forRoom), (tenant, Guid.NewGuid()), (tenant, Guid.Empty) })
+            await chat.FailsAsync(account, HttpMethod.Post, FromRequest, new { RentalRequestId = request }, HttpStatusCode.NotFound, "chat_rental_request_not_found");
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "Conversations" """));
+
+        var opened = await chat.ReadAsync(owner, HttpMethod.Post, FromRequest, new { RentalRequestId = forRoom }, HttpStatusCode.Created);
+        Assert.Equal("Khách mẫu", opened.GetProperty("title").GetString());
+        var id = opened.GetProperty("id").GetGuid();
+        foreach (var (account, request) in new[] { (tenant, forRoom), (tenant, forHouse), (owner, forHouse) })
+            Assert.Equal(id, (await chat.ReadAsync(account, HttpMethod.Post, FromRequest, new { RentalRequestId = request })).GetProperty("id").GetGuid());
+        await chat.PostMessageAsync(owner, id, "Mời bạn đến xem phòng");
+        await chat.PostMessageAsync(tenant, id, "Vâng ạ");
+
+        // The place may also be deleted. Its public page still opens nothing.
+        await chat.ExecuteAsync("""UPDATE "RentalProperties" SET "DeletedAt" = now(); UPDATE "Rooms" SET "DeletedAt" = now()""");
+        Assert.Equal(id, (await chat.ReadAsync(tenant, HttpMethod.Post, FromRequest, new { RentalRequestId = forRoom })).GetProperty("id").GetGuid());
+        await chat.FailsAsync(tenant, HttpMethod.Post, Chat, new { place.PropertyId, place.RoomId }, HttpStatusCode.NotFound, "chat_listing_unavailable");
+        Assert.Equal(1L, await chat.ScalarAsync("""SELECT count(*) FROM "Conversations" """));
     }
 
     [FixtureFact(OptIn)]
@@ -634,6 +703,31 @@ public sealed class ChatPostgresTests
             db.Add(new ListingMediaRow { Id = Guid.NewGuid(), RoomId = place.RoomId, ObjectKey = $"fixtures/{Guid.NewGuid()}", MediaType = ListingMediaType.Image, IsCover = true });
             await db.SaveChangesAsync();
             return place;
+        }
+
+        /// <summary>Adds a rental request that waits for an answer.</summary>
+        public async Task<Guid> RentalRequestAsync(Guid applicantId, Guid? propertyId, Guid? roomId)
+        {
+            await using var scope = identity.App.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            var row = new RentalRequestRow
+            {
+                Id = Guid.NewGuid(),
+                RoomId = roomId,
+                RentalPropertyId = propertyId,
+                ApplicantUserId = applicantId,
+                DesiredStartDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(5),
+                ExpectedEndDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(95),
+                ExpectedOccupantCount = 1,
+                MonthlyRentSnapshot = 2_500_000m,
+                DepositAmountSnapshot = 2_500_000m,
+                PaymentDaySnapshot = 5,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            return row.Id;
         }
 
         public async Task<(Account Owner, Account Tenant, Place Place, Guid Id)> ConversationAsync()
