@@ -256,8 +256,8 @@ public sealed partial class ContractPostgresTests
         {
             var test = new ContractTest(await RentalPostgresFixture.StartAsync(storage));
             test.App = test.Rentals.CreateApp();
-            test.Landlord = await test.Rentals.AccountAsync(AuthRoles.Landlord);
-            test.Tenant = await test.Rentals.AccountAsync();
+            test.Landlord = await test.Rentals.AccountAsync(AuthRoles.Landlord, displayName: "Chủ trọ mẫu");
+            test.Tenant = await test.Rentals.AccountAsync(displayName: "Người thuê mẫu");
             test.Place = await test.Rentals.PlaceAsync(test.Landlord, whole);
             test.Id = await test.Rentals.SendRequestAsync(test.Tenant, test.Place);
             (await test.Rentals.AcceptAsync(test.Landlord, test.Id)).EnsureSuccessStatusCode();
