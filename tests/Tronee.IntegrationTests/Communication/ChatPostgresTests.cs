@@ -598,7 +598,7 @@ public sealed partial class ChatPostgresTests
     internal sealed record Account(Guid Id, string Token);
     internal sealed record Place(Guid PropertyId, Guid RoomId);
 
-    private sealed class ChatFixture(IdentityFixture identity, LogSink logs) : IAsyncDisposable
+    private sealed partial class ChatFixture(IdentityFixture identity, LogSink logs) : IAsyncDisposable
     {
         private readonly HttpClient client = identity.App.GetTestClient();
         private Guid template;
