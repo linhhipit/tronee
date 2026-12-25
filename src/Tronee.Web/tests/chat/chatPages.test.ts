@@ -321,6 +321,30 @@ test('an empty message is not sent', async (t) => {
   assert.equal(api.writes.length, 0);
 });
 
+for (const [path, shown] of [
+  [inConversation, 'Chào bạn'],
+  ['/tin-nhan', 'Phòng còn trống nhé'],
+] as const)
+  test(`messages leave the page when the server refuses them: ${path}`, async (t) => {
+    const { api, see, settle, show, has } = await open(t, path, [
+      message('m1', 'Chào bạn'),
+    ]);
+    await see(() => has(shown), 'the messages');
+    api.failing = () => new Response(null, { status: 503 });
+    await show('visible');
+    await settle();
+    // A server failure passes, so the messages stay.
+    assert.ok(has(shown));
+    api.failing = () => new Response(null, { status: 403 });
+    await show('visible');
+    await see(() => !has(shown), 'the empty page');
+    assert.ok(!has('Trần Thu Hà'));
+    api.failing = null;
+    await show('visible');
+    // All of it is read again, not only what came later.
+    await see(() => has(shown), 'the messages again');
+  });
+
 test('a place that is no longer public shows no link and no details', async (t) => {
   const hidden = { ...message('m1', 'Chỗ này'), listing: { available: false } };
   const shown = {

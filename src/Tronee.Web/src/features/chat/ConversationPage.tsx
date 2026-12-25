@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 import { formatPageTitle } from '../../shell/pageTitle';
 import type { AccountRequest } from '../identity/accountRequest';
+import { isTemporary } from '../identity/identityApi';
 import { PropertyAccess } from '../properties/PropertyAccess';
 import {
   getConversation,
@@ -138,6 +139,12 @@ function ThreadView({
           setThread(null);
           setState('missing');
           return false;
+        }
+        if (!isTemporary(problem)) {
+          // Private messages leave the page. The next read starts from nothing.
+          title = null;
+          latest = null;
+          setThread(null);
         }
         setState('failed');
         throw problem;
