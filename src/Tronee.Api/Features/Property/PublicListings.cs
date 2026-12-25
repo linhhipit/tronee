@@ -32,9 +32,10 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
             return PropertyEndpoints.Invalid("listing_invalid_filter", "Bộ lọc tìm phòng không hợp lệ. Vui lòng kiểm tra lại.");
 
         var now = clock.GetUtcNow();
-        // One snapshot for the page, its total, its covers and its holds.
+        // One snapshot for the properties, the page, its total, its covers and its holds.
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
-        var matches = Rooms(filter, now).Concat(WholeProperties(filter, now));
+        var places = await ReadPlacesAsync(InArea(PublicProperties(), filter), token);
+        var matches = Rooms(places, filter, now).Concat(WholeProperties(places, filter, now));
         var total = await matches.CountAsync(token);
         Match[] page = total <= filter.Offset ? [] : await matches
             .OrderByDescending(match => match.PublishedAt).ThenBy(match => match.Id)
@@ -47,8 +48,10 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
         CancellationToken token)
     {
         var now = clock.GetUtcNow();
-        var matches = await Rooms(PublicListingFilter.None, now).Where(match => roomIds.Contains(match.Id))
-            .Concat(WholeProperties(PublicListingFilter.None, now).Where(match => propertyIds.Contains(match.Id)))
+        var places = await ReadPlacesAsync(PublicProperties().Where(property => propertyIds.Contains(property.Id) ||
+            db.Set<RoomRow>().Any(room => room.RentalPropertyId == property.Id && roomIds.Contains(room.Id))), token);
+        var matches = await Rooms(places, PublicListingFilter.None, now).Where(match => roomIds.Contains(match.Id))
+            .Concat(WholeProperties(places, PublicListingFilter.None, now).Where(match => propertyIds.Contains(match.Id)))
             .ToArrayAsync(token);
         var items = await ProjectAsync(matches, PublicListingFilter.None, now, token);
         var houses = await (from property in PublicProperties()
@@ -78,25 +81,27 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
         return new(items.ToDictionary(item => item.RoomId ?? item.PropertyId), roomingHouses);
     }
 
-    // Separate queries for the two pricing modes let PostgreSQL join the tiers instead of probing them for each room.
-    private IQueryable<Match> Rooms(PublicListingFilter filter, DateTimeOffset now)
+    // The properties are read before the rooms. In one query PostgreSQL expected far fewer properties than there are, and
+    // then paired each of them with the cover of every room: 138,000 lookups for 1,000 rooms.
+    private static async Task<Places> ReadPlacesAsync(IQueryable<PropertyRow> properties, CancellationToken token)
     {
-        var fixedRent = FixedRentRooms();
-        var tiered = TieredRooms();
-        if (filter.MaxRent is { } maxRent)
-        {
-            // Without a head count the lowest tier decides, and it fits when any tier fits.
-            fixedRent = fixedRent.Where(room => room.MonthlyRent <= maxRent);
-            tiered = filter.Occupants is { } tenants
-                ? tiered.Where(room => room.PriceTiers.Any(tier => tier.OccupantCount == tenants && tier.MonthlyRent <= maxRent))
-                : tiered.Where(room => room.PriceTiers.Any(tier => tier.MonthlyRent <= maxRent));
-        }
-
-        return Matching(fixedRent, filter, now).Concat(Matching(tiered, filter, now));
+        var rows = await properties.Select(property => new { property.Id, IsWhole = property.Type.RentalMode == "WholeProperty" })
+            .ToArrayAsync(token);
+        return new([.. rows.Select(row => row.Id)], [.. rows.Where(row => row.IsWhole).Select(row => row.Id)]);
     }
 
-    private IQueryable<Match> Matching(IQueryable<RoomRow> rooms, PublicListingFilter filter, DateTimeOffset now)
+    private IQueryable<Match> Rooms(Places places, PublicListingFilter filter, DateTimeOffset now)
     {
+        var propertyIds = places.PropertyIds;
+        var rooms = ShownRooms().Where(room => propertyIds.Contains(room.RentalPropertyId));
+        if (filter.MaxRent is { } maxRent)
+        {
+            // A shown room has either a rent or tiers. Without a head count the lowest tier decides, and it fits when any tier fits.
+            rooms = filter.Occupants is { } tenants
+                ? rooms.Where(room => room.MonthlyRent <= maxRent ||
+                    room.PriceTiers.Any(tier => tier.OccupantCount == tenants && tier.MonthlyRent <= maxRent))
+                : rooms.Where(room => room.MonthlyRent <= maxRent || room.PriceTiers.Any(tier => tier.MonthlyRent <= maxRent));
+        }
         if (filter.AvailableOnly)
         {
             var holds = ListingHolds.Current(db, now);
@@ -112,15 +117,15 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
             var shared = db.Set<PropertyAmenityRow>().Where(link => link.AmenityId == amenity).Select(link => link.RentalPropertyId);
             rooms = rooms.Where(room => own.Contains(room.Id) || shared.Contains(room.RentalPropertyId));
         }
-        return from room in rooms
-               join property in InArea(PublicProperties(), filter) on room.RentalPropertyId equals property.Id
-               select new Match { Id = room.Id, IsRoom = true, PublishedAt = room.PublishedAt ?? room.CreatedAt };
+
+        return rooms.Select(room => new Match { Id = room.Id, IsRoom = true, PublishedAt = room.PublishedAt ?? room.CreatedAt });
     }
 
     // A whole property has no operational status and no capacity: only a hold makes it unavailable, and a head count never excludes it.
-    private IQueryable<Match> WholeProperties(PublicListingFilter filter, DateTimeOffset now)
+    private IQueryable<Match> WholeProperties(Places places, PublicListingFilter filter, DateTimeOffset now)
     {
-        var properties = InArea(PublicProperties(), filter).Where(property => property.Type.RentalMode == "WholeProperty");
+        var wholeIds = places.WholeIds;
+        var properties = db.Set<PropertyRow>().AsNoTracking().Where(property => wholeIds.Contains(property.Id));
         if (filter.MaxRent is { } maxRent)
             properties = properties.Where(property => property.MonthlyRent <= maxRent);
         if (filter.AmenityIds.Count > 0)
@@ -166,19 +171,14 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
             cover.MediaType == ListingMediaType.Image) &&
         (property.Type.RentalMode != "WholeProperty" || property.MonthlyRent > 0));
 
-    private IQueryable<RoomRow> FixedRentRooms() => ShownRooms().Where(room =>
-        room.PricingMode == RoomDraftCreation.PricingMode.Fixed && room.MonthlyRent > 0 && !room.PriceTiers.Any());
-
-    // The key of RoomPriceTiers keeps head counts distinct, so MaxOccupants tiers within range cover each one.
-    // There are never more, but PostgreSQL expects almost no match from "=" and then picks a quadratic join.
-    private IQueryable<RoomRow> TieredRooms() => ShownRooms().Where(room =>
-        room.PricingMode == RoomDraftCreation.PricingMode.ByOccupancy && room.MonthlyRent == null &&
-        room.PriceTiers.Count >= room.MaxOccupants && !room.PriceTiers.Any(tier => tier.OccupantCount > room.MaxOccupants));
-
+    // A fixed rent has no tiers. The key of RoomPriceTiers keeps head counts distinct, so MaxOccupants tiers within range cover each one.
     private IQueryable<RoomRow> ShownRooms() => db.Set<RoomRow>().AsNoTracking().Where(room =>
         room.DeletedAt == null && room.IsPublished &&
         db.Set<ListingMediaRow>().Any(cover => cover.RoomId == room.Id && cover.IsCover &&
-            cover.MediaType == ListingMediaType.Image));
+            cover.MediaType == ListingMediaType.Image) &&
+        ((room.PricingMode == RoomDraftCreation.PricingMode.Fixed && room.MonthlyRent > 0 && !room.PriceTiers.Any()) ||
+            (room.PricingMode == RoomDraftCreation.PricingMode.ByOccupancy && room.MonthlyRent == null &&
+                room.PriceTiers.Count >= room.MaxOccupants && !room.PriceTiers.Any(tier => tier.OccupantCount > room.MaxOccupants))));
 
     private async Task<PublicListingItem[]> ProjectAsync(Match[] page, PublicListingFilter filter, DateTimeOffset now, CancellationToken token)
     {
@@ -238,6 +238,9 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
         var lowest = room.PriceTiers.OrderBy(tier => tier.MonthlyRent).ThenBy(tier => tier.OccupantCount).First();
         return new(lowest.MonthlyRent, lowest.OccupantCount, room.PriceTiers.Any(tier => tier.MonthlyRent != lowest.MonthlyRent));
     }
+
+    /// <summary>The public properties of a search, and those of them that are rented as a whole.</summary>
+    private sealed record Places(Guid[] PropertyIds, Guid[] WholeIds);
 
     private sealed class Match
     {

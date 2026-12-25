@@ -544,11 +544,11 @@ public sealed partial class PropertyPostgresTests
             Assert.Equal(unfiltered, commands);
         }
 
-        // Remove an amenity between the first query, which counts, and the page.
+        // Remove an amenity after the properties and the total were read, before the page.
         commands = 0;
         fixture.Interceptor.OnCommandExecuting = async (_, _) =>
         {
-            if (++commands != 2)
+            if (++commands != 3)
                 return;
             fixture.Interceptor.OnCommandExecuting = null;
             await UseDbAsync(fixture, db => db.Set<RoomAmenityRow>().Where(row => row.RoomId == places[0].RoomId).ExecuteDeleteAsync());
