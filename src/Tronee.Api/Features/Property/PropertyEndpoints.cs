@@ -5,6 +5,7 @@ using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Features.Property.Domain;
+using Tronee.Api.Features.WorkItems;
 
 namespace Tronee.Api.Features.Property;
 
@@ -28,6 +29,7 @@ internal static class PropertyEndpoints
         builder.Services.AddScoped<PublicListings>();
         builder.Services.AddScoped<PublicListingLookup>();
         builder.Services.AddScoped<FavoriteListings>();
+        builder.Services.AddScoped<IWorkItemSource, PropertyWorkItems>();
     }
 
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)

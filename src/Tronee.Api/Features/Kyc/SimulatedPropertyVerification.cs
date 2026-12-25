@@ -20,22 +20,16 @@ internal sealed class SimulatedPropertyVerification(
     public Task<bool> HasCurrentKycAsync(Guid ownerId, DateTimeOffset now, CancellationToken token) =>
         kyc.HasCurrentKycAsync(ownerId, now, token);
 
-    public async Task<PropertyEvidenceCheck> GetScreeningAsync(
-        Guid propertyId,
-        Guid evidenceId,
-        IReadOnlyList<PrivatePropertyObject> documents,
-        CancellationToken token)
+    public async Task<IReadOnlyDictionary<Guid, PropertyEvidenceCheck>> GetScreeningsAsync(
+        IReadOnlyCollection<PropertyEvidenceFiles> evidence, CancellationToken token)
     {
-        if (!options.IsSimulated || documents is not { Count: > 0 })
-        {
-            return PropertyEvidenceCheck.Unknown;
-        }
+        var ids = evidence.Where(files => files.Documents is { Count: > 0 }).Select(files => files.PropertyId).Distinct().ToArray();
+        var descriptions = !options.IsSimulated || ids.Length == 0 ? [] : await db.Set<PropertyRow>().AsNoTracking()
+            .Where(row => ids.Contains(row.Id) && row.DeletedAt == null)
+            .Select(row => new { row.Id, row.Description })
+            .ToDictionaryAsync(row => row.Id, row => row.Description, token);
 
-        var description = await db.Set<PropertyRow>().AsNoTracking()
-            .Where(row => row.Id == propertyId && row.DeletedAt == null)
-            .Select(row => row.Description)
-            .SingleOrDefaultAsync(token);
-
-        return KycDomain.EvaluateScreening(description, documents, options);
+        return evidence.ToDictionary(files => files.EvidenceId, files =>
+            KycDomain.EvaluateScreening(descriptions.GetValueOrDefault(files.PropertyId), files.Documents, options));
     }
 }

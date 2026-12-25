@@ -9,6 +9,7 @@ internal sealed record SubmitPropertyRequest(string? PropertyTypeCode, string? N
 
 internal sealed record PropertyDocumentRequest(Guid UploadId, string? DocumentType);
 internal sealed record PrivatePropertyObject(string Key, DateTimeOffset UploadedAt);
+internal sealed record PropertyEvidenceFiles(Guid PropertyId, Guid EvidenceId, IReadOnlyList<PrivatePropertyObject> Documents);
 
 // Only an authorized storage adapter can resolve a staged immutable object, scoped by owner and property.
 internal interface IPrivatePropertyStorage
@@ -19,16 +20,25 @@ internal interface IPrivatePropertyStorage
 internal interface IPropertyVerification
 {
     Task<bool> HasCurrentKycAsync(Guid ownerId, DateTimeOffset now, CancellationToken token);
-    Task<PropertyEvidenceCheck> GetScreeningAsync(Guid propertyId, Guid evidenceId,
-        IReadOnlyList<PrivatePropertyObject> documents, CancellationToken token);
+
+    /// <summary>Returns a result for each given evidence, by its ID, with a fixed number of queries.</summary>
+    Task<IReadOnlyDictionary<Guid, PropertyEvidenceCheck>> GetScreeningsAsync(
+        IReadOnlyCollection<PropertyEvidenceFiles> evidence, CancellationToken token);
+
+    /// <summary>The same rule for one evidence.</summary>
+    async Task<PropertyEvidenceCheck> GetScreeningAsync(Guid propertyId, Guid evidenceId,
+        IReadOnlyList<PrivatePropertyObject> documents, CancellationToken token) =>
+        (await GetScreeningsAsync([new(propertyId, evidenceId, documents)], token))[evidenceId];
 }
 
 internal sealed class UnavailablePropertyVerification : IPropertyVerification, IPrivatePropertyStorage
 {
     public Task<bool> HasCurrentKycAsync(Guid ownerId, DateTimeOffset now, CancellationToken token) => Task.FromResult(false);
 
-    public Task<PropertyEvidenceCheck> GetScreeningAsync(Guid propertyId, Guid evidenceId,
-        IReadOnlyList<PrivatePropertyObject> documents, CancellationToken token) => Task.FromResult(PropertyEvidenceCheck.Unknown);
+    public Task<IReadOnlyDictionary<Guid, PropertyEvidenceCheck>> GetScreeningsAsync(
+        IReadOnlyCollection<PropertyEvidenceFiles> evidence, CancellationToken token) =>
+        Task.FromResult<IReadOnlyDictionary<Guid, PropertyEvidenceCheck>>(
+            evidence.ToDictionary(files => files.EvidenceId, _ => PropertyEvidenceCheck.Unknown));
 
     public Task<PrivatePropertyObject?> ResolveAsync(Guid ownerId, Guid propertyId, Guid uploadId, CancellationToken token) =>
         Task.FromResult<PrivatePropertyObject?>(null);

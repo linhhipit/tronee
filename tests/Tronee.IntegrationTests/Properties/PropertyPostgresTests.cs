@@ -2444,8 +2444,10 @@ public sealed partial class PropertyPostgresTests
         public Task<bool> HasCurrentKycAsync(Guid ownerId, DateTimeOffset now, CancellationToken token) =>
             Task.FromResult(CurrentKyc);
 
-        public Task<PropertyEvidenceCheck> GetScreeningAsync(Guid propertyId, Guid evidenceId,
-            IReadOnlyList<PrivatePropertyObject> documents, CancellationToken token) => Task.FromResult(Checks.GetValueOrDefault(propertyId, Check));
+        public Task<IReadOnlyDictionary<Guid, PropertyEvidenceCheck>> GetScreeningsAsync(
+            IReadOnlyCollection<PropertyEvidenceFiles> evidence, CancellationToken token) =>
+            Task.FromResult<IReadOnlyDictionary<Guid, PropertyEvidenceCheck>>(
+                evidence.ToDictionary(files => files.EvidenceId, files => Checks.GetValueOrDefault(files.PropertyId, Check)));
 
         public Task<PrivatePropertyObject?> ResolveAsync(Guid ownerId, Guid propertyId, Guid uploadId, CancellationToken token) =>
             Task.FromResult<PrivatePropertyObject?>(new($"fixtures/{ownerId:N}/{propertyId:N}/{uploadId:N}", DateTimeOffset.UnixEpoch));

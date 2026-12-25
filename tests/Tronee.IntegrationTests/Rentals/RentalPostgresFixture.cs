@@ -63,7 +63,7 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     public Guid Template { get; } = Guid.NewGuid();
     public DateOnly Start => DateOnly.FromDateTime(Clock.Now.ToOffset(TimeSpan.FromHours(7)).DateTime).AddDays(10);
 
-    public static async Task<RentalPostgresFixture> StartAsync(FakeS3Server? storage = null)
+    public static async Task<RentalPostgresFixture> StartAsync(FakeS3Server? storage = null, bool kyc = true)
     {
         var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres") ??
             throw new InvalidOperationException("Cần PostgreSQL Testing cô lập.");
@@ -71,6 +71,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
         await control.OpenAsync();
         Assert.Equal(17, control.PostgreSqlVersion.Major);
         var fixture = new RentalPostgresFixture(control, $"rental_{Guid.NewGuid():N}", connection, storage);
+        if (!kyc)
+            fixture.settings.Remove("Kyc:Mode");
         try
         {
             await fixture.ExecuteAsync($"""CREATE SCHEMA "{fixture.schema}" """);
