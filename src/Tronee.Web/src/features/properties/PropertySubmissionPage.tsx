@@ -12,6 +12,7 @@ import {
   hasRequiredDocumentsForCapacity,
   isUnknownOutcome,
   propertyErrorMessage,
+  propertyLoadErrorMessage,
   resubmitProperty,
   submitProperty,
   uploadPropertyDocument,
@@ -309,7 +310,7 @@ function Submission({
     return (
       <section className="prop-page">
         <h1>Nộp lại hồ sơ tài sản</h1>
-        <p role="alert">{propertyErrorMessage(currentExisting.error)}</p>
+        <p role="alert">{propertyLoadErrorMessage(currentExisting.error)}</p>
         <Link to="/tai-san">Về danh sách tài sản</Link>
       </section>
     );

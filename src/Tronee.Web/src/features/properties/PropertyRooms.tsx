@@ -1,5 +1,5 @@
 import { Link } from 'react-router';
-import { formatMoneyVnd, propertyErrorMessage } from './propertyApi';
+import { formatMoneyVnd, propertyLoadErrorMessage } from './propertyApi';
 import type { PropertyStatus, RoomDetail } from './propertyTypes';
 import {
   roomStatusLabels,
@@ -34,7 +34,7 @@ export function PropertyRooms({
       <h2>Phòng</h2>
       {error !== null ? (
         <div role="alert">
-          <p>{propertyErrorMessage(error)}</p>
+          <p>{propertyLoadErrorMessage(error)}</p>
           <button type="button" className="btn-secondary" onClick={reload}>
             Tải lại danh sách phòng
           </button>

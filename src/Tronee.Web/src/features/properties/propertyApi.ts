@@ -548,7 +548,7 @@ export function formatMoneyVnd(amount: number): string {
   return `${new Intl.NumberFormat('vi-VN').format(Math.round(amount))} ₫`;
 }
 
-export function propertyErrorMessage(error: unknown): string {
+function knownErrorMessage(error: unknown): string | null {
   if (error instanceof IdentityError) {
     switch (error.code) {
       case 'property_kyc_required':
@@ -644,7 +644,26 @@ export function propertyErrorMessage(error: unknown): string {
       return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại để tiếp tục.';
     }
   }
-  return 'Không thể kết nối tới máy chủ. Dữ liệu bạn nhập vẫn được giữ nguyên để thử lại.';
+  return null;
+}
+
+export function propertyErrorMessage(error: unknown): string {
+  return (
+    knownErrorMessage(error) ??
+    'Không thể kết nối tới máy chủ. Dữ liệu bạn nhập vẫn được giữ nguyên để thử lại.'
+  );
+}
+
+// For a read that failed, where nothing was typed or sent.
+export function propertyLoadErrorMessage(error: unknown): string {
+  const aboutTypedData =
+    error instanceof IdentityError &&
+    (error.code === 'file_storage_unavailable' ||
+      error.code === 'session_check_interrupted');
+  return (
+    (aboutTypedData ? null : knownErrorMessage(error)) ??
+    'Chưa tải được dữ liệu. Hãy kiểm tra kết nối rồi thử lại.'
+  );
 }
 
 // The server may have stored a write whose reply was lost or unreadable.
