@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Infrastructure;
@@ -69,5 +70,26 @@ public sealed partial class PropertyPostgresTests
             return await CreateBillingServiceTypes.ApplyAsync(scope.ServiceProvider.GetRequiredService<TroneeDbContext>(),
                 CancellationToken.None);
         }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task BillingServiceTypesAreAddedTogetherOrNotAtAll()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+        var types = db.Set<BillingServiceTypeRow>();
+
+        // The last service is refused after the others were written.
+        await db.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE \"BillingServiceTypes\" ADD CONSTRAINT fixture_refusal CHECK (\"Name\" <> 'Phí rác')");
+        var refused = await Assert.ThrowsAsync<PostgresException>(() =>
+            CreateBillingServiceTypes.ApplyAsync(db, CancellationToken.None));
+        Assert.Equal("fixture_refusal", refused.ConstraintName);
+        Assert.Equal(0, await types.CountAsync());
+
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"BillingServiceTypes\" DROP CONSTRAINT fixture_refusal");
+        Assert.Equal(4, await CreateBillingServiceTypes.ApplyAsync(db, CancellationToken.None));
+        Assert.Equal(4, await types.CountAsync());
     }
 }
