@@ -144,6 +144,8 @@ step 'Compare original Up and Up after Down byte for byte' cmp "$output/up-first
 sha256sum "$output/up-first.sql" "$output/up-again.sql" "$output/up-after-down.sql"
 
 migration_catalog_sql | step 'Assert migration catalog and list live objects' migrator_sql > "$output/catalog.log"
+# The DEV update tool reads the GRANT statements below, so keep comments out of them.
+# Contracts are read-only until a deposit can be held and a signing provider is chosen.
 grant_runtime_tables() {
     migrator_sql -d "$1" <<'SQL'
 GRANT USAGE ON SCHEMA public TO tronee_runtime;
@@ -159,7 +161,6 @@ GRANT SELECT, INSERT, UPDATE ON TABLE "ConversationParticipants" TO tronee_runti
 GRANT SELECT, INSERT, UPDATE ON TABLE "Amenities" TO tronee_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE "RentalPropertyAmenities", "RoomAmenities" TO tronee_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE "FavoriteListings" TO tronee_runtime;
--- Contracts are read-only until a deposit can be held and a signing provider is chosen.
 GRANT SELECT ON TABLE
     "ContractFiles", "ContractSignatures", "ContractSigningSessions", "RentalContracts" TO tronee_runtime;
 GRANT SELECT ON TABLE
