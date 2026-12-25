@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 
 // Loads again when `load` changes or on `reload`. The last answer stays on the
-// page during a reload, so a form or a decision keeps its place.
+// page during a reload and after a failed one, next to the error, so a form or
+// a decision keeps its place and its text.
 export function useRentalData<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [tick, setTick] = useState(0);
   const [loaded, setLoaded] = useState<{
@@ -18,7 +19,10 @@ export function useRentalData<T>(load: (signal: AbortSignal) => Promise<T>) {
         if (!signal.aborted) setLoaded({ load, data });
       },
       (error: unknown) => {
-        if (!signal.aborted) setLoaded({ load, error });
+        if (!signal.aborted)
+          setLoaded((last) =>
+            last?.load === load ? { ...last, error } : { load, error },
+          );
       },
     );
     return () => controller.abort();
