@@ -10,7 +10,7 @@ namespace Tronee.Api.Features.Communication.Chat;
 
 internal sealed record OpenConversationRequest(Guid PropertyId, Guid? RoomId);
 internal sealed record OpenRentalConversationRequest(Guid RentalRequestId);
-internal sealed record LastMessageView(string? Preview, bool HasListing, bool IsMine, DateTimeOffset SentAt);
+internal sealed record LastMessageView(string? Preview, bool HasListing, int AttachmentCount, bool IsMine, DateTimeOffset SentAt);
 internal sealed record ConversationView(Guid Id, string Title, LastMessageView? LastMessage, int UnreadCount,
     DateTimeOffset ActivityAt);
 internal sealed record ConversationPage(IReadOnlyList<ConversationView> Items, string? NextCursor);
@@ -117,6 +117,7 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
                COALESCE(last."SentAt", c."CreatedAt") AS "ActivityAt",
                last."SentAt" AS "LastSentAt", left(last."Body", {PreviewLength}) AS "Preview",
                num_nonnulls(last."SharedRentalPropertyId", last."SharedRoomId") > 0 AS "HasListing",
+               (SELECT count(*)::int FROM "ChatMessageAttachments" AS a WHERE a."ChatMessageId" = last."Id") AS "AttachmentCount",
                COALESCE(last."IsMine", false) AS "IsMine", unread."Count" AS "UnreadCount"
         FROM "ConversationParticipants" AS me
         JOIN "Conversations" AS c ON c."Id" = me."ConversationId"
@@ -124,7 +125,7 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
             CASE me."UserId" WHEN c."DirectUserLowId" THEN c."DirectUserHighId" ELSE c."DirectUserLowId" END
         LEFT JOIN "ChatMessages" AS marker ON marker."Id" = me."LastReadMessageId"
         LEFT JOIN LATERAL (
-            SELECT m."SentAt", m."Body", m."SharedRentalPropertyId", m."SharedRoomId",
+            SELECT m."Id", m."SentAt", m."Body", m."SharedRentalPropertyId", m."SharedRoomId",
                    EXISTS (SELECT 1 FROM "ConversationParticipants" AS s
                            WHERE s."Id" = m."SenderParticipantId" AND s."UserId" = me."UserId") AS "IsMine"
             FROM "ChatMessages" AS m
@@ -146,10 +147,10 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
         """);
 
     private sealed record InboxRow(Guid Id, string Title, DateTimeOffset ActivityAt, DateTimeOffset? LastSentAt, string? Preview,
-        bool HasListing, bool IsMine, int UnreadCount)
+        bool HasListing, int AttachmentCount, bool IsMine, int UnreadCount)
     {
         public ConversationView ToView() => new(Id, Title,
-            LastSentAt is { } sentAt ? new(Preview, HasListing, IsMine, sentAt) : null, UnreadCount, ActivityAt);
+            LastSentAt is { } sentAt ? new(Preview, HasListing, AttachmentCount, IsMine, sentAt) : null, UnreadCount, ActivityAt);
     }
 }
 

@@ -1,4 +1,5 @@
 using System.Threading.RateLimiting;
+using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Files.Domain;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
@@ -24,7 +25,7 @@ internal sealed class FileUploadLimits : IDisposable
 }
 
 internal sealed class FileUploads(FileBuckets buckets, StoredFiles files, FileUploadLimits limits,
-    PropertyApplications applications, PropertyListingMedia media)
+    PropertyApplications applications, PropertyListingMedia media, ChatAccess chat)
 {
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(60);
 
@@ -47,6 +48,12 @@ internal sealed class FileUploads(FileBuckets buckets, StoredFiles files, FileUp
             return PropertyEndpoints.NotFound();
         return await UploadAsync(new(actor.UserId, GalleryAssetPurpose.PropertyEvidence, propertyId, null), request, token);
     }
+
+    /// <summary>Accepts a file for the next message of an active member. Only that member can use it, in that conversation.</summary>
+    public async Task<IResult> UploadChatAttachmentAsync(Guid userId, Guid conversationId, HttpRequest request, CancellationToken token) =>
+        await chat.FindMembershipAsync(userId, conversationId, token) is null
+            ? ChatConversations.NotFound()
+            : await UploadAsync(new(userId, GalleryAssetPurpose.ChatAttachment, null, null, conversationId), request, token);
 
     private async Task<IResult> UploadAsync(UploadScope scope, HttpRequest request, CancellationToken token)
     {
@@ -81,12 +88,13 @@ internal sealed class FileUploads(FileBuckets buckets, StoredFiles files, FileUp
         if (content.Length == 0)
             return PropertyEndpoints.Invalid("file_empty", "Tệp tải lên không có nội dung.");
 
-        var isImage = scope.Purpose == GalleryAssetPurpose.ListingImage;
-        if (FileFormats.Detect(content) is not { } format || isImage && format == FileFormat.Pdf)
+        var imagesOnly = scope.Purpose == GalleryAssetPurpose.ListingImage;
+        if (FileFormats.Detect(content) is not { } format || imagesOnly && format == FileFormat.Pdf)
             return IdentityEndpoints.Problem(415, "file_type_unsupported",
-                isImage ? "Chỉ nhận ảnh JPEG, PNG hoặc WebP." : "Chỉ nhận tệp JPEG, PNG, WebP hoặc PDF.");
-        // Listing images lose their metadata here. Evidence keeps its original bytes and stays private.
-        if (isImage ? !FileFormats.TryRemoveMetadata(content, format, out content) : !FileFormats.IsComplete(content, format))
+                imagesOnly ? "Chỉ nhận ảnh JPEG, PNG hoặc WebP." : "Chỉ nhận tệp JPEG, PNG, WebP hoặc PDF.");
+        // Images that other people see lose their metadata here. Evidence keeps its original bytes and stays private.
+        var isShared = scope.Purpose is GalleryAssetPurpose.ListingImage or GalleryAssetPurpose.ChatAttachment;
+        if (isShared && format != FileFormat.Pdf ? !FileFormats.TryRemoveMetadata(content, format, out content) : !FileFormats.IsComplete(content, format))
             return PropertyEndpoints.Invalid("file_damaged", "Tệp bị hỏng hoặc chưa đầy đủ. Vui lòng chọn tệp khác.");
 
         var staged = await files.StageAsync(scope, format, content, token);

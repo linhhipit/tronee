@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.Net.Http.Headers;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
 
@@ -46,28 +47,38 @@ internal sealed class EvidenceDownloads(FileBuckets buckets, StoredFiles files, 
             throw;
         }
 
-        return new EvidenceFileResult(file, document.Id);
+        // The type comes from the content check at upload.
+        var extension = FileFormats.FromContentType(file.Info.ContentType)?.ToString().ToLowerInvariant() ?? "bin";
+        return new PrivateFileResult(file, $"attachment; filename=\"document-{document.Id:N}.{extension}\"");
     }
 }
 
-internal sealed class EvidenceFileResult(StoredObject file, Guid documentId) : IResult
+/// <summary>Streams a private file that the caller has already authorized. Browsers save it and never run it.</summary>
+internal sealed class PrivateFileResult(StoredObject file, string disposition) : IResult
 {
     private static readonly TimeSpan StreamTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>Encodes the name for the header, including names that are not ASCII.</summary>
+    public static PrivateFileResult WithName(StoredObject file, string fileName)
+    {
+        var disposition = new ContentDispositionHeaderValue("attachment");
+        disposition.SetHttpFileName(fileName);
+        return new(file, disposition.ToString());
+    }
 
     public async Task ExecuteAsync(HttpContext context)
     {
         using (file)
         {
-            // The type comes from the content check at upload. Anything else is sent as plain binary data.
+            // Anything that is not a supported format is sent as plain binary data.
             var format = FileFormats.FromContentType(file.Info.ContentType);
-            var extension = format?.ToString().ToLowerInvariant() ?? "bin";
             var response = context.Response;
             response.ContentType = format is { } known ? FileFormats.ContentType(known) : "application/octet-stream";
             response.ContentLength = file.Info.Length;
             response.Headers.CacheControl = "no-store";
             response.Headers.XContentTypeOptions = "nosniff";
             response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
-            response.Headers.ContentDisposition = $"attachment; filename=\"document-{documentId:N}.{extension}\"";
+            response.Headers.ContentDisposition = disposition;
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
             deadline.CancelAfter(StreamTimeout);

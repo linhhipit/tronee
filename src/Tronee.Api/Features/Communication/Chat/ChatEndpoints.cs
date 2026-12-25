@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 
@@ -17,6 +18,8 @@ internal static class ChatEndpoints
         builder.Services.AddSingleton<ChatLimits>();
         builder.Services.AddScoped<ChatConversations>();
         builder.Services.AddScoped<ChatMessages>();
+        builder.Services.AddScoped<ChatAccess>();
+        builder.Services.AddScoped<ChatAttachments>();
     }
 
     public static void MapChatEndpoints(this IEndpointRouteBuilder endpoints)
@@ -36,8 +39,14 @@ internal static class ChatEndpoints
         chat.MapGet("/{id:guid}/messages", ReadMessagesAsync).Produces<MessagePage>().ProducesProblem(400).ProducesProblem(404);
         chat.MapPost("/{id:guid}/messages", (Guid id, SendMessageRequest input, ClaimsPrincipal user, ChatMessages messages,
             CancellationToken token) => messages.SendAsync(PropertyEndpoints.ActorId(user), id, input, token))
+            .AddEndpointFilter(FileEndpoints.ReportStorageFailure)
             .Produces<MessageView>().Produces<MessageView>(201).ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(429)
             .ProducesProblem(503);
+        chat.MapGet("/{id:guid}/attachments/{attachmentId:guid}", (Guid id, Guid attachmentId, ClaimsPrincipal user,
+            ChatAttachments attachments, CancellationToken token) =>
+            attachments.GetAsync(PropertyEndpoints.ActorId(user), id, attachmentId, token))
+            .AddEndpointFilter(PropertyEndpoints.NoStore).AddEndpointFilter(FileEndpoints.ReportStorageFailure)
+            .Produces(200).ProducesProblem(404).ProducesProblem(503);
         chat.MapPost("/{id:guid}/read", (Guid id, ReadMarkerRequest input, ClaimsPrincipal user, ChatMessages messages,
             CancellationToken token) => messages.MarkReadAsync(PropertyEndpoints.ActorId(user), id, input.MessageId, token))
             .Produces(204).ProducesProblem(404).ProducesProblem(503);

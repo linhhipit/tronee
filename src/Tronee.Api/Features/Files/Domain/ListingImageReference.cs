@@ -3,7 +3,8 @@ namespace Tronee.Api.Features.Files.Domain;
 internal enum GalleryAssetPurpose
 {
     ListingImage = 1,
-    PropertyEvidence
+    PropertyEvidence,
+    ChatAttachment
 }
 
 internal enum GalleryAssetStatus

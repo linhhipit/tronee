@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Features.Communication.Chat;
@@ -41,6 +42,18 @@ internal sealed class ChatMessageRow
     public Guid? SharedRentalPropertyId { get; init; }
     public Guid? SharedRoomId { get; init; }
     public DateTimeOffset SentAt { get; init; }
+}
+
+/// <summary>A private file of one message. Messages never change, so the writer checks the number of files once.</summary>
+internal sealed class ChatAttachmentRow
+{
+    /// <summary>A time-ordered ID, so sorting by it gives the order in which the sender chose the files.</summary>
+    public Guid Id { get; init; }
+    public Guid ChatMessageId { get; init; }
+    public required string ObjectKey { get; init; }
+    public required string FileName { get; init; }
+    public required string MimeType { get; init; }
+    public long SizeBytes { get; init; }
 }
 
 internal static class ChatPersistence
@@ -103,5 +116,19 @@ internal static class ChatPersistence
             .OnDelete(DeleteBehavior.Restrict);
         messages.HasOne<PropertyRow>().WithMany().HasForeignKey(row => row.SharedRentalPropertyId).OnDelete(DeleteBehavior.Restrict);
         messages.HasOne<RoomRow>().WithMany().HasForeignKey(row => row.SharedRoomId).OnDelete(DeleteBehavior.Restrict);
+
+        var attachments = model.Entity<ChatAttachmentRow>();
+        attachments.ToTable("ChatMessageAttachments", table =>
+        {
+            table.HasCheckConstraint("CK_ChatMessageAttachments_FileName", """ btrim("FileName") <> '' """);
+            table.HasCheckConstraint("CK_ChatMessageAttachments_MimeType",
+                """ "MimeType" IN ('image/jpeg', 'image/png', 'image/webp', 'application/pdf') """);
+            table.HasCheckConstraint("CK_ChatMessageAttachments_SizeBytes", """ "SizeBytes" BETWEEN 1 AND 10485760 """);
+        });
+        attachments.Property(row => row.Id).ValueGeneratedNever();
+        attachments.Property(row => row.FileName).HasMaxLength(FileNames.MaximumLength);
+        attachments.Property(row => row.MimeType).HasMaxLength(100);
+        attachments.HasIndex(row => row.ObjectKey).IsUnique();
+        attachments.HasOne<ChatMessageRow>().WithMany().HasForeignKey(row => row.ChatMessageId).OnDelete(DeleteBehavior.Restrict);
     }
 }

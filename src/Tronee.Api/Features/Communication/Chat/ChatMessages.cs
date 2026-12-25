@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Infrastructure;
@@ -9,25 +10,29 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.Api.Features.Communication.Chat;
 
 internal sealed record SharedListingInput(Guid PropertyId, Guid? RoomId);
-internal sealed record SendMessageRequest(Guid Id, string? Body, SharedListingInput? Listing);
+internal sealed record AttachmentInput(Guid UploadId, string? FileName);
+internal sealed record SendMessageRequest(Guid Id, string? Body, SharedListingInput? Listing,
+    IReadOnlyList<AttachmentInput?>? Attachments = null);
 internal sealed record ReadMarkerRequest(Guid MessageId);
 /// <summary>When the place is no longer public, only Available is set, so hidden data does not leave the server.</summary>
 internal sealed record ListingCard(bool Available, Guid? PropertyId = null, Guid? RoomId = null, string? PropertyName = null,
     string? RoomNumber = null, decimal? MonthlyRent = null, bool RentIsFrom = false);
-internal sealed record MessageView(Guid Id, string? Body, ListingCard? Listing, bool IsMine, DateTimeOffset SentAt);
+internal sealed record AttachmentView(Guid Id, string FileName, string ContentType, long Size);
+internal sealed record MessageView(Guid Id, string? Body, ListingCard? Listing, IReadOnlyList<AttachmentView> Attachments, bool IsMine, DateTimeOffset SentAt);
 /// <summary>Items go from old to new. OlderCursor is null at the start of the history.</summary>
 internal sealed record MessagePage(IReadOnlyList<MessageView> Items, string? OlderCursor, string? LatestCursor, bool HasNewer);
 
-internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listings, ChatLimits limits, TimeProvider clock)
+internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, StoredFiles files, PublicListingLookup listings,
+    ChatLimits limits, TimeProvider clock)
 {
     /// <summary>Reads the newest page, the page before a cursor, or the messages that arrived after a cursor.</summary>
     public async Task<IResult> ReadAsync(Guid userId, Guid conversationId, NotificationCursor? before, NotificationCursor? after,
         int limit, CancellationToken token)
     {
-        if (await FindMembershipAsync(userId, conversationId, token) is null)
+        if (await access.FindMembershipAsync(userId, conversationId, token) is null)
             return ChatConversations.NotFound();
 
-        var messages = Visible(userId, conversationId);
+        var messages = access.Visible(userId, conversationId);
         if (before is { } older)
         {
             messages = messages.Where(row => EF.Functions.LessThan(
@@ -59,48 +64,106 @@ internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listi
     {
         if (input.Id == Guid.Empty)
             return IdentityEndpoints.Problem(400, "chat_message_id_missing", "Tin nhắn chưa có mã. Vui lòng gửi lại.");
+        AttachmentInput?[] attachments = [.. input.Attachments ?? []];
+        if (attachments.Length > ChatRules.MaximumAttachments || attachments.Any(file => file is null || file.UploadId == Guid.Empty) ||
+            attachments.DistinctBy(file => file!.UploadId).Count() != attachments.Length)
+        {
+            return IdentityEndpoints.Problem(400, "chat_attachments_invalid",
+                $"Mỗi tin gửi được tối đa {ChatRules.MaximumAttachments} tệp khác nhau.");
+        }
         if (ChatRules.HasForbiddenCharacter(input.Body))
             return IdentityEndpoints.Problem(400, "chat_message_characters_invalid", "Tin nhắn có ký tự điều khiển không gửi được.");
-        if (!ChatRules.TryNormalizeBody(input.Body, out var body) || body is null && input.Listing is null ||
+        if (!ChatRules.TryNormalizeBody(input.Body, out var body) || body is null && input.Listing is null && attachments.Length == 0 ||
             input.Listing is { } shape && (shape.PropertyId == Guid.Empty || shape.RoomId == Guid.Empty))
         {
             return IdentityEndpoints.Problem(400, "chat_message_invalid",
                 $"Tin nhắn cần có nội dung và không quá {ChatRules.MaximumBodyLength} ký tự.");
         }
 
-        await using var transaction = await db.Database.BeginTransactionAsync(token);
-        if (!await TryLockConversationAsync(conversationId, token))
-            return await RefuseBusyAsync(userId, conversationId, transaction, token);
-        if (await FindMembershipAsync(userId, conversationId, token) is not { } me)
-            return ChatConversations.NotFound();
-
-        var propertyId = input.Listing is { RoomId: null } ? input.Listing.PropertyId : (Guid?)null;
-        var roomId = input.Listing?.RoomId;
-        if (await db.Set<ChatMessageRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == input.Id, token) is { } saved)
+        var draft = new Draft(input.Id, body, input.Listing, attachments!);
+        var copied = new List<Guid>();
+        var saved = false;
+        try
         {
-            return saved.ConversationId == conversationId && saved.SenderParticipantId == me.Id && saved.Body == body &&
-                saved.SharedRentalPropertyId == propertyId && saved.SharedRoomId == roomId
-                ? Results.Ok((await ProjectAsync(userId, conversationId, [saved], token))[0])
-                : IdConflict();
+            (var result, saved) = await SaveAsync(userId, conversationId, draft, copied, token);
+            return result;
+        }
+        finally
+        {
+            // The transaction has ended here, so its locks are free.
+            if (!saved && copied.Count > 0)
+                await files.RemoveUnusedChatFilesAsync(copied);
+        }
+    }
+
+    private async Task<(IResult Result, bool Saved)> SaveAsync(Guid userId, Guid conversationId, Draft draft, List<Guid> copied,
+        CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        // Slow storage must not keep the other members waiting, so files are copied before the conversation is locked.
+        var stored = new List<StoredChatFile>();
+        if (draft.Attachments.Count > 0)
+        {
+            if (await access.FindMembershipAsync(userId, conversationId, token) is not { } sender)
+                return (ChatConversations.NotFound(), false);
+            if (await FindRepeatedAsync(userId, conversationId, sender, draft, token) is { } early)
+                return (early, false);
+            if (!limits.HasMessageLeft(userId) && !limits.AllowsMessage(userId, out var wait))
+                return (TooMany(wait), false);
+
+            foreach (var attachment in draft.Attachments)
+            {
+                // A copy that times out may still exist, so it is recorded before it starts.
+                copied.Add(attachment.UploadId);
+                var (file, isBusy) = await files.AttachChatFileAsync(userId, conversationId, attachment.UploadId, token);
+                if (file is not null)
+                {
+                    stored.Add(file);
+                    continue;
+                }
+
+                copied.Remove(attachment.UploadId);
+                if (isBusy)
+                    return (Busy(), false);
+                // The first attempt of this message may have been saved since the check above.
+                return (await FindRepeatedAsync(userId, conversationId, sender, draft, token) ??
+                    IdentityEndpoints.Problem(409, "chat_attachment_unavailable",
+                        "Có tệp đã hết hạn hoặc không dùng được. Vui lòng tải tệp lên lại."), false);
+            }
         }
 
+        if (!await TryLockConversationAsync(conversationId, token))
+            return (await RefuseBusyAsync(userId, conversationId, transaction, token), false);
+        if (await access.FindMembershipAsync(userId, conversationId, token) is not { } me)
+            return (ChatConversations.NotFound(), false);
+        if (await FindRepeatedAsync(userId, conversationId, me, draft, token) is { } repeated)
+            return (repeated, false);
         if (!limits.AllowsMessage(userId, out var retryAfter))
-            return new ChatRetryLater(429, "chat_rate_limited", "Bạn gửi tin quá nhanh. Vui lòng thử lại sau ít phút.", retryAfter);
-        if (input.Listing is { } listing && await ChatListings.FindOneAsync(listings, listing.PropertyId, listing.RoomId, token) is null)
-            return IdentityEndpoints.Problem(409, "chat_listing_unavailable", "Chỗ này không còn công khai nên chưa thể gửi kèm.");
+            return (TooMany(retryAfter), false);
+        if (draft.Listing is { } listing && await ChatListings.FindOneAsync(listings, listing.PropertyId, listing.RoomId, token) is null)
+            return (IdentityEndpoints.Problem(409, "chat_listing_unavailable", "Chỗ này không còn công khai nên chưa thể gửi kèm."), false);
 
         var message = new ChatMessageRow
         {
-            Id = input.Id,
+            Id = draft.Id,
             ConversationId = conversationId,
             SenderParticipantId = me.Id,
             SenderKind = MessageSenderKind.User,
-            Body = body,
-            SharedRentalPropertyId = propertyId,
-            SharedRoomId = roomId,
+            Body = draft.Body,
+            SharedRentalPropertyId = draft.SharedPropertyId,
+            SharedRoomId = draft.SharedRoomId,
             SentAt = await NextSentAtAsync(conversationId, me.JoinedAt, token)
         };
         db.Add(message);
+        db.AddRange(stored.Select((file, index) => new ChatAttachmentRow
+        {
+            Id = Guid.CreateVersion7(message.SentAt.AddMilliseconds(index)),
+            ChatMessageId = message.Id,
+            ObjectKey = file.ObjectKey,
+            FileName = FileNames.Clean(draft.Attachments[index].FileName, file.Format),
+            MimeType = FileFormats.ContentType(file.Format),
+            SizeBytes = file.Size
+        }));
         try
         {
             await db.SaveChangesAsync(token);
@@ -108,11 +171,25 @@ internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listi
         catch (DbUpdateException error) when (error.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             // Another conversation took this ID after the check above.
-            return IdConflict();
+            return (IdConflict(), false);
         }
 
         await transaction.CommitAsync(token);
-        return Results.Json((await ProjectAsync(userId, conversationId, [message], token))[0], statusCode: StatusCodes.Status201Created);
+        return (Results.Json((await ProjectAsync(userId, conversationId, [message], token))[0],
+            statusCode: StatusCodes.Status201Created), true);
+    }
+
+    /// <summary>Answers a request whose message ID is already saved. Returns null when the ID is free.</summary>
+    private async Task<IResult?> FindRepeatedAsync(Guid userId, Guid conversationId, ParticipantRow me, Draft draft, CancellationToken token)
+    {
+        if (await db.Set<ChatMessageRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == draft.Id, token) is not { } saved)
+            return null;
+
+        return saved.ConversationId == conversationId && saved.SenderParticipantId == me.Id && saved.Body == draft.Body &&
+            saved.SharedRentalPropertyId == draft.SharedPropertyId && saved.SharedRoomId == draft.SharedRoomId &&
+            draft.HasSameFiles(await ReadAttachmentsAsync([saved.Id], token))
+            ? Results.Ok((await ProjectAsync(userId, conversationId, [saved], token))[0])
+            : IdConflict();
     }
 
     /// <summary>Moves the read marker forward. An older message leaves it unchanged.</summary>
@@ -121,10 +198,10 @@ internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listi
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         if (!await TryLockConversationAsync(conversationId, token))
             return await RefuseBusyAsync(userId, conversationId, transaction, token);
-        if (await FindMembershipAsync(userId, conversationId, token) is not { } me)
+        if (await access.FindMembershipAsync(userId, conversationId, token) is not { } me)
             return ChatConversations.NotFound();
 
-        var sentAt = await Visible(userId, conversationId).Where(row => row.Id == messageId)
+        var sentAt = await access.Visible(userId, conversationId).Where(row => row.Id == messageId)
             .Select(row => (DateTimeOffset?)row.SentAt).SingleOrDefaultAsync(token);
         if (sentAt is null)
             return IdentityEndpoints.Problem(404, "chat_message_not_found", "Không tìm thấy tin nhắn.");
@@ -169,10 +246,20 @@ internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listi
     private async Task<IResult> RefuseBusyAsync(Guid userId, Guid conversationId, IDbContextTransaction transaction, CancellationToken token)
     {
         await transaction.RollbackAsync(token);
-        return await FindMembershipAsync(userId, conversationId, token) is null
+        return await access.FindMembershipAsync(userId, conversationId, token) is null
             ? ChatConversations.NotFound()
-            : new ChatRetryLater(503, "chat_busy", "Cuộc trò chuyện đang bận. Vui lòng thử lại sau giây lát.", TimeSpan.FromSeconds(1));
+            : Busy();
     }
+
+    private static ChatRetryLater Busy() =>
+        new(503, "chat_busy", "Cuộc trò chuyện đang bận. Vui lòng thử lại sau giây lát.", TimeSpan.FromSeconds(1));
+
+    private static ChatRetryLater TooMany(TimeSpan retryAfter) =>
+        new(429, "chat_rate_limited", "Bạn gửi tin quá nhanh. Vui lòng thử lại sau ít phút.", retryAfter);
+
+    private Task<List<ChatAttachmentRow>> ReadAttachmentsAsync(Guid[] messageIds, CancellationToken token) =>
+        db.Set<ChatAttachmentRow>().AsNoTracking().Where(row => messageIds.Contains(row.ChatMessageId))
+            .OrderBy(row => row.Id).ToListAsync(token);
 
     private async Task<DateTimeOffset> NextSentAtAsync(Guid conversationId, DateTimeOffset joinedAt, CancellationToken token)
     {
@@ -183,15 +270,6 @@ internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listi
         return new[] { now, floor, joinedAt }.Max();
     }
 
-    private Task<ParticipantRow?> FindMembershipAsync(Guid userId, Guid conversationId, CancellationToken token) =>
-        db.Set<ParticipantRow>().AsNoTracking().SingleOrDefaultAsync(row =>
-            row.ConversationId == conversationId && row.UserId == userId && row.LeftAt == null, token);
-
-    private IQueryable<ChatMessageRow> Visible(Guid userId, Guid conversationId) =>
-        db.Set<ChatMessageRow>().AsNoTracking().Where(row => row.ConversationId == conversationId &&
-            db.Set<ParticipantRow>().Any(period => period.ConversationId == conversationId && period.UserId == userId &&
-                period.JoinedAt <= row.SentAt && (period.LeftAt == null || row.SentAt < period.LeftAt)));
-
     private async Task<MessageView[]> ProjectAsync(Guid userId, Guid conversationId, IReadOnlyCollection<ChatMessageRow> rows,
         CancellationToken token)
     {
@@ -200,19 +278,32 @@ internal sealed class ChatMessages(TroneeDbContext db, PublicListingLookup listi
         var available = await listings.FindAsync(
             [.. rows.Where(row => row.SharedRentalPropertyId != null).Select(row => row.SharedRentalPropertyId!.Value).Distinct()],
             [.. rows.Where(row => row.SharedRoomId != null).Select(row => row.SharedRoomId!.Value).Distinct()], token);
+        var attachments = (await ReadAttachmentsAsync([.. rows.Select(row => row.Id)], token)).ToLookup(row => row.ChatMessageId,
+            row => new AttachmentView(row.Id, row.FileName, row.MimeType, row.SizeBytes));
         return [.. rows.Select(row => new MessageView(row.Id, row.Body,
             (row.SharedRoomId ?? row.SharedRentalPropertyId) is not { } shared ? null
                 : available.TryGetValue(shared, out var listing)
                     ? new(true, listing.PropertyId, listing.RoomId, listing.PropertyName, listing.RoomNumber,
                         listing.LowestRent, listing.HasRentTiers)
                     : new(false),
-            mine.Contains(row.SenderParticipantId), row.SentAt))];
+            [.. attachments[row.Id]], mine.Contains(row.SenderParticipantId), row.SentAt))];
     }
 
     private static string Cursor(ChatMessageRow row) => NotificationEndpoints.WriteCursor(new(row.SentAt, row.Id));
 
     private static IResult IdConflict() => IdentityEndpoints.Problem(409, "chat_message_id_conflict",
         "Mã tin nhắn này đã được dùng cho nội dung khác.");
+
+    /// <summary>The checked content of one send request.</summary>
+    private sealed record Draft(Guid Id, string? Body, SharedListingInput? Listing, IReadOnlyList<AttachmentInput> Attachments)
+    {
+        public Guid? SharedPropertyId => Listing is { RoomId: null } ? Listing.PropertyId : null;
+        public Guid? SharedRoomId => Listing?.RoomId;
+
+        public bool HasSameFiles(IReadOnlyList<ChatAttachmentRow> saved) => saved.Count == Attachments.Count &&
+            saved.Zip(Attachments).All(pair => pair.First.ObjectKey == StoredFiles.ChatKey(pair.Second.UploadId) &&
+                pair.First.FileName == FileNames.Clean(pair.Second.FileName, FileFormats.FromContentType(pair.First.MimeType)!.Value));
+    }
 }
 
 internal static class ChatListings
