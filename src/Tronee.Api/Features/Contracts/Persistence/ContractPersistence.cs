@@ -1,0 +1,87 @@
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Rental.Application;
+using Tronee.Api.Features.Rental.Persistence;
+using Tronee.Api.Infrastructure;
+
+namespace Tronee.Api.Features.Contracts.Persistence;
+
+internal static class ContractPersistence
+{
+    public static void Configure(ModelBuilder model)
+    {
+        var contracts = model.Entity<RentalContractRow>();
+        contracts.ToTable("RentalContracts", table =>
+        {
+            table.HasCheckConstraint("CK_RentalContracts_Terms", """
+                "EndDate" > "StartDate" AND "MonthlyRent" > 0 AND "PaymentDay" BETWEEN 1 AND 28 AND "OccupantCount" > 0
+                """);
+            table.HasCheckConstraint("CK_RentalContracts_Status", """
+                "Status" IN ('Preparing', 'PendingSignatures', 'Signed', 'Active', 'AwaitingHandover', 'AwaitingSettlement',
+                    'Completed', 'SigningExpired')
+                AND ("Status" = 'Preparing') = ("SigningDeadlineAt" IS NULL)
+                AND ("DocumentIssueAt" IS NOT NULL OR NOT "DocumentIssueEscalated")
+                AND "UpdatedAt" >= "CreatedAt"
+                """);
+        });
+        contracts.HasKey(row => row.RentalRequestId);
+        contracts.Property(row => row.RentalRequestId).ValueGeneratedNever();
+        contracts.Property(row => row.MonthlyRent).HasPrecision(14, 2);
+        contracts.Property(row => row.Status).HasConversion<string>().HasMaxLength(20);
+        contracts.HasOne<RentalRequestRow>().WithOne().HasForeignKey<RentalContractRow>(row => row.RentalRequestId)
+            .OnDelete(DeleteBehavior.Restrict);
+        contracts.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.PrimaryTenantUserId).OnDelete(DeleteBehavior.Restrict);
+
+        var files = model.Entity<ContractFileRow>();
+        files.ToTable("ContractFiles", table => table.HasCheckConstraint("CK_ContractFiles_Values", """
+            "FileKind" IN ('SigningOriginal', 'FullySigned') AND btrim("ObjectKey") <> '' AND octet_length("Sha256Hash") = 32
+            """));
+        files.HasKey(row => row.Id);
+        files.Property(row => row.Id).ValueGeneratedNever();
+        files.Property(row => row.FileKind).HasConversion<string>().HasMaxLength(30);
+        files.HasIndex(row => row.ObjectKey).IsUnique();
+        files.HasOne<RentalContractRow>().WithMany().HasForeignKey(row => row.RentalContractId).OnDelete(DeleteBehavior.Restrict);
+
+        var sessions = model.Entity<ContractSigningSessionRow>();
+        sessions.ToTable("ContractSigningSessions", table => table.HasCheckConstraint("CK_ContractSigningSessions_Status", """
+            "Status" IN ('DocumentRecovery', 'AwaitingSignatures', 'VerifyingSignatures', 'Finalizing', 'OperationalReview',
+                'Completed', 'Expired')
+            AND ("Status" = 'Completed') = ("FullySignedFileId" IS NOT NULL)
+            AND "FullySignedFileId" IS DISTINCT FROM "SigningOriginalFileId"
+            """));
+        sessions.HasKey(row => row.Id);
+        sessions.Property(row => row.Id).ValueGeneratedNever();
+        sessions.Property(row => row.Status).HasConversion<string>().HasMaxLength(30);
+        sessions.HasOne<ContractFileRow>().WithMany().HasForeignKey(row => row.SigningOriginalFileId).OnDelete(DeleteBehavior.Restrict);
+        sessions.HasOne<ContractFileRow>().WithOne().HasForeignKey<ContractSigningSessionRow>(row => row.FullySignedFileId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        var signatures = model.Entity<ContractSignatureRow>();
+        signatures.ToTable("ContractSignatures", table => table.HasCheckConstraint("CK_ContractSignatures_Party", """
+            "SignerParty" IN ('Tenant', 'Landlord', 'IncomingTenant')
+            """));
+        signatures.HasKey(row => new { row.SigningSessionId, row.SignerParty });
+        signatures.Property(row => row.SignerParty).HasConversion<string>().HasMaxLength(30);
+        signatures.HasOne<ContractSigningSessionRow>().WithMany().HasForeignKey(row => row.SigningSessionId)
+            .OnDelete(DeleteBehavior.Restrict);
+        signatures.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.SignerUserId).OnDelete(DeleteBehavior.Restrict);
+    }
+
+    /// <summary>Sessions of the original contract. The session table does not repeat the contract ID of its files.</summary>
+    public static IQueryable<ContractSigningSessionRow> Sessions(TroneeDbContext db, Guid rentalRequestId) =>
+        from session in db.Set<ContractSigningSessionRow>().AsNoTracking()
+        join original in db.Set<ContractFileRow>() on session.SigningOriginalFileId equals original.Id
+        where original.RentalContractId == rentalRequestId
+        select session;
+
+    // Worked out from the stored contract, so it cannot disagree with it.
+    public static async Task<SigningResolution> ReadResolutionAsync(TroneeDbContext db, Guid rentalRequestId, CancellationToken token)
+    {
+        if (await db.Set<RentalContractRow>().AsNoTracking().SingleOrDefaultAsync(row => row.RentalRequestId == rentalRequestId, token)
+            is not { } contract)
+            return SigningResolution.Pending;
+
+        var stage = await Sessions(db, rentalRequestId).Select(session => (SigningStage?)session.Status).SingleOrDefaultAsync(token);
+        return RentalContract.ResolutionOf(contract.Status, stage, contract.DocumentIssueAt is not null, contract.DocumentIssueEscalated);
+    }
+}

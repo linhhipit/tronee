@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental.Application;
@@ -138,7 +139,7 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             Task.FromResult<Guid?>(null);
 
         public Task<SigningResolution> GetSigningResolutionAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
-            Task.FromResult(SigningResolution.Pending);
+            ContractPersistence.ReadResolutionAsync(db, rentalRequestId, cancellationToken);
 
         public Task<bool> TryAcceptTransactionAsync(Guid rentalRequestId, Guid transactionId, CancellationToken cancellationToken) =>
             throw DepositPaymentsAreClosed();
