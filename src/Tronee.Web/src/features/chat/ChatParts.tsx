@@ -30,6 +30,7 @@ export function Composer({
   body,
   sending,
   error,
+  autoFocus,
   onChange,
   onSend,
   children,
@@ -38,6 +39,7 @@ export function Composer({
   readonly body: string;
   readonly sending: boolean;
   readonly error: string | null;
+  readonly autoFocus?: boolean;
   readonly onChange: (body: string) => void;
   readonly onSend: () => void;
   readonly children?: ReactNode;
@@ -60,6 +62,7 @@ export function Composer({
         maxLength={maxBodyLength}
         value={body}
         readOnly={sending}
+        autoFocus={autoFocus}
         aria-describedby="chat-message-left"
         aria-invalid={empty}
         onChange={(event) => {

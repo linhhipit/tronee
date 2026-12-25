@@ -84,6 +84,10 @@ test('errors say what to do and never claim an unclear send', () => {
   assert.match(text(429, 'chat_rate_limited', 20), /chờ 20 giây/);
   assert.match(text(429, 'chat_rate_limited', 3_000), /chờ 50 phút/);
   assert.match(text(503, 'chat_busy', 1), /chưa được gửi.*chờ 1 giây/);
+  assert.match(text(400, 'chat_message_invalid'), /không quá 2000 ký tự/);
+  assert.match(text(400, 'chat_message_characters_invalid'), /ký tự ẩn/);
+  assert.match(text(400, 'chat_message_id_missing'), /thiếu mã tin/);
+  assert.match(text(404, 'chat_rental_request_not_found'), /yêu cầu thuê/);
   assert.match(text(503, 'session_check_interrupted'), /chưa được gửi/);
   assert.match(sendErrorMessage(new TypeError('offline')), /Chưa rõ/);
   assert.match(text(500, 'request_failed'), /Chưa rõ/);
