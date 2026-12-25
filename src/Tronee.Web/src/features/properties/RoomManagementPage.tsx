@@ -626,8 +626,9 @@ function RoomManagement({
         <h2>{isCreateMode ? 'Thông tin phòng nháp' : 'Thông tin phòng'}</h2>
         {!canEditDraft && (
           <p className="prop-muted">
-            Chỉ có thể sửa thông tin nháp khi phòng đang trống và đang ẩn. Bạn
-            vẫn có thể cập nhật giá, ảnh hoặc gỡ công khai bên dưới.
+            Chỉ có thể sửa thông tin nháp khi phòng còn trống hoặc đã giữ chỗ,
+            và đang ẩn. Bạn vẫn có thể cập nhật giá, ảnh hoặc gỡ công khai bên
+            dưới.
           </p>
         )}
 

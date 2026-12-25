@@ -594,7 +594,7 @@ function knownErrorMessage(error: unknown): string | null {
       case 'room_invalid_price':
         return 'Giá phòng hoặc bậc giá theo số người chưa hợp lệ.';
       case 'room_state_conflict':
-        return 'Chỉ có thể sửa thông tin nháp khi phòng đang trống và đang ẩn.';
+        return 'Chỉ có thể sửa thông tin nháp khi phòng còn trống hoặc đã giữ chỗ, và đang ẩn.';
       case 'room_parent_property_not_published':
         return 'Thiếu điều kiện công khai phòng: tài sản cha phải được công khai trước.';
       case 'room_rental_policy_required':
