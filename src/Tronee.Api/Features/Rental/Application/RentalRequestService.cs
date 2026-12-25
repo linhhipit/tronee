@@ -137,6 +137,9 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             }
 
             await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Cancelled, now), token);
+            // Only an accepted request held the period, so only then does the landlord need to know it is free again.
+            if (request.Status == RentalRequestStatus.Accepted)
+                await StageNoticeAsync(tx, request, RentalNotificationEvent.Withdrawn, now, token);
             return RentalOutcome.Cancelled;
         }, token);
 
@@ -369,6 +372,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             return false;
 
         await tx.SaveRequestAsync(request.Transition(RentalRequestStatus.Expired, now), token);
+        await StageNoticeAsync(tx, request, RentalNotificationEvent.Expired, now, token);
         return true;
     }
 
@@ -417,7 +421,8 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         var (kind, recipient, workspace) = source switch
         {
             RentalNotificationEvent.Requested => (RentalNotificationKind.RentalRequested, request.LandlordUserId, RentalWorkspace.Landlord),
-            RentalNotificationEvent.Accepted or RentalNotificationEvent.Rejected =>
+            RentalNotificationEvent.Withdrawn => (RentalNotificationKind.RentalWithdrawn, request.LandlordUserId, RentalWorkspace.Landlord),
+            RentalNotificationEvent.Accepted or RentalNotificationEvent.Rejected or RentalNotificationEvent.Expired =>
                 (RentalNotificationKind.RentalResult, request.ApplicantUserId, RentalWorkspace.Tenant),
             RentalNotificationEvent.DepositDue => (RentalNotificationKind.DepositDue, request.ApplicantUserId, RentalWorkspace.Tenant),
             _ => (RentalNotificationKind.DepositReconciled, request.ApplicantUserId, RentalWorkspace.Tenant)

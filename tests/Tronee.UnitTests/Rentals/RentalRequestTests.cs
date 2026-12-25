@@ -392,9 +392,30 @@ public sealed class RentalRequestTests
         var id = await fixture.SubmitAsync();
         fixture.Clock.Now = new DateTimeOffset(fixture.Period.Start.AddDays(1), TimeOnly.MinValue, TimeSpan.FromHours(7)).AddTicks(-1);
         Assert.Equal(RentalOutcome.InvalidState, (await fixture.Service.ExpirePendingAsync(id)).Outcome);
+        Assert.Single(fixture.Notices);
         fixture.Clock.Now = fixture.Clock.Now.AddTicks(1);
         Assert.Equal(RentalOutcome.Expired, (await fixture.Service.ExpirePendingAsync(id)).Outcome);
         Assert.Equal(RentalOutcome.Expired, (await fixture.Service.AcceptAsync(id, fixture.Owner)).Outcome);
+        Assert.Equal(2, fixture.Notices.Count);
+        var notice = fixture.Notices[(new(id, RentalNotificationEvent.Expired), fixture.Applicant)];
+        Assert.Equal((RentalNotificationKind.RentalResult, RentalWorkspace.Tenant), (notice.Kind, notice.Workspace));
+    }
+
+    [Fact]
+    public async Task Q15_LandlordLearnsOnlyOfTheWithdrawalOfAnAcceptedRequest()
+    {
+        var pending = await fixture.SubmitAsync();
+        Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(pending, fixture.Applicant)).Outcome);
+        Assert.Single(fixture.Notices);
+
+        var accepted = await fixture.AcceptNewAsync();
+        var before = fixture.Notices.Count;
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(accepted, fixture.Applicant)).Outcome);
+        Assert.Equal(before + 1, fixture.Notices.Count);
+        var notice = fixture.Notices[(new(accepted, RentalNotificationEvent.Withdrawn), fixture.Owner)];
+        Assert.Equal((RentalNotificationKind.RentalWithdrawn, RentalWorkspace.Landlord, RentalNotificationPartyRole.Landlord),
+            (notice.Kind, notice.Workspace, notice.RecipientRole));
     }
 
     [Fact]
