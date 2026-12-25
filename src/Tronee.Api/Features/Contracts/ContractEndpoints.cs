@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 
@@ -34,6 +35,9 @@ internal static class ContractEndpoints
             ListAsync(side, status, offset, user, queries, token));
         group.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
             await queries.FindAsync(side, PropertyEndpoints.ActorId(user), id, token) is { } contract ? Results.Ok(contract) : NotFound());
+        group.MapGet("/{id:guid}/documents/{documentId:guid}", (Guid id, Guid documentId, ClaimsPrincipal user, ContractQueries queries,
+            StoredFiles files, HttpContext context, ILogger<ContractQueries> logger, CancellationToken token) =>
+            DownloadAsync(side, id, documentId, user, queries, files, context.Response, logger, token));
     }
 
     private static async Task<IResult> ListAsync(ContractSide side, string? status, int? offset, ClaimsPrincipal user,
@@ -50,6 +54,29 @@ internal static class ContractEndpoints
         return offset is < 0
             ? InvalidFilter("Vị trí bắt đầu danh sách không hợp lệ.")
             : Results.Ok(await queries.ListAsync(side, PropertyEndpoints.ActorId(user), selected, offset ?? 0, token));
+    }
+
+    // The file goes through the API, so access is checked on every download and there is no link to pass on.
+    private static async Task<IResult> DownloadAsync(ContractSide side, Guid id, Guid documentId, ClaimsPrincipal user,
+        ContractQueries queries, StoredFiles files, HttpResponse response, ILogger logger, CancellationToken token)
+    {
+        if (await queries.FindDocumentAsync(side, PropertyEndpoints.ActorId(user), id, documentId, token) is not { } document)
+            return IdentityEndpoints.Problem(404, "contract_document_not_found", "Không tìm thấy tài liệu hợp đồng.");
+
+        byte[] content;
+        try
+        {
+            content = await files.ReadContractAsync(document.ObjectKey, document.Sha256Hash, token);
+        }
+        catch (ObjectStorageException error)
+        {
+            logger.LogError("Contract document {DocumentId} was not sent: {Reason}", documentId, error.Message);
+            return IdentityEndpoints.Problem(503, "contract_document_unavailable",
+                "Tài liệu hợp đồng tạm thời chưa tải được. Vui lòng thử lại sau.");
+        }
+
+        response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
+        return Results.File(content, FileFormats.ContentType(FileFormat.Pdf), $"contract-{documentId:N}.pdf");
     }
 
     // One answer for an unknown contract and for one of other people, so a guessed ID reveals nothing.

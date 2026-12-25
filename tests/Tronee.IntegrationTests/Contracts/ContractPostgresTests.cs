@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +12,7 @@ using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Features.Rental.Persistence;
+using Tronee.IntegrationTests.Files;
 using Tronee.IntegrationTests.Rentals;
 
 namespace Tronee.IntegrationTests.Contracts;
@@ -250,9 +252,9 @@ public sealed partial class ContractPostgresTests
         public bool DocumentReady { get; set; } = true;
         public bool HashDocuments { get; set; } = true;
 
-        public static async Task<ContractTest> StartAsync(bool whole = false)
+        public static async Task<ContractTest> StartAsync(bool whole = false, FakeS3Server? storage = null)
         {
-            var test = new ContractTest(await RentalPostgresFixture.StartAsync());
+            var test = new ContractTest(await RentalPostgresFixture.StartAsync(storage));
             test.App = test.Rentals.CreateApp();
             test.Landlord = await test.Rentals.AccountAsync(AuthRoles.Landlord);
             test.Tenant = await test.Rentals.AccountAsync();
@@ -301,10 +303,12 @@ public sealed partial class ContractPostgresTests
         public FinalSigningEvidence Final(ContractSigningView opened) => new(Document(), opened.SessionId!.Value, opened.Original!.Id);
         public SigningDocument? RenderOriginal(HeldRentalRequest input) => DocumentReady ? Document() : null;
 
+        public static byte[] Content(Guid id) => Encoding.ASCII.GetBytes($"%PDF-1.7 synthetic {id:N} %%EOF");
+
         private SigningDocument Document()
         {
             var id = Guid.NewGuid();
-            return new(id, $"fixtures/contracts/{id:N}", HashDocuments ? Convert.ToHexString(SHA256.HashData(id.ToByteArray())) : null);
+            return new(id, $"contracts/{id:N}", HashDocuments ? Convert.ToHexString(SHA256.HashData(Content(id))) : null);
         }
 
         public async Task<ContractSigningView> CompleteAsync()

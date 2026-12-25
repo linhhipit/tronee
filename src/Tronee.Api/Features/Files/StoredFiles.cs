@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Files.Domain;
 using Tronee.Api.Features.Property;
@@ -34,6 +35,7 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
     public const string StagedPrefix = "staged/";
     public const string EvidencePrefix = "evidence/";
     public const string ListingPrefix = "listing/";
+    public const string ContractPrefix = "contracts/";
     // The bucket lifecycle rule removes staged objects after two days, always later than this limit.
     public static readonly TimeSpan StagedLifetime = TimeSpan.FromHours(24);
 
@@ -180,6 +182,26 @@ internal sealed class StoredFiles(FileBuckets buckets, TroneeDbContext db, TimeP
         file.Dispose();
         throw new ObjectStorageException("returned an unexpected length");
     }
+
+    /// <summary>
+    /// Reads a contract document and checks it against the hash saved with its record, before any byte is sent.
+    /// The caller authorizes access to the record first.
+    /// </summary>
+    public Task<byte[]> ReadContractAsync(string objectKey, byte[] sha256, CancellationToken token) =>
+        WithinBudgetAsync(async limited =>
+        {
+            if (!IsKey(objectKey, ContractPrefix))
+                throw new ObjectStorageException("has no valid key for the contract document");
+            using var file = await PrivateBucket.GetAsync(objectKey, limited) ??
+                throw new ObjectStorageException("has no file for the contract document");
+            if (file.Info.Length is < 1 or > MaximumBytes)
+                throw new ObjectStorageException("returned an unexpected length");
+
+            var content = await ReadAllAsync(file, limited);
+            return CryptographicOperations.FixedTimeEquals(SHA256.HashData(content), sha256)
+                ? content
+                : throw new ObjectStorageException("returned a contract document that does not match its saved hash");
+        }, token);
 
     private (FileFormat Format, DateTimeOffset UploadedAt)? CheckStaged(StoredObjectInfo staged, UploadScope expected)
     {
