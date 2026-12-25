@@ -3,18 +3,21 @@ using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
+using Tronee.Api.Features.Rental;
 using Tronee.Api.Infrastructure;
 
 namespace Tronee.Api.Features.Communication.Chat;
 
 internal sealed record OpenConversationRequest(Guid PropertyId, Guid? RoomId);
+internal sealed record OpenRentalConversationRequest(Guid RentalRequestId);
 internal sealed record LastMessageView(string? Preview, bool HasListing, bool IsMine, DateTimeOffset SentAt);
 internal sealed record ConversationView(Guid Id, string Title, LastMessageView? LastMessage, int UnreadCount,
     DateTimeOffset ActivityAt);
 internal sealed record ConversationPage(IReadOnlyList<ConversationView> Items, string? NextCursor);
 
 /// <summary>Opens direct conversations and reads the inbox. Every read starts from an active membership of the caller.</summary>
-internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup listings, ChatLimits limits, TimeProvider clock)
+internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup listings, RentalRequestParties rentals,
+    ChatLimits limits, TimeProvider clock)
 {
     internal const int UnreadCap = 100;
     private const int PreviewLength = 160;
@@ -24,10 +27,20 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
         var listing = await ChatListings.FindOneAsync(listings, input.PropertyId, input.RoomId, token);
         if (listing is null)
             return IdentityEndpoints.Problem(404, "chat_listing_unavailable", "Chỗ này không còn công khai nên chưa thể mở cuộc trò chuyện.");
-        if (listing.OwnerUserId == userId)
-            return IdentityEndpoints.Problem(409, "chat_own_listing", "Đây là chỗ cho thuê của bạn.");
+        return listing.OwnerUserId == userId
+            ? IdentityEndpoints.Problem(409, "chat_own_listing", "Đây là chỗ cho thuê của bạn.")
+            : await OpenDirectAsync(userId, listing.OwnerUserId, token);
+    }
 
-        var (low, high) = ChatRules.Pair(userId, listing.OwnerUserId);
+    /// <summary>The two sides of a rental request can always write to each other, also when the place is no longer public.</summary>
+    public async Task<IResult> OpenFromRentalRequestAsync(Guid userId, Guid rentalRequestId, CancellationToken token) =>
+        await rentals.FindOtherPartyAsync(userId, rentalRequestId, token) is { } other
+            ? await OpenDirectAsync(userId, other, token)
+            : IdentityEndpoints.Problem(404, "chat_rental_request_not_found", "Không tìm thấy yêu cầu thuê.");
+
+    private async Task<IResult> OpenDirectAsync(Guid userId, Guid otherUserId, CancellationToken token)
+    {
+        var (low, high) = ChatRules.Pair(userId, otherUserId);
         var pair = db.Set<ConversationRow>().AsNoTracking().Where(row =>
             row.Type == ConversationType.Direct && row.DirectUserLowId == low && row.DirectUserHighId == high)
             .Select(row => (Guid?)row.Id);

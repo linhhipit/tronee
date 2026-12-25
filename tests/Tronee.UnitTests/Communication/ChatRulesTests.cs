@@ -22,6 +22,10 @@ public sealed class ChatRulesTests
         Assert.False(ChatRules.TryNormalizeBody(new string('ă', ChatRules.MaximumBodyLength + 1), out _));
         Assert.False(ChatRules.TryNormalizeBody("a\0b", out _));
         Assert.False(ChatRules.TryNormalizeBody("a\u001bb", out _));
+        Assert.True(ChatRules.HasForbiddenCharacter("a\u001bb"));
+        Assert.False(ChatRules.HasForbiddenCharacter(new string('ă', ChatRules.MaximumBodyLength + 1)));
+        Assert.False(ChatRules.HasForbiddenCharacter("dòng một\r\n\tdòng hai\r"));
+        Assert.False(ChatRules.HasForbiddenCharacter(null));
     }
 
     [Fact]

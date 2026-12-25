@@ -28,6 +28,9 @@ internal static class ChatEndpoints
         chat.MapPost("", (OpenConversationRequest input, ClaimsPrincipal user, ChatConversations conversations, CancellationToken token) =>
             conversations.OpenAsync(PropertyEndpoints.ActorId(user), input, token))
             .Produces<ConversationView>().Produces<ConversationView>(201).ProducesProblem(404).ProducesProblem(409).ProducesProblem(429);
+        chat.MapPost("/from-rental-request", (OpenRentalConversationRequest input, ClaimsPrincipal user, ChatConversations conversations,
+            CancellationToken token) => conversations.OpenFromRentalRequestAsync(PropertyEndpoints.ActorId(user), input.RentalRequestId, token))
+            .Produces<ConversationView>().Produces<ConversationView>(201).ProducesProblem(404).ProducesProblem(429);
         chat.MapGet("/{id:guid}", (Guid id, ClaimsPrincipal user, ChatConversations conversations, CancellationToken token) =>
             conversations.GetAsync(PropertyEndpoints.ActorId(user), id, token)).Produces<ConversationView>().ProducesProblem(404);
         chat.MapGet("/{id:guid}/messages", ReadMessagesAsync).Produces<MessagePage>().ProducesProblem(400).ProducesProblem(404);
