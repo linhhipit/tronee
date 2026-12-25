@@ -388,6 +388,42 @@ test('new messages are marked read only once somebody reads the end', async (t) 
   assert.equal(marks(), 'm1 m3');
 });
 
+test('a list that grows to show its end is read without a scroll', async (t) => {
+  const app = await open(t, inConversation, [message('m1', 'Chào')]);
+  const { api, see, settle, show, has, scroll } = app;
+  const marks = () => api.writes.map(({ body }) => body.messageId).join(' ');
+  await see(() => marks() === 'm1', 'the first read mark');
+  const list = await scroll(100);
+  api.log.push(message('m2', 'Còn phòng'));
+  await show('visible');
+  await see(() => has('Còn phòng'), 'the new message');
+  await settle();
+  assert.equal(marks(), 'm1');
+
+  // A larger window or a turned phone changes the size and sends no scroll event.
+  Object.assign(list, { clientHeight: 1000, scrollTop: 0 });
+  await show('visible');
+  await see(() => marks() === 'm1 m2', 'the read mark after the resize');
+  api.log.push(message('m3', 'Mời bạn xem'));
+  await show('visible');
+  await see(() => marks() === 'm1 m2 m3', 'the next read mark');
+  assert.equal(list.scrollTop, 1000);
+});
+
+test('a list that shrinks at its end still follows new messages', async (t) => {
+  const app = await open(t, inConversation, [message('m1', 'Chào')]);
+  const { api, see, show, scroll } = app;
+  const marks = () => api.writes.map(({ body }) => body.messageId).join(' ');
+  await see(() => marks() === 'm1', 'the first read mark');
+  const list = await scroll(700);
+  // The keyboard of a phone covers a part of the list.
+  Object.assign(list, { clientHeight: 100 });
+  api.log.push(message('m2', 'Còn phòng'));
+  await show('visible');
+  await see(() => marks() === 'm1 m2', 'the read mark of the new message');
+  assert.equal(list.scrollTop, 1000);
+});
+
 test('older messages load above and the whole gap loads below', async (t) => {
   const log = ['a1', 'a2', 'a3', 'a4', 'a5'].map((id) => message(id, id));
   const { api, container, see, show, has } = await open(
