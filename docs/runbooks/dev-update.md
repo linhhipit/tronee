@@ -7,6 +7,7 @@ Quy trình đưa DEV từ `90c3ee93` lên bản mới (D57-177). PO chạy từn
 | 1 | Mạng, key ring, role, migration, API và Web từ `develop`, địa giới, Tunnel | `90c3ee93` |
 | 2 | Email vào Mailpit, C5, kho tệp. Có sẵn migration MFA và KYC | Bản đợt 1, vẫn chạy trên schema của đợt 2 (mục 6.1) |
 | 3 | KYC mô phỏng, MFA Admin, màn duyệt khu trọ | Bản đợt 2, hoặc bản đợt 1 (mục 6.1) |
+| 4 | Tìm phòng, yêu cầu thuê, chat, tiện ích, yêu thích (mục 5.3) | `78c2dcfe` (mục 6.1) |
 
 Mỗi đợt có sao lưu riêng. Khôi phục thử chạy sau đợt 1 và phải đạt trước đợt 2.
 
@@ -27,7 +28,7 @@ Mỗi đợt có sao lưu riêng. Khôi phục thử chạy sau đợt 1 và ph�
 
 1. SHA đầy đủ đã merge vào `develop`, CI đạt trên đúng SHA đó.
 2. Tệp Git bundle chứa SHA, kèm SHA-256 của tệp.
-3. Xác nhận đã dừng việc nặng trên máy. **PO báo TL trước khối 2.4 ít nhất 15 phút**: máy có 2 CPU và đang chạy các worker.
+3. Xác nhận đã dừng việc nặng trên máy. **PO báo TL trước khối 2.4 ít nhất 15 phút**: máy có 4 CPU và đang chạy các worker.
 4. Đợt 2 và đợt 3: kết quả chạy bản đang dùng trên cơ sở dữ liệu đã có migration và quyền của bản mới. Chưa có thì không bắt đầu, kể cả khi bản mới không thêm migration, vì bước `migrate` luôn đặt lại quyền của role runtime.
    - Đợt 2: đã có, xem bảng ở mục 6.1. Chỉ đúng khi bản đợt 1 là `352e62d1` và bản đợt 2 không có migration hay quyền nào khác bản đã thử.
    - Đợt 3: chưa có. TL chạy thử sau khi chốt SHA của đợt 3.
@@ -370,6 +371,61 @@ RUN
 
 Lệnh `--reset-admin-mfa` chạy bằng role runtime, xoá đăng ký MFA và thu hồi mọi phiên của Admin. Sau đó Admin đăng nhập và bật MFA lại.
 
+### 5.3. Đợt 4
+
+Từ `78c2dcfe` lên bản có tìm phòng, yêu cầu thuê, chat, tiện ích và yêu thích. PO đã đồng ý ngày 29/12, muộn nhất 30/12 (D57-183).
+
+1. Có kết quả chạy `78c2dcfe` trên cơ sở dữ liệu mới, trên đúng SHA sẽ đưa lên (mục 2.1).
+2. Làm lại 2.1 đến 2.5 với SHA mới.
+3. Sao lưu và khôi phục thử bản vừa sao lưu. Chưa có `OK rehearse` thì không đi tiếp:
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" backup before-wave-4
+python3 -B "$update" rehearse "$(ls -d /var/backups/tronee-dev/*-before-wave-4 | tail -1)"
+RUN
+```
+
+4. Ngắt Tunnel rồi mới chạy migration. **Bước này bắt buộc:** migration `AddListingPublishedAt` khóa bảng phòng và tài sản. Nếu có người đang xem tin trên bản cũ, hai bên có thể khóa chéo và migration dừng giữa chừng.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" tunnel --stop
+python3 -B "$update" migrate "$manifest" "$revision"
+python3 -B "$update" check-db
+python3 -B "$update" service-types "$manifest" "$revision"
+python3 -B "$update" amenities "$manifest" "$revision"
+python3 -B "$update" deploy "$manifest" "$revision"
+RUN
+```
+
+Mong đợi `OK` ở cả sáu bước. Lỗi trước `deploy` thì DEV vẫn chạy bản cũ và Tunnel vẫn ngắt: báo TL. Lỗi ở `deploy` thì chạy mục 6.1.
+
+5. Gọi thử trang tìm phòng cho tới khi ba lần liền trả lời được, rồi mới mở lại Tunnel bằng khối 3.8. Lần tìm đầu tiên sau khi API khởi động chậm và có thể lỗi 500.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+web=$(docker ps -q --filter label=com.docker.compose.project=tronee-dev-apps --filter label=com.docker.compose.service=web)
+good=0
+for n in 1 2 3 4 5 6 7 8 9 10; do
+    if docker exec "$web" wget -T 30 -q -O /dev/null http://127.0.0.1:8080/api/public/listings </dev/null; then good=$((good + 1)); else good=0; sleep 2; fi
+    test "$good" -lt 3 || { echo "OK warm-up sau $n lần"; exit 0; }
+done
+echo 'STOP: tìm phòng chưa trả lời ổn định'; exit 1
+RUN
+```
+
+6. Sao lưu sau khi cập nhật bằng `backup after-wave-4`.
+
+Quay về `78c2dcfe` bằng mục 6.1: dữ liệu của bản mới vẫn được giữ, nhưng bản cũ không hiện yêu cầu thuê, chat, tiện ích và yêu thích.
+
 ## 6. Quay lại
 
 | Tình huống | Chọn |
@@ -500,6 +556,8 @@ python3 -B "$update" check-db
 python3 -B "$update" deploy "$manifest" "$revision"
 RUN
 ```
+
+Bản sao lưu chụp trước đợt 4 chưa có danh mục dịch vụ và tiện ích. Khôi phục bản đó rồi chạy lại bản mới thì phải chạy lại `service-types` và `amenities` sau `migrate`, trước `deploy`. Thiếu bước này thì hai danh mục trống.
 
 Nếu `STOP` trước dòng `Database restored`, dữ liệu cũ còn nguyên nhưng API và Web có thể đã dừng. Chạy khối ngay trên để bật lại bản hiện tại. Nếu `STOP` sau dòng đó, cơ sở dữ liệu đã thay xong: báo TL trước khi làm tiếp.
 
