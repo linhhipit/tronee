@@ -2,6 +2,9 @@ import type { RouteObject } from 'react-router';
 import { adminMfaPath } from '../features/access/adminMfaApi';
 import { PropertyReviewPage } from '../features/administration/PropertyReviewPage';
 import { PropertyReviewQueuePage } from '../features/administration/PropertyReviewQueuePage';
+import { ConversationPage } from '../features/chat/ConversationPage';
+import { InboxPage } from '../features/chat/InboxPage';
+import { NewConversationPage } from '../features/chat/NewConversationPage';
 import {
   AccountPage,
   LoginPage,
@@ -34,6 +37,21 @@ const noticeFeature: ShellFeature = {
     { path: '/hop-dong/:id', element: <NoticeRoutes contract /> },
   ],
   paths: { notifications: '/thong-bao' },
+};
+
+const chatFeature: ShellFeature = {
+  routes: [],
+  accountRoutes: [
+    { path: '/tin-nhan', element: <InboxPage /> },
+    { path: '/tin-nhan/:conversationId', element: <ConversationPage /> },
+    // The entry points for the public pages of a property and of a room.
+    { path: '/tin-nhan/moi/:propertyId', element: <NewConversationPage /> },
+    {
+      path: '/tin-nhan/moi/:propertyId/phong/:roomId',
+      element: <NewConversationPage />,
+    },
+  ],
+  paths: { chat: '/tin-nhan' },
 };
 
 const accountFeature: ShellFeature = {
@@ -130,6 +148,7 @@ const rentalFeature: ShellFeature = {
 // Add a feature here. Its routes and menu items need no other change.
 const features: readonly ShellFeature[] = [
   noticeFeature,
+  chatFeature,
   accountFeature,
   listingFeature,
   accessFeature,
