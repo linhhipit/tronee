@@ -183,12 +183,9 @@ public sealed partial class RentalContract
         if (today >= Terms.EndDate)
         {
             CloseOccupancy(Terms.EndDate, _ => true);
-            Status = RentalContractStatus.AwaitingHandover;
         }
-        else if (today >= Terms.StartDate)
-        {
-            Status = RentalContractStatus.Active;
-        }
+
+        Status = StatusOn(Status, Terms.StartDate, Terms.EndDate, today);
     }
 
     internal ContractAppendixApplied Apply(ContractAppendix appendix, ContractTerms merged)

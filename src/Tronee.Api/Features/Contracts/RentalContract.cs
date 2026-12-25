@@ -41,6 +41,13 @@ public sealed partial class RentalContract
             Session = session
         };
 
+    // The stored status moves only when a command runs. Reads use this rule, so a new day shows at once.
+    internal static RentalContractStatus StatusOn(RentalContractStatus status, DateOnly start, DateOnly end, DateOnly today) =>
+        status is not (RentalContractStatus.Signed or RentalContractStatus.Active) ? status
+            : today >= end ? RentalContractStatus.AwaitingHandover
+            : today >= start ? RentalContractStatus.Active
+            : status;
+
     internal static SigningResolution ResolutionOf(RentalContractStatus status, SigningStage? stage,
         bool hasDocumentIssue, bool documentIssueEscalated) => (status, stage) switch
         {

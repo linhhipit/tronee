@@ -102,7 +102,9 @@ public sealed record ContractSigningView(Guid RentalRequestId, Guid? SessionId, 
     RentalContractStatus Status, DateTimeOffset? Deadline, SigningDocument? Original,
     SigningDocument? FinalDocument, IReadOnlyList<ContractSignature> Signatures)
 {
-    public string? StatusMessage => Stage is SigningStage.DocumentRecovery or SigningStage.VerifyingSignatures
+    public string? StatusMessage => MessageFor(Stage);
+
+    internal static string? MessageFor(SigningStage stage) => stage is SigningStage.DocumentRecovery or SigningStage.VerifyingSignatures
         or SigningStage.Finalizing or SigningStage.OperationalReview
         ? "Hệ thống đang kiểm tra và khôi phục tài liệu hợp đồng của bạn."
         : null;
