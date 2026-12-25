@@ -82,7 +82,12 @@ function RequestForm({
               'Chưa nhận được kết quả gửi. Hãy gửi lại, Tronee không tạo yêu cầu trùng.',
             ),
       );
-      if (code === 'rental_terms_changed' || code === 'rental_kyc_required')
+      // The terms on the page may be the reason. The dates stay for another try.
+      if (
+        code === 'rental_terms_changed' ||
+        code === 'rental_invalid_terms' ||
+        code === 'rental_kyc_required'
+      )
         reload();
       setSending(false);
     }

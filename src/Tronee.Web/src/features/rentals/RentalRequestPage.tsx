@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import type { AccountRequest } from '../identity/accountRequest';
 import { PropertyAccess } from '../properties/PropertyAccess';
@@ -30,30 +30,37 @@ const reasonLimit = 1000;
 const questions = {
   withdraw: {
     open: 'Rút yêu cầu',
-    text: 'Rút yêu cầu này? Chỗ đang giữ cho bạn, nếu có, sẽ được mở lại.',
+    title: 'Rút yêu cầu này?',
+    text: 'Chỗ đang giữ cho bạn, nếu có, sẽ được mở lại.',
     confirm: 'Xác nhận rút',
   },
   accept: {
     open: 'Chấp nhận',
+    title: 'Chấp nhận yêu cầu này?',
     text: 'Chấp nhận sẽ giữ chỗ này cho người thuê trong 24 giờ. Quá hạn mà chưa có cọc, yêu cầu hết hạn và chỗ được mở lại. Thanh toán cọc chưa mở trên Tronee.',
     confirm: 'Xác nhận chấp nhận',
   },
   reject: {
     open: 'Từ chối',
+    title: 'Từ chối yêu cầu này?',
     text: 'Người thuê sẽ thấy lý do này.',
     confirm: 'Xác nhận từ chối',
   },
 } as const;
 type ActionKind = keyof typeof questions;
 
+const focusOnMount = (node: HTMLElement | null) => node?.focus();
+
 function RentalDecision({
   kinds,
   run,
 }: {
   readonly kinds: readonly ActionKind[];
-  readonly run: (action: RentalAction) => Promise<void>;
+  // False when the action failed: the question and the reason stay.
+  readonly run: (action: RentalAction) => Promise<boolean>;
 }) {
   const [asked, setAsked] = useState<ActionKind | null>(null);
+  const [closed, setClosed] = useState<ActionKind | null>(null);
   const [reason, setReason] = useState('');
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -65,6 +72,7 @@ function RentalDecision({
           <button
             key={kind}
             type="button"
+            ref={kind === closed ? focusOnMount : undefined}
             className={kind === 'accept' ? 'btn-primary' : 'btn-secondary'}
             onClick={() => setAsked(kind)}
           >
@@ -81,13 +89,22 @@ function RentalDecision({
       return;
     }
     setBusy(true);
-    await run(kind === 'reject' ? { kind, reason: text } : { kind });
+    const done = await run(
+      kind === 'reject' ? { kind, reason: text } : { kind },
+    );
     setBusy(false);
-    setAsked(null);
+    if (done) setAsked(null);
   }
 
   return (
-    <div className="prop-card prop-form">
+    <div
+      className="prop-card prop-form"
+      role="group"
+      aria-labelledby="rental-question"
+    >
+      <h3 id="rental-question" tabIndex={-1} ref={focusOnMount}>
+        {questions[asked].title}
+      </h3>
       <p>{questions[asked].text}</p>
       {asked === 'reject' && (
         <>
@@ -124,7 +141,10 @@ function RentalDecision({
           type="button"
           className="btn-secondary"
           disabled={busy}
-          onClick={() => setAsked(null)}
+          onClick={() => {
+            setClosed(asked);
+            setAsked(null);
+          }}
         >
           Quay lại
         </button>
@@ -173,12 +193,14 @@ function RentalRequestDetail({
   );
   const { data: item, error, reload, replace } = useRentalData(load);
   const [failure, setFailure] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   useOpenedNotice(Boolean(item));
 
   async function run(action: RentalAction) {
     setFailure(null);
     try {
       replace(await changeRentalRequest(request, requestId, action));
+      return true;
     } catch (reason) {
       setFailure(
         rentalErrorMessage(
@@ -188,6 +210,10 @@ function RentalRequestDetail({
       );
       // The other side or the time limit may have changed the request.
       reload();
+      return false;
+    } finally {
+      // The used button goes away. The heading stays, above the result.
+      heading.current?.focus();
     }
   }
 
@@ -200,7 +226,9 @@ function RentalRequestDetail({
   return (
     <section className="prop-page">
       <header className="prop-header">
-        <h1>{title}</h1>
+        <h1 tabIndex={-1} ref={heading}>
+          {title}
+        </h1>
         <div className="prop-actions">
           <Link to={rentalListPaths[side]}>Về danh sách yêu cầu</Link>
         </div>

@@ -222,6 +222,46 @@ test('changed terms are shown again and the dates stay', async (t) => {
   );
 });
 
+test('terms refused by the server are read again and the dates stay', async (t) => {
+  let current: object = offer;
+  const { container, writes } = await open(t, 'send', (_path, init) => {
+    if (init?.method !== 'POST') return Response.json(current);
+    current = { ...offer, minimumMonths: 6 };
+    return problem(400, 'rental_invalid_terms');
+  });
+  await fill(container);
+  await press(container, 'Gửi yêu cầu');
+  assert.match(container.textContent, /chưa phù hợp với điều kiện cho thuê/);
+  assert.equal(valueOf(container, 'rental-start'), '2027-01-05');
+  assert.equal(valueOf(container, 'rental-end'), '2027-04-05');
+  assert.equal(writes().length, 1);
+  // The new shortest period is on the page, so the same dates are not sent again.
+  await press(container, 'Gửi yêu cầu');
+  assert.equal(writes().length, 1);
+  await change(container, 'rental-end', '2027-07-05');
+  await press(container, 'Gửi yêu cầu');
+  assert.equal(writes().length, 2);
+});
+
+test('a failed reload keeps the form and says so', async (t) => {
+  let broken = false;
+  const { container } = await open(t, 'send', (_path, init) => {
+    if (init?.method === 'POST') {
+      broken = true;
+      return problem(409, 'rental_terms_changed');
+    }
+    return broken ? new Response(null, { status: 503 }) : Response.json(offer);
+  });
+  await fill(container);
+  await press(container, 'Gửi yêu cầu');
+  assert.match(container.textContent, /Chưa tải được dữ liệu/);
+  assert.equal(valueOf(container, 'rental-start'), '2027-01-05');
+  broken = false;
+  await press(container, 'Thử lại');
+  assert.doesNotMatch(container.textContent, /Chưa tải được dữ liệu/);
+  assert.equal(valueOf(container, 'rental-end'), '2027-04-05');
+});
+
 test('a lost answer says that sending again is safe', async (t) => {
   const { container } = await open(t, 'send', (_path, init) => {
     if (init?.method === 'POST') throw new TypeError('offline');
@@ -355,6 +395,79 @@ test('rejecting needs a reason', async (t) => {
   assert.deepEqual(writes()[0]?.body, { reason: 'Phòng cần sửa.' });
   assert.match(container.textContent, /Lý do từ chối: Phòng cần sửa\./);
 });
+
+test('a typed reason survives a failed answer and a failed reload', async (t) => {
+  let broken = false;
+  const { container, writes } = await open(
+    t,
+    'detail',
+    (_path, init) => {
+      if (init?.method === 'POST') broken = true;
+      return broken
+        ? new Response(null, { status: 503 })
+        : Response.json(received);
+    },
+    'landlord',
+  );
+  await press(container, 'Từ chối');
+  await change(container, 'rental-reason', 'Phòng cần sửa.');
+  await press(container, 'Xác nhận từ chối');
+  assert.match(container.textContent, /Chưa nhận được kết quả/);
+  assert.match(container.textContent, /Chưa tải được dữ liệu/);
+  assert.match(container.textContent, /Phòng 101, Nhà trọ Hoa Sữa/);
+  assert.equal(valueOf(container, 'rental-reason'), 'Phòng cần sửa.');
+  broken = false;
+  await press(container, 'Thử lại');
+  assert.equal(valueOf(container, 'rental-reason'), 'Phòng cần sửa.');
+  await press(container, 'Xác nhận từ chối');
+  assert.equal(writes().length, 2);
+});
+
+// The text of the element with the keyboard focus, null when it left the page.
+function focused(container: FakeElement) {
+  const active = container.ownerDocument.activeElement;
+  let node: { parentNode: unknown } | null = active;
+  while (node && node !== container) node = node.parentNode as typeof node;
+  return node && active ? active.textContent : null;
+}
+
+for (const [side, action, question, confirm] of [
+  ['tenant', 'Rút yêu cầu', 'Rút yêu cầu này?', 'Xác nhận rút'],
+  ['landlord', 'Chấp nhận', 'Chấp nhận yêu cầu này?', 'Xác nhận chấp nhận'],
+  ['landlord', 'Từ chối', 'Từ chối yêu cầu này?', 'Xác nhận từ chối'],
+] as const)
+  test(`the keyboard focus follows the question: ${action}`, async (t) => {
+    const item = side === 'tenant' ? mine : received;
+    let answer = () => problem(409, 'rental_state_conflict');
+    const { container } = await open(
+      t,
+      'detail',
+      (_path, init) =>
+        init?.method === 'POST' ? answer() : Response.json(item),
+      side,
+    );
+    await press(container, action);
+    assert.equal(focused(container), question);
+    await press(container, 'Quay lại');
+    assert.equal(focused(container), action);
+    await press(container, action);
+    if (action === 'Từ chối')
+      await change(container, 'rental-reason', 'Phòng cần sửa.');
+    await press(container, confirm);
+    // The heading stands above the message about the refused action.
+    assert.equal(focused(container), 'Chi tiết yêu cầu thuê');
+    assert.match(container.textContent, /Yêu cầu đã đổi trạng thái/);
+    answer = () =>
+      Response.json({
+        ...item,
+        status: 'Cancelled',
+        canWithdraw: false,
+        canDecide: false,
+      });
+    await press(container, confirm);
+    assert.equal(focused(container), 'Chi tiết yêu cầu thuê');
+    assert.equal(findButton(container, confirm), null);
+  });
 
 test('a request that changed meanwhile is loaded again', async (t) => {
   let changed = false;
