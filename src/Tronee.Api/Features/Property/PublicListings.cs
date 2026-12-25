@@ -16,25 +16,26 @@ internal sealed record PublicListingRent(decimal Amount, int? Occupants, bool Is
 
 internal sealed record PublicListingCover(Guid Id, string? Url);
 
-internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia media)
+internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia media, TimeProvider clock)
 {
     public async Task<IResult> SearchAsync(PublicListingParameters input, CancellationToken token)
     {
         if (!PublicListingFilter.TryParse(input, out var filter))
             return PropertyEndpoints.Invalid("listing_invalid_filter", "Bộ lọc tìm phòng không hợp lệ. Vui lòng kiểm tra lại.");
 
-        // One snapshot for the page, its total and its covers.
+        var now = clock.GetUtcNow();
+        // One snapshot for the page, its total, its covers and its holds.
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
-        var matches = Rooms(filter).Concat(WholeProperties(filter));
+        var matches = Rooms(filter, now).Concat(WholeProperties(filter, now));
         var total = await matches.CountAsync(token);
         Match[] page = total <= filter.Offset ? [] : await matches
             .OrderByDescending(match => match.PublishedAt).ThenBy(match => match.Id)
             .Skip(filter.Offset).Take(filter.Limit).ToArrayAsync(token);
-        return Results.Ok(new PublicListingPage(await ProjectAsync(page, filter, token), total, filter.Offset, filter.Limit));
+        return Results.Ok(new PublicListingPage(await ProjectAsync(page, filter, now, token), total, filter.Offset, filter.Limit));
     }
 
     // Separate queries for the two pricing modes let PostgreSQL join the tiers instead of probing them for each room.
-    private IQueryable<Match> Rooms(PublicListingFilter filter)
+    private IQueryable<Match> Rooms(PublicListingFilter filter, DateTimeOffset now)
     {
         var fixedRent = FixedRentRooms();
         var tiered = TieredRooms();
@@ -47,13 +48,16 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
                 : tiered.Where(room => room.PriceTiers.Any(tier => tier.MonthlyRent <= maxRent));
         }
 
-        return Matching(fixedRent, filter).Concat(Matching(tiered, filter));
+        return Matching(fixedRent, filter, now).Concat(Matching(tiered, filter, now));
     }
 
-    private IQueryable<Match> Matching(IQueryable<RoomRow> rooms, PublicListingFilter filter)
+    private IQueryable<Match> Matching(IQueryable<RoomRow> rooms, PublicListingFilter filter, DateTimeOffset now)
     {
         if (filter.AvailableOnly)
-            rooms = rooms.Where(room => room.Status == RoomStatus.Available);
+        {
+            var holds = ListingHolds.Current(db, now);
+            rooms = rooms.Where(room => room.Status == RoomStatus.Available && !holds.Any(hold => hold.RoomId == room.Id));
+        }
         if (filter.Occupants is { } occupants)
             rooms = rooms.Where(room => room.MaxOccupants >= occupants);
         return from room in rooms
@@ -61,12 +65,18 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
                select new Match { Id = room.Id, IsRoom = true, PublishedAt = room.PublishedAt ?? room.CreatedAt };
     }
 
-    // A whole property has neither an operational status nor a capacity, so those two filters never exclude it.
-    private IQueryable<Match> WholeProperties(PublicListingFilter filter)
+    // A whole property has no operational status and no capacity: only a hold makes it unavailable, and a head count never excludes it.
+    private IQueryable<Match> WholeProperties(PublicListingFilter filter, DateTimeOffset now)
     {
         var properties = InArea(PublicProperties(), filter).Where(property => property.Type.RentalMode == "WholeProperty");
         if (filter.MaxRent is { } maxRent)
             properties = properties.Where(property => property.MonthlyRent <= maxRent);
+        if (filter.AvailableOnly)
+        {
+            var holds = ListingHolds.Current(db, now);
+            properties = properties.Where(property => !holds.Any(hold => hold.RentalPropertyId == property.Id));
+        }
+
         return properties.Select(property => new Match
         {
             Id = property.Id,
@@ -110,7 +120,7 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
         db.Set<ListingMediaRow>().Any(cover => cover.RoomId == room.Id && cover.IsCover &&
             cover.MediaType == ListingMediaType.Image));
 
-    private async Task<PublicListingItem[]> ProjectAsync(Match[] page, PublicListingFilter filter, CancellationToken token)
+    private async Task<PublicListingItem[]> ProjectAsync(Match[] page, PublicListingFilter filter, DateTimeOffset now, CancellationToken token)
     {
         if (page.Length == 0)
             return [];
@@ -138,6 +148,7 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
             .Where(row => row.IsCover && row.MediaType == ListingMediaType.Image &&
                 (roomIds.Contains(row.RoomId!.Value) || wholeIds.Contains(row.RentalPropertyId!.Value)))
             .ToDictionaryAsync(row => (row.RoomId ?? row.RentalPropertyId)!.Value, token);
+        var held = await ListingHolds.FindAsync(db, now, roomIds, wholeIds, token);
 
         var items = new PublicListingItem[page.Length];
         for (var index = 0; index < page.Length; index++)
@@ -149,7 +160,7 @@ internal sealed class PublicListings(TroneeDbContext db, PropertyListingMedia me
             items[index] = new(room is null ? "WholeProperty" : "Room", property.Id, room?.Id, property.Name, room?.RoomNumber,
                 property.PropertyTypeCode, property.ProvinceCode, property.ProvinceName, property.WardCode, property.WardName,
                 room is null ? new(property.MonthlyRent!.Value, null, false) : RoomRent(room, filter.Occupants),
-                room?.AreaM2, room?.Floor, room?.MaxOccupants, (room?.Status ?? RoomStatus.Available).ToString(),
+                room?.AreaM2, room?.Floor, room?.MaxOccupants, ListingHolds.Status(room?.Status ?? RoomStatus.Available, held.Contains(match.Id)).ToString(),
                 new(cover.Id, cover.Url), match.PublishedAt);
         }
 
