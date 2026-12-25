@@ -9,7 +9,7 @@ DO $$
 DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
-        'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessages',
+        'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
         'ContractFiles', 'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
         'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
@@ -39,7 +39,8 @@ BEGIN
             '20261224163004_CreateChat',
             '20261225025556_CreateAmenities',
             '20261225065610_CreateFavoriteListings',
-            '20261225085057_CreateRentalContracts'
+            '20261225085057_CreateRentalContracts',
+            '20261225132213_CreateChatMessageAttachments'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -60,6 +61,10 @@ BEGIN
         ('AuthSessions', 'FK_AuthSessions_AuthUsers_UserId', 'f'),
         ('AuthUsers', 'CK_AuthUsers_Role', 'c'),
         ('AuthUsers', 'CK_AuthUsers_Verification', 'c'),
+        ('ChatMessageAttachments', 'CK_ChatMessageAttachments_FileName', 'c'),
+        ('ChatMessageAttachments', 'CK_ChatMessageAttachments_MimeType', 'c'),
+        ('ChatMessageAttachments', 'CK_ChatMessageAttachments_SizeBytes', 'c'),
+        ('ChatMessageAttachments', 'FK_ChatMessageAttachments_ChatMessages_ChatMessageId', 'f'),
         ('ChatMessages', 'CK_ChatMessages_Content', 'c'),
         ('ChatMessages', 'CK_ChatMessages_Sender', 'c'),
         ('ChatMessages', 'FK_ChatMessages_SenderParticipant', 'f'),
@@ -193,6 +198,10 @@ BEGIN
           AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE ("LeftAt" IS NULL)'
     ) OR NOT EXISTS (
         SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ChatMessageAttachments_ObjectKey'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%("ObjectKey")'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_FavoriteListings_UserProperty'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%("UserId", "RentalPropertyId") WHERE ("RentalPropertyId" IS NOT NULL)'
     ) OR NOT EXISTS (
@@ -278,6 +287,8 @@ BEGIN
         'DELETE FROM "RentalDeposits"',
         'UPDATE "ChatMessages" SET "Body" = ''changed''',
         'DELETE FROM "ChatMessages"',
+        'UPDATE "ChatMessageAttachments" SET "FileName" = ''changed''',
+        'DELETE FROM "ChatMessageAttachments"',
         'UPDATE "Conversations" SET "Title" = ''changed''',
         'DELETE FROM "Conversations"',
         'DELETE FROM "ConversationParticipants"',
