@@ -279,7 +279,8 @@ class DevUpdateTests(unittest.TestCase):
 
     def test_catalog_commands_use_the_migration_role(self):
         for phase, command in (("demo-template", "--create-demo-contract-template"),
-                               ("service-types", "--create-billing-service-types")):
+                               ("service-types", "--create-billing-service-types"),
+                               ("amenities", "--create-amenities")):
             with self.subTest(phase):
                 code, call, _ = self.operate(phase)
                 self.assertEqual((code, call.args[-1]), (0, command))

@@ -325,6 +325,17 @@ python3 -B "$update" service-types "$manifest" "$revision"
 RUN
 ```
 
+`amenities` chạy lệnh `--create-amenities` của API, cũng bằng role migration. Lệnh thêm các tiện ích còn thiếu trong danh mục đầu. Chạy lại không đổi tên, phạm vi của tiện ích đã có và không bật lại tiện ích đã tắt. Chạy một lần sau `migrate` của bản đầu tiên có lệnh này:
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
+python3 -B "$update" amenities "$manifest" "$revision"
+RUN
+```
+
 ### 5.1. Tạo Admin đầu tiên
 
 1. Trên Web, đăng ký một tài khoản riêng cho Admin và xác minh email. Tài khoản này không dùng được không gian Người thuê hay Chủ trọ.
