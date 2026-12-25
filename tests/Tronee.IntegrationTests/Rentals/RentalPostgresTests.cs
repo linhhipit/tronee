@@ -510,8 +510,16 @@ public sealed class RentalPostgresTests
         Assert.Equal((RentalRequestStatus.Expired, RentalDepositStatus.Expired), (await StatusAsync(fixture, id), await DepositAsync(fixture, id)));
         Assert.Single(await NoticesAsync(fixture), notice => notice.Type == NotificationKind.DepositReconciled && notice.RecipientUserId == tenant.Id);
         Assert.Equal(0, await fixture.SweepAsync());
+        var released = Assert.Single(await NoticesAsync(fixture), notice => notice.Title == "Yêu cầu thuê đã hết hạn đóng cọc");
+        Assert.Equal((owner.Id, NotificationKind.RentalRequested, NotificationWorkspace.Landlord, (Guid?)id),
+            (released.RecipientUserId, released.Type, released.Workspace, released.TargetId));
+        AssertNoPersonalData(released.Title + released.Body, tenant);
+        Assert.False(await fixture.QueryAsync(db => db.Set<OutboxMessage>().AnyAsync(message => message.RecipientUserId == owner.Id)));
 
         Assert.Equal(RentalOutcome.Accepted, (await AcceptLaterAsync(fixture, owner, waiting)).Outcome);
+        // Access tokens follow the real clock.
+        fixture.Clock.Now = DateTimeOffset.UtcNow;
+        await AssertOpensAsync(fixture, released, owner);
     }
 
     [FixtureFact(OptIn)]
