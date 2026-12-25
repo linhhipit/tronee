@@ -232,7 +232,10 @@ test('ending a charge asks first and sends the first day without it', async (t) 
     price('power', 4000, '2026-10-01'),
   ]);
   await press(container, 'Ngừng thu Điện');
-  assert.match(container.textContent, /áp dụng đến hết 31\/01\/2027/);
+  assert.match(
+    container.textContent,
+    /áp dụng đến hết 31\/01\/2027.*hóa đơn\. Muốn thu lại, bạn thêm giá mới\./,
+  );
   await press(container, 'Tiếp tục thu');
   assert.deepEqual(sent, []);
   await press(container, 'Ngừng thu Điện');
@@ -296,6 +299,28 @@ test('a lost reply is not called a failure and the prices are read again', async
   assert.match(container.textContent, /Sắp áp dụng, từ 01\/02\/20274\.000 ₫/);
 });
 
+test('a saved price is still reported when the prices cannot be read again', async (t) => {
+  let saved = false;
+  const { container } = await show(
+    t,
+    [],
+    () => {
+      saved = true;
+      return Response.json({});
+    },
+    () => (saved ? new Response(null, { status: 503 }) : Response.json(types)),
+  );
+  await press(container, 'Thêm giá dịch vụ');
+  await change(container, 'service-price-amount', '4.000');
+  await press(container, 'Xem lại giá');
+  await press(container, 'Lưu giá dịch vụ');
+  assert.ok(findButton(container, 'Tải lại giá dịch vụ'));
+  assert.match(
+    container.textContent,
+    /Đã lưu giá Điện, áp dụng từ 01\/02\/2027/,
+  );
+});
+
 test('a refused price keeps what was typed', async (t) => {
   const { container } = await show(t, [], () =>
     Response.json({ code: 'property_invalid_service_price' }, { status: 400 }),
@@ -331,4 +356,7 @@ test('an empty catalogue and a failed load each say so', async (t) => {
     findButton(container, 'Đổi giá Dịch vụ đã ngừng cung cấp'),
     null,
   );
+  await press(container, 'Ngừng thu Dịch vụ đã ngừng cung cấp');
+  assert.match(container.textContent, /không còn tính vào hóa đơn\./);
+  assert.doesNotMatch(container.textContent, /Muốn thu lại/);
 });

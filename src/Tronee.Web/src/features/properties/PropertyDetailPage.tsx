@@ -41,6 +41,7 @@ import type {
 import { DepositPreview } from './DepositPreview';
 import { PropertyRooms } from './PropertyRooms';
 import { PropertyServicePrices } from './PropertyServicePrices';
+import { useOwnedRooms } from './useOwnedRooms';
 import { PropertyAccess } from './PropertyAccess';
 import './properties.css';
 
@@ -69,6 +70,14 @@ const valueOf = <T,>(part: Part<T>) =>
   part && 'value' in part ? part.value : null;
 const errorOf = <T,>(part: Part<T>): unknown =>
   part && 'error' in part ? part.error : null;
+
+const typeOf = ({
+  types,
+  application,
+}: Extract<DetailLoad, { readonly kind: 'ready' }>) =>
+  valueOf(types)?.find(
+    ({ code }) => code === application.property.propertyTypeCode,
+  );
 
 function formatDateTime(value: string) {
   const parsed = new Date(value);
@@ -302,6 +311,15 @@ function Detail({
     shown?.provinceCode ?? null,
     shown?.property.wardCode ?? null,
     catalogFetcher,
+  );
+  // The room list and the deposit preview show the same rooms.
+  const roomsShown =
+    current?.kind === 'ready' &&
+    current.policy !== null &&
+    typeOf(current)?.rentalMode === 'ByRoom';
+  const ownedRooms = useOwnedRooms(
+    request,
+    roomsShown ? current.application.property.id : null,
   );
 
   if (!propertyId) {
@@ -590,9 +608,7 @@ function Detail({
   const templates = valueOf(current.templates) ?? [];
   const templateListed = templates.some(({ id }) => id === contractTemplateId);
   const typesError = errorOf(current.types);
-  const type = valueOf(current.types)?.find(
-    ({ code }) => code === property.propertyTypeCode,
-  );
+  const type = typeOf(current);
   const approved =
     property.status === 'Hidden' || property.status === 'Published';
   const canResubmit =
@@ -1048,9 +1064,7 @@ function Detail({
               </div>
               {type && (
                 <DepositPreview
-                  key={property.id}
-                  request={request}
-                  propertyId={property.id}
+                  owned={ownedRooms}
                   byRoom={type.rentalMode === 'ByRoom'}
                   wholeRent={property.monthlyRent}
                   mode={depositMode}
@@ -1135,7 +1149,7 @@ function Detail({
           )}
           {type?.rentalMode === 'ByRoom' && (
             <PropertyRooms
-              request={request}
+              owned={ownedRooms}
               propertyId={property.id}
               propertyStatus={property.status}
             />

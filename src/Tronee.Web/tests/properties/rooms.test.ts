@@ -4,6 +4,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import type { AccountRequest } from '../../src/features/identity/accountRequest.ts';
+import type { PropertyStatus } from '../../src/features/properties/propertyTypes.ts';
 import { setRoomPublication } from '../../src/features/properties/roomApi.ts';
 import {
   change,
@@ -29,14 +30,21 @@ async function loadRoomUi() {
   const page =
     await import('../../src/features/properties/RoomManagementPage.tsx');
   const list = await import('../../src/features/properties/PropertyRooms.tsx');
+  const rooms = await import('../../src/features/properties/useOwnedRooms.ts');
   return {
     AccountSessionScope,
     RoomManagementPage: page.RoomManagementPage as unknown as () => ReactNode,
-    PropertyRooms: list.PropertyRooms as unknown as (props: {
+    // The list with the read of the page around it.
+    PropertyRooms: (props: {
       request: AccountRequest;
       propertyId: string;
-      propertyStatus: string;
-    }) => ReactNode,
+      propertyStatus: PropertyStatus;
+    }) =>
+      createElement(list.PropertyRooms, {
+        owned: rooms.useOwnedRooms(props.request, props.propertyId),
+        propertyId: props.propertyId,
+        propertyStatus: props.propertyStatus,
+      }),
   };
 }
 
