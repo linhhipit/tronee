@@ -467,13 +467,8 @@ internal sealed class PropertyApplications(TroneeDbContext db, TimeProvider cloc
         db.Set<PropertyEvidenceRow>().AsNoTracking().Include(row => row.Documents)
             .SingleAsync(row => row.Id == property.Application.EvidenceId && row.RentalPropertyId == property.Id, token);
 
-    private async Task<PropertyEvidenceCheck> GetScreeningAsync(PropertyEvidenceRow evidence, CancellationToken token)
-    {
-        var check = await verification.GetScreeningAsync(evidence.RentalPropertyId, evidence.Id,
-            evidence.Documents.Select(document => new PrivatePropertyObject(document.ObjectKey, document.UploadedAt)).ToArray(), token);
-        return check == PropertyEvidenceCheck.Checked && evidence.Documents.Any(document => document.DocumentType == "OtherOwnershipEvidence")
-            ? PropertyEvidenceCheck.RequiresManualReview : check;
-    }
+    private Task<PropertyEvidenceCheck> GetScreeningAsync(PropertyEvidenceRow evidence, CancellationToken token) =>
+        PropertyScreening.CheckAsync(verification, evidence, token);
 
     private static IResult FirstApplicationExists() =>
         PropertyEndpoints.Conflict("property_first_application_exists", "Bạn đã có hồ sơ đăng ký chủ trọ.");

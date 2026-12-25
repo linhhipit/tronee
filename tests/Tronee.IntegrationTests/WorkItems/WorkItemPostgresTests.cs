@@ -7,6 +7,7 @@ using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
+using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Features.WorkItems;
@@ -14,7 +15,7 @@ using Tronee.IntegrationTests.Rentals;
 
 namespace Tronee.IntegrationTests.WorkItems;
 
-public sealed class WorkItemPostgresTests
+public sealed partial class WorkItemPostgresTests
 {
     private const string OptIn = "TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE";
     private const string Mine = "/api/work-items";
@@ -157,7 +158,8 @@ public sealed class WorkItemPostgresTests
         {
             var place = await fixture.PlaceAsync(owner, whole);
             var held = await fixture.SendRequestAsync(chosen, place);
-            var now = await fixture.SendRequestAsync(await fixture.AccountAsync(), place, startAfterDays: -10);
+            var next = await fixture.AccountAsync();
+            var now = await fixture.SendRequestAsync(next, place, startAfterDays: -10);
             var later = await fixture.SendRequestAsync(await fixture.AccountAsync(), place, early.DayNumber - fixture.Start.DayNumber);
             (await fixture.AcceptAsync(owner, held)).EnsureSuccessStatusCode();
             await fixture.QueryAsync(db =>
@@ -188,11 +190,30 @@ public sealed class WorkItemPostgresTests
             await AssertAsync(RentalContractStatus.AwaitingSettlement, today.AddDays(-90), today, nowBlocked: false, laterBlocked: false);
             Assert.Equal(HttpStatusCode.OK, (await fixture.AcceptAsync(owner, now)).StatusCode);
 
-            async Task AssertAsync(RentalContractStatus status, DateOnly start, DateOnly end, bool nowBlocked, bool laterBlocked)
-            {
-                await fixture.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == held)
+            // After the acceptance the same rule decides whether the tenant can pay the deposit. The product cannot take
+            // a payment yet, so the command passes the check and then stops at the closed provider.
+            await MoveAsync(RentalContractStatus.AwaitingHandover, today.AddDays(-90), today);
+            Assert.Equal(("rental-deposit", "P1", "WaitingOther"), Kind(await DepositAsync()));
+            Assert.Equal(RentalOutcome.Unavailable, (await PayAsync()).Outcome);
+            var due = (await DepositAsync()).GetProperty("dueAt").GetDateTimeOffset();
+            await MoveAsync(RentalContractStatus.AwaitingSettlement, today.AddDays(-90), today);
+            Assert.Equal(("rental-deposit", "P1", "ActionRequired"), Kind(await DepositAsync()));
+            Assert.Equal(due, (await DepositAsync()).GetProperty("dueAt").GetDateTimeOffset());
+            await Assert.ThrowsAsync<NotSupportedException>(PayAsync);
+
+            async Task<JsonElement> DepositAsync() => Assert.Single(await ItemsAsync(fixture, Mine, next));
+
+            Task<RentalResult> PayAsync() => fixture.ServiceAsync<RentalRequestService, RentalResult>(
+                rentals => rentals.OpenDepositPaymentAsync(now, next.Id));
+
+            Task<int> MoveAsync(RentalContractStatus status, DateOnly start, DateOnly end) =>
+                fixture.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == held)
                     .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, status)
                         .SetProperty(row => row.StartDate, start).SetProperty(row => row.EndDate, end)));
+
+            async Task AssertAsync(RentalContractStatus status, DateOnly start, DateOnly end, bool nowBlocked, bool laterBlocked)
+            {
+                await MoveAsync(status, start, end);
                 var statuses = (await ItemsAsync(fixture, Received, owner)).Where(item => Kind(item).Kind == "rental-request-decision")
                     .ToDictionary(item => Target(item).Id, item => Kind(item).Status);
                 Assert.Equal((status, Name(nowBlocked), Name(laterBlocked)), (status, statuses[now], statuses[later]));
@@ -200,6 +221,40 @@ public sealed class WorkItemPostgresTests
         }
 
         static string? Name(bool blocked) => blocked ? "WaitingOther" : "ActionRequired";
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task RequestsOfHiddenAndDeletedPlacesStayUntilTheLandlordAnswers()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var tenant = await fixture.AccountAsync();
+        var requests = new List<Guid>();
+        foreach (var whole in new[] { false, true })
+        {
+            foreach (var deleted in new[] { false, true })
+            {
+                var place = await fixture.PlaceAsync(owner, whole);
+                DateTimeOffset? deletedAt = deleted ? fixture.Clock.Now : null;
+                requests.Add(await fixture.SendRequestAsync(tenant, place));
+                await fixture.QueryAsync(db => place.RoomId is { } roomId
+                    ? db.Set<RoomRow>().Where(row => row.Id == roomId).ExecuteUpdateAsync(update => update
+                        .SetProperty(row => row.IsPublished, false)
+                        .SetProperty(row => row.DeletedAt, deletedAt))
+                    : db.Set<PropertyRow>().Where(row => row.Id == place.PropertyId).ExecuteUpdateAsync(update => update
+                        .SetProperty(row => row.Status, PropertyStatus.Hidden)
+                        .SetProperty(row => row.DeletedAt, deletedAt)));
+            }
+        }
+
+        var items = await ItemsAsync(fixture, Received, owner);
+        Assert.Equal(requests.Order(), items.Select(item => Target(item).Id).Order());
+        Assert.All(items, item => Assert.Equal(("rental-request-decision", "P2", "ActionRequired"), Kind(item)));
+        Assert.Equal(4, (await ItemsAsync(fixture, Mine, tenant)).Count);
+        foreach (var id in requests)
+            Assert.Equal(HttpStatusCode.OK, (await fixture.SendAsync($"/api/landlord/rental-requests/{id}/reject", owner.Token,
+                new { Reason = "Không phù hợp" })).StatusCode);
+        Assert.Empty(await ItemsAsync(fixture, Received, owner));
     }
 
     [FixtureFact(OptIn)]

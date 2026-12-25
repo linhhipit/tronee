@@ -66,7 +66,7 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         public async Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken)
         {
             var today = VietnamCalendar.Today(clock.GetUtcNow());
-            return period.Start <= today && await Holds().AnyAsync(hold => hold.IsSigned && hold.End <= today, cancellationToken);
+            return period.Start <= today && await RentalHolds.NotReturned(Holds(), today).AnyAsync(cancellationToken);
         }
 
         public Task StageNotificationOnceAsync(RentalNotification notice, CancellationToken cancellationToken) =>

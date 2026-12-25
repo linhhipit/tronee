@@ -38,6 +38,7 @@ internal sealed class RentalWorkItems(TroneeDbContext db) : IWorkItemSource
                 row.RoomId,
                 row.RoomNumber
             }).Take(WorkItemQuery.MaximumRows + 1).ToListAsync(token);
+        var notReturned = RentalHolds.NotReturned(RentalHolds.Committed(db), today);
         var deposits = await (
             from row in places
             join deposit in db.Set<RentalDepositRow>() on row.Request.Id equals deposit.RentalRequestId
@@ -48,6 +49,9 @@ internal sealed class RentalWorkItems(TroneeDbContext db) : IWorkItemSource
                 row.Request.Id,
                 deposit.PaymentDeadlineAt,
                 deposit.CreatedAt,
+                IsNotReturned = row.Request.DesiredStartDate <= today && notReturned.Any(hold =>
+                    hold.RoomId != null && hold.RoomId == row.Request.RoomId ||
+                    hold.RentalPropertyId != null && hold.RentalPropertyId == row.Request.RentalPropertyId),
                 row.PropertyId,
                 row.PropertyName,
                 row.RoomId,
@@ -64,10 +68,12 @@ internal sealed class RentalWorkItems(TroneeDbContext db) : IWorkItemSource
         })
             .Concat(deposits.Take(WorkItemQuery.MaximumRows).Select(row =>
             {
-                // At the deadline Tronee settles the outcome. Nobody can pay or withdraw any more.
+                // At the deadline Tronee settles the outcome. Nobody can pay or withdraw any more. Before it, the tenant
+                // cannot pay while an earlier tenant still has the place.
                 var closed = query.Now >= row.PaymentDeadlineAt;
                 return new WorkItem(Deposit, WorkItemPriority.P1,
-                    closed ? WorkItemStatus.Processing : landlord ? WorkItemStatus.WaitingOther : WorkItemStatus.ActionRequired,
+                    closed ? WorkItemStatus.Processing
+                        : landlord || row.IsNotReturned ? WorkItemStatus.WaitingOther : WorkItemStatus.ActionRequired,
                     closed ? null : row.PaymentDeadlineAt, closed ? row.PaymentDeadlineAt : row.CreatedAt,
                     new(row.PropertyId, row.PropertyName, row.RoomId, row.RoomNumber), new(TargetType, row.Id));
             }));
@@ -96,6 +102,7 @@ internal sealed class RentalWorkItems(TroneeDbContext db) : IWorkItemSource
     private IQueryable<Row> Received(Guid ownerId, DateOnly today)
     {
         var holds = RentalHolds.Committed(db);
+        var notReturned = RentalHolds.NotReturned(holds, today);
         var rooms =
             from property in db.Set<PropertyRow>().AsNoTracking()
             where property.OwnerUserId == ownerId
@@ -109,8 +116,8 @@ internal sealed class RentalWorkItems(TroneeDbContext db) : IWorkItemSource
                 RoomId = request.RoomId,
                 RoomNumber = room.RoomNumber,
                 IsBlocked = holds.Any(hold => hold.RoomId == room.Id &&
-                    (hold.Start < request.ExpectedEndDate && request.DesiredStartDate < hold.End ||
-                        hold.IsSigned && hold.End <= today && request.DesiredStartDate <= today))
+                        hold.Start < request.ExpectedEndDate && request.DesiredStartDate < hold.End) ||
+                    request.DesiredStartDate <= today && notReturned.Any(hold => hold.RoomId == room.Id)
             };
         var houses =
             from property in db.Set<PropertyRow>().AsNoTracking()
@@ -124,8 +131,8 @@ internal sealed class RentalWorkItems(TroneeDbContext db) : IWorkItemSource
                 RoomId = request.RoomId,
                 RoomNumber = null,
                 IsBlocked = holds.Any(hold => hold.RentalPropertyId == property.Id &&
-                    (hold.Start < request.ExpectedEndDate && request.DesiredStartDate < hold.End ||
-                        hold.IsSigned && hold.End <= today && request.DesiredStartDate <= today))
+                        hold.Start < request.ExpectedEndDate && request.DesiredStartDate < hold.End) ||
+                    request.DesiredStartDate <= today && notReturned.Any(hold => hold.RentalPropertyId == property.Id)
             };
         return rooms.Concat(houses);
     }
