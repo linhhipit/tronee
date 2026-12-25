@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
@@ -12,7 +13,7 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.Api.Features.Rental.Persistence;
 
 internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces places,
-    BusinessNotificationPublisher notifications, KycOptions kyc) : IRentalRepository
+    BusinessNotificationPublisher notifications, KycOptions kyc, TimeProvider clock) : IRentalRepository
 {
     public async Task<RentalTarget?> FindTargetAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
         (await db.Set<RentalRequestRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == rentalRequestId, cancellationToken))
@@ -22,14 +23,14 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         RentalTarget target, Func<IRentalTransaction, Task<TResult>> operation, CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var result = await operation(new Transaction(db, places, notifications, kyc, target));
+        var result = await operation(new Transaction(db, places, notifications, kyc, clock, target));
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
 
     // READ COMMITTED: each read after the locks sees what the previous lock holder committed.
     private sealed class Transaction(TroneeDbContext db, RentalPlaces places, BusinessNotificationPublisher notifications,
-        KycOptions kyc, RentalTarget target) : IRentalTransaction
+        KycOptions kyc, TimeProvider clock, RentalTarget target) : IRentalTransaction
     {
         // Landlord changes to publication, prices and policy lock the property row FOR UPDATE.
         // A shared lock on it waits for them and still lets other rooms of the property proceed.
@@ -62,8 +63,13 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                 (user.Role == AuthRoles.Landlord || workspace == RentalWorkspace.Tenant && user.Role == AuthRoles.Tenant),
                 cancellationToken);
 
-        // Contracts have no tables yet, so no earlier tenancy can be waiting for handover.
-        public Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken) => Task.FromResult(false);
+        // A later start is still accepted, because the earlier tenant may hand the place over before that day.
+        public async Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken)
+        {
+            var today = VietnamCalendar.Today(clock.GetUtcNow());
+            return period.Start <= today && (await ReadSignedAsync(cancellationToken)).Any(contract =>
+                !IsHandedOver(contract.Status) && contract.EndDate <= today);
+        }
 
         public Task StageNotificationOnceAsync(RentalNotification notice, CancellationToken cancellationToken) =>
             notifications.PublishAsync(notice, cancellationToken);
@@ -84,8 +90,21 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             return new(owner, place.AcceptsRequests, names == 2, place.OfferFor(occupants), place.MaxOccupants);
         }
 
-        public async Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken) =>
-            [.. (await ReadAsync(row => row.Status == RentalRequestStatus.Accepted, cancellationToken)).Select(held => held.Terms.Period)];
+        // A fully signed contract replaces the period of its request, and frees the place once it is handed over.
+        public async Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken)
+        {
+            var signed = (await ReadSignedAsync(cancellationToken)).ToDictionary(contract => contract.RentalRequestId);
+            var periods = new List<RentalPeriod>();
+            foreach (var held in await ReadAsync(row => row.Status == RentalRequestStatus.Accepted, cancellationToken))
+            {
+                if (!signed.TryGetValue(held.Id, out var contract))
+                    periods.Add(held.Terms.Period);
+                else if (!IsHandedOver(contract.Status))
+                    periods.Add(new(contract.StartDate, contract.EndDate));
+            }
+
+            return periods;
+        }
 
         public async Task<RentalRequest?> GetRequestAsync(Guid id, CancellationToken cancellationToken) =>
             (await ReadAsync(row => row.Id == id, cancellationToken)).SingleOrDefault();
@@ -154,6 +173,21 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             throw DepositPaymentsAreClosed();
 
         private static NotSupportedException DepositPaymentsAreClosed() => new("Deposit payments are not open.");
+
+        private Task<List<RentalContractRow>> ReadSignedAsync(CancellationToken cancellationToken)
+        {
+            var (roomId, propertyId) = (target.RoomId, target.RentalPropertyId);
+            return (from contract in db.Set<RentalContractRow>().AsNoTracking()
+                    join request in db.Set<RentalRequestRow>() on contract.RentalRequestId equals request.Id
+                    where request.RoomId == roomId && request.RentalPropertyId == propertyId &&
+                        contract.Status != RentalContractStatus.Preparing &&
+                        contract.Status != RentalContractStatus.PendingSignatures &&
+                        contract.Status != RentalContractStatus.SigningExpired
+                    select contract).ToListAsync(cancellationToken);
+        }
+
+        private static bool IsHandedOver(RentalContractStatus status) =>
+            status is RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed;
 
         private async Task<IReadOnlyList<RentalRequest>> ReadAsync(
             Expression<Func<RentalRequestRow, bool>> filter, CancellationToken cancellationToken)
