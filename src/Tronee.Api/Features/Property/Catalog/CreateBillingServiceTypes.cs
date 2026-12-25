@@ -39,8 +39,10 @@ internal static class CreateBillingServiceTypes
     }
 
     // The id and the normalized name are both unique. A repeated or parallel run adds nothing and keeps later changes.
+    // All rows appear together: clients keep a catalog that is not empty for an hour.
     internal static async Task<int> ApplyAsync(TroneeDbContext db, CancellationToken token)
     {
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
         var created = 0;
         foreach (var (id, name, icon, meterUnit) in Services)
         {
@@ -51,6 +53,7 @@ internal static class CreateBillingServiceTypes
                 """, token);
         }
 
+        await transaction.CommitAsync(token);
         return created;
     }
 }
