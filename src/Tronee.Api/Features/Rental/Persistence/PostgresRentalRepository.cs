@@ -2,7 +2,6 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
-using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Kyc;
 using Tronee.Api.Features.Property;
@@ -67,8 +66,7 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         public async Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken)
         {
             var today = VietnamCalendar.Today(clock.GetUtcNow());
-            return period.Start <= today && (await ReadSignedAsync(cancellationToken)).Any(contract =>
-                !IsHandedOver(contract.Status) && contract.EndDate <= today);
+            return period.Start <= today && await Holds().AnyAsync(hold => hold.IsSigned && hold.End <= today, cancellationToken);
         }
 
         public Task StageNotificationOnceAsync(RentalNotification notice, CancellationToken cancellationToken) =>
@@ -90,21 +88,8 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             return new(owner, place.AcceptsRequests, names == 2, place.OfferFor(occupants), place.MaxOccupants);
         }
 
-        // A fully signed contract replaces the period of its request, and frees the place once it is handed over.
-        public async Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken)
-        {
-            var signed = (await ReadSignedAsync(cancellationToken)).ToDictionary(contract => contract.RentalRequestId);
-            var periods = new List<RentalPeriod>();
-            foreach (var held in await ReadAsync(row => row.Status == RentalRequestStatus.Accepted, cancellationToken))
-            {
-                if (!signed.TryGetValue(held.Id, out var contract))
-                    periods.Add(held.Terms.Period);
-                else if (!IsHandedOver(contract.Status))
-                    periods.Add(new(contract.StartDate, contract.EndDate));
-            }
-
-            return periods;
-        }
+        public async Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken) =>
+            [.. (await Holds().ToListAsync(cancellationToken)).Select(hold => new RentalPeriod(hold.Start, hold.End))];
 
         public async Task<RentalRequest?> GetRequestAsync(Guid id, CancellationToken cancellationToken) =>
             (await ReadAsync(row => row.Id == id, cancellationToken)).SingleOrDefault();
@@ -174,20 +159,11 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
 
         private static NotSupportedException DepositPaymentsAreClosed() => new("Deposit payments are not open.");
 
-        private Task<List<RentalContractRow>> ReadSignedAsync(CancellationToken cancellationToken)
+        private IQueryable<RentalHold> Holds()
         {
             var (roomId, propertyId) = (target.RoomId, target.RentalPropertyId);
-            return (from contract in db.Set<RentalContractRow>().AsNoTracking()
-                    join request in db.Set<RentalRequestRow>() on contract.RentalRequestId equals request.Id
-                    where request.RoomId == roomId && request.RentalPropertyId == propertyId &&
-                        contract.Status != RentalContractStatus.Preparing &&
-                        contract.Status != RentalContractStatus.PendingSignatures &&
-                        contract.Status != RentalContractStatus.SigningExpired
-                    select contract).ToListAsync(cancellationToken);
+            return RentalHolds.Committed(db).Where(hold => hold.RoomId == roomId && hold.RentalPropertyId == propertyId);
         }
-
-        private static bool IsHandedOver(RentalContractStatus status) =>
-            status is RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed;
 
         private async Task<IReadOnlyList<RentalRequest>> ReadAsync(
             Expression<Func<RentalRequestRow, bool>> filter, CancellationToken cancellationToken)

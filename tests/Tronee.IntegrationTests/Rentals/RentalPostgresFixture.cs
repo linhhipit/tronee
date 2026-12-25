@@ -308,6 +308,14 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
         return await response.Content.ReadFromJsonAsync<JsonElement>();
     }
 
+    /// <summary>Counts the statements that the API sends while nothing else runs.</summary>
+    public async Task<(int Count, T Result)> CountStatementsAsync<T>(Func<Task<T>> operation)
+    {
+        var before = pauses.Statements;
+        var result = await operation();
+        return (pauses.Statements - before, result);
+    }
+
     /// <summary>Stops the first operation at a statement, inside its transaction, until the second one waits for its lock.</summary>
     public async Task<(T1 First, T2 Second)> RaceAsync<T1, T2>(string pauseAt, Func<Task<T1>> first, Func<Task<T2>> second)
     {
@@ -371,8 +379,11 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     private sealed class PauseInterceptor : DbCommandInterceptor
     {
         private string? marker;
+        private int statements;
         private TaskCompletionSource<int> reached = new();
         private TaskCompletionSource release = new();
+
+        public int Statements => Volatile.Read(ref statements);
 
         public (Task<int> Reached, TaskCompletionSource Release) Arm(string text)
         {
@@ -398,6 +409,7 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
 
         private async Task PauseAsync(DbCommand command)
         {
+            Interlocked.Increment(ref statements);
             if (Volatile.Read(ref marker) is not { } text || !command.CommandText.Contains(text, StringComparison.Ordinal) ||
                 Interlocked.CompareExchange(ref marker, null, text) != text)
                 return;

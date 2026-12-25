@@ -4,6 +4,7 @@ using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Features.Rental.Persistence;
+using Tronee.Api.Features.WorkItems;
 
 namespace Tronee.Api.Features.Rental;
 
@@ -25,6 +26,7 @@ internal static class RentalEndpoints
         builder.Services.AddScoped<RentalRequestService>();
         builder.Services.AddScoped<RentalRequestQueries>();
         builder.Services.AddScoped<RentalRequestParties>();
+        builder.Services.AddScoped<IWorkItemSource, RentalWorkItems>();
         builder.Services.AddSingleton<RentalExpiry>();
         builder.Services.AddHostedService<RentalExpiryHost>();
     }
