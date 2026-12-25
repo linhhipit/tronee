@@ -17,7 +17,7 @@ Mỗi đợt có sao lưu riêng. Khôi phục thử chạy sau đợt 1 và ph�
 - Gặp `STOP`, hoặc không thấy dòng `OK`, thì dừng, không chạy lại, gửi dòng `STOP` cho TL. Dòng này không chứa mật khẩu hay khoá.
 - Mọi khối dùng `dev-update.py` tự giữ khoá `/run/tronee-dev-bootstrap.lock`. Không bọc thêm `flock`.
 - Script không xoá image, volume hay cơ sở dữ liệu đang dùng. Nó chỉ xoá cơ sở dữ liệu tạm do chính nó vừa tạo khi khôi phục thử.
-- **Không dọn image** (`docker image prune`, `docker system prune`) cho tới khi đợt 3 được nghiệm thu. Image của đợt trước là đường quay về.
+- **Không dọn image** (`docker image prune`, `docker system prune`) cho tới khi đợt mới nhất được nghiệm thu. Image của đợt trước là đường quay về, ở đợt 4 là `78c2dcfe`.
 - Dưới 10 GB trống thì script dừng. Báo TL, không tự xoá dữ liệu.
 - Mật khẩu và khoá chỉ nhập khi script hỏi (không hiện trên màn hình). Không dán vào lệnh, Chat hay ảnh chụp.
 - `tronee_bootstrap` chỉ dùng tại chỗ để tạo role, đọc danh mục, sao lưu lần đầu và tạo cơ sở dữ liệu khôi phục. Migration chạy bằng `tronee_dev_migrator`, API chạy bằng `tronee_dev_app`.
@@ -424,7 +424,7 @@ RUN
 
 6. Sao lưu sau khi cập nhật bằng `backup after-wave-4`.
 
-Quay về `78c2dcfe` bằng mục 6.1: dữ liệu của bản mới vẫn được giữ, nhưng bản cũ không hiện yêu cầu thuê, chat, tiện ích và yêu thích.
+Quay về `78c2dcfe` bằng mục 6.1: dữ liệu của bản mới vẫn được giữ, nhưng bản cũ không hiện yêu cầu thuê, chat, tiện ích và yêu thích. **Tunnel đã ngắt từ bước 4 và không tự bật lại:** sau `OK rollback`, bật bằng khối 3.8.
 
 ## 6. Quay lại
 
@@ -528,6 +528,7 @@ Chỉ chạy khi PO đã duyệt. Khối hỏi đường dẫn đầy đủ củ
 | --- | --- | --- |
 | Đợt 1 | `after-wave-1` hoặc `before-wave-2` | Khối 6.1, khi đang ở đợt 2. Từ đợt 3 thì lùi image về đợt 1 trước, theo mục 6.1 |
 | Đợt 2 | `before-wave-3` | Khối 6.1, khi đang ở đợt 3 |
+| Đợt 3 (`78c2dcfe`) | `before-wave-4` | Khối 6.1, khi đang ở đợt 4: chạy trước để lùi image, rồi khôi phục, rồi chạy lại để bật API và Web |
 | Vẫn bản `revision` hiện tại | Bản bất kỳ có bảng, không mới hơn bản này | Khối thứ hai bên dưới |
 
 ```bash
@@ -553,11 +554,13 @@ update="$source/infra/delivery/dev-update.py"
 python3 -B "$update" backup before-restart
 python3 -B "$update" migrate "$manifest" "$revision"
 python3 -B "$update" check-db
+python3 -B "$update" service-types "$manifest" "$revision"
+python3 -B "$update" amenities "$manifest" "$revision"
 python3 -B "$update" deploy "$manifest" "$revision"
 RUN
 ```
 
-Bản sao lưu chụp trước đợt 4 chưa có danh mục dịch vụ và tiện ích. Khôi phục bản đó rồi chạy lại bản mới thì phải chạy lại `service-types` và `amenities` sau `migrate`, trước `deploy`. Thiếu bước này thì hai danh mục trống.
+Bản sao lưu chụp trước đợt 4 chưa có danh mục dịch vụ và tiện ích, nên khối trên chạy lại `service-types` và `amenities`. Hai lệnh này không đổi mục đã có. Khối này chỉ dùng cho bản từ đợt 4 trở đi; `revision` cũ hơn thì bỏ hai dòng đó.
 
 Nếu `STOP` trước dòng `Database restored`, dữ liệu cũ còn nguyên nhưng API và Web có thể đã dừng. Chạy khối ngay trên để bật lại bản hiện tại. Nếu `STOP` sau dòng đó, cơ sở dữ liệu đã thay xong: báo TL trước khi làm tiếp.
 
