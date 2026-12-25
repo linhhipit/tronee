@@ -4,6 +4,20 @@ namespace Tronee.UnitTests.Properties;
 
 public sealed class PublicListingFilterTests
 {
+    [Fact]
+    public void AmenityIdsAreAListWithoutRepeats()
+    {
+        Assert.True(PublicListingFilter.TryParse(None, out var none));
+        Assert.Empty(none.AmenityIds);
+        Assert.True(PublicListingFilter.TryParse(None with { AmenityIds = "3,1,3,2147483647" }, out var some));
+        Assert.Equal([1, 3, int.MaxValue], some.AmenityIds.Order());
+        // The limit counts different amenities.
+        Assert.True(PublicListingFilter.TryParse(None with { AmenityIds = "1," + string.Join(',', Enumerable.Range(1, 20)) }, out _));
+        Assert.False(PublicListingFilter.TryParse(None with { AmenityIds = string.Join(',', Enumerable.Range(1, 21)) }, out _));
+        foreach (var invalid in new[] { "", " ", "0", "-1", "+1", "1, 2", "1,", ",1", "1;2", "1.0", "a", "2147483648" })
+            Assert.False(PublicListingFilter.TryParse(None with { AmenityIds = invalid }, out _), invalid);
+    }
+
     private static readonly PublicListingParameters None = new(null, null, null, null, null, null, null);
 
     [Fact]

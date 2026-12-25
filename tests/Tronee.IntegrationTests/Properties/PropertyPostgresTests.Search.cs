@@ -29,6 +29,13 @@ public sealed partial class PropertyPostgresTests
     [InlineData("limit=49")]
     [InlineData("limit=1&limit=2")]
     [InlineData("wardCode=")]
+    [InlineData("amenityIds=")]
+    [InlineData("amenityIds=0")]
+    [InlineData("amenityIds=1,")]
+    [InlineData("amenityIds=1,x")]
+    [InlineData("amenityIds=1&amenityIds=-2")]
+    [InlineData("amenityIds=2147483648")]
+    [InlineData("amenityIds=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21")]
     public async Task T03_SearchRejectsAnInvalidFilterWithItsOwnCode(string query)
     {
         await using var app = ApiTests.CreateApp();
