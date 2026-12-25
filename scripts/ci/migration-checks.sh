@@ -10,7 +10,7 @@ DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessages', 'ContractTemplates',
-        'ConversationParticipants', 'Conversations', 'ExternalLogins',
+        'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
         'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
         'RefreshCredentials', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
@@ -36,7 +36,8 @@ BEGIN
             '20261224103052_AddListingPublishedAt',
             '20261224155608_CreateRentalRequests',
             '20261224163004_CreateChat',
-            '20261225025556_CreateAmenities'
+            '20261225025556_CreateAmenities',
+            '20261225065610_CreateFavoriteListings'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -65,6 +66,10 @@ BEGIN
         ('ConversationParticipants', 'FK_ConversationParticipants_LastReadMessage', 'f'),
         ('Conversations', 'CK_Conversations_Type', 'c'),
         ('ExternalLogins', 'FK_ExternalLogins_AuthUsers_UserId', 'f'),
+        ('FavoriteListings', 'CK_FavoriteListings_Target', 'c'),
+        ('FavoriteListings', 'FK_FavoriteListings_AuthUsers_UserId', 'f'),
+        ('FavoriteListings', 'FK_FavoriteListings_RentalProperties_RentalPropertyId', 'f'),
+        ('FavoriteListings', 'FK_FavoriteListings_Rooms_RoomId', 'f'),
         ('IdentityDocumentClaims', 'AK_IdentityDocumentClaims_UserId_DocumentFingerprint', 'u'),
         ('IdentityDocumentClaims', 'CK_IdentityDocumentClaims_Fingerprint', 'c'),
         ('IdentityDocumentClaims', 'FK_IdentityDocumentClaims_AuthUsers_UserId', 'f'),
@@ -176,6 +181,14 @@ BEGIN
           AND indexname = 'IX_ConversationParticipants_Active'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%WHERE ("LeftAt" IS NULL)'
     ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_FavoriteListings_UserProperty'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%("UserId", "RentalPropertyId") WHERE ("RentalPropertyId" IS NOT NULL)'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_FavoriteListings_UserRoom'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%("UserId", "RoomId") WHERE ("RoomId" IS NOT NULL)'
+    ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'Rooms' AND column_name = 'IsPublished'
           AND data_type = 'boolean' AND is_nullable = 'NO'
@@ -251,7 +264,8 @@ BEGIN
         'DELETE FROM "ConversationParticipants"',
         'DELETE FROM "Amenities"',
         'UPDATE "RentalPropertyAmenities" SET "AmenityId" = 1',
-        'UPDATE "RoomAmenities" SET "AmenityId" = 1'
+        'UPDATE "RoomAmenities" SET "AmenityId" = 1',
+        'UPDATE "FavoriteListings" SET "CreatedAt" = now()'
     ] LOOP
         BEGIN
             EXECUTE operation;
