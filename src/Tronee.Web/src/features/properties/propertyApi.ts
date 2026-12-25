@@ -593,6 +593,8 @@ function knownErrorMessage(error: unknown): string | null {
         return 'Thông tin phòng chưa hợp lệ. Kiểm tra số phòng, tầng, diện tích, số người và cách tính giá.';
       case 'room_invalid_price':
         return 'Giá phòng hoặc bậc giá theo số người chưa hợp lệ.';
+      case 'room_capacity_committed':
+        return 'Số người tối đa không được thấp hơn số người đã chốt trong yêu cầu thuê hoặc hợp đồng của phòng. Hãy nhập số lớn hơn.';
       case 'room_state_conflict':
         return 'Chỉ có thể sửa thông tin nháp khi phòng còn trống hoặc đã giữ chỗ, và đang ẩn.';
       case 'room_parent_property_not_published':
@@ -648,10 +650,14 @@ function knownErrorMessage(error: unknown): string | null {
 }
 
 export function propertyErrorMessage(error: unknown): string {
-  return (
-    knownErrorMessage(error) ??
-    'Không thể kết nối tới máy chủ. Dữ liệu bạn nhập vẫn được giữ nguyên để thử lại.'
-  );
+  const known = knownErrorMessage(error);
+  if (known !== null) return known;
+  // A 4xx reply proves that the server was reached, even when its code is new.
+  return error instanceof IdentityError &&
+    error.status >= 400 &&
+    error.status < 500
+    ? 'Tronee chưa thực hiện được thao tác này. Hãy kiểm tra lại thông tin hoặc tải lại trang.'
+    : 'Không thể kết nối tới máy chủ. Dữ liệu bạn nhập vẫn được giữ nguyên để thử lại.';
 }
 
 // For a read that failed, where nothing was typed or sent.
