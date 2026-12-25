@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
+using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
@@ -116,6 +117,7 @@ public static class Program
         builder.AddPropertyApi();
         builder.AddRentalApi();
         builder.Services.AddContracts();
+        builder.Services.AddInvoices();
         builder.AddChatApi();
         builder.AddWorkItemsApi();
 
@@ -141,7 +143,8 @@ public static class Program
                     KycEndpoints.OwnsPath(context.Request.Path) ||
                     RentalEndpoints.OwnsPath(context.Request.Path) ||
                     ContractEndpoints.OwnsPath(context.Request.Path) ||
-                    WorkItemEndpoints.OwnsPath(context.Request.Path))
+                    WorkItemEndpoints.OwnsPath(context.Request.Path) ||
+                    InvoiceEndpoints.OwnsPath(context.Request.Path))
                     context.Response.Headers.CacheControl = "no-store";
                 return Task.CompletedTask;
             });
@@ -173,6 +176,8 @@ public static class Program
                 ? ContractEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : WorkItemEndpoints.OwnsPath(http.Request.Path)
                 ? WorkItemEndpoints.FrameworkProblem(http.Response.StatusCode)
+                : InvoiceEndpoints.OwnsPath(http.Request.Path)
+                ? InvoiceEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : kycSimulated && KycEndpoints.OwnsPath(http.Request.Path)
                     ? KycEndpoints.FrameworkProblem(http.Response.StatusCode)
                     : Results.Problem(statusCode: http.Response.StatusCode,
@@ -195,6 +200,7 @@ public static class Program
         app.MapPropertyEndpoints();
         app.MapRentalEndpoints();
         app.MapContractEndpoints();
+        app.MapInvoiceEndpoints();
         app.MapChatEndpoints();
         app.MapFileEndpoints();
         app.MapWorkItemEndpoints();
