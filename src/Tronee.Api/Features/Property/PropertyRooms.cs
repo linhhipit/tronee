@@ -1,6 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Property.Domain;
+using Tronee.Api.Features.Rental.Domain;
+using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Infrastructure;
 
 namespace Tronee.Api.Features.Property;
@@ -47,6 +51,10 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
             return PropertyEndpoints.Conflict("room_property_ineligible", "Tài sản chưa đủ điều kiện để tạo phòng.");
         if (result.Draft is not { } draft || input.Floor is null)
             return PropertyEndpoints.Invalid("room_invalid_draft", "Vui lòng kiểm tra số phòng, tầng, diện tích, số người và cách tính giá.");
+
+        if (room is not null && draft.MaxOccupants < room.MaxOccupants && draft.MaxOccupants < await CommittedOccupantsAsync(room.Id, token))
+            return PropertyEndpoints.Conflict("room_capacity_committed",
+                "Số người tối đa không được thấp hơn số người đã chốt trong yêu cầu thuê hoặc hợp đồng của phòng.");
 
         var tiers = input.PriceTiers ?? [];
         var validPrices = pricing == RoomDraftCreation.PricingMode.Fixed
@@ -160,6 +168,17 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
     private Task<RoomRow?> LoadRoomAsync(Guid propertyId, Guid id, CancellationToken token) =>
         db.Set<RoomRow>().Include(row => row.PriceTiers).SingleOrDefaultAsync(row =>
             row.Id == id && row.RentalPropertyId == propertyId && row.DeletedAt == null, token);
+
+    // The most people agreed for the room, now or later, until each rental is handed over. Accepting a request and signing
+    // a contract wait for the property lock, so nothing is added after this read. An appendix can change the contract.
+    private async Task<int> CommittedOccupantsAsync(Guid roomId, CancellationToken token) =>
+        await (from request in db.Set<RentalRequestRow>()
+               where request.RoomId == roomId && request.Status == RentalRequestStatus.Accepted
+               join row in db.Set<RentalContractRow>() on request.Id equals row.RentalRequestId into contracts
+               from contract in contracts.DefaultIfEmpty()
+               where contract == null ||
+                   contract.Status != RentalContractStatus.AwaitingSettlement && contract.Status != RentalContractStatus.Completed
+               select (int?)(contract == null ? request.ExpectedOccupantCount : contract.OccupantCount)).MaxAsync(token) ?? 0;
 
     private Task<RoomStatus> ShownStatusAsync(RoomRow room, CancellationToken token) =>
         ListingHolds.RoomStatusAsync(db, clock.GetUtcNow(), room, token);
