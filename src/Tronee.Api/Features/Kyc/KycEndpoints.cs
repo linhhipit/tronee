@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
+using Tronee.Api.Features.WorkItems;
 
 namespace Tronee.Api.Features.Kyc;
 
@@ -74,6 +75,7 @@ internal static class KycEndpoints
         {
             builder.Services.AddScoped<SimulatedKycService>();
             builder.Services.AddScoped<IPropertyVerification, SimulatedPropertyVerification>();
+            builder.Services.AddScoped<IWorkItemSource, KycWorkItems>();
             builder.Services.AddHostedService<KycSimulatedStartupWarning>();
         }
     }
