@@ -101,6 +101,7 @@ export function PropertyServicePrices({
         <h2 tabIndex={-1} ref={heading}>
           Giá dịch vụ
         </h2>
+        {notice && <p role="status">{notice}</p>}
         {saveError !== null && <SaveError error={saveError} />}
         {loadError === null ? (
           <p role="status">Đang tải giá dịch vụ…</p>
@@ -344,7 +345,9 @@ export function PropertyServicePrices({
             <p>
               Giá {describe(review.price)} áp dụng đến hết {lastDay(review.day)}
               . Từ {formatDay(review.day)}, dịch vụ này không còn tính vào hóa
-              đơn. Muốn thu lại, bạn thêm giá mới.
+              đơn.
+              {typeOf(review.price.serviceTypeId) &&
+                ' Muốn thu lại, bạn thêm giá mới.'}
             </p>
           ) : (
             <>
