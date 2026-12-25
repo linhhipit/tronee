@@ -202,13 +202,14 @@ run_postgres_tests() (
     local notifications='FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests'
     local property='FullyQualifiedName~Tronee.IntegrationTests.Properties.PropertyPostgresTests'
     local rentals='FullyQualifiedName~Tronee.IntegrationTests.Rentals.RentalPostgresTests'
+    local work_items='FullyQualifiedName~Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests'
     test_results=$(mktemp -d "$output/postgres-trx.XXXXXXXX") || return
     trap 'rm -r -- "$test_results"' EXIT
     export TRONEE_RUN_IDENTITY_POSTGRES_FIXTURE=1 TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE=1
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter "$chat|$contracts|$identity|$kyc|$notifications|$property|$rentals" \
+        --filter "$chat|$contracts|$identity|$kyc|$notifications|$property|$rentals|$work_items" \
         --results-directory "$test_results" --logger 'trx;LogFileName=postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
     python3 - "$test_results/postgres.trx" <<'PY' || return
@@ -224,6 +225,7 @@ groups = (
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 46),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 13),
+    ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 8),
 )
 try:
     root = ET.parse(sys.argv[1]).getroot()
@@ -258,7 +260,7 @@ PY
 )
 
 # Preserve the console and verified TRX counts, without retaining raw TRX or credentials.
-step 'Run Chat, Contracts, Identity, Notifications, Property and Rental PostgreSQL integration tests' run_postgres_tests 2>&1 |
+step 'Run Chat, Contracts, Identity, Notifications, Property, Rental and Work item PostgreSQL integration tests' run_postgres_tests 2>&1 |
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line//"$migrator_password"/[REDACTED]}
         printf '%s\n' "${line//"$runtime_password"/[REDACTED]}"
