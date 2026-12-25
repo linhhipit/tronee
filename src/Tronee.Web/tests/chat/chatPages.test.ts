@@ -4,6 +4,9 @@ import { act } from 'react';
 import { openApp } from '../identity/app.ts';
 import {
   change,
+  deferred,
+  type FakeElement,
+  findButton,
   installDom,
   press,
   propertyId,
@@ -38,6 +41,33 @@ const message = (id: string, body: string, isMine = false): Sent => ({
   sentAt: '2026-12-24T03:00:00Z',
   listing: null,
 });
+const rentalRequest = {
+  id: 'ffffffff-1111-2222-3333-444444444444',
+  status: 'Pending',
+  place: {
+    propertyId,
+    roomId,
+    propertyName: 'Nhà trọ Hoa Sữa',
+    roomNumber: '101',
+    addressLine: '12 Đường Mẫu',
+    wardName: 'Xã Mẫu',
+    provinceName: 'Tỉnh Mẫu',
+  },
+  terms: {
+    startDate: '2027-01-05',
+    endDate: '2027-04-05',
+    occupants: 2,
+    monthlyRent: 4_000_000,
+    depositAmount: 8_000_000,
+    paymentDay: 5,
+    rulesText: 'Giữ yên tĩnh.',
+  },
+  rejectedReason: null,
+  deposit: null,
+  createdAt: '2026-12-24T03:00:00Z',
+  updatedAt: '2026-12-24T03:00:00Z',
+  canWithdraw: true,
+};
 const tenant = {
   allowedWorkspaces: ['tenant'],
   adminPermissions: [],
@@ -49,106 +79,161 @@ async function open(
   t: TestContext,
   path: string,
   log: Sent[] = [],
-  options: { signedIn?: boolean; pageSize?: number } = {},
+  options: {
+    signedIn?: boolean;
+    pageSize?: number;
+    inbox?: (typeof conversation)[];
+  } = {},
 ) {
   const { pageSize = 30, signedIn = true } = options;
-  let doc: object = {};
+  let doc: {
+    activeElement: FakeElement | null;
+    dispatchEvent: (event: Event) => boolean;
+    title: string;
+  };
   const api = {
     log,
+    // The newest activity comes first, two on a page when there are more.
+    inbox: options.inbox ?? [conversation],
     writes: [] as { path: string; body: Record<string, unknown> }[],
     failing: null as null | ((path: string, body?: unknown) => Response | null),
     // The message is saved, but its answer never arrives.
     losing: false,
+    // Answers wait for this after the server has done its work.
+    holding: null as null | ((path: string) => Promise<void> | null),
+  };
+  const respond = (to: string, init?: RequestInit): Response => {
+    const url = new URL(to, 'http://localhost');
+    const failure = api.failing?.(`${init?.method ?? 'GET'} ${to}`, init?.body);
+    if (failure) return failure;
+    if (url.pathname === `/api/public/properties/${propertyId}`)
+      return Response.json({
+        id: propertyId,
+        rentalMode: 'ByRoom',
+        name: 'Nhà trọ Hoa Sữa',
+        description: 'Mô tả',
+        addressLine: '12 Hoa Sữa',
+        monthlyRent: null,
+        media: [],
+        rooms: [],
+      });
+    if (url.pathname === `/api/public/properties/${propertyId}/rooms/${roomId}`)
+      return Response.json({
+        id: roomId,
+        roomNumber: '101',
+        floor: 1,
+        areaM2: 20,
+        maxOccupants: 2,
+        status: 'Available',
+        pricingMode: 'Fixed',
+        monthlyRent: 3_450_000,
+        priceTiers: [],
+        media: [],
+      });
+    if (url.pathname === `/api/rental-requests/${rentalRequest.id}`)
+      return Response.json(rentalRequest);
+    if (init?.method === 'POST') {
+      const body = JSON.parse(init.body as string) as Sent & {
+        listing?: object;
+      };
+      api.writes.push({ path: url.pathname, body });
+      if (url.pathname.endsWith('/read'))
+        return new Response(null, { status: 204 });
+      if (
+        url.pathname === '/api/conversations' ||
+        url.pathname === '/api/conversations/from-rental-request'
+      )
+        return Response.json(conversation, { status: 201 });
+      const saved = api.log.find(({ id }) => id === body.id);
+      const sent = saved ?? message(body.id, body.body ?? '', true);
+      if (!saved) api.log.push(sent);
+      return Response.json(sent, { status: saved ? 200 : 201 });
+    }
+    if (url.pathname === '/api/conversations') {
+      const cursor = url.searchParams.get('cursor');
+      const rest = api.inbox
+        .filter(({ activityAt }) => !cursor || activityAt < cursor)
+        .sort((a, b) => b.activityAt.localeCompare(a.activityAt));
+      const items = rest.slice(0, 2);
+      return Response.json({
+        items,
+        nextCursor: rest.length > 2 ? items.at(-1)!.activityAt : null,
+      });
+    }
+    if (url.pathname === `/api/conversations/${conversationId}`)
+      return Response.json(conversation);
+    if (url.pathname !== `/api/conversations/${conversationId}/messages`)
+      return Response.json(
+        { code: 'chat_conversation_not_found' },
+        { status: 404 },
+      );
+    const after = url.searchParams.get('after');
+    const before = url.searchParams.get('before');
+    const end = before ? Number(before) : api.log.length;
+    const from = after ? Number(after) : Math.max(0, end - pageSize);
+    const to_ = after ? Math.min(end, from + pageSize) : end;
+    return Response.json({
+      items: api.log.slice(from, to_),
+      olderCursor: !after && from > 0 ? String(from) : null,
+      latestCursor: before || to_ === 0 ? null : String(to_),
+      hasNewer: Boolean(after) && to_ < end,
+    });
   };
   const app = await openApp(t, {
     installDom: (context) => {
       const dom = installDom(context);
-      doc = dom.doc;
+      const { container } = dom;
+      doc = Object.assign(dom.doc, {
+        title: '',
+        querySelector: (selector: string) =>
+          container.querySelectorAll(selector)[0] ?? null,
+      });
       return dom;
     },
     path,
     signedIn,
     workspaces: tenant,
-    answer: (to, init) => {
-      const url = new URL(to, 'http://localhost');
-      const failure = api.failing?.(
-        `${init?.method ?? 'GET'} ${to}`,
-        init?.body,
-      );
-      if (failure) return failure;
-      if (url.pathname === `/api/public/properties/${propertyId}`)
-        return Response.json({
-          id: propertyId,
-          rentalMode: 'ByRoom',
-          name: 'Nhà trọ Hoa Sữa',
-          description: 'Mô tả',
-          addressLine: '12 Hoa Sữa',
-          monthlyRent: null,
-          media: [],
-          rooms: [],
-        });
-      if (
-        url.pathname === `/api/public/properties/${propertyId}/rooms/${roomId}`
-      )
-        return Response.json({
-          id: roomId,
-          roomNumber: '101',
-          floor: 1,
-          areaM2: 20,
-          maxOccupants: 2,
-          status: 'Available',
-          pricingMode: 'Fixed',
-          monthlyRent: 3_450_000,
-          priceTiers: [],
-          media: [],
-        });
-      if (init?.method === 'POST') {
-        const body = JSON.parse(init.body as string) as Sent & {
-          listing?: object;
-        };
-        api.writes.push({ path: url.pathname, body });
-        if (url.pathname.endsWith('/read'))
-          return new Response(null, { status: 204 });
-        if (url.pathname === '/api/conversations')
-          return Response.json(conversation, { status: 201 });
-        const saved = api.log.find(({ id }) => id === body.id);
-        const sent = saved ?? message(body.id, body.body ?? '', true);
-        if (!saved) api.log.push(sent);
-        if (api.losing) throw new TypeError('connection lost');
-        return Response.json(sent, { status: saved ? 200 : 201 });
-      }
-      if (url.pathname === '/api/conversations')
-        return Response.json({ items: [conversation], nextCursor: null });
-      if (url.pathname === `/api/conversations/${conversationId}`)
-        return Response.json(conversation);
-      if (url.pathname !== `/api/conversations/${conversationId}/messages`)
-        return Response.json(
-          { code: 'chat_conversation_not_found' },
-          { status: 404 },
-        );
-      const after = url.searchParams.get('after');
-      const before = url.searchParams.get('before');
-      const end = before ? Number(before) : api.log.length;
-      const from = after ? Number(after) : Math.max(0, end - pageSize);
-      const to_ = after ? Math.min(end, from + pageSize) : end;
-      return Response.json({
-        items: api.log.slice(from, to_),
-        olderCursor: !after && from > 0 ? String(from) : null,
-        latestCursor: before || to_ === 0 ? null : String(to_),
-        hasNewer: Boolean(after) && to_ < end,
-      });
+    answer: async (to, init) => {
+      const response = respond(to, init);
+      await api.holding?.(`${init?.method ?? 'GET'} ${to}`);
+      if (api.losing && init?.method === 'POST' && to.endsWith('/messages'))
+        throw new TypeError('connection lost');
+      return response;
     },
   });
   const show = (visibilityState: DocumentVisibilityState) =>
     act(async () => {
       Object.assign(doc, { visibilityState });
-      (doc as EventTarget).dispatchEvent(new Event('visibilitychange'));
+      doc.dispatchEvent(new Event('visibilitychange'));
     });
   const has = (text: string) => app.container.textContent.includes(text);
-  return { ...app, api, show, has };
+  const focused = () => doc.activeElement;
+  const title = () => doc.title;
+  // The keyboard reaches a button and presses it.
+  const pressFocused = async (label: string) => {
+    const button = findButton(app.container, label);
+    button?.focus();
+    await press(app.container, label);
+    return button;
+  };
+  // The fake page has no layout, so the test says how far the list is scrolled.
+  const scroll = async (scrollTop: number) => {
+    const list = app.container
+      .querySelectorAll('div')
+      .find((item) => item.className === 'chat-log');
+    assert.ok(list, 'the list of messages');
+    Object.assign(list, { scrollHeight: 1000, clientHeight: 300, scrollTop });
+    await act(async () => {
+      list.dispatchEvent(new Event('scroll'));
+    });
+    return list as FakeElement & { scrollTop: number };
+  };
+  return { ...app, api, show, has, title, focused, pressFocused, scroll };
 }
 
 const inConversation = `/tin-nhan/${conversationId}`;
+const texts = (container: FakeElement, tag: string) =>
+  container.querySelectorAll(tag).map((item) => item.textContent);
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 test('the menu leads to the inbox, which shows the last message and unread count', async (t) => {
@@ -161,6 +246,77 @@ test('the menu leads to the inbox, which shows the last message and unread count
     .map((link) => `${link.getAttribute('href')} ${link.textContent}`);
   assert.ok(links.includes('/tin-nhan Tin nhắn'));
   assert.ok(links.includes(`${inConversation} Trần Thu Hà`));
+});
+
+const inboxOf = (names: string) =>
+  [...names].map((title, index) => ({
+    ...conversation,
+    id: title,
+    title,
+    activityAt: `2026-12-24T03:0${9 - index}:00Z`,
+  }));
+const titles = (container: FakeElement) =>
+  container
+    .querySelectorAll('ul')
+    .find(({ className }) => className === 'chat-inbox')
+    ?.querySelectorAll('a')
+    .map(({ textContent }) => textContent)
+    .join('');
+
+const more = 'Xem cuộc trò chuyện cũ hơn';
+
+test('the inbox loads page after page and keeps the focus in place', async (t) => {
+  const app = await open(t, '/tin-nhan', [], { inbox: inboxOf('ABCDE') });
+  const { api, container, server, see, show, has, focused, pressFocused } = app;
+  await see(() => titles(container) === 'AB', 'the first page');
+  const button = await pressFocused(more);
+  await see(() => titles(container) === 'ABCD', 'the second page');
+  assert.ok(focused() === button);
+
+  api.failing = () => new Response(null, { status: 503 });
+  await press(container, more);
+  await see(() => has('Chưa tải thêm được'), 'the failure');
+  assert.ok(focused() === button);
+  api.failing = null;
+  await press(container, more);
+  await see(() => titles(container) === 'ABCDE', 'the last page');
+  assert.ok(!has('Chưa tải thêm được'));
+  assert.equal(findButton(container, more), null);
+  // The next Tab goes to the first conversation that is new.
+  assert.equal(focused()?.textContent, 'D');
+  const asked = server.sent.filter((item) => item.includes('cursor='));
+  assert.equal(asked.length, 3);
+
+  api.failing = () => new Response(null, { status: 503 });
+  await show('visible');
+  await see(() => has('Chưa cập nhật được'), 'the lost connection');
+  api.failing = null;
+  await pressFocused('Thử lại');
+  await see(() => !has('Chưa cập nhật được'), 'the connection');
+  assert.equal(focused()?.tagName, 'MAIN');
+  assert.equal(titles(container), 'ABCDE');
+});
+
+test('a late page of the inbox leaves a conversation that moved up on top', async (t) => {
+  const app = await open(t, '/tin-nhan', [], { inbox: inboxOf('ABC') });
+  const { api, container, see, settle, show, has } = app;
+  await see(() => titles(container) === 'AB', 'the first page');
+  const buttons = container.querySelectorAll('button').length;
+  const answer = deferred<void>();
+  api.holding = (to) => (to.includes('cursor=') ? answer.promise : null);
+  await press(container, more);
+  api.inbox = api.inbox.map((item) =>
+    item.id === 'C'
+      ? { ...item, unreadCount: 7, activityAt: '2026-12-24T04:00:00Z' }
+      : item,
+  );
+  await show('visible');
+  await see(() => titles(container) === 'CAB', 'the refresh');
+  await act(async () => answer.resolve());
+  await settle();
+  assert.equal(container.querySelectorAll('button').length, buttons - 1);
+  assert.equal(titles(container), 'CAB');
+  assert.ok(has('7 tin chưa đọc'));
 });
 
 test('a conversation shows plain text, marks it read and reads only what is new', async (t) => {
@@ -205,6 +361,31 @@ test('a read mark that failed is sent again with the next read', async (t) => {
   await show('visible');
   await see(() => api.writes.length === 2, 'the retry');
   assert.equal(api.writes[1]!.body.messageId, 'm2');
+});
+
+test('new messages are marked read only once somebody reads the end', async (t) => {
+  const app = await open(t, inConversation, [message('m1', 'Chào')]);
+  const { api, see, settle, show, has, scroll } = app;
+  const marks = () => api.writes.map(({ body }) => body.messageId).join(' ');
+  await see(() => marks() === 'm1', 'the first read mark');
+
+  const list = await scroll(100);
+  api.log.push(message('m2', 'Còn phòng'), message('m3', 'Mời bạn xem'));
+  await show('visible');
+  await see(() => has('Mời bạn xem'), 'the new messages');
+  await settle();
+  assert.equal(marks(), 'm1');
+  assert.equal(list.scrollTop, 100);
+
+  await scroll(300);
+  await settle();
+  assert.equal(marks(), 'm1');
+  await scroll(690);
+  await see(() => marks() === 'm1 m3', 'the read mark at the end');
+  await scroll(700);
+  await show('visible');
+  await settle();
+  assert.equal(marks(), 'm1 m3');
 });
 
 test('older messages load above and the whole gap loads below', async (t) => {
@@ -312,6 +493,115 @@ test('a message whose answer was lost shows once and leaves the form', async (t)
   assert.equal(count(container.textContent, 'Phòng còn không?'), 1);
 });
 
+test('a message seen before its send fails is sent, without an error', async (t) => {
+  const app = await open(t, inConversation, [message('m1', 'Chào')]);
+  const { api, container, see, settle, show, has, scroll } = app;
+  const marks = () => api.writes.filter(({ path }) => path.endsWith('/read'));
+  await see(() => marks().length === 1, 'the conversation');
+  const list = await scroll(100);
+  const answer = deferred<void>();
+  api.losing = true;
+  api.holding = (to) =>
+    to.startsWith('POST') && to.endsWith('/messages') ? answer.promise : null;
+  await change(container, 'chat-message', 'Phòng còn không?');
+  await press(container, 'Gửi tin nhắn');
+  api.log.push(message('m2', 'Còn nhé'));
+  await show('visible');
+  await see(() => has('Còn nhé'), 'the message and its reply in the list');
+  await settle();
+  assert.equal(list.scrollTop, 100);
+  assert.equal(marks().length, 1);
+  await act(async () => answer.resolve());
+  await see(() => has('Đã gửi tin nhắn.'), 'the result');
+  assert.ok(!has('Chưa rõ tin đã tới chưa'));
+  assert.equal(valueOf(container, 'chat-message'), '');
+  // Whoever sends goes to the end of the list, so the reply is read too.
+  assert.equal(list.scrollTop, 1000);
+  await see(() => marks().at(-1)?.body.messageId === 'm2', 'the read mark');
+
+  // The same words again are a new message now.
+  api.losing = false;
+  await change(container, 'chat-message', 'Phòng còn không?');
+  await press(container, 'Gửi tin nhắn');
+  await see(() => texts(container, 'li').length === 4, 'the second message');
+  assert.equal(new Set(api.log.map(({ id }) => id)).size, 4);
+});
+
+test('a late answer to a send keeps the message above its reply', async (t) => {
+  const app = await open(t, inConversation, [message('m1', 'Chào')]);
+  const { api, container, see, show, has, scroll } = app;
+  await see(() => has('Chào'), 'the conversation');
+  const list = await scroll(100);
+  const answer = deferred<void>();
+  api.holding = (to) =>
+    to.startsWith('POST') && to.endsWith('/messages') ? answer.promise : null;
+  await change(container, 'chat-message', 'Phòng còn không?');
+  await press(container, 'Gửi tin nhắn');
+  api.log.push(message('m2', 'Còn nhé'));
+  await show('visible');
+  await see(() => has('Còn nhé'), 'the reply');
+  // Later reads bring nothing, so they cannot repair the order.
+  await act(async () => answer.resolve());
+  await see(() => has('Đã gửi tin nhắn.'), 'the result');
+  const bodies = container
+    .querySelectorAll('p')
+    .filter(({ className }) => className === 'chat-body')
+    .map(({ textContent }) => textContent);
+  assert.deepEqual(bodies, ['Chào', 'Phòng còn không?', 'Còn nhé']);
+  // Whoever sends goes to the end of the list.
+  assert.equal(list.scrollTop, 1000);
+});
+
+test('the focus stays on the page when a used button goes away', async (t) => {
+  const log = ['a1', 'a2', 'a3', 'a4', 'a5'].map((id) => message(id, id));
+  const app = await open(t, inConversation, log, { pageSize: 2 });
+  const { api, container, see, show, has, focused, pressFocused } = app;
+  await see(() => has('a5'), 'the newest page');
+  const older = await pressFocused('Xem tin cũ hơn');
+  await see(() => has('a2'), 'the older page');
+  assert.ok(focused() === older);
+  await press(container, 'Xem tin cũ hơn');
+  await see(() => has('a1'), 'the oldest page');
+  assert.equal(findButton(container, 'Xem tin cũ hơn'), null);
+  assert.equal(focused()?.className, 'chat-log');
+
+  api.failing = () => new Response(null, { status: 503 });
+  await show('visible');
+  await see(() => has('Mất kết nối'), 'the lost connection');
+  const retry = await pressFocused('Thử lại');
+  assert.ok(focused() === retry);
+  api.failing = null;
+  await press(container, 'Thử lại');
+  await see(() => !has('Mất kết nối'), 'the connection');
+  assert.equal(focused()?.tagName, 'MAIN');
+
+  // Nobody is taken away from the text that they are writing.
+  const field = container.querySelectorAll('textarea')[0]!;
+  api.failing = () => new Response(null, { status: 503 });
+  await show('visible');
+  await see(() => has('Mất kết nối'), 'the lost connection');
+  field.focus();
+  api.failing = null;
+  await show('visible');
+  await see(() => !has('Mất kết nối'), 'the connection');
+  assert.ok(focused() === field);
+});
+
+test('a conversation that is gone after a retry keeps the focus on the page', async (t) => {
+  const app = await open(t, inConversation, [message('m1', 'Chào')]);
+  const { api, see, show, has, title, focused, pressFocused } = app;
+  await see(() => has('Chào'), 'the conversation');
+  api.failing = () => new Response(null, { status: 503 });
+  await show('visible');
+  await see(() => has('Mất kết nối'), 'the lost connection');
+  api.failing = () =>
+    Response.json({ code: 'chat_conversation_not_found' }, { status: 404 });
+  await pressFocused('Thử lại');
+  await see(() => has('Không tìm thấy cuộc trò chuyện'), 'the refusal');
+  assert.equal(focused()?.tagName, 'MAIN');
+  assert.equal(title(), 'Không tìm thấy cuộc trò chuyện, Tronee');
+});
+
 test('an empty message is not sent', async (t) => {
   const { api, container, see, has } = await open(t, inConversation);
   await see(() => has('Hãy gửi lời chào'), 'the empty conversation');
@@ -326,23 +616,30 @@ for (const [path, shown] of [
   ['/tin-nhan', 'Phòng còn trống nhé'],
 ] as const)
   test(`messages leave the page when the server refuses them: ${path}`, async (t) => {
-    const { api, see, settle, show, has } = await open(t, path, [
+    const { api, see, settle, show, has, title } = await open(t, path, [
       message('m1', 'Chào bạn'),
     ]);
     await see(() => has(shown), 'the messages');
+    const named = path === inConversation;
+    assert.equal(title().includes('Trần Thu Hà'), named);
     api.failing = () => new Response(null, { status: 503 });
     await show('visible');
     await settle();
     // A server failure passes, so the messages stay.
     assert.ok(has(shown));
+    assert.ok(!has('không có quyền'));
     api.failing = () => new Response(null, { status: 403 });
     await show('visible');
     await see(() => !has(shown), 'the empty page');
     assert.ok(!has('Trần Thu Hà'));
+    assert.ok(!title().includes('Trần Thu Hà'), title());
+    assert.ok(has('Bạn không có quyền xem'));
+    assert.ok(!has('kết nối'));
     api.failing = null;
     await show('visible');
     // All of it is read again, not only what came later.
     await see(() => has(shown), 'the messages again');
+    assert.equal(title().includes('Trần Thu Hà'), named);
   });
 
 test('a place that is no longer public shows no link and no details', async (t) => {
@@ -413,6 +710,74 @@ test('the page of a room opens a conversation only with the first message', asyn
   assert.equal(sent!.path, `/api/conversations/${conversationId}/messages`);
   assert.equal(sent!.body.body, 'Phòng còn trống không?');
   assert.deepEqual(sent!.body.listing, { propertyId, roomId });
+});
+
+test('a first message with an unclear result is sent again with the same id', async (t) => {
+  const { api, container, url, see, has } = await open(
+    t,
+    `/tin-nhan/moi/${propertyId}/phong/${roomId}`,
+  );
+  await see(() => has('Phòng 101, Nhà trọ Hoa Sữa'), 'the room');
+  await change(container, 'chat-message', 'Phòng còn trống không?');
+  api.losing = true;
+  await press(container, 'Gửi tin nhắn');
+  await see(() => has('Chưa rõ tin đã tới chưa'), 'the unclear result');
+  assert.equal(valueOf(container, 'chat-message'), 'Phòng còn trống không?');
+  assert.ok(url.pathname.startsWith('/tin-nhan/moi/'));
+
+  api.losing = false;
+  await press(container, 'Gửi tin nhắn');
+  await see(() => url.pathname === inConversation, 'the conversation');
+  const sends = api.writes.filter(({ path }) => path.endsWith('/messages'));
+  assert.equal(sends.length, 2);
+  assert.deepEqual(sends[0], sends[1]);
+  assert.equal(api.log.length, 1);
+  await see(() => texts(container, 'li').length === 1, 'the message once');
+});
+
+test('closing the form keeps the text and the id of an unclear send', async (t) => {
+  const { api, container, url, see, has, focused } = await open(
+    t,
+    `/yeu-cau-thue/${rentalRequest.id}`,
+  );
+  const action = 'Nhắn chủ trọ';
+  await see(() => findButton(container, action) !== null, 'the request');
+  await press(container, action);
+  api.losing = true;
+  await change(container, 'chat-message', 'Tôi muốn xem phòng');
+  await press(container, 'Gửi tin nhắn');
+  await see(() => has('Chưa rõ tin đã tới chưa'), 'the unclear result');
+  await press(container, 'Đóng');
+  assert.equal(container.querySelectorAll('textarea').length, 0);
+  assert.equal(focused()?.textContent, action);
+
+  api.losing = false;
+  await press(container, action);
+  assert.equal(valueOf(container, 'chat-message'), 'Tôi muốn xem phòng');
+  // The reason to send the same words again is still there.
+  assert.ok(has('Chưa rõ tin đã tới chưa'));
+  await change(container, 'chat-message', 'Tôi muốn xem phòng');
+  await press(container, 'Gửi tin nhắn');
+  await see(() => url.pathname === inConversation, 'the conversation');
+  const sends = api.writes.filter(({ path }) => path.endsWith('/messages'));
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0]!.body.id, sends[1]!.body.id);
+  assert.equal(api.log.length, 1);
+});
+
+test('a conversation that comes back after a refusal opens at its end', async (t) => {
+  const app = await open(t, inConversation, [message('m1', 'Chào bạn')]);
+  const { api, see, show, has, scroll } = app;
+  const marks = () => api.writes.map(({ body }) => body.messageId).join(' ');
+  await see(() => marks() === 'm1', 'the read mark');
+  await scroll(100);
+  api.failing = () => new Response(null, { status: 403 });
+  await show('visible');
+  await see(() => !has('Chào bạn'), 'the empty page');
+  api.failing = null;
+  api.log.push(message('m2', 'Còn phòng'));
+  await show('visible');
+  await see(() => marks() === 'm1 m2', 'the read mark of the new list');
 });
 
 test('a landlord is told that the place is their own and keeps the text', async (t) => {

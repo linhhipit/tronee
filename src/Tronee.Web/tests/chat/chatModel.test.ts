@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   listConversations,
+  readErrorMessage,
   readMessages,
   sendErrorMessage,
   type Conversation,
   type Message,
 } from '../../src/features/chat/chatApi.ts';
 import {
+  addMissing,
   addNewer,
   addOlder,
   draftFor,
@@ -29,6 +31,9 @@ test('pages join in the order of the server without repeats', () => {
   // D was shown when it was sent. The next read brings C, which came before.
   assert.equal(ids(addNewer(items('ABD'), items('CD'))), 'ABCD');
   assert.equal(ids(addOlder(items('CD'), items('ABC'))), 'ABCD');
+  // The answer to a send of B came after the reply C was read.
+  assert.equal(ids(addMissing(items('ABC'), items('B'))), 'ABC');
+  assert.equal(ids(addMissing(items('AB'), items('BC'))), 'ABC');
   const open = items('AB');
   assert.equal(addNewer(open, []), open);
 });
@@ -91,6 +96,20 @@ test('errors say what to do and never claim an unclear send', () => {
   assert.match(text(503, 'session_check_interrupted'), /chưa được gửi/);
   assert.match(sendErrorMessage(new TypeError('offline')), /Chưa rõ/);
   assert.match(text(500, 'request_failed'), /Chưa rõ/);
+});
+
+test('a refused read says why, any other failure says what the page says', () => {
+  const text = (error: unknown) => readErrorMessage(error, 'Mất kết nối.');
+  assert.match(
+    text(new IdentityError(401, 'session_invalid')),
+    /đăng nhập lại/,
+  );
+  assert.match(
+    text(new IdentityError(403, 'request_failed')),
+    /không có quyền/,
+  );
+  assert.equal(text(new IdentityError(503, 'request_failed')), 'Mất kết nối.');
+  assert.equal(text(new TypeError('offline')), 'Mất kết nối.');
 });
 
 test('a page of messages is checked and unknown fields are dropped', async () => {
