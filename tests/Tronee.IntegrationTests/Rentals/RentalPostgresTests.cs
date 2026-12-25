@@ -510,7 +510,7 @@ public sealed class RentalPostgresTests
         Assert.Equal((RentalRequestStatus.Expired, RentalDepositStatus.Expired), (await StatusAsync(fixture, id), await DepositAsync(fixture, id)));
         Assert.Single(await NoticesAsync(fixture), notice => notice.Type == NotificationKind.DepositReconciled && notice.RecipientUserId == tenant.Id);
         Assert.Equal(0, await fixture.SweepAsync());
-        var released = Assert.Single(await NoticesAsync(fixture), notice => notice.Title == "Yêu cầu thuê đã hết hạn đóng cọc");
+        var released = Assert.Single(await NoticesAsync(fixture), notice => notice.Title == "Yêu cầu thuê đã hết hạn thanh toán tiền cọc");
         Assert.Equal((owner.Id, NotificationKind.RentalRequested, NotificationWorkspace.Landlord, (Guid?)id),
             (released.RecipientUserId, released.Type, released.Workspace, released.TargetId));
         AssertNoPersonalData(released.Title + released.Body, tenant);

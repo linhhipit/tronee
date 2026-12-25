@@ -7,7 +7,7 @@ internal sealed record NotificationPolicy(
         ("Khách đã rút yêu cầu thuê đã được chấp nhận", "Kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu.");
     // A transfer can still be unresolved when the check window ends (RENT-11), so this never says that the tenant did not pay.
     internal static readonly (string Title, string Body) RentalDepositExpiredText =
-        ("Yêu cầu thuê đã hết hạn đóng cọc", "Tronee chưa xác nhận được khoản cọc đúng hạn nên kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu.");
+        ("Yêu cầu thuê đã hết hạn thanh toán tiền cọc", "Tronee chưa xác nhận được khoản cọc đúng hạn nên kỳ thuê đã được nhả. Mở Tronee để xem yêu cầu.");
 
     internal static NotificationPolicy For(NotificationKind kind) => kind switch
     {
@@ -28,7 +28,7 @@ internal sealed record NotificationPolicy(
         NotificationKind.RentalResult => new(NotificationContext.RentalRequest, "rental-request",
             "Có kết quả xử lý yêu cầu thuê", "Mở Tronee để xem kết quả.", false),
         NotificationKind.DepositDue => new(NotificationContext.Deposit, "deposit",
-            "Có hạn đóng cọc cần lưu ý", "Mở Tronee để xem thời hạn.", false),
+            "Có hạn thanh toán tiền cọc cần lưu ý", "Mở Tronee để xem thời hạn.", false),
         NotificationKind.DepositReconciled => new(NotificationContext.Deposit, "deposit",
             "Có kết quả đối soát cọc", "Mở Tronee để xem kết quả.", false),
         NotificationKind.InvoiceIssued => new(NotificationContext.Invoice, "invoice",
