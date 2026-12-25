@@ -141,6 +141,14 @@ public sealed partial class PropertyPostgresTests
                 : [Text(items[place.ListedId], "status"),
                     Text(await fixture.ReadPublicAsync($"/api/public/properties/{place.PropertyId}/rooms/{place.RoomId}"), "status"),
                     Text(property.GetProperty("rooms").EnumerateArray().Single(room => room.GetProperty("id").GetGuid() == place.RoomId), "status")];
+            if (!place.Whole)
+            {
+                // The landlord sees what guests see, in the list and on the page of the room.
+                var rooms = $"/api/properties/{place.PropertyId}/rooms";
+                shown = [.. shown, Text(await fixture.ReadAsync($"{rooms}/{place.RoomId}", seeds.OwnerToken), "status"),
+                    Text((await fixture.ReadAsync(rooms, seeds.OwnerToken)).EnumerateArray()
+                        .Single(room => room.GetProperty("id").GetGuid() == place.RoomId), "status")];
+            }
             Assert.True(shown.All(status => status == expected.ToString()), $"{name}: {string.Join(", ", shown)}");
             Assert.Equal("Published", Text(property, "status"));
             if (!place.Whole)
@@ -356,6 +364,39 @@ public sealed partial class PropertyPostgresTests
         Assert.Null(fixture.Interceptor.OnCommandExecuting);
         Assert.Equal((6, 6), (during.GetProperty("total").GetInt32(), during.GetProperty("items").GetArrayLength()));
         Assert.Equal(5, (await fixture.ReadPublicAsync(SearchPath)).GetProperty("total").GetInt32());
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_TheOwnerReadsAllRoomsWithAFixedNumberOfQueries()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var seeds = await SearchSeeds.CreateAsync(fixture);
+        var start = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(3);
+        var held = new Place { Holds = [new(start, start.AddMonths(6), RentalRequestStatus.Accepted)] };
+        var first = await seeds.AddAsync(held);
+        var path = $"/api/properties/{first.PropertyId}/rooms";
+        var commands = 0;
+        fixture.Interceptor.OnCommandExecuting = (_, _) =>
+        {
+            commands++;
+            return ValueTask.CompletedTask;
+        };
+        await fixture.ReadAsync(path, seeds.OwnerToken);
+        var one = commands;
+        fixture.Interceptor.OnCommandExecuting = null;
+        for (var index = 0; index < 5; index++)
+            await seeds.AddAsync(index % 2 == 0 ? held : new(), first.PropertyId);
+
+        commands = 0;
+        fixture.Interceptor.OnCommandExecuting = (_, _) =>
+        {
+            commands++;
+            return ValueTask.CompletedTask;
+        };
+        var rooms = await fixture.ReadAsync(path, seeds.OwnerToken);
+        Assert.Equal(one, commands);
+        Assert.Equal((4, 2), (rooms.EnumerateArray().Count(room => room.GetProperty("status").GetString() == "Reserved"),
+            rooms.EnumerateArray().Count(room => room.GetProperty("status").GetString() == "Available")));
     }
 
     [FixtureFact(OptIn)]

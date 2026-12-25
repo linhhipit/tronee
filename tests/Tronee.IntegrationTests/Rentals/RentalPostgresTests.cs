@@ -178,6 +178,72 @@ public sealed class RentalPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task T03_TheOwnerSeesAHoldButItIsNeverStoredOrInTheWay()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var stranger = await fixture.AccountAsync(AuthRoles.Landlord);
+        var tenant = await fixture.AccountAsync();
+        var place = await fixture.PlaceAsync(owner);
+        var rooms = $"/api/properties/{place.PropertyId}/rooms";
+        var room = $"{rooms}/{place.RoomId}";
+        var tiers = new[] { new { OccupantCount = 1, MonthlyRent = 3_000_000m }, new { OccupantCount = 2, MonthlyRent = 4_000_000m } };
+
+        var withdrawn = await fixture.SendRequestAsync(tenant, place);
+        await AssertOwnerSeesAsync("Available");
+        Assert.Equal(HttpStatusCode.OK, (await fixture.AcceptAsync(owner, withdrawn)).StatusCode);
+        await AssertOwnerSeesAsync("Reserved");
+
+        // Every command works on the stored status, so it still accepts a room that is only held, and answers what a read shows.
+        await AssertCommandAsync("pricing", new { PriceTiers = tiers });
+        await AssertCommandAsync("publication", new { Published = false });
+        await AssertCommandAsync("publication", new { Published = false });
+        await AssertCommandAsync("draft", new { RoomNumber = "101A", Floor = 1, AreaM2 = 21m, MaxOccupants = 2, PricingMode = "ByOccupancy", PriceTiers = tiers });
+        await AssertCommandAsync("publication", new { Published = true });
+        await AssertOwnerSeesAsync("Reserved");
+        foreach (var path in new[] { rooms, room })
+            await AssertProblemAsync(await fixture.SendAsync(path, stranger.Token), 404, "property_not_found");
+
+        Assert.Equal(HttpStatusCode.OK, (await fixture.WithdrawAsync(tenant, withdrawn)).StatusCode);
+        await AssertOwnerSeesAsync("Available");
+
+        // The unpaid deposit ends the next hold.
+        var expired = await fixture.SendRequestAsync(tenant, place);
+        Assert.Equal(HttpStatusCode.OK, (await fixture.AcceptAsync(owner, expired)).StatusCode);
+        await AssertOwnerSeesAsync("Reserved");
+        var acceptedAt = fixture.Clock.Now;
+        fixture.Clock.Now = acceptedAt.AddHours(25);
+        Assert.Equal(1, await fixture.SweepAsync());
+        // Access tokens follow the real clock.
+        fixture.Clock.Now = acceptedAt;
+        await AssertOwnerSeesAsync("Available");
+
+        Assert.Equal(HttpStatusCode.OK, (await fixture.AcceptAsync(owner, await fixture.SendRequestAsync(tenant, place))).StatusCode);
+        await fixture.QueryAsync(db => db.Set<RoomRow>().Where(row => row.Id == place.RoomId)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RoomStatus.Maintenance)));
+        await AssertOwnerSeesAsync("Maintenance", RoomStatus.Maintenance);
+
+        async Task AssertOwnerSeesAsync(string status, RoomStatus stored = RoomStatus.Available)
+        {
+            Assert.Equal(status, (await fixture.ReadAsync(room, owner.Token)).GetProperty("status").GetString());
+            Assert.Equal(status, Assert.Single((await fixture.ReadAsync(rooms, owner.Token)).EnumerateArray()).GetProperty("status").GetString());
+            Assert.Equal(status, await PublicStatusAsync(fixture, place));
+            Assert.Equal(stored, await StoredAsync());
+        }
+
+        async Task AssertCommandAsync(string command, object body)
+        {
+            using var response = await fixture.SendAsync($"{room}/{command}", owner.Token, body);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("Reserved", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+            Assert.Equal(RoomStatus.Available, await StoredAsync());
+        }
+
+        Task<RoomStatus> StoredAsync() =>
+            fixture.QueryAsync(db => db.Set<RoomRow>().Where(row => row.Id == place.RoomId).Select(row => row.Status).SingleAsync());
+    }
+
+    [FixtureFact(OptIn)]
     public async Task T03_AFutureHoldTakesThePlaceAtMidnightInVietnam()
     {
         await using var fixture = await RentalPostgresFixture.StartAsync();
