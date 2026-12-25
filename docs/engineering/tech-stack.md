@@ -9,7 +9,7 @@
 | API | C# và ASP.NET Core Minimal API .NET 10. EF Core 10 + Npgsql cho PostgreSQL 17 và StackExchange.Redis cho kết nối Redis 7.4. API chỉ cung cấp health và OpenAPI kỹ thuật. |
 | Web | React 19, TypeScript 5.9, Vite 7 và React Router 7. Ingress Development và Testing chuyển cùng origin tới API. |
 | Mobile | React Native và Expo Development Build cho Android và iOS. Xác minh native riêng trên máy có SDK Android hoặc macOS/Xcode phù hợp; xem thư mục Mobile cho lệnh build. |
-| Runtime | Google Cloud Ubuntu VPS hiện hữu, 2 vCPU, 16 GB RAM và 100 GB disk. Docker Compose, Nginx, mạng và volume tách Development/Testing. PostgreSQL, Redis và Mailpit dùng mạng nội bộ. |
+| Runtime | Google Cloud Ubuntu VPS hiện hữu, 4 vCPU, 24 GB RAM và 200 GB disk. Docker Compose, Nginx, mạng và volume tách Development/Testing. PostgreSQL, Redis và Mailpit dùng mạng nội bộ. |
 | Kiểm thử | xUnit, các ca tích hợp PostgreSQL/Redis/Mailpit trên runner được duyệt, Playwright Chromium với sandbox, và axe cho kiểm tra khả năng tiếp cận cơ bản. |
 | Phát hành | GitHub Free, CI theo SHA, Deployment Development qua image digest và phê duyệt quản trị riêng. |
 

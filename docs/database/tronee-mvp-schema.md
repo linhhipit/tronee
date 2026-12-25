@@ -10,7 +10,7 @@ Tài liệu tổng hợp cấu trúc đích của PostgreSQL. Mỗi nhóm ghi fi
 | Vận hành tài sản | RentalPropertyPolicies, RentalPropertyServicePrices. RentalPropertyLegalDocuments là schema tham khảo. |
 | Yêu cầu thuê và cọc | RentalRequests, RentalDeposits. ViewingAppointments đã có schema và triển khai khi mở tính năng. |
 | Hợp đồng và ký | ContractTemplates, RentalContracts, ContractAppendices, ContractAppendixChanges, ContractFiles, ContractSigningSessions, ContractSignatures, ContractOccupants |
-| Hóa đơn | BillingServiceTypes, Invoices, InvoiceItems |
+| Hóa đơn | BillingServiceTypes, Invoices, InvoiceRevisions, InvoiceItems |
 | Chat và thông báo | Conversations, ConversationParticipants, ChatMessages, ChatMessageAttachments, Notifications |
 | Quản trị (D57-149) | AdminPermissionGrants, AdminMfaEnrollments, AdminAuditEvents |
 | Hỗ trợ (D57-152, đề xuất MVP) | SupportCases, SupportCaseStatusHistory |
@@ -323,7 +323,7 @@ Các chuyển trạng thái hợp lệ: `Pending → Hidden/Rejected` (Admin), `
 | `Occupied` (Đang thuê) | Không ai ghi vào cột. Hệ thống suy ra khi đọc từ hợp đồng đã ký xong, từ ngày bắt đầu đến khi xác nhận bàn giao. | Không cho yêu cầu xung đột |
 | `Maintenance` (Bảo trì) | Landlord chuyển từ phòng trống sang bảo trì và ngược lại | Không |
 
-Cờ `Rooms.IsPublished` điều khiển hiển thị công khai độc lập với `Rooms.Status` (D57-159). Chủ trọ được ẩn (`IsPublished = false`) hoặc công khai (`IsPublished = true`, khi đủ điều kiện Q04) phòng ở mọi trạng thái vận hành mà không làm đổi `Reserved`, `Occupied`, `Maintenance` hay các cam kết thuê hiện có. Phòng chỉ xuất hiện công khai nếu tài sản cha ở `Published` và chưa xóa, đồng thời bản thân phòng chưa xóa và `IsPublished = true`. Phòng `Maintenance` có `IsPublished = true` vẫn hiển thị với nhãn tạm ngừng để người thuê có thể theo dõi, nhưng không nhận yêu cầu mới; `Reserved` và `Occupied` có `IsPublished = true` có thể hiển thị với nhãn tương ứng và chặn yêu cầu xung đột. Khi tắt `IsPublished = false`, phòng ở mọi trạng thái vận hành đều biến mất khỏi kênh công khai và chặn yêu cầu thuê mới; yêu cầu `Pending` được giữ và BE kiểm lại khả dụng trước khi accept. Nếu tài sản cha `Hidden`, mọi phòng con biến mất khỏi kênh công khai kể cả phòng có `IsPublished = true`. `Reserved` chỉ dùng khi một giao dịch thực sự giữ độc quyền phòng, không dùng cho mọi yêu cầu xem/thuê đang chờ. Landlord không được tự gán `Reserved` hoặc `Occupied`. `Reserved` được suy ra khi đọc từ các khoảng đang giữ, không ghi vào cột `Rooms.Status`: giá trị trả về là `Reserved` khi cột là `Available` và khoảng trống trước lượt giữ kế tiếp ngắn hơn thời hạn thuê tối thiểu; `Maintenance` giữ nguyên. Tạo/hủy giữ chỗ và cập nhật khoảng giữ phải cùng transaction. Trạng thái `Occupied`, và `Available` hoặc `Reserved` sau bàn giao, phải đổi cùng lúc với hợp đồng: luồng hợp đồng cập nhật `Rooms.Status` trong cùng transaction với việc bắt đầu/kết thúc hợp đồng, hoặc suy ra trạng thái này từ chính hợp đồng khi đọc, tại cùng một nơi với `Reserved`. Không được để hợp đồng đã đổi mà phòng vẫn trả về trạng thái cũ (HAND-05, HAND-06); `Occupied` hiện được suy ra khi đọc, cùng nơi với `Reserved`, nên không đọc thẳng cột để biết phòng đang thuê. Lệnh tạo giao dịch cũng kiểm tra ràng buộc không có giữ chỗ/hợp đồng xung đột, không chỉ tin vào `Status`. Khi chuyển phòng sang `Maintenance`, các yêu cầu mới bị từ chối; yêu cầu đã gửi trước đó cần quy tắc xử lý riêng, không tự động hủy hợp đồng. `Rooms.Status` là trạng thái hiện tại, không mô tả mọi khoảng trống/đặt trước trong tương lai.
+Cờ `Rooms.IsPublished` điều khiển hiển thị công khai độc lập với `Rooms.Status` (D57-159). Chủ trọ được ẩn (`IsPublished = false`) hoặc công khai (`IsPublished = true`, khi đủ điều kiện Q04) phòng ở mọi trạng thái vận hành mà không làm đổi `Reserved`, `Occupied`, `Maintenance` hay các cam kết thuê hiện có. Phòng chỉ xuất hiện công khai nếu tài sản cha ở `Published` và chưa xóa, đồng thời bản thân phòng chưa xóa và `IsPublished = true`. Phòng `Maintenance` có `IsPublished = true` vẫn hiển thị với nhãn tạm ngừng để người thuê có thể theo dõi, nhưng không nhận yêu cầu mới; `Reserved` và `Occupied` có `IsPublished = true` có thể hiển thị với nhãn tương ứng và chặn yêu cầu xung đột. Khi tắt `IsPublished = false`, phòng ở mọi trạng thái vận hành đều biến mất khỏi kênh công khai và chặn yêu cầu thuê mới; yêu cầu `Pending` được giữ và BE kiểm lại khả dụng trước khi accept. Nếu tài sản cha `Hidden`, mọi phòng con biến mất khỏi kênh công khai kể cả phòng có `IsPublished = true`. `Reserved` chỉ dùng khi một giao dịch thực sự giữ độc quyền phòng, không dùng cho mọi yêu cầu xem/thuê đang chờ. Landlord không được tự gán `Reserved` hoặc `Occupied`. `Reserved` được suy ra khi đọc từ các khoảng đang giữ, không ghi vào cột `Rooms.Status`: giá trị trả về là `Reserved` khi cột là `Available` và khoảng trống trước lượt giữ kế tiếp ngắn hơn thời hạn thuê tối thiểu; `Maintenance` giữ nguyên. Tạo/hủy giữ chỗ và cập nhật khoảng giữ phải cùng transaction. Trạng thái `Occupied`, và `Available` hoặc `Reserved` sau bàn giao, phải đổi cùng lúc với hợp đồng: các trạng thái này được suy ra từ chính hợp đồng khi đọc, tại cùng một nơi với `Reserved`, và không luồng nào ghi chúng vào cột `Rooms.Status`. Vì vậy không đọc thẳng cột để biết phòng đang thuê (HAND-05, HAND-06). Lệnh tạo giao dịch cũng kiểm tra ràng buộc không có giữ chỗ/hợp đồng xung đột, không chỉ tin vào `Status`. Khi chuyển phòng sang `Maintenance`, các yêu cầu mới bị từ chối; yêu cầu đã gửi trước đó cần quy tắc xử lý riêng, không tự động hủy hợp đồng. `Rooms.Status` là trạng thái hiện tại, không mô tả mọi khoảng trống/đặt trước trong tương lai.
 
 Chỉ `RentalProperties` và `Rooms` có `DeletedAt`. Xóa mềm tài sản chặn công khai, tạo phòng và yêu cầu thuê mới cho toàn bộ phòng con mà không cần ghi `DeletedAt` lên từng phòng. Xóa mềm một phòng không xóa tài sản cha. Không cho xóa mềm khi còn nghĩa vụ thuê/hợp đồng đang hiệu lực hoặc cam kết giữ chỗ trong tương lai; lịch sử vẫn tham chiếu đến bản ghi đã xóa mềm. `RentalPropertyTypes` dùng `IsActive` để ngừng chọn mới và giữ FK cũ. `RoomPriceTiers` chỉ là giá hiện hành: khi đổi mode/giá có thể thay hoặc xóa vật lý trong transaction, vì giá đã thỏa thuận nằm trong snapshot giao dịch.
 
@@ -564,7 +564,7 @@ Admin quản lý các file mẫu hợp đồng chưa điền dữ liệu; Landlo
 | `StartDate` | `date` NOT NULL | Ngày bắt đầu thuê theo điều khoản hiện hành; ban đầu lấy từ request, có thể đổi nếu phụ lục hợp lệ và chưa xung đột lịch. |
 | `EndDate` | `date` NOT NULL | Ngày kết thúc thuê hiện hành, cần cho lịch khả dụng và gia hạn. |
 | `MonthlyRent` | `numeric(14,2)` NOT NULL | Giá thuê tháng hiện hành cho hóa đơn mới; khác snapshot ban đầu bất biến của request. |
-| `PaymentDay` | `smallint` NOT NULL | Ngày đến hạn tiền thuê hằng tháng hiện hành, cần lập lịch hóa đơn. |
+| `PaymentDay` | `smallint` NOT NULL | Ngày trong tháng là hạn thanh toán tiền thuê hiện hành, dùng để tính `Invoices.DueDate`. |
 | `OccupantCount` | `int` NOT NULL | Số người được khai báo để ở và làm căn cứ tính phí hiện hành; có thể thay đổi qua phụ lục có ngày hiệu lực. Không đồng nghĩa số tài khoản đã liên kết với hợp đồng. |
 | `Status` | `varchar(20)` NOT NULL | Trạng thái bước ký và vòng đời thuê; không mã hóa bên nào đã ký trong field này. |
 | `SigningDeadlineAt` | `timestamptz` NOT NULL | Hạn ký ban đầu là 48 giờ kể từ lúc tài liệu đúng đã sẵn sàng để cả hai ký. |
@@ -630,7 +630,7 @@ Trước khi phát hành PDF ký, BE validate lại mọi dòng, chống hai tha
 | `RentalContractId` | `uuid` NULL FK → `RentalContracts.RentalRequestId` | Xác định file của hợp đồng gốc; khóa chính của `RentalContracts` hiện là `RentalRequestId`. |
 | `ContractAppendixId` | `uuid` NULL FK → `ContractAppendices.Id` | Xác định file của phụ lục cụ thể. |
 | `FileKind` | `varchar(30)` | `SigningOriginal` (bản phát hành để ký) hoặc `FullySigned` (bản sau khi đủ chữ ký bắt buộc). Không dùng `IsSigned` riêng. |
-| `ObjectKey` | `text` UNIQUE | Địa chỉ nội bộ của object trong private storage; backend kiểm tra quyền và cấp URL truy cập ngắn hạn. |
+| `ObjectKey` | `text` UNIQUE | Địa chỉ nội bộ của object trong private storage. File chỉ truyền qua API, kiểm quyền ở mỗi lần tải; không cấp URL trực tiếp tới storage. |
 | `Sha256Hash` | `bytea` | SHA-256 của bytes file đã lưu; kiểm tra toàn vẹn khi nhận từ provider và khi truy xuất. |
 | `CreatedAt` | `timestamptz` | Thời điểm Tronee ghi nhận artifact; thời điểm từng người ký thuộc bảng chữ ký. |
 
@@ -726,7 +726,7 @@ Nguồn mẫu hợp đồng (tài liệu tham chiếu gốc: `contract-template-
 
 `Name` không rỗng, unique sau khi chuẩn hóa hoa thường/khoảng trắng. `IconKey` phải trỏ tới ảnh đã được hệ thống xác thực; không lưu URL có hạn sử dụng. Nếu `RentalPropertyServicePrices.PricingUnit = MeterReading`, loại dịch vụ phải có `MeterUnit`. Có `MeterUnit` không buộc mọi tài sản phải thu theo đồng hồ; từng tài sản chọn `PricingUnit` ở bảng giá của mình. `IsActive = false` chặn cấu hình giá mới, không tự xóa bảng giá/hóa đơn đã có. `InvoiceItems.DescriptionSnapshot` giữ tên lúc phát hành và `Details.unit` giữ mã đơn vị đã dùng, nên đổi tên/icon hiển thị của catalog không viết lại hóa đơn cũ; không đổi ý nghĩa/đơn vị đo của một loại đã được dùng.
 
-### `Invoices` — 12 field
+### `Invoices` — 14 field
 
 | Field | Kiểu | Vì sao cần; nếu thiếu thì sao |
 | --- | --- | --- |
@@ -736,35 +736,50 @@ Nguồn mẫu hợp đồng (tài liệu tham chiếu gốc: `contract-template-
 | `BillToUserId` | `uuid` NOT NULL FK → `AuthUsers.Id` | Người chịu nghĩa vụ tại lúc phát hành; nếu chỉ đọc `RentalContracts.PrimaryTenantUserId` hiện hành, phụ lục chuyển giao làm hóa đơn cũ hiện sai người. |
 | `BillingMonth` | `date` NOT NULL, ngày luôn là 1 | Lưu tháng được tính dưới dạng ngày chuẩn, ví dụ `2027-04-01`; API/FE hiển thị `04/2027`. Dùng lọc/sắp xếp/chống phát trùng, không cần chuỗi `MM/YYYY`. |
 | `DueDate` | `date` NULL | Hạn thanh toán của hóa đơn cần thanh toán. Có thể null nếu tổng tiền bằng 0. |
-| `Status` | `varchar(20)` NOT NULL | `Unpaid`, `Paid`, `Cancelled` hoặc **Không cần thanh toán**; thể hiện nghĩa vụ thanh toán và vòng đời của chứng từ. |
+| `Status` | `varchar(20)` NOT NULL | `Unpaid`, `Paid`, `Cancelled` hoặc `NoPaymentRequired` (**Không cần thanh toán**); thể hiện nghĩa vụ thanh toán và vòng đời của chứng từ. |
 | `CreatedAt` | `timestamptz` NOT NULL | Mốc tạo bản ghi hóa đơn. |
-| `IssuedAt` | `timestamptz` NOT NULL | Mốc công bố hóa đơn. Lần phát hành đầu diễn ra cùng lúc tạo hóa đơn. |
+| `IssuedAt` | `timestamptz` NOT NULL | Mốc công bố bản đang có hiệu lực. Lần phát hành đầu diễn ra cùng lúc tạo hóa đơn. |
+| `Revision` | `int` NOT NULL | Số của bản đang có hiệu lực, bắt đầu từ 1. Các dòng của bản trước vẫn được giữ. |
+| `EditingStartedAt` | `timestamptz` NULL | Có giá trị khi chủ trọ đang sửa hóa đơn `Unpaid` theo quy tắc khóa cấp QR. |
 | `PaidAt` | `timestamptz` NULL | Có giá trị khi `Paid`. Với tiền mặt, lấy thời điểm chủ trọ xác nhận. Với chuyển khoản, lấy thời điểm ngân hàng ghi nhận giao dịch được công nhận thanh toán. |
 | `CancelledAt` | `timestamptz` NULL | Mốc hủy chứng từ đã phát hành; nếu thiếu không biết tại thời điểm đối chiếu hóa đơn còn hiệu lực hay chưa. |
 | `CancellationReason` | `text` NULL | Ghi lý do hủy/sửa sai để hai bên hiểu vì sao hóa đơn đã nhận không còn hiệu lực; không buộc họ suy từ Chat. |
 
 ### Ràng buộc và chuyển trạng thái
 
-- `BillingMonth` là ngày 1 của tháng, lưu kiểu `date` để DB có thể ràng buộc và làm phép tính tháng; format `MM/YYYY` là biểu diễn ở API/FE. Mọi dòng phải nằm trong `[BillingMonth, BillingMonth + 1 month)`. Tiền thuê và dịch vụ tính theo phần thời gian thuê trong tháng, nên một kỳ cuối có thể kết thúc ngày 15. Dòng theo đồng hồ cần chỉ số đầu/cuối của khoảng thực tính. `SUM(InvoiceItems.Amount)` là tổng hiển thị và số phải thanh toán; không nhận tổng từ FE.
+- `BillingMonth` là ngày 1 của tháng, lưu kiểu `date` để DB có thể ràng buộc và làm phép tính tháng; format `MM/YYYY` là biểu diễn ở API/FE. Mọi dòng phải nằm trong `[BillingMonth, BillingMonth + 1 month)`. Tiền thuê và dịch vụ tính theo phần thời gian thuê trong tháng, nên một kỳ cuối có thể kết thúc ngày 15. Dòng theo đồng hồ cần chỉ số đầu/cuối của khoảng thực tính. `SUM(InvoiceItems.Amount)` trên các dòng của bản đang có hiệu lực là tổng hiển thị và số phải thanh toán; không nhận tổng từ FE.
 - Khi **tạo hóa đơn**, Landlord được gửi **0..N** khoản phụ thu/khấu trừ; mỗi khoản thành một `InvoiceItem` riêng với mô tả cụ thể, không ghi đè đơn giá tiền thuê/dịch vụ. Chủ trọ nhập dữ liệu trên biểu mẫu. Khi dữ liệu hợp lệ, BE lưu các dòng cùng lúc tạo và phát hành hóa đơn. Thay đổi sau phát hành thực hiện theo quy tắc khóa cấp QR với hóa đơn Unpaid.
 - Chỉ phát hành từ 00:00 giờ Việt Nam của ngày kết thúc khoảng tính, ngày này không thuộc khoảng (INV-15, INV-16, D57-187).
 - Tạo và phát hành ở trạng thái `Unpaid`: khi chủ trọ phát hành và hóa đơn có đủ dữ liệu cùng tháng với tổng dương, backend kiểm tra lại giá/chỉ số, cấp mã, lưu `IssuedAt` và `DueDate` trong cùng transaction. Hạn thanh toán là mốc `PaymentDay` gần nhất của hợp đồng sau ngày phát hành theo giờ Việt Nam. Từ đây chỉ cập nhật nội dung hóa đơn Unpaid qua quy tắc khóa cấp QR ở business flow.
 - Tổng bằng 0 được phát hành ở trạng thái **Không cần thanh toán**, khóa nội dung và đủ điều kiện hoàn thành nghĩa vụ hóa đơn kỳ cuối. Không ghi `PaidAt`, không tạo giao dịch hay nguồn doanh thu. Nếu tổng âm hoặc thiếu dữ liệu bắt buộc, trả lỗi và chưa tạo hóa đơn.
 - `Unpaid → Paid` khi chủ trọ có quyền xác nhận đã nhận đủ tiền mặt, hoặc khi webhook/đối soát công nhận một giao dịch chuyển khoản trả đủ `SUM(InvoiceItems.Amount)` cho đúng hóa đơn và người nhận. Ghi `PaidAt` cùng lần chuyển trạng thái. Thao tác lặp giữ nguyên kết quả. Hóa đơn `Paid` được giữ cố định.
-- Phát hành bản sửa của hóa đơn `Unpaid` tính lại `DueDate` theo ngày phát hành bản sửa. Mỗi bản phát hành phải lưu bền thời điểm, người phát hành và hạn thanh toán của bản đó, để đối chiếu hạn cũ (INV-17, D57-187). Tên bảng và cột chốt cùng migration hóa đơn.
+- Phát hành bản sửa của hóa đơn `Unpaid` tính lại `DueDate` theo ngày phát hành bản sửa. Mỗi bản phát hành phải lưu bền thời điểm, người phát hành và hạn thanh toán của bản đó, để đối chiếu hạn cũ (INV-17, D57-187). Các giá trị này nằm ở `InvoiceRevisions`.
 - `Unpaid → Không cần thanh toán`: khi bản sửa đưa tổng về 0. Khóa nội dung, `DueDate` thành null, không ghi `PaidAt`, không tạo giao dịch hay nguồn doanh thu. Hạn cũ vẫn được lưu theo bản phát hành trước. Bản sửa có tổng âm bị từ chối và hóa đơn giữ nguyên (BILL-04, D57-188).
-- `Unpaid → Cancelled`: chỉ cho hủy hóa đơn chưa nhận tiền hợp lệ, giữ mã, `IssuedAt` và mọi dòng cũ; `CancelledAt` và `CancellationReason` bắt buộc. Tạo hóa đơn thay thế với mã mới. `Cancelled` là trạng thái kết thúc.
-- Đề xuất một hóa đơn chưa hủy cho mỗi `(RentalContractId, BillToUserId, BillingMonth)`; unique partial có thể thực thi khi chốt luồng hủy/thay thế. Một hợp đồng có thể có hai `BillToUserId` trong cùng tháng do phụ lục chuyển giao; các dòng phải chia khoảng trong tháng theo nghĩa vụ mỗi bên. Không đặt unique chỉ trên `(RentalContractId, BillingMonth)`.
-- Mọi hóa đơn có `IssuedAt` và `InvoiceNumber`. Hóa đơn `Unpaid` và `Paid` có `DueDate`. Hóa đơn `Cancelled` có `CancelledAt` và `CancellationReason`. Chỉ `Paid` có `PaidAt`. Tổng tiền lấy từ các dòng hóa đơn. Quá hạn suy từ `DueDate < today AND Status = Unpaid`.
+- `Unpaid → Cancelled`: chỉ cho hủy hóa đơn chưa nhận tiền hợp lệ, giữ mã, `IssuedAt`, `DueDate` và mọi dòng cũ; `CancelledAt` và `CancellationReason` bắt buộc. Tạo hóa đơn thay thế với mã mới. `Cancelled` là trạng thái kết thúc.
+- Mỗi `(RentalContractId, BillToUserId, BillingMonth)` có tối đa một hóa đơn chưa hủy, chặn bằng unique index một phần. Một hợp đồng có thể có hai `BillToUserId` trong cùng tháng do phụ lục chuyển giao; các dòng phải chia khoảng trong tháng theo nghĩa vụ mỗi bên. Không đặt unique chỉ trên `(RentalContractId, BillingMonth)`.
+- Mọi hóa đơn có `IssuedAt` và `InvoiceNumber`. Hóa đơn `Unpaid`, `Paid` và `Cancelled` có `DueDate`. Hóa đơn `Cancelled` có `CancelledAt` và `CancellationReason`. Chỉ `Paid` có `PaidAt`. Tổng tiền lấy từ các dòng hóa đơn. Quá hạn suy từ `DueDate < today AND Status = Unpaid`.
 
 Quyền xem theo nghĩa vụ, quan hệ hợp đồng và chứng cứ lịch sử. `BillToUserId` của hóa đơn đã phát hành giữ người trả gốc qua chuyển giao. `ContractOccupants` ghi nhận cư trú và không tự cấp quyền xem tài chính. Nếu phụ lục chuyển giao ghi rõ và được ký theo Q11, người mới chỉ xem khoản được phân bổ cho mình, quyền đối với hóa đơn gốc cần căn cứ riêng. Xem [quyền xem và lịch sử hóa đơn](../business-flow.md#quyền-xem-và-lịch-sử-hóa-đơn) (D57-151).
 
-### `InvoiceItems` — 9 field
+### `InvoiceRevisions` — 5 field
+
+Mỗi lần phát hành, kể cả lần đầu và mỗi bản sửa, ghi thêm một dòng. Dòng đã ghi không đổi (INV-17, D57-187).
+
+| Field | Kiểu | Vai trò |
+| --- | --- | --- |
+| `InvoiceId` | `uuid` PK (thành phần), FK → `Invoices.Id` | Hóa đơn được phát hành. |
+| `Revision` | `int` PK (thành phần) | Số thứ tự của bản phát hành, bắt đầu từ 1. |
+| `IssuedAt` | `timestamptz` NOT NULL | Thời điểm phát hành bản này. |
+| `IssuedByUserId` | `uuid` NOT NULL FK → `AuthUsers.Id` | Người phát hành bản này. |
+| `DueDate` | `date` NULL | Hạn thanh toán của bản này. Null khi tổng bằng 0. |
+
+### `InvoiceItems` — 10 field
 
 | Field | Kiểu | Vai trò |
 | --- | --- | --- |
 | `Id` | `uuid` PK | Định danh dòng hóa đơn. |
-| `InvoiceId` | `uuid` NOT NULL FK → `Invoices.Id` | Dòng thuộc đúng hóa đơn. |
+| `InvoiceId` | `uuid` NOT NULL, FK ghép cùng `Revision` → `InvoiceRevisions` | Dòng thuộc đúng hóa đơn. |
+| `Revision` | `int` NOT NULL | Bản phát hành chứa dòng này. Tổng hóa đơn chỉ cộng các dòng của bản đang có hiệu lực. |
 | `ItemType` | `varchar(20)` NOT NULL | `Rent`, `Service`, `Surcharge`, `Deduction`; xác định bản chất dòng, kể cả khi `ServiceTypeId` null. |
 | `ServiceTypeId` | `uuid` NULL FK → `BillingServiceTypes.Id` | Chỉ có giá trị với `ItemType = Service`. |
 | `DescriptionSnapshot` | `varchar(255)` NOT NULL | Tên khoản thu tại lúc phát hành; không đổi khi Admin sửa tên catalog. |
@@ -889,7 +904,7 @@ CHECK: tối đa một FK chỗ thuê; `SenderKind = User` phải có SenderPart
 | `MimeType` | `varchar(100)` | Chọn trình hiển thị ảnh/file và giới hạn loại file. |
 | `SizeBytes` | `bigint` | Kiểm tra giới hạn upload và hiển thị dung lượng. |
 
-Backend xác minh file thực tồn tại, thuộc upload được phép và loại/kích thước thật trước khi gắn vào tin. API chỉ cấp URL tải ngắn hạn sau khi kiểm tra quyền xem tin theo khoảng tham gia. Không dùng `ListingMedia` công khai cho file Chat riêng tư.
+Backend xác minh file thực tồn tại, thuộc upload được phép và loại/kích thước thật trước khi gắn vào tin. File chỉ truyền qua API, kiểm quyền xem tin theo khoảng tham gia ở mỗi lần tải; không cấp URL trực tiếp tới storage. Không dùng `ListingMedia` công khai cho file Chat riêng tư.
 
 ### Quy tắc nhóm khu trọ
 
