@@ -39,13 +39,30 @@ public sealed class InvoicePostgresTests
             DueDate = invoice.DueDate
         }, Assert.Single(await test.RowsAsync<InvoiceRevisionRow>()));
         Assert.Matches("^HD2704[2-9A-HJKMNP-TV-Z]{8}$", invoice.InvoiceNumber);
-        Assert.Equal(
-            [("Giá thuê", "1", "month", "4000000.00", 4_000_000m), ("Điện", "25.5", "kWh", "4000.00", 102_000m),
-                ("Phí rác", "2", "person-month", "30000.00", 60_000m), ("Sửa khóa", "1", "", "150000.00", 150_000m)],
-            (await test.ItemsAsync()).Select(row => (row.DescriptionSnapshot, row.Details.Quantity, row.Details.Unit, row.Details.UnitPrice, row.Amount)));
+        var items = (await test.ItemsAsync())
+            .Select(row => (row.DescriptionSnapshot, row.Details.Quantity, row.Details.Unit, row.Details.UnitPrice, row.Amount)).ToArray();
+        Assert.Equal(("Giá thuê", "1", "month", "4000000.00", 4_000_000m), items[0]);
+        Assert.Equal([("Phí rác", "2", "person-month", "30000.00", 60_000m), ("Điện", "25.5", "kWh", "4000.00", 102_000m)],
+            items[1..^1].OrderBy(item => item.Amount));
+        Assert.Equal(("Sửa khóa", "1", "", "150000.00", 150_000m), items[^1]);
         Assert.Equal("""{"unit": "kWh", "inputs": {"endReading": "145.5", "startReading": "120"}, "quantity": "25.5", "unitPrice": "4000.00"}""",
             await test.Rentals.QueryAsync(db => db.Database.SqlQueryRaw<string>(
                 """SELECT "Details"::text AS "Value" FROM "InvoiceItems" WHERE "Details" ->> 'unit' = 'kWh'""").SingleAsync()));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task LinesAreReadInTheOrderOfTheIssueWithRentFirstAndAdjustmentsLast()
+    {
+        foreach (var wasteFirst in new[] { false, true })
+        {
+            await using var test = await InvoiceTest.StartAsync(new(2027, 3, 10), new(2028, 3, 10), wasteFirst: wasteFirst);
+            InvoiceDraft? draft = null;
+            await test.IssueAsync(April, "2027-05-10T02:00:00Z", [new(test.Power, "1", "2")], [new("Sửa khóa", 150_000), new("Khấu trừ", -1)],
+                seen: value => draft = value);
+            string[] services = wasteFirst ? ["Phí rác", "Điện"] : ["Điện", "Phí rác"];
+            Assert.Equal(["Giá thuê", .. services, "Sửa khóa", "Khấu trừ"], draft!.Lines.Select(line => line.Description));
+            Assert.Equal(draft.Lines.Select(line => line.Description), (await test.ItemsAsync()).Select(item => item.DescriptionSnapshot));
+        }
     }
 
     // Months of 28, 29, 30 and 31 days. The contract ends inside the month of 30 days, so 14 days are billed there.
@@ -84,7 +101,7 @@ public sealed class InvoicePostgresTests
         var items = await test.ItemsAsync();
         Assert.All(items, item => Assert.Equal((April, new DateOnly(2027, 4, 15)), (item.PeriodStart, item.PeriodEnd)));
         // Equal readings are a valid line of zero (D57-121).
-        Assert.Equal([1_400_000m, 0m, 28_000m, -1_428_000m], items.Select(item => item.Amount));
+        Assert.Equal([-1_428_000m, 0m, 28_000m, 1_400_000m], items.Select(item => item.Amount).Order());
         Assert.Null(await test.IssueAsync(new(2027, 5, 1), "2027-05-10T02:00:00Z", []));
         Assert.Single(await test.RowsAsync<InvoiceRow>());
     }
@@ -96,6 +113,8 @@ public sealed class InvoicePostgresTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => test.IssueAsync(April, "2027-05-10T02:00:00Z", []));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             test.IssueAsync(April, "2027-05-10T02:00:00Z", [new(test.Power, "1", "2")], change: draft => draft with { Lines = [] }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => test.IssueAsync(April, "2027-05-10T02:00:00Z", [new(test.Power, "1", "2")],
+            change: draft => draft with { Calculation = draft.Calculation with { State = InvoiceCalculationState.Incomplete } }));
         Assert.Empty(await test.RowsAsync<InvoiceRow>());
         Assert.Empty(await test.RowsAsync<InvoiceItemRow>());
 
@@ -171,7 +190,7 @@ public sealed class InvoicePostgresTests
         public Guid Power { get; private set; }
 
         /// <summary>A signed contract for two people in a room that charges for power by meter and waste by person.</summary>
-        public static async Task<InvoiceTest> StartAsync(DateOnly start, DateOnly end, decimal rent = 4_000_000)
+        public static async Task<InvoiceTest> StartAsync(DateOnly start, DateOnly end, decimal rent = 4_000_000, bool wasteFirst = false)
         {
             var test = new InvoiceTest(await RentalPostgresFixture.StartAsync());
             var (landlord, tenant) = (await test.Rentals.AccountAsync(AuthRoles.Landlord), await test.Rentals.AccountAsync());
@@ -212,8 +231,11 @@ public sealed class InvoicePostgresTests
                 });
                 foreach (var (party, signer) in new[] { (SignerParty.Tenant, tenant.Id), (SignerParty.Landlord, landlord.Id) })
                     db.Add(new ContractSignatureRow { SigningSessionId = session.Id, SignerParty = party, SignerUserId = signer, SignedAt = now });
-                test.Power = await ServiceAsync(db, place.PropertyId, "Điện", "kWh", ServicePricing.MeterReading, 4_000);
-                await ServiceAsync(db, place.PropertyId, "Phí rác", null, ServicePricing.PerPersonPerMonth, 30_000);
+                // Lines of services follow the order of these IDs.
+                var (first, second) = (Guid.CreateVersion7(now), Guid.CreateVersion7(now.AddMilliseconds(1)));
+                test.Power = wasteFirst ? second : first;
+                AddService(db, test.Power, place.PropertyId, "Điện", "kWh", ServicePricing.MeterReading, 4_000);
+                AddService(db, wasteFirst ? first : second, place.PropertyId, "Phí rác", null, ServicePricing.PerPersonPerMonth, 30_000);
                 return await db.SaveChangesAsync();
             });
             return test;
@@ -233,14 +255,9 @@ public sealed class InvoicePostgresTests
             };
         }
 
-        private static async Task<Guid> ServiceAsync(TroneeDbContext db, Guid property, string name, string? unit, ServicePricing method, decimal price)
+        private static void AddService(TroneeDbContext db, Guid id, Guid property, string name, string? unit, ServicePricing method, decimal price)
         {
-            var id = await db.Set<BillingServiceTypeRow>().Where(row => row.Name == name).Select(row => row.Id).SingleOrDefaultAsync();
-            if (id == Guid.Empty)
-            {
-                id = Guid.CreateVersion7();
-                db.Add(new BillingServiceTypeRow { Id = id, Name = name, IconKey = "fixtures/icon", MeterUnit = unit, IsActive = true });
-            }
+            db.Add(new BillingServiceTypeRow { Id = id, Name = name, IconKey = "fixtures/icon", MeterUnit = unit, IsActive = true });
             var from = new DateOnly(2027, 1, 1);
             db.Add(new PropertyServicePriceRow
             {
@@ -257,7 +274,6 @@ public sealed class InvoicePostgresTests
                     PublishedAt = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero)
                 }
             });
-            return id;
         }
 
         public async Task<InvoiceRow?> IssueAsync(DateOnly month, string at, InvoiceReading[] readings, InvoiceCharge[]? charges = null,

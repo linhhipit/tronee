@@ -226,7 +226,7 @@ groups = (
     ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 25),
     ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 25),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
-    ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 7),
+    ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 8),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 46),
