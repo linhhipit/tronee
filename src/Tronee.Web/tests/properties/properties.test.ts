@@ -947,7 +947,6 @@ test('a failed read says nothing about typed data', async (t) => {
   assert.doesNotMatch(container.textContent, /Dữ liệu bạn nhập/);
   for (const [status, code] of [
     [503, 'session_check_interrupted'],
-    [503, 'file_storage_unavailable'],
     [429, 'request_failed'],
   ] as const)
     assert.match(
@@ -956,6 +955,12 @@ test('a failed read says nothing about typed data', async (t) => {
       code,
     );
   // A reason that the server names stays.
+  assert.equal(
+    propertyLoadErrorMessage(
+      new IdentityError(503, 'file_storage_unavailable'),
+    ),
+    'Kho lưu trữ tệp đang tạm gián đoạn. Hãy thử lại sau.',
+  );
   assert.match(
     propertyLoadErrorMessage(new IdentityError(404, 'property_not_found')),
     /Không tìm thấy tài sản/,

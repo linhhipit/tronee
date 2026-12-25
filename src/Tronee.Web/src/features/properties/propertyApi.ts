@@ -656,12 +656,11 @@ export function propertyErrorMessage(error: unknown): string {
 
 // For a read that failed, where nothing was typed or sent.
 export function propertyLoadErrorMessage(error: unknown): string {
-  const aboutTypedData =
-    error instanceof IdentityError &&
-    (error.code === 'file_storage_unavailable' ||
-      error.code === 'session_check_interrupted');
+  const code = error instanceof IdentityError ? error.code : null;
+  if (code === 'file_storage_unavailable')
+    return 'Kho lưu trữ tệp đang tạm gián đoạn. Hãy thử lại sau.';
   return (
-    (aboutTypedData ? null : knownErrorMessage(error)) ??
+    (code === 'session_check_interrupted' ? null : knownErrorMessage(error)) ??
     'Chưa tải được dữ liệu. Hãy kiểm tra kết nối rồi thử lại.'
   );
 }
