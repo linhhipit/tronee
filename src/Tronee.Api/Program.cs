@@ -137,7 +137,8 @@ public static class Program
                 if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
                     context.Request.Path.StartsWithSegments(ChatEndpoints.Path) ||
                     KycEndpoints.OwnsPath(context.Request.Path) ||
-                    RentalEndpoints.OwnsPath(context.Request.Path))
+                    RentalEndpoints.OwnsPath(context.Request.Path) ||
+                    ContractEndpoints.OwnsPath(context.Request.Path))
                     context.Response.Headers.CacheControl = "no-store";
                 return Task.CompletedTask;
             });
@@ -165,6 +166,8 @@ public static class Program
                 ? PropertyEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : RentalEndpoints.OwnsPath(http.Request.Path)
                 ? RentalEndpoints.FrameworkProblem(http.Response.StatusCode)
+                : ContractEndpoints.OwnsPath(http.Request.Path)
+                ? ContractEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : kycSimulated && KycEndpoints.OwnsPath(http.Request.Path)
                     ? KycEndpoints.FrameworkProblem(http.Response.StatusCode)
                     : Results.Problem(statusCode: http.Response.StatusCode,
@@ -186,6 +189,7 @@ public static class Program
         app.MapNotificationEndpoints();
         app.MapPropertyEndpoints();
         app.MapRentalEndpoints();
+        app.MapContractEndpoints();
         app.MapChatEndpoints();
         app.MapFileEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
