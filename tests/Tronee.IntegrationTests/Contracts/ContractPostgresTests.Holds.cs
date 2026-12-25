@@ -6,6 +6,7 @@ using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
+using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Features.Rental.Persistence;
 
 namespace Tronee.IntegrationTests.Contracts;
@@ -131,12 +132,90 @@ public sealed partial class ContractPostgresTests
         Assert.Equal((HttpStatusCode.Conflict, "room_state_conflict"), edited);
     }
 
+    [FixtureFact(OptIn)]
+    public async Task ANextSignedContractWaitsForTheHandoverOfTheEarlierOne()
+    {
+        foreach (var whole in new[] { false, true })
+        {
+            await using var test = await ContractTest.StartAsync(whole);
+            await test.CompleteAsync();
+            var today = test.Rentals.Start.AddDays(-10);
+            var next = await test.AddPendingAsync(await test.Rentals.AccountAsync(), startAfterDays: 0);
+            await test.Rentals.QueryAsync(async db =>
+            {
+                await db.Set<RentalRequestRow>().Where(row => row.Id == next)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RentalRequestStatus.Accepted));
+                var row = await db.Set<RentalContractRow>().AsNoTracking().SingleAsync();
+                db.Add(row with { RentalRequestId = next });
+                return await db.SaveChangesAsync();
+            });
+
+            // The next rental starts in ten days, or should have started today.
+            foreach (var (start, afterHandover) in new[] { (10, RoomStatus.Reserved), (0, RoomStatus.Occupied) })
+            {
+                await test.MoveAsync(RentalContractStatus.Signed, today.AddDays(start), today.AddDays(start + 90), next);
+                await test.MoveAsync(RentalContractStatus.AwaitingHandover, today.AddDays(-90), today, test.Id);
+                Assert.Equal((whole, start, "Occupied"), (whole, start, await test.PublicStatusAsync()));
+                Assert.False(await test.IsFoundAsAvailableAsync());
+                await test.MoveAsync(RentalContractStatus.AwaitingSettlement, today.AddDays(-90), today, test.Id);
+                Assert.Equal((whole, start, afterHandover.ToString()), (whole, start, await test.PublicStatusAsync()));
+            }
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Hand04_ARequestThatStartsTodayIsAcceptedOnlyAfterTheHandover()
+    {
+        await using var test = await ContractTest.StartAsync();
+        await test.CompleteAsync();
+        var today = test.Rentals.Start.AddDays(-10);
+        var pending = await test.AddPendingAsync(await test.Rentals.AccountAsync(), startAfterDays: -10);
+        // The earlier contract ends today, so the two periods do not overlap. Only the missing handover is in the way.
+        await test.MoveAsync(RentalContractStatus.AwaitingHandover, today.AddDays(-90), today);
+        using (var refused = await test.Rentals.AcceptAsync(test.Landlord, pending))
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Equal(RentalRequestStatus.Pending, await test.RequestStatusAsync(pending));
+
+        await test.MoveAsync(RentalContractStatus.AwaitingSettlement, today.AddDays(-90), today);
+        using (var accepted = await test.Rentals.AcceptAsync(test.Landlord, pending))
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal(RentalRequestStatus.Accepted, await test.RequestStatusAsync(pending));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task ARoomKeepsSpaceForThePeopleAlreadyAgreed()
+    {
+        await using var test = await ContractTest.StartAsync();
+        var today = test.Rentals.Start.AddDays(-10);
+        await test.HideAsync();
+        var refused = (HttpStatusCode.Conflict, "room_capacity_committed");
+
+        // An accepted request for two people, before any contract.
+        Assert.Equal(refused, await test.EditDraftAsync("101", maxOccupants: 1));
+        Assert.Equal((HttpStatusCode.OK, null), await test.EditDraftAsync("101", maxOccupants: 3));
+        Assert.Equal((HttpStatusCode.OK, null), await test.EditDraftAsync("101"));
+
+        // A signed contract counts long before it starts, while the room still shows as available.
+        await test.CompleteAsync();
+        await test.MoveAsync(RentalContractStatus.Signed, today.AddDays(60), today.AddDays(150));
+        Assert.Equal(refused, await test.EditDraftAsync("101", maxOccupants: 1));
+        Assert.Equal(2, await test.Rentals.QueryAsync(db => db.Set<RoomRow>().Select(room => room.MaxOccupants).SingleAsync()));
+
+        // The number in the contract decides, because an appendix can change it.
+        await test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().ExecuteUpdateAsync(update => update.SetProperty(row => row.OccupantCount, 1)));
+        Assert.Equal((HttpStatusCode.OK, null), await test.EditDraftAsync("101", maxOccupants: 1));
+        await test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().ExecuteUpdateAsync(update => update.SetProperty(row => row.OccupantCount, 2)));
+        Assert.Equal((HttpStatusCode.OK, null), await test.EditDraftAsync("101"));
+        await test.MoveAsync(RentalContractStatus.AwaitingSettlement, today.AddDays(-90), today);
+        Assert.Equal((HttpStatusCode.OK, null), await test.EditDraftAsync("101", maxOccupants: 1));
+    }
+
     private sealed partial class ContractTest
     {
         public static readonly object[] Tiers = [new { OccupantCount = 1, MonthlyRent = 3_000_000m }, new { OccupantCount = 2, MonthlyRent = 4_000_000m }];
 
-        public Task MoveAsync(RentalContractStatus status, DateOnly start, DateOnly end) =>
-            Rentals.QueryAsync(db => db.Set<RentalContractRow>().ExecuteUpdateAsync(update => update
+        public Task MoveAsync(RentalContractStatus status, DateOnly start, DateOnly end, Guid? id = null) =>
+            Rentals.QueryAsync(db => db.Set<RentalContractRow>().Where(row => id == null || row.RentalRequestId == id).ExecuteUpdateAsync(update => update
                 .SetProperty(row => row.Status, status).SetProperty(row => row.StartDate, start).SetProperty(row => row.EndDate, end)));
 
         public async Task<string?> PublicStatusAsync()
@@ -158,10 +237,11 @@ public sealed partial class ContractPostgresTests
         public async Task HideAsync() =>
             Assert.Equal(HttpStatusCode.OK, (await RoomCommandAsync("publication", new { Published = false })).StatusCode);
 
-        public async Task<(HttpStatusCode, string?)> EditDraftAsync(string number)
+        public async Task<(HttpStatusCode, string?)> EditDraftAsync(string number, int maxOccupants = 2)
         {
+            var tiers = Tiers[..Math.Min(maxOccupants, Tiers.Length)];
             using var response = await RoomCommandAsync("draft",
-                new { RoomNumber = number, Floor = 1, AreaM2 = 21m, MaxOccupants = 2, PricingMode = "ByOccupancy", PriceTiers = Tiers });
+                new { RoomNumber = number, Floor = 1, AreaM2 = 21m, MaxOccupants = maxOccupants, PricingMode = "ByOccupancy", PriceTiers = tiers });
             var body = await response.Content.ReadFromJsonAsync<JsonElement>();
             return (response.StatusCode, body.TryGetProperty("code", out var code) ? code.GetString() : null);
         }

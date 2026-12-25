@@ -31,7 +31,8 @@ public sealed partial class ContractPostgresTests
             AssertFields(tenant, "id", "status", "relationship", "landlordDisplayName", "place", "terms", "depositAmount", "signing", "documents", "createdAt", "updatedAt");
             AssertFields(landlord, "id", "status", "tenantDisplayName", "place", "terms", "depositAmount", "signing", "documents", "createdAt", "updatedAt");
             AssertFields(Assert.Single(tenant.GetProperty("documents").EnumerateArray()), "id", "kind", "createdAt");
-            Assert.Equal(("PendingSignatures", "Current", "Khách mẫu"), (Text(tenant, "status"), Text(tenant, "relationship"), Text(landlord, "tenantDisplayName")));
+            Assert.Equal(("PendingSignatures", "Current"), (Text(tenant, "status"), Text(tenant, "relationship")));
+            Assert.Equal(("Chủ trọ mẫu", "Người thuê mẫu"), (Text(tenant, "landlordDisplayName"), Text(landlord, "tenantDisplayName")));
             Assert.Equal(test.Place.RoomId, tenant.GetProperty("place").GetProperty("roomId").Deserialize<Guid?>());
             foreach (var view in new[] { tenant, landlord })
             {
@@ -42,9 +43,11 @@ public sealed partial class ContractPostgresTests
                 Assert.Equal("Giữ yên tĩnh.", Text(view.GetProperty("terms"), "rulesText"));
             }
 
-            AssertFields(await SingleAsync(test, Tenants, test.Tenant.Token), "id", "status", "relationship", "landlordDisplayName", "place",
+            var (sent, received) = (await SingleAsync(test, Tenants, test.Tenant.Token), await SingleAsync(test, Landlords, test.Landlord.Token));
+            Assert.Equal(("Chủ trọ mẫu", "Người thuê mẫu"), (Text(sent, "landlordDisplayName"), Text(received, "tenantDisplayName")));
+            AssertFields(sent, "id", "status", "relationship", "landlordDisplayName", "place",
                 "startDate", "endDate", "monthlyRent", "signingDeadlineAt", "createdAt", "updatedAt");
-            AssertFields(await SingleAsync(test, Landlords, test.Landlord.Token), "id", "status", "tenantDisplayName", "place",
+            AssertFields(received, "id", "status", "tenantDisplayName", "place",
                 "startDate", "endDate", "monthlyRent", "signingDeadlineAt", "createdAt", "updatedAt");
 
             // The landlord has a tenant side of their own, and this contract is not on it.
@@ -57,6 +60,17 @@ public sealed partial class ContractPostgresTests
                 Assert.Equal(0, (await test.Rentals.ReadAsync(path, token)).GetProperty("total").GetInt32());
             }
         }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task AnAdminReadsNoContractOnEitherSide()
+    {
+        await using var test = await ContractTest.StartAsync();
+        var opened = (await test.GenerateAsync())!;
+        var admin = await test.Rentals.AccountAsync(AuthRoles.Admin);
+        foreach (var side in new[] { Tenants, Landlords })
+            foreach (var path in new[] { side, $"{side}/{test.Id}", $"{side}/{test.Id}/documents/{opened.Original!.Id}" })
+                Assert.Equal((HttpStatusCode.Forbidden, "contract_action_forbidden"), await ProblemAsync(test, path, admin.Token));
     }
 
     [FixtureFact(OptIn)]
