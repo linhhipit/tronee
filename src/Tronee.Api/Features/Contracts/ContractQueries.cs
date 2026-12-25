@@ -60,8 +60,7 @@ internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
         var session = await ContractPersistence.Sessions(db, id).SingleOrDefaultAsync(token);
         var signatures = session is null ? [] : await db.Set<ContractSignatureRow>().AsNoTracking()
             .Where(signature => signature.SigningSessionId == session.Id).ToListAsync(token);
-        // The incoming tenant of a transfer never signed these documents, and they identify the earlier tenant.
-        var documents = side == ContractSide.Tenant && record.Request.ApplicantUserId != actorId ? [] :
+        var documents = !SeesDocuments(side, actorId, record) ? [] :
             await db.Set<ContractFileRow>().AsNoTracking().Where(file => file.RentalContractId == id)
                 .OrderBy(file => file.CreatedAt).ThenBy(file => file.Id)
                 .Select(file => new ContractDocument(file.Id, file.FileKind.ToString(), file.CreatedAt)).ToListAsync(token);
@@ -81,6 +80,18 @@ internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
 
         DateTimeOffset? SignedAt(SignerParty party) => signatures.SingleOrDefault(signature => signature.SignerParty == party)?.SignedAt;
     }
+
+    /// <summary>The record of a document this person may open, or null.</summary>
+    public async Task<ContractFileRow?> FindDocumentAsync(ContractSide side, Guid actorId, Guid id, Guid documentId, CancellationToken token) =>
+        await VisibleTo(side, actorId).SingleOrDefaultAsync(record => record.Contract.RentalRequestId == id, token) is { } record &&
+        SeesDocuments(side, actorId, record)
+            ? await db.Set<ContractFileRow>().AsNoTracking()
+                .SingleOrDefaultAsync(file => file.Id == documentId && file.RentalContractId == id, token)
+            : null;
+
+    // The incoming tenant of a transfer never signed these documents, and they identify the earlier tenant.
+    private static bool SeesDocuments(ContractSide side, Guid actorId, Record record) =>
+        side == ContractSide.Landlord || record.Request.ApplicantUserId == actorId;
 
     // A tenant keeps the contract they signed after a transfer, with the terms they signed and none of the later changes.
     private IQueryable<Record> VisibleTo(ContractSide side, Guid actorId) =>
