@@ -296,7 +296,7 @@ const messages: Readonly<Record<string, string>> = {
   rental_reason_required: 'Hãy nhập lý do từ chối, tối đa 1000 ký tự.',
   rental_request_expired: 'Yêu cầu thuê này đã hết hạn.',
   rental_state_conflict:
-    'Yêu cầu đã đổi trạng thái. Trang này đang hiện trạng thái mới nhất.',
+    'Yêu cầu đã đổi trạng thái nên thao tác chưa được thực hiện. Hãy xem trạng thái hiện tại trước khi thử lại.',
   rental_withdrawal_blocked: 'Chưa thể rút yêu cầu ở bước hiện tại.',
   session_check_interrupted:
     'Yêu cầu chưa được gửi vì phiên đang được kiểm tra lại. Hãy thử lại.',

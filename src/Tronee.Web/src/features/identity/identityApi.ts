@@ -32,6 +32,16 @@ export class IdentityError extends Error {
   }
 }
 
+// The same read may work in a moment, so what it read before can stay on the page.
+// Any other answer, such as 401, 403 or 404, says that the page may not show it.
+export function isTemporary(error: unknown) {
+  return (
+    !(error instanceof IdentityError) ||
+    error.status >= 500 ||
+    error.status === 429
+  );
+}
+
 // Ends a download that nobody will read. The connection is free at once.
 function dropBody(response: Response) {
   void response.body?.cancel().catch(() => {});

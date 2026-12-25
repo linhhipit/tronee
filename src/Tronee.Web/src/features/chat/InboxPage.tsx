@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { AccountRequest } from '../identity/accountRequest';
+import { isTemporary } from '../identity/identityApi';
 import { PropertyAccess } from '../properties/PropertyAccess';
 import { listConversations, type ConversationPage } from './chatApi';
 import {
@@ -41,7 +42,11 @@ function Inbox({ request }: { readonly request: AccountRequest }) {
         setFailed(false);
         return true;
       } catch (error) {
-        if (!signal.aborted) setFailed(true);
+        if (!signal.aborted) {
+          setFailed(true);
+          // Private messages leave the page when the server refuses them.
+          if (!isTemporary(error)) setInbox(null);
+        }
         throw error;
       }
     }, interval);

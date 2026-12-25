@@ -19,6 +19,7 @@ import {
   isPublicationUnsettled,
   listPropertyMedia,
   propertyErrorMessage,
+  propertyLoadErrorMessage,
   propertyStatusLabels,
   publicationRequirementHint,
   registerPropertyMedia,
@@ -588,7 +589,7 @@ function Detail({
             được ghi nhận hay chưa. Tải lại hồ sơ để xem trạng thái.
           </p>
         )}
-        <p role="alert">{propertyErrorMessage(current.error)}</p>
+        <p role="alert">{propertyLoadErrorMessage(current.error)}</p>
         <div className="prop-actions">
           <button type="button" className="btn-secondary" onClick={retry}>
             Thử lại
@@ -709,7 +710,7 @@ function Detail({
       <div className="prop-card">
         <h2>Giấy tờ đã nộp ({application.documents.length})</h2>
         {docError !== null && (
-          <p role="alert">{propertyErrorMessage(docError)}</p>
+          <p role="alert">{propertyLoadErrorMessage(docError)}</p>
         )}
         <ul className="prop-list">
           {application.documents.map((doc) => {
@@ -798,7 +799,7 @@ function Detail({
             <div className="prop-card" role="alert">
               <p>
                 Chưa đọc được loại tài sản nên phần giá thuê và phòng đang tạm
-                ẩn. {propertyErrorMessage(typesError)}
+                ẩn. {propertyLoadErrorMessage(typesError)}
               </p>
               <button type="button" className="btn-secondary" onClick={retry}>
                 Tải lại loại tài sản
@@ -895,7 +896,7 @@ function Detail({
             )}
             {galleryError !== null ? (
               <div role="alert">
-                <p>{propertyErrorMessage(galleryError)}</p>
+                <p>{propertyLoadErrorMessage(galleryError)}</p>
                 <button type="button" className="btn-secondary" onClick={retry}>
                   Tải lại thư viện ảnh
                 </button>
@@ -943,7 +944,7 @@ function Detail({
           {policyLoadError !== null ? (
             <div className="prop-card">
               <h2>Chính sách cho thuê</h2>
-              <p role="alert">{propertyErrorMessage(policyLoadError)}</p>
+              <p role="alert">{propertyLoadErrorMessage(policyLoadError)}</p>
               <button type="button" className="btn-secondary" onClick={retry}>
                 Tải lại chính sách
               </button>

@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AccountRequest } from '../identity/accountRequest';
-import { isUnknownOutcome, propertyErrorMessage } from './propertyApi';
+import {
+  isUnknownOutcome,
+  propertyErrorMessage,
+  propertyLoadErrorMessage,
+} from './propertyApi';
 import {
   endServicePrice,
   formatDay,
@@ -107,7 +111,7 @@ export function PropertyServicePrices({
           <p role="status">Đang tải giá dịch vụ…</p>
         ) : (
           <>
-            <p role="alert">{propertyErrorMessage(loadError)}</p>
+            <p role="alert">{propertyLoadErrorMessage(loadError)}</p>
             <button type="button" className="btn-secondary" onClick={reload}>
               Tải lại giá dịch vụ
             </button>

@@ -15,6 +15,7 @@ import {
   getWardsByProvince,
   listOwnedProperties,
   MAX_UPLOAD_BYTES,
+  propertyLoadErrorMessage,
   uploadListingMedia,
   uploadPropertyDocument,
 } from '../../src/features/properties/propertyApi.ts';
@@ -932,6 +933,34 @@ for (const [status, offered] of [
       offered,
     );
   });
+
+test('a failed read says nothing about typed data', async (t) => {
+  const { OwnedPropertiesPage } = await loadUi();
+  const { container } = await mount(
+    t,
+    '/tai-san',
+    '/tai-san',
+    createElement(OwnedPropertiesPage),
+    () => new Response(null, { status: 503 }),
+  );
+  assert.match(container.textContent, /Chưa tải được dữ liệu/);
+  assert.doesNotMatch(container.textContent, /Dữ liệu bạn nhập/);
+  for (const [status, code] of [
+    [503, 'session_check_interrupted'],
+    [503, 'file_storage_unavailable'],
+    [429, 'request_failed'],
+  ] as const)
+    assert.match(
+      propertyLoadErrorMessage(new IdentityError(status, code)),
+      /^Chưa tải được dữ liệu/,
+      code,
+    );
+  // A reason that the server names stays.
+  assert.match(
+    propertyLoadErrorMessage(new IdentityError(404, 'property_not_found')),
+    /Không tìm thấy tài sản/,
+  );
+});
 
 test('OwnedPropertiesPage: the page after exactly 25 properties says so and leads back', async (t) => {
   const { OwnedPropertiesPage } = await loadUi();

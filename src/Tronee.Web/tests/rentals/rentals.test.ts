@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { createElement, type ComponentType } from 'react';
+import { act, createElement, type ComponentType } from 'react';
+import { IdentityError } from '../../src/features/identity/identityApi.ts';
+import { useRentalData } from '../../src/features/rentals/useRentalData.ts';
 import { loadTsx } from '../identity/dom.ts';
 import {
   change,
+  deferred,
   findButton,
   mount,
   press,
@@ -499,6 +502,147 @@ test('a request that changed meanwhile is loaded again', async (t) => {
   assert.match(container.textContent, /Lý do từ chối: Đã có người thuê\./);
   assert.equal(findButton(container, 'Rút yêu cầu'), null);
 });
+
+test('a refused action is not said to show the newest state when the reload fails', async (t) => {
+  let broken = false;
+  const { container } = await open(t, 'detail', (_path, init) => {
+    if (init?.method === 'POST') {
+      broken = true;
+      return problem(409, 'rental_state_conflict');
+    }
+    return broken ? new Response(null, { status: 503 }) : Response.json(mine);
+  });
+  await press(container, 'Rút yêu cầu');
+  await press(container, 'Xác nhận rút');
+  assert.match(container.textContent, /Yêu cầu đã đổi trạng thái/);
+  assert.match(container.textContent, /Chưa tải được dữ liệu/);
+  // The page still shows the state from before.
+  assert.match(container.textContent, /Phòng 101, Nhà trọ Hoa Sữa/);
+  assert.doesNotMatch(container.textContent, /mới nhất/);
+});
+
+for (const [status, code] of [
+  [403, 'rental_action_forbidden'],
+  [404, 'rental_request_not_found'],
+] as const)
+  test(`a reload refused with ${status} takes the request off the page`, async (t) => {
+    let refused = false;
+    const { container } = await open(
+      t,
+      'detail',
+      (_path, init) => {
+        if (init?.method === 'POST') {
+          refused = true;
+          return problem(409, 'rental_state_conflict');
+        }
+        return refused ? problem(status, code) : Response.json(received);
+      },
+      'landlord',
+    );
+    await press(container, 'Chấp nhận');
+    await press(container, 'Xác nhận chấp nhận');
+    assert.doesNotMatch(container.textContent, /Hoa Sữa|Mèo Xanh/);
+    assert.deepEqual(
+      container.querySelectorAll('button').map((b) => b.textContent.trim()),
+      ['Thử lại'],
+    );
+  });
+
+for (const late of ['an older state', 'an error'] as const)
+  test(`a recorded action is not replaced by ${late} that arrives later`, async (t) => {
+    const reading = deferred<Response>();
+    let reads = 0;
+    let writes = 0;
+    const { container } = await open(
+      t,
+      'detail',
+      (_path, init) => {
+        if (init?.method === 'POST')
+          return writes++ === 0
+            ? new Response(null, { status: 503 })
+            : Response.json({ ...received, ...held, canDecide: false });
+        reads++;
+        if (reads === 1) return Response.json(received);
+        return reads === 2
+          ? new Response(null, { status: 503 })
+          : reading.promise;
+      },
+      'landlord',
+    );
+    await press(container, 'Chấp nhận');
+    await press(container, 'Xác nhận chấp nhận');
+    await press(container, 'Thử lại');
+    await press(container, 'Xác nhận chấp nhận');
+    assert.match(container.textContent, /Đã chấp nhận, đang giữ chỗ/);
+    await act(async () =>
+      reading.resolve(
+        late === 'an error'
+          ? new Response(null, { status: 503 })
+          : Response.json(received),
+      ),
+    );
+    await act(async () => new Promise((done) => setTimeout(done, 20)));
+    assert.equal(reads, 3);
+    assert.match(container.textContent, /Đã chấp nhận, đang giữ chỗ/);
+    assert.equal(findButton(container, 'Chấp nhận'), null);
+    assert.doesNotMatch(container.textContent, /Chưa tải được dữ liệu/);
+  });
+
+// The hook alone. Each read waits until the test answers it.
+async function openData(t: TestContext) {
+  const reads: {
+    resolve: (value: string) => void;
+    reject: (error: unknown) => void;
+  }[] = [];
+  const load = () =>
+    new Promise<string>((resolve, reject) => reads.push({ resolve, reject }));
+  let hook!: ReturnType<typeof useRentalData<string>>;
+  const Probe = () => {
+    hook = useRentalData(load);
+    return null;
+  };
+  await mount(t, '/x', '/x', createElement(Probe), () => Response.json({}));
+  return {
+    reads,
+    hook: () => hook,
+    step: (run: () => void) => act(async () => run()),
+  };
+}
+
+test('an answer from before a recorded result is dropped, also after a reload', async (t) => {
+  const { reads, hook, step } = await openData(t);
+  await step(() => hook().replace('written'));
+  await step(() => reads[0]!.resolve('old'));
+  assert.equal(hook().data, 'written');
+  await step(() => hook().reload());
+  await step(() => hook().replace('written again'));
+  await step(() => hook().reload());
+  await step(() => reads[1]!.resolve('old'));
+  assert.equal(hook().data, 'written again');
+  // The read that began after the result is newer than the result.
+  await step(() => reads[2]!.resolve('newest'));
+  assert.equal(hook().data, 'newest');
+  assert.equal(reads.length, 3);
+});
+
+for (const [name, error, kept] of [
+  ['a lost connection', new TypeError('offline'), true],
+  ['an answer that is not JSON', new SyntaxError('json'), true],
+  ['an invalid answer', new IdentityError(502, 'response_invalid'), true],
+  ['a server failure', new IdentityError(503, 'request_failed'), true],
+  ['too many requests', new IdentityError(429, 'request_failed'), true],
+  ['an ended session', new IdentityError(401, 'session_invalid'), false],
+  ['a missing right', new IdentityError(403, 'request_failed'), false],
+  ['a missing request', new IdentityError(404, 'request_failed'), false],
+] as const)
+  test(`a reload that ends in ${name} ${kept ? 'keeps' : 'drops'} the data`, async (t) => {
+    const { reads, hook, step } = await openData(t);
+    await step(() => reads[0]!.resolve('shown'));
+    await step(() => hook().reload());
+    await step(() => reads[1]!.reject(error));
+    assert.equal(hook().data, kept ? 'shown' : undefined);
+    assert.equal(hook().error, error);
+  });
 
 test('an unknown request and an invalid answer are not shown as a request', async (t) => {
   let result = () => problem(404, 'rental_request_not_found');

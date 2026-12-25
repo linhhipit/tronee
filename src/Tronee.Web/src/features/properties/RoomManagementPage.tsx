@@ -9,6 +9,7 @@ import {
   isPublicationUnsettled,
   isUnknownOutcome,
   propertyErrorMessage,
+  propertyLoadErrorMessage,
   publicationRequirementHint,
   uploadListingMedia,
 } from './propertyApi';
@@ -262,7 +263,7 @@ function RoomManagement({
             được ghi nhận hay chưa. Tải lại phòng để xem trạng thái.
           </p>
         )}
-        <p role="alert">{propertyErrorMessage(current.error)}</p>
+        <p role="alert">{propertyLoadErrorMessage(current.error)}</p>
         <div className="prop-actions">
           <button
             type="button"

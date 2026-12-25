@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import type { AccountRequest } from '../identity/accountRequest';
 import {
   listOwnedProperties,
-  propertyErrorMessage,
+  propertyLoadErrorMessage,
   propertyStatusLabels,
 } from './propertyApi';
 import type { OwnedPropertySummary } from './propertyTypes';
@@ -68,7 +68,7 @@ function OwnedProperties({ request }: { readonly request: AccountRequest }) {
 
       {current?.kind === 'error' && (
         <div className="prop-card">
-          <p role="alert">{propertyErrorMessage(current.error)}</p>
+          <p role="alert">{propertyLoadErrorMessage(current.error)}</p>
           <button
             type="button"
             className="btn-secondary"

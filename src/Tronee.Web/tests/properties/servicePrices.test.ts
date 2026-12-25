@@ -319,6 +319,9 @@ test('a saved price is still reported when the prices cannot be read again', asy
     container.textContent,
     /Đã lưu giá Điện, áp dụng từ 01\/02\/2027/,
   );
+  // Nothing is left to type or to send again: only the prices were not read.
+  assert.match(container.textContent, /Chưa tải được dữ liệu/);
+  assert.doesNotMatch(container.textContent, /Dữ liệu bạn nhập/);
 });
 
 test('a refused price keeps what was typed', async (t) => {
@@ -343,6 +346,7 @@ test('an empty catalogue and a failed load each say so', async (t) => {
     () => answer(),
   );
   assert.doesNotMatch(container.textContent, /Chưa thu dịch vụ nào/);
+  assert.match(container.textContent, /Chưa tải được dữ liệu/);
   answer = () => Response.json([]);
   await press(container, 'Tải lại giá dịch vụ');
   assert.match(container.textContent, /Chưa có loại dịch vụ nào để chọn/);
