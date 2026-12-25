@@ -76,6 +76,7 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
         {
             RentalNotificationEvent.Requested => (RentalNotificationKind.RentalRequested, RentalWorkspace.Landlord),
             RentalNotificationEvent.Withdrawn => (RentalNotificationKind.RentalWithdrawn, RentalWorkspace.Landlord),
+            RentalNotificationEvent.ReleasedUnpaid => (RentalNotificationKind.RentalDepositExpired, RentalWorkspace.Landlord),
             RentalNotificationEvent.Accepted or RentalNotificationEvent.Rejected or RentalNotificationEvent.Expired =>
                 (RentalNotificationKind.RentalResult, RentalWorkspace.Tenant),
             RentalNotificationEvent.DepositDue => (RentalNotificationKind.DepositDue, RentalWorkspace.Tenant),
@@ -90,7 +91,8 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
         var kind = rentalKind switch
         {
             // Stored under the existing landlord kind with its own text: an earlier release cannot read a new kind.
-            RentalNotificationKind.RentalRequested or RentalNotificationKind.RentalWithdrawn => NotificationKind.RentalRequested,
+            RentalNotificationKind.RentalRequested or RentalNotificationKind.RentalWithdrawn or
+                RentalNotificationKind.RentalDepositExpired => NotificationKind.RentalRequested,
             RentalNotificationKind.RentalResult => NotificationKind.RentalResult,
             RentalNotificationKind.DepositDue => NotificationKind.DepositDue,
             _ => NotificationKind.DepositReconciled
@@ -99,7 +101,12 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
         return publisher.StageAsync($"rental:{key.TargetId:N}:{key.Event}:{key.TransactionId:N}", kind, key.TargetId,
             source.RecipientAccountId, workspace == RentalWorkspace.Landlord
                 ? NotificationWorkspace.Landlord : NotificationWorkspace.Tenant, source.OccurredAt, null, token,
-            rentalKind == RentalNotificationKind.RentalWithdrawn ? NotificationPolicy.RentalWithdrawnText : null);
+            rentalKind switch
+            {
+                RentalNotificationKind.RentalWithdrawn => NotificationPolicy.RentalWithdrawnText,
+                RentalNotificationKind.RentalDepositExpired => NotificationPolicy.RentalDepositExpiredText,
+                _ => null
+            });
     }
 
     public Task PublishAsync(Guid eventId, IssuedInvoiceAccess invoice, bool cancelled,
