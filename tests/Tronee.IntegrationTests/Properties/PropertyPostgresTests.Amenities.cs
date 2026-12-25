@@ -467,6 +467,99 @@ public sealed partial class PropertyPostgresTests
         }
     }
 
+    [FixtureFact(OptIn)]
+    public async Task T03_SearchFindsEveryAmenityOnOneAndTheSamePlace()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        await SeedAmenitiesAsync(fixture);
+        var seeds = await SearchSeeds.CreateAsync(fixture);
+        // Two rooms of one property. Together they have everything, neither has both a fridge and an air conditioner.
+        var cooled = await seeds.AddAsync(new() { MonthlyRent = 2_000_000m });
+        var fridge = await seeds.AddAsync(new() { MaxOccupants = 2, Tiers = [(1, 3_000_000m), (2, 3_500_000m)] }, cooled.PropertyId);
+        var full = await seeds.AddAsync(new() { WardCode = "TEST2" });
+        var whole = await seeds.AddAsync(new() { Whole = true });
+        var bare = await seeds.AddAsync(new());
+        var hiddenRoom = await seeds.AddAsync(new() { RoomPublished = false }, cooled.PropertyId);
+        var hiddenProperty = await seeds.AddAsync(new() { Status = PropertyStatus.Hidden });
+        await AttachAsync(fixture, cooled, [WiFi], [AirConditioner, WiFi]);
+        await AttachAsync(fixture, fridge, [], [Fridge]);
+        await AttachAsync(fixture, full, [], [WiFi, AirConditioner, Fridge]);
+        await AttachAsync(fixture, whole, [WiFi, AirConditioner, Parking], []);
+        foreach (var hidden in new[] { hiddenRoom, hiddenProperty })
+            await AttachAsync(fixture, hidden, hidden == hiddenProperty ? [Parking] : [], [WiFi, AirConditioner, Fridge, Desk]);
+
+        await ExpectAsync("", cooled, fridge, full, whole, bare);
+        await ExpectAsync($"amenityIds={WiFi}", cooled, fridge, full, whole);
+        await ExpectAsync($"amenityIds={WiFi},{WiFi}", cooled, fridge, full, whole);
+        await ExpectAsync($"amenityIds={WiFi},{AirConditioner}", cooled, full, whole);
+        await ExpectAsync($"amenityIds={WiFi}&amenityIds={AirConditioner}", cooled, full, whole);
+        await ExpectAsync($"amenityIds={WiFi},{Fridge}", fridge, full);
+        await ExpectAsync($"amenityIds={AirConditioner},{Fridge}", full);
+        await ExpectAsync($"amenityIds={Parking}", whole);
+        await ExpectAsync($"amenityIds={Desk}");
+        await ExpectAsync($"amenityIds={WiFi},999");
+
+        // With the other filters, still on one place.
+        await ExpectAsync($"amenityIds={Fridge}&maxRent=2000000");
+        await ExpectAsync($"amenityIds={Fridge}&maxRent=3000000", fridge, full);
+        await ExpectAsync($"amenityIds={WiFi},{AirConditioner}&provinceCode=TEST&wardCode=TEST2&availableOnly=true", full);
+
+        // Turned off, but still attached and shown on the detail page.
+        await SetAmenityAsync(fixture, Fridge, active: false);
+        await ExpectAsync($"amenityIds={Fridge}", fridge, full);
+
+        async Task ExpectAsync(string query, params Place[] expected)
+        {
+            var page = await fixture.ReadPublicAsync($"{SearchPath}?{query}");
+            Assert.True(expected.Select(place => place.ListedId).ToHashSet().SetEquals(ListedIds(page)), query);
+            Assert.True(expected.Length == page.GetProperty("total").GetInt32(), query);
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task T03_SearchByAmenityReadsOneSnapshotWithAFixedNumberOfQueries()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        await SeedAmenitiesAsync(fixture);
+        var seeds = await SearchSeeds.CreateAsync(fixture);
+        var places = new List<Place>();
+        for (var index = 0; index < 6; index++)
+        {
+            places.Add(await seeds.AddAsync(new()));
+            await AttachAsync(fixture, places[index], [WiFi], [AirConditioner]);
+        }
+
+        var commands = 0;
+        fixture.Interceptor.OnCommandExecuting = (_, _) =>
+        {
+            commands++;
+            return ValueTask.CompletedTask;
+        };
+        await fixture.ReadPublicAsync($"{SearchPath}?limit=2");
+        var unfiltered = commands;
+        foreach (var limit in new[] { 2, 6 })
+        {
+            commands = 0;
+            await fixture.ReadPublicAsync($"{SearchPath}?limit={limit}&amenityIds={WiFi},{AirConditioner}");
+            Assert.Equal(unfiltered, commands);
+        }
+
+        // Remove an amenity between the first query, which counts, and the page.
+        commands = 0;
+        fixture.Interceptor.OnCommandExecuting = async (_, _) =>
+        {
+            if (++commands != 2)
+                return;
+            fixture.Interceptor.OnCommandExecuting = null;
+            await UseDbAsync(fixture, db => db.Set<RoomAmenityRow>().Where(row => row.RoomId == places[0].RoomId).ExecuteDeleteAsync());
+        };
+        var path = $"{SearchPath}?amenityIds={WiFi},{AirConditioner}";
+        var during = await fixture.ReadPublicAsync(path);
+        Assert.Null(fixture.Interceptor.OnCommandExecuting);
+        Assert.Equal((6, 6), (during.GetProperty("total").GetInt32(), during.GetProperty("items").GetArrayLength()));
+        Assert.Equal(5, (await fixture.ReadPublicAsync(path)).GetProperty("total").GetInt32());
+    }
+
     // Stops the first request just before the given command, inside its transaction, until PostgreSQL reports that the second waits for it.
     private static async Task<(HttpResponseMessage First, HttpResponseMessage Second)> RunPausedAsync(PropertyFixture fixture,
         string command, Func<Task<HttpResponseMessage>> startFirst, Func<Task<HttpResponseMessage>> startSecond)
