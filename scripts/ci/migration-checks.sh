@@ -12,7 +12,7 @@ DECLARE
         'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
         'ContractFiles', 'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
-        'IdentityDocumentClaims', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
+        'IdentityDocumentClaims', 'InvoiceItems', 'InvoiceRevisions', 'Invoices', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
         'RefreshCredentials', 'RentalContracts', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
         'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices', 'RentalPropertyTypes',
@@ -40,7 +40,8 @@ BEGIN
             '20261225025556_CreateAmenities',
             '20261225065610_CreateFavoriteListings',
             '20261225085057_CreateRentalContracts',
-            '20261225132213_CreateChatMessageAttachments'
+            '20261225132213_CreateChatMessageAttachments',
+            '20261225170549_CreateInvoices'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -85,6 +86,18 @@ BEGIN
         ('IdentityDocumentClaims', 'AK_IdentityDocumentClaims_UserId_DocumentFingerprint', 'u'),
         ('IdentityDocumentClaims', 'CK_IdentityDocumentClaims_Fingerprint', 'c'),
         ('IdentityDocumentClaims', 'FK_IdentityDocumentClaims_AuthUsers_UserId', 'f'),
+        ('InvoiceItems', 'CK_InvoiceItems_Details', 'c'),
+        ('InvoiceItems', 'CK_InvoiceItems_Values', 'c'),
+        ('InvoiceItems', 'FK_InvoiceItems_BillingServiceTypes_ServiceTypeId', 'f'),
+        ('InvoiceItems', 'FK_InvoiceItems_InvoiceRevisions_InvoiceId_Revision', 'f'),
+        ('InvoiceRevisions', 'CK_InvoiceRevisions_Revision', 'c'),
+        ('InvoiceRevisions', 'FK_InvoiceRevisions_AuthUsers_IssuedByUserId', 'f'),
+        ('InvoiceRevisions', 'FK_InvoiceRevisions_Invoices_InvoiceId', 'f'),
+        ('Invoices', 'CK_Invoices_PaymentsClosed', 'c'),
+        ('Invoices', 'CK_Invoices_Status', 'c'),
+        ('Invoices', 'CK_Invoices_Values', 'c'),
+        ('Invoices', 'FK_Invoices_AuthUsers_BillToUserId', 'f'),
+        ('Invoices', 'FK_Invoices_RentalContracts_RentalContractId', 'f'),
         ('KycSessions', 'CK_KycSessions_Status', 'c'),
         ('KycSessions', 'CK_KycSessions_Times', 'c'),
         ('KycSessions', 'CK_KycSessions_Values', 'c'),
@@ -217,6 +230,14 @@ BEGIN
           AND indexname = 'IX_ContractSigningSessions_FullySignedFileId'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%'
     ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_Invoices_InvoiceNumber'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_Invoices_OneInForcePerMonth'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%("RentalContractId", "BillToUserId", "BillingMonth") WHERE%Cancelled%'
+    ) OR NOT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema = 'public'
           AND table_name = 'Rooms' AND column_name = 'IsPublished'
           AND data_type = 'boolean' AND is_nullable = 'NO'
@@ -307,7 +328,12 @@ BEGIN
         'DELETE FROM "ContractSigningSessions"',
         'INSERT INTO "RentalContracts" DEFAULT VALUES',
         'UPDATE "RentalContracts" SET "Status" = NULL',
-        'DELETE FROM "RentalContracts"'
+        'DELETE FROM "RentalContracts"',
+        'DELETE FROM "Invoices"',
+        'UPDATE "InvoiceItems" SET "Amount" = 0',
+        'DELETE FROM "InvoiceItems"',
+        'UPDATE "InvoiceRevisions" SET "IssuedAt" = now()',
+        'DELETE FROM "InvoiceRevisions"'
     ] LOOP
         BEGIN
             EXECUTE operation;
@@ -343,6 +369,8 @@ BEGIN
     RAISE NOTICE 'PASS runtime INSERT, UPDATE, SELECT and DELETE';
     PERFORM FROM "RentalContracts", "ContractFiles", "ContractSigningSessions", "ContractSignatures";
     RAISE NOTICE 'PASS runtime reads the contract tables';
+    PERFORM FROM "Invoices", "InvoiceItems", "InvoiceRevisions";
+    RAISE NOTICE 'PASS runtime reads the invoice tables';
 END;
 $$;
 
