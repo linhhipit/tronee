@@ -13,11 +13,30 @@ internal sealed class ChatAttachments(TroneeDbContext db, ChatAccess access, Sto
         if (await access.FindMembershipAsync(userId, conversationId, token) is null)
             return ChatConversations.NotFound();
 
-        var visible = access.Visible(userId, conversationId);
-        var attachment = await db.Set<ChatAttachmentRow>().AsNoTracking().SingleOrDefaultAsync(row =>
-            row.Id == attachmentId && visible.Any(message => message.Id == row.ChatMessageId), token);
-        return attachment is not null && await files.OpenChatFileAsync(attachment.ObjectKey, token) is { } file
-            ? PrivateFileResult.WithName(file, attachment.FileName)
-            : IdentityEndpoints.Problem(404, "chat_attachment_not_found", "Không tìm thấy tệp.");
+        return await FindAsync(access.Visible(userId, conversationId), attachmentId, token) is { } attachment
+            ? await OpenAsync(attachment, token) : NotFound();
     }
+
+    /// <summary>For staff whose right to the case is already checked. The audit is saved before the file is opened.</summary>
+    public async Task<IResult> OpenForCaseAsync(Guid conversationId, Guid attachmentId, Func<CancellationToken, Task> audit,
+        CancellationToken token)
+    {
+        var messages = db.Set<ChatMessageRow>().Where(row => row.ConversationId == conversationId);
+        if (await FindAsync(messages, attachmentId, token) is not { } attachment)
+            return NotFound();
+
+        await audit(token);
+        return await OpenAsync(attachment, token);
+    }
+
+    private Task<ChatAttachmentRow?> FindAsync(IQueryable<ChatMessageRow> messages, Guid attachmentId, CancellationToken token) =>
+        db.Set<ChatAttachmentRow>().AsNoTracking().SingleOrDefaultAsync(row =>
+            row.Id == attachmentId && messages.Any(message => message.Id == row.ChatMessageId), token);
+
+    private async Task<IResult> OpenAsync(ChatAttachmentRow attachment, CancellationToken token) =>
+        await files.OpenChatFileAsync(attachment.ObjectKey, token) is { } file
+            ? PrivateFileResult.WithName(file, attachment.FileName)
+            : NotFound();
+
+    private static IResult NotFound() => IdentityEndpoints.Problem(404, "chat_attachment_not_found", "Không tìm thấy tệp.");
 }

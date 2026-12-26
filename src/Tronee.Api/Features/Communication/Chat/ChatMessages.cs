@@ -29,10 +29,23 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
     public async Task<IResult> ReadAsync(Guid userId, Guid conversationId, NotificationCursor? before, NotificationCursor? after,
         int limit, CancellationToken token)
     {
-        if (await access.FindMembershipAsync(userId, conversationId, token) is null)
-            return ChatConversations.NotFound();
+        return await access.FindMembershipAsync(userId, conversationId, token) is null
+            ? ChatConversations.NotFound()
+            : Results.Ok(await ReadPageAsync(userId, conversationId, access.Visible(userId, conversationId), before, after, limit, token));
+    }
 
-        var messages = access.Visible(userId, conversationId);
+    /// <summary>All messages of a support case, for staff whose right to the case is already checked. IsMine marks the staff side.</summary>
+    public async Task<MessagePage> ReadCaseAsync(Guid requesterId, Guid conversationId, NotificationCursor? before,
+        NotificationCursor? after, CancellationToken token)
+    {
+        var page = await ReadPageAsync(requesterId, conversationId, db.Set<ChatMessageRow>().AsNoTracking()
+            .Where(row => row.ConversationId == conversationId), before, after, ChatRules.DefaultPageSize, token);
+        return page with { Items = [.. page.Items.Select(item => item with { IsMine = !item.IsMine })] };
+    }
+
+    private async Task<MessagePage> ReadPageAsync(Guid userId, Guid conversationId, IQueryable<ChatMessageRow> messages,
+        NotificationCursor? before, NotificationCursor? after, int limit, CancellationToken token)
+    {
         if (before is { } older)
         {
             messages = messages.Where(row => EF.Functions.LessThan(
@@ -54,10 +67,10 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
         if (!forward)
             rows.Reverse();
 
-        return Results.Ok(new MessagePage(await ProjectAsync(userId, conversationId, rows, token),
+        return new(await ProjectAsync(userId, conversationId, rows, token),
             !forward && hasMore ? Cursor(rows[0]) : null,
             before is not null ? null : rows.Count > 0 ? Cursor(rows[^1]) : after is { } same ? NotificationEndpoints.WriteCursor(same) : null,
-            forward && hasMore));
+            forward && hasMore);
     }
 
     public async Task<IResult> SendAsync(Guid userId, Guid conversationId, SendMessageRequest input, CancellationToken token)
@@ -185,6 +198,75 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
             statusCode: StatusCodes.Status201Created), true);
     }
 
+    /// <summary>
+    /// Saves an answer in a support case. The caller has checked the right to the case. A message needs a sender in its
+    /// conversation, so the first answer adds this Admin, which gives no right to read. The audit is saved with the message.
+    /// </summary>
+    public async Task<IResult> SendAsStaffAsync(Guid adminId, Guid requesterId, Guid conversationId, Guid messageId, string? text,
+        Func<CancellationToken, Task> audit, CancellationToken token)
+    {
+        if (messageId == Guid.Empty || ChatRules.HasForbiddenCharacter(text) || !ChatRules.TryNormalizeBody(text, out var body) || body is null)
+        {
+            return IdentityEndpoints.Problem(400, "chat_message_invalid",
+                $"Tin nhắn cần có mã, có nội dung và không quá {ChatRules.MaximumBodyLength} ký tự.");
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        if (!await TryLockConversationAsync(conversationId, token))
+            return Busy();
+        var me = await db.Set<ParticipantRow>().AsNoTracking().SingleOrDefaultAsync(row =>
+            row.ConversationId == conversationId && row.UserId == adminId && row.LeftAt == null, token);
+        if (await db.Set<ChatMessageRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == messageId, token) is { } saved)
+        {
+            return saved.ConversationId == conversationId && saved.SenderParticipantId == me?.Id && saved.Body == body
+                ? Results.Ok(await StaffViewAsync(saved)) : IdConflict();
+        }
+        if (await access.RefuseClosedAsync(conversationId, token) is { } closed)
+            return closed;
+        if (!limits.AllowsMessage(adminId, out var retryAfter))
+            return TooMany(retryAfter);
+
+        if (me is null)
+        {
+            me = new()
+            {
+                Id = Guid.CreateVersion7(),
+                ConversationId = conversationId,
+                UserId = adminId,
+                Role = ParticipantRole.Member,
+                JoinedAt = DatabaseTime(clock.GetUtcNow())
+            };
+            db.Add(me);
+            await db.SaveChangesAsync(token);
+        }
+
+        var message = new ChatMessageRow
+        {
+            Id = messageId,
+            ConversationId = conversationId,
+            SenderParticipantId = me.Id,
+            SenderKind = MessageSenderKind.User,
+            Body = body,
+            SentAt = await NextSentAtAsync(conversationId, me.JoinedAt, token)
+        };
+        db.Add(message);
+        try
+        {
+            await audit(token);
+        }
+        catch (DbUpdateException error) when (error.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            // Another conversation took this ID after the check above.
+            return IdConflict();
+        }
+
+        await transaction.CommitAsync(token);
+        return Results.Json(await StaffViewAsync(message), statusCode: StatusCodes.Status201Created);
+
+        async Task<MessageView> StaffViewAsync(ChatMessageRow row) =>
+            (await ProjectAsync(requesterId, conversationId, [row], token))[0] with { IsMine = true };
+    }
+
     /// <summary>Answers a request whose message ID is already saved. Returns null when the ID is free.</summary>
     private async Task<IResult?> FindRepeatedAsync(Guid userId, Guid conversationId, ParticipantRow me, Draft draft, CancellationToken token)
     {
@@ -231,7 +313,7 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
     // Writers in one conversation take turns, and each message is later than the one before it. A reader that polls with
     // the cursor of the last message it saw therefore cannot miss one. Later changes of membership must take this lock too.
     // The time limit covers only this wait: it ends before the next statement, and with the transaction if the wait fails.
-    private async Task<bool> TryLockConversationAsync(Guid conversationId, CancellationToken token)
+    internal async Task<bool> TryLockConversationAsync(Guid conversationId, CancellationToken token)
     {
         try
         {
@@ -257,7 +339,7 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
             : Busy();
     }
 
-    private static ChatRetryLater Busy() =>
+    internal static ChatRetryLater Busy() =>
         new(503, "chat_busy", "Cuộc trò chuyện đang bận. Vui lòng thử lại sau giây lát.", TimeSpan.FromSeconds(1));
 
     private static IResult FileUnavailable() => IdentityEndpoints.Problem(409, "chat_attachment_unavailable",
