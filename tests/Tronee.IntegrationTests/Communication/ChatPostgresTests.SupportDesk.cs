@@ -97,8 +97,8 @@ public sealed partial class ChatPostgresTests
     {
         await using var s3 = await FakeS3Server.StartAsync();
         await using var chat = await ChatFixture.StartAsync(s3: s3);
-        var (first, firstConversation, firstFile) = await CaseWithFileAsync("Khách một");
-        var (second, _, secondFile) = await CaseWithFileAsync("Khách hai");
+        var (first, firstConversation, firstFile, requester) = await CaseWithFileAsync("Khách một");
+        var (second, _, secondFile, _) = await CaseWithFileAsync("Khách hai");
         var scoped = await chat.StaffAsync("Một hồ sơ", scope: first);
         var other = await chat.StaffAsync("Quyền khác", AdminPermissions.Catalog);
         var noMfa = await chat.StaffAsync("Chưa xác minh", mfa: false);
@@ -124,8 +124,20 @@ public sealed partial class ChatPostgresTests
         await chat.ExecuteAsync($"""UPDATE "AdminPermissionGrants" SET "RevokedAt" = now() WHERE "AdminUserId" = '{scoped.Id}' """);
         await RefusedAsync(scoped, first, firstFile, HttpStatusCode.NotFound);
         await chat.ExecuteAsync($"""UPDATE "AuthUsers" SET "Role" = 'Tenant' WHERE "Id" = '{scoped.Id}' """);
+        const string followUp = "Follow-up after revocation";
+        await chat.PostMessageAsync(requester, firstConversation, followUp);
+        var detail = await chat.ReadAsync(requester, HttpMethod.Get, $"{Chat}/{firstConversation}");
+        Assert.Equal(followUp, detail.GetProperty("lastMessage").GetProperty("preview").GetString());
+        await chat.FailsAsync(scoped, HttpMethod.Get, $"{Chat}/{firstConversation}/attachments/{firstFile}", null, HttpStatusCode.NotFound, "chat_conversation_not_found");
         await chat.FailsAsync(scoped, HttpMethod.Get, $"{Chat}/{firstConversation}/messages", null, HttpStatusCode.NotFound, "chat_conversation_not_found");
         Assert.Empty((await chat.ReadAsync(scoped, HttpMethod.Get, Chat)).GetProperty("items").EnumerateArray());
+
+        using (var denied = await chat.SendAsync(scoped, HttpMethod.Get, $"{Chat}/{firstConversation}"))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+            Assert.Equal("chat_conversation_not_found", await CodeAsync(denied));
+            Assert.DoesNotContain(followUp, await denied.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
 
         // Without an audit there is no data.
         var admin = await chat.StaffAsync("Toàn hệ thống");
@@ -169,14 +181,14 @@ public sealed partial class ChatPostgresTests
             }
         }
 
-        async Task<(Guid Case, Guid Conversation, Guid File)> CaseWithFileAsync(string name)
+        async Task<(Guid Case, Guid Conversation, Guid File, Account Requester)> CaseWithFileAsync(string name)
         {
             var requester = await chat.AccountAsync(AuthRoles.Tenant, name);
             var opened = await OpenCaseAsync(chat, requester, "Kyc", null);
             var conversation = opened.GetProperty("conversationId").GetGuid();
             var message = Message((await StageAsync(chat, requester, conversation, Pdf), "bi-mat.pdf")) with { Body = "Cần giúp" };
             var sent = await chat.ReadAsync(requester, HttpMethod.Post, $"{Chat}/{conversation}/messages", message, HttpStatusCode.Created);
-            return (opened.GetProperty("id").GetGuid(), conversation, sent.GetProperty("attachments")[0].GetProperty("id").GetGuid());
+            return (opened.GetProperty("id").GetGuid(), conversation, sent.GetProperty("attachments")[0].GetProperty("id").GetGuid(), requester);
         }
     }
 
