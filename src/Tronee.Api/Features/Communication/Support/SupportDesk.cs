@@ -26,7 +26,7 @@ internal sealed record SupportDeskStatus(int Sequence, string Status, DateTimeOf
 /// gives no right. What an Admin reads or does is audited, without the text of messages or the names of files.
 /// </summary>
 internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService authorization, ChatMessages messages,
-    ChatAttachments attachments, NotificationPublisher notifications, TimeProvider clock)
+    ChatAccess access, ChatAttachments attachments, NotificationPublisher notifications, TimeProvider clock)
 {
     private const string AuditTarget = "SupportCase";
 
@@ -84,10 +84,11 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
 
         var history = await db.Set<SupportCaseStatusRow>().Where(row => row.SupportCaseId == id).OrderBy(row => row.Sequence)
             .Select(row => new SupportDeskStatus(row.Sequence, row.Status.ToString(), row.ChangedAt, row.ChangedByUserId)).ToListAsync(token);
+        var canSend = SupportRules.AcceptsMessages(found.Status) && await MemberAsync(user, found, token) is not null;
         await RecordAsync(user, AdminAuditActions.SupportCaseViewed, id, "Admin mở hồ sơ hỗ trợ.", token);
         await transaction.CommitAsync(token);
         return Results.Ok(new SupportDeskCase(id, found.CaseNumber, found.Workspace.ToString(), found.ContextType.ToString(), found.ContextId,
-            found.DiagnosticRef, found.Status.ToString(), history[^1].Sequence, SupportRules.AcceptsMessages(found.Status), found.CreatedAt, history));
+            found.DiagnosticRef, found.Status.ToString(), history[^1].Sequence, canSend, found.CreatedAt, history));
     }
 
     public async Task<IResult> MoveAsync(ClaimsPrincipal user, Guid id, MoveSupportCaseRequest input, CancellationToken token)
@@ -104,11 +105,7 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
             return ChatMessages.Busy();
         // The claims predate the wait for the lock. A revoked grant must no longer authorize the move.
         var actor = PropertyEndpoints.ActorId(user);
-        var grantedAt = clock.GetUtcNow();
-        if (!await db.Set<AdminPermissionGrant>().AnyAsync(grant => grant.AdminUserId == actor &&
-            grant.Permission == AdminPermissions.Support && grant.RevokedAt == null && grant.GrantedAt <= grantedAt &&
-            ((grant.ScopeType == AdminAuthorizationScope.Global && grant.ScopeId == null) ||
-             (grant.ScopeType == AdminAuthorizationScope.SupportCase && grant.ScopeId == id)), token))
+        if (!await HasGrantAsync(user, id, token))
             return SupportCases.NotFound();
 
         // A case can return to the same status, but never to an earlier sequence.
@@ -139,13 +136,45 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
         return Results.NoContent();
     }
 
+    public async Task<IResult> JoinAsync(ClaimsPrincipal user, Guid id, CancellationToken token)
+    {
+        if (await FindAsync(user, id, token) is not { } found || found.RequesterUserId == PropertyEndpoints.ActorId(user))
+            return SupportCases.NotFound();
+
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        if (!await messages.TryLockConversationAsync(found.ConversationId, token))
+            return ChatMessages.Busy();
+        if (!await HasGrantAsync(user, id, token))
+            return SupportCases.NotFound();
+        if (await access.RefuseClosedAsync(found.ConversationId, token) is { } closed)
+            return closed;
+
+        var actor = PropertyEndpoints.ActorId(user);
+        if (!await Participants(actor, found.ConversationId).AnyAsync(token))
+        {
+            // The clock can repeat a microsecond. A join must be strictly later than every earlier message.
+            db.Add(new ParticipantRow
+            {
+                Id = Guid.CreateVersion7(),
+                ConversationId = found.ConversationId,
+                UserId = actor,
+                Role = ParticipantRole.Member,
+                JoinedAt = await messages.NextSentAtAsync(found.ConversationId, ChatMessages.DatabaseTime(clock.GetUtcNow()), token)
+            });
+            await RecordAsync(user, AdminAuditActions.SupportJoined, id, "Admin tham gia cuộc trò chuyện hỗ trợ.", token);
+        }
+
+        await transaction.CommitAsync(token);
+        return Results.NoContent();
+    }
+
     public async Task<IResult> ReadMessagesAsync(ClaimsPrincipal user, Guid id, NotificationCursor? before, NotificationCursor? after,
         CancellationToken token)
     {
-        if (await FindAsync(user, id, token) is not { } found)
+        if (await FindAsync(user, id, token) is not { } found || await MemberAsync(user, found, token) is null)
             return SupportCases.NotFound();
 
-        var page = await messages.ReadCaseAsync(found.RequesterUserId, found.ConversationId, before, after, token);
+        var page = await messages.ReadCaseAsync(found.RequesterUserId, found.ConversationId, Visible(user, found), before, after, token);
         // Asking for new messages when there are none shows nothing, so it leaves no trace.
         if (page.Items.Count > 0)
             await RecordAsync(user, AdminAuditActions.SupportMessagesViewed, id, "Admin đọc tin nhắn của hồ sơ hỗ trợ.", token);
@@ -153,16 +182,63 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
     }
 
     public async Task<IResult> ReplyAsync(ClaimsPrincipal user, Guid id, SupportReplyRequest input, CancellationToken token) =>
-        await FindAsync(user, id, token) is { } found
+        await FindAsync(user, id, token) is { } found && await MemberAsync(user, found, token) is not null
             ? await messages.SendAsStaffAsync(PropertyEndpoints.ActorId(user), found.RequesterUserId, found.ConversationId,
-                input.Id, input.Body, saving => RecordAsync(user, AdminAuditActions.SupportReplied, id, "Admin trả lời hồ sơ hỗ trợ.", saving), token)
+                input.Id, input.Body, checking => MemberAsync(user, found, checking),
+                saving => RecordAsync(user, AdminAuditActions.SupportReplied, id, "Admin trả lời hồ sơ hỗ trợ.", saving), token)
             : SupportCases.NotFound();
 
     public async Task<IResult> OpenAttachmentAsync(ClaimsPrincipal user, Guid id, Guid attachmentId, CancellationToken token) =>
-        await FindAsync(user, id, token) is { } found
-            ? await attachments.OpenForCaseAsync(found.ConversationId, attachmentId, opening =>
+        await FindAsync(user, id, token) is { } found && await MemberAsync(user, found, token) is not null
+            ? await attachments.OpenForCaseAsync(Visible(user, found), attachmentId, opening =>
                 RecordAsync(user, AdminAuditActions.SupportFileViewed, id, $"Admin mở tệp {attachmentId} của hồ sơ hỗ trợ.", opening), token)
             : SupportCases.NotFound();
+
+    private IQueryable<ParticipantRow> Participants(Guid actor, Guid conversationId) =>
+        db.Set<ParticipantRow>().AsNoTracking().Where(row => row.UserId == actor &&
+            row.ConversationId == conversationId && row.LeftAt == null);
+
+    private IQueryable<AdminPermissionGrant> Grants(Guid actor, Guid id) =>
+        db.Set<AdminPermissionGrant>().Where(grant => grant.AdminUserId == actor && grant.Permission == AdminPermissions.Support &&
+            ((grant.ScopeType == AdminAuthorizationScope.Global && grant.ScopeId == null) ||
+             (grant.ScopeType == AdminAuthorizationScope.SupportCase && grant.ScopeId == id)));
+
+    // Claims were built before any lock wait. Read the current session, workspace and grant in the same statement.
+    private IQueryable<AdminPermissionGrant> CurrentGrants(ClaimsPrincipal user, Guid id)
+    {
+        var actor = PropertyEndpoints.ActorId(user);
+        var sessionId = Guid.Parse(user.FindFirstValue(IdentityAccess.SessionClaim)!);
+        var now = clock.GetUtcNow();
+        return Grants(actor, id).Where(grant => grant.RevokedAt == null && grant.GrantedAt <= now &&
+            db.Set<AuthUser>().Any(account => account.Id == actor && account.Role == AuthRoles.Admin && account.VerifiedAt != null) &&
+            db.Set<AuthSession>().Any(session => session.Id == sessionId && session.UserId == actor &&
+                session.RevokedAt == null && session.ExpiresAt > now && session.AdminMfaVerifiedAt <= now) &&
+            db.Set<AdminMfaEnrollment>().Any(mfa => mfa.AdminUserId == actor &&
+                mfa.Status == AdminMfaEnrollment.Active && mfa.CredentialRef != null));
+    }
+
+    private Task<bool> HasGrantAsync(ClaimsPrincipal user, Guid id, CancellationToken token) =>
+        CurrentGrants(user, id).AnyAsync(token);
+
+    private Task<ParticipantRow?> MemberAsync(ClaimsPrincipal user, SupportCaseRow found, CancellationToken token)
+    {
+        var actor = PropertyEndpoints.ActorId(user);
+        var grants = CurrentGrants(user, found.Id);
+        var now = clock.GetUtcNow();
+        return Participants(actor, found.ConversationId).SingleOrDefaultAsync(row =>
+            row.UserId != found.RequesterUserId && row.JoinedAt <= now && grants.Any(), token);
+    }
+
+    // Restoring a grant must not reveal messages sent while the Admin had no right to this case.
+    private IQueryable<ChatMessageRow> Visible(ClaimsPrincipal user, SupportCaseRow found)
+    {
+        var actor = PropertyEndpoints.ActorId(user);
+        var grants = Grants(actor, found.Id);
+        var current = CurrentGrants(user, found.Id);
+        var active = Participants(actor, found.ConversationId);
+        return access.Visible(actor, found.ConversationId).Where(message => current.Any() && active.Any() && grants.Any(grant =>
+            grant.GrantedAt <= message.SentAt && (grant.RevokedAt == null || message.SentAt < grant.RevokedAt)));
+    }
 
     /// <summary>An unknown case and a case without the right look the same.</summary>
     private async Task<SupportCaseRow?> FindAsync(ClaimsPrincipal user, Guid id, CancellationToken token) =>

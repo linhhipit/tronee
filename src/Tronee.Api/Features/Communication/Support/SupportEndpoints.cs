@@ -49,6 +49,8 @@ internal static class SupportEndpoints
         }).Produces<SupportQueuePage>().ProducesProblem(400).ProducesProblem(404);
         desk.MapGet("/{id:guid}", (Guid id, ClaimsPrincipal user, SupportDesk support, CancellationToken token) =>
             support.GetAsync(user, id, token)).Produces<SupportDeskCase>().ProducesProblem(404);
+        desk.MapPost("/{id:guid}/join", (Guid id, ClaimsPrincipal user, SupportDesk support, CancellationToken token) =>
+            support.JoinAsync(user, id, token)).Produces(204).ProducesProblem(404).ProducesProblem(409).ProducesProblem(503);
         desk.MapPost("/{id:guid}/status", (Guid id, MoveSupportCaseRequest input, ClaimsPrincipal user, SupportDesk support,
             CancellationToken token) => support.MoveAsync(user, id, input, token))
             .Produces(204).ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(503);

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Communication.Support;
 using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
@@ -34,12 +35,11 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
             : Results.Ok(await ReadPageAsync(userId, conversationId, access.Visible(userId, conversationId), before, after, limit, token));
     }
 
-    /// <summary>All messages of a support case, for staff whose right to the case is already checked. IsMine marks the staff side.</summary>
-    public async Task<MessagePage> ReadCaseAsync(Guid requesterId, Guid conversationId, NotificationCursor? before,
-        NotificationCursor? after, CancellationToken token)
+    /// <summary>Visible messages of a support case, for staff whose right to the case is already checked. IsMine marks the staff side.</summary>
+    public async Task<MessagePage> ReadCaseAsync(Guid requesterId, Guid conversationId, IQueryable<ChatMessageRow> visible,
+        NotificationCursor? before, NotificationCursor? after, CancellationToken token)
     {
-        var page = await ReadPageAsync(requesterId, conversationId, db.Set<ChatMessageRow>().AsNoTracking()
-            .Where(row => row.ConversationId == conversationId), before, after, ChatRules.DefaultPageSize, token);
+        var page = await ReadPageAsync(requesterId, conversationId, visible, before, after, ChatRules.DefaultPageSize, token);
         return page with { Items = [.. page.Items.Select(item => item with { IsMine = !item.IsMine })] };
     }
 
@@ -198,12 +198,9 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
             statusCode: StatusCodes.Status201Created), true);
     }
 
-    /// <summary>
-    /// Saves an answer in a support case. The caller has checked the right to the case. A message needs a sender in its
-    /// conversation, so the first answer adds this Admin, which gives no right to read. The audit is saved with the message.
-    /// </summary>
+    /// <summary>Recheck the staff member's access under the lock, even when returning a saved answer.</summary>
     public async Task<IResult> SendAsStaffAsync(Guid adminId, Guid requesterId, Guid conversationId, Guid messageId, string? text,
-        Func<CancellationToken, Task> audit, CancellationToken token)
+        Func<CancellationToken, Task<ParticipantRow?>> member, Func<CancellationToken, Task> audit, CancellationToken token)
     {
         if (messageId == Guid.Empty || ChatRules.HasForbiddenCharacter(text) || !ChatRules.TryNormalizeBody(text, out var body) || body is null)
         {
@@ -214,31 +211,18 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         if (!await TryLockConversationAsync(conversationId, token))
             return Busy();
-        var me = await db.Set<ParticipantRow>().AsNoTracking().SingleOrDefaultAsync(row =>
-            row.ConversationId == conversationId && row.UserId == adminId && row.LeftAt == null, token);
+        if (await member(token) is not { } me)
+            return SupportCases.NotFound();
         if (await db.Set<ChatMessageRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == messageId, token) is { } saved)
         {
-            return saved.ConversationId == conversationId && saved.SenderParticipantId == me?.Id && saved.Body == body
+            return saved.ConversationId == conversationId && saved.SenderParticipantId == me.Id &&
+                saved.SentAt >= me.JoinedAt && saved.Body == body
                 ? Results.Ok(await StaffViewAsync(saved)) : IdConflict();
         }
         if (await access.RefuseClosedAsync(conversationId, token) is { } closed)
             return closed;
         if (!limits.AllowsMessage(adminId, out var retryAfter))
             return TooMany(retryAfter);
-
-        if (me is null)
-        {
-            me = new()
-            {
-                Id = Guid.CreateVersion7(),
-                ConversationId = conversationId,
-                UserId = adminId,
-                Role = ParticipantRole.Member,
-                JoinedAt = DatabaseTime(clock.GetUtcNow())
-            };
-            db.Add(me);
-            await db.SaveChangesAsync(token);
-        }
 
         var message = new ChatMessageRow
         {
@@ -352,7 +336,7 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
         db.Set<ChatAttachmentRow>().AsNoTracking().Where(row => messageIds.Contains(row.ChatMessageId))
             .OrderBy(row => row.Id).ToListAsync(token);
 
-    private async Task<DateTimeOffset> NextSentAtAsync(Guid conversationId, DateTimeOffset joinedAt, CancellationToken token)
+    internal async Task<DateTimeOffset> NextSentAtAsync(Guid conversationId, DateTimeOffset joinedAt, CancellationToken token)
     {
         var last = await db.Set<ChatMessageRow>().Where(row => row.ConversationId == conversationId)
             .MaxAsync(row => (DateTimeOffset?)row.SentAt, token);

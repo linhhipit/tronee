@@ -18,10 +18,10 @@ internal sealed class ChatAttachments(TroneeDbContext db, ChatAccess access, Sto
     }
 
     /// <summary>For staff whose right to the case is already checked. The audit is saved before the file is opened.</summary>
-    public async Task<IResult> OpenForCaseAsync(Guid conversationId, Guid attachmentId, Func<CancellationToken, Task> audit,
+    public async Task<IResult> OpenForCaseAsync(IQueryable<ChatMessageRow> messages, Guid attachmentId,
+        Func<CancellationToken, Task> audit,
         CancellationToken token)
     {
-        var messages = db.Set<ChatMessageRow>().Where(row => row.ConversationId == conversationId);
         if (await FindAsync(messages, attachmentId, token) is not { } attachment)
             return NotFound();
 
