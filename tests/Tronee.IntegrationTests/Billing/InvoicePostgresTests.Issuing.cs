@@ -200,6 +200,46 @@ public sealed partial class InvoicePostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task LastCalendarMonthHasNoRepresentableExclusiveEnd()
+    {
+        await using var test = await StartAsync(Mid);
+        foreach (var path in new[] { "/preview", "" })
+        {
+            Assert.Equal("invoice_invalid_request",
+                Text(await PostAsync(test, path, Form(test, month: "9999-12"), HttpStatusCode.BadRequest), "code"));
+            Assert.Equal("invoice_period_unavailable",
+                Text(await PostAsync(test, path, Form(test, month: "9999-11"), HttpStatusCode.Conflict), "code"));
+        }
+        Assert.Empty(await test.RowsAsync<InvoiceRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceRevisionRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceItemRow>());
+        Assert.Empty(await NoticesAsync(test));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task OtherContractIdDoesNotChangeValidationOfAnUnavailablePeriod()
+    {
+        await using var test = await StartAsync(Mid);
+        var other = await test.OtherOwnerAsync();
+        var original = Form(other);
+        await PostAsync(other, "", original, HttpStatusCode.Created);
+        var body = Form(test, month: "2027-02");
+        foreach (var id in new[] { Guid.NewGuid(), (Guid)original["id"]! })
+        {
+            body["id"] = id;
+            var error = await PostAsync(test, "", body, HttpStatusCode.Conflict);
+            Assert.Equal("invoice_period_unavailable", Text(error, "code"));
+            Assert.False(error.TryGetProperty("invoiceId", out var invoiceId) && invoiceId.ValueKind != JsonValueKind.Null);
+        }
+
+        body["billingMonth"] = "2027-04";
+        Assert.Equal("invoice_request_conflict", Text(await PostAsync(test, "", body, HttpStatusCode.Conflict), "code"));
+        Assert.Equal(other.Contract, Assert.Single(await test.RowsAsync<InvoiceRow>()).RentalContractId);
+        Assert.Single(await test.RowsAsync<InvoiceRevisionRow>());
+        Assert.Single(await NoticesAsync(test));
+    }
+
+    [FixtureFact(OptIn)]
     public async Task SendingTheSameCommandAgainGivesTheSameInvoiceAndOneNotice()
     {
         await using var test = await StartAsync(Mid);

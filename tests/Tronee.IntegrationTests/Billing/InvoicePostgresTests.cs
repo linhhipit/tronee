@@ -203,6 +203,15 @@ public sealed partial class InvoicePostgresTests
             var test = new InvoiceTest(await RentalPostgresFixture.StartAsync());
             if (at is not null)
                 await test.UseTimeAsync(DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture));
+            return await CreateAsync(test, start, end, rent, wasteFirst, whole);
+        }
+
+        public Task<InvoiceTest> OtherOwnerAsync() =>
+            CreateAsync(new InvoiceTest(rentals), new(2027, 3, 10), new(2028, 3, 10), 4_000_000, false, false, this);
+
+        private static async Task<InvoiceTest> CreateAsync(InvoiceTest test, DateOnly start, DateOnly end, decimal rent,
+            bool wasteFirst, bool whole, InvoiceTest? sharedServices = null)
+        {
             var (landlord, tenant) = (await test.Rentals.AccountAsync(AuthRoles.Landlord), await test.Rentals.AccountAsync());
             var place = await test.Rentals.PlaceAsync(landlord, whole);
             (test.Contract, test.Tenant) = (await test.Rentals.SendRequestAsync(tenant, place), tenant);
@@ -241,6 +250,15 @@ public sealed partial class InvoicePostgresTests
                 });
                 foreach (var (party, signer) in new[] { (SignerParty.Tenant, tenant.Id), (SignerParty.Landlord, landlord.Id) })
                     db.Add(new ContractSignatureRow { SigningSessionId = session.Id, SignerParty = party, SignerUserId = signer, SignedAt = now });
+                if (sharedServices is not null)
+                {
+                    test.Power = sharedServices.Power;
+                    test.Unmetered = sharedServices.Unmetered;
+                    AddPrice(db, test.Power, place.PropertyId, ServicePricing.MeterReading, 4_000, new(2027, 1, 1));
+                    AddPrice(db, test.Unmetered, place.PropertyId, ServicePricing.PerPersonPerMonth, 30_000, new(2027, 1, 1));
+                    return await db.SaveChangesAsync();
+                }
+
                 // Lines of services follow the order of these IDs.
                 var (first, second) = (Guid.CreateVersion7(now), Guid.CreateVersion7(now.AddMilliseconds(1)));
                 (test.Power, test.Unmetered) = wasteFirst ? (second, first) : (first, second);
