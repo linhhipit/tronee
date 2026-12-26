@@ -25,6 +25,7 @@ internal static class AdminAuditActions
     public const string SupportCaseMoved = "support-case-moved";
     public const string SupportMessagesViewed = "support-messages-viewed";
     public const string SupportFileViewed = "support-file-viewed";
+    public const string SupportJoined = "support-joined";
     public const string SupportReplied = "support-replied";
     public const string AmenityCreated = "amenity-created";
     public const string AmenityRenamed = "amenity-renamed";
