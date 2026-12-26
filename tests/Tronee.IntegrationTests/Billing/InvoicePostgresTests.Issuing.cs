@@ -313,8 +313,15 @@ public sealed partial class InvoicePostgresTests
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "Status" = 'AwaitingSettlement' """);
         Assert.True((await PostAsync(test, "/preview", Form(test), HttpStatusCode.OK)).GetProperty("canIssue").GetBoolean());
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "Status" = 'Active', "MonthlyRent" = 1 """);
-        Assert.Equal("invoice_terms_changed", Text(await PostAsync(test, "", Form(test), HttpStatusCode.Conflict), "code"));
+        foreach (var path in new[] { "/preview", "" })
+        {
+            Assert.Equal("invoice_terms_changed", Text(await PostAsync(test, path, Form(test), HttpStatusCode.Conflict), "code"));
+            Assert.Equal("invoice_contract_not_found", Text(await PostAsync(test, path, Form(test), HttpStatusCode.NotFound, stranger.Token), "code"));
+        }
         Assert.Empty(await test.RowsAsync<InvoiceRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceRevisionRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceItemRow>());
+        Assert.Empty(await NoticesAsync(test));
     }
 
     private static Task<InvoiceTest> StartAsync(string at, DateOnly? end = null, bool whole = false) =>
