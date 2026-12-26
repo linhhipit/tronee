@@ -26,7 +26,8 @@ internal enum InvoiceIssueCode
     DuplicateLineKey,
     NegativeTotal,
     OutOfRange,
-    OverlappingServiceUsage
+    OverlappingServiceUsage,
+    InvalidDescription
 }
 
 internal enum InvoiceLineKind

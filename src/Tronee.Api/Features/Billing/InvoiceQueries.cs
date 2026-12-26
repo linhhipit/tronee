@@ -15,9 +15,9 @@ namespace Tronee.Api.Features.Billing;
 
 internal enum InvoiceSide { Tenant, Landlord }
 
-internal sealed record InvoiceFilter(InvoiceStatus? Status, Guid? ContractId, DateOnly? BillingMonth, bool OverdueOnly);
+internal sealed record InvoiceFilter(InvoiceStatus? Status, Guid? ContractId, DateOnly? BillingMonth, bool? Overdue);
 internal sealed record InvoicePage(IReadOnlyList<object> Items, int Total, int Offset, int Limit);
-internal sealed record InvoiceLine(Guid Id, string Type, string Description, DateOnly PeriodStart, DateOnly PeriodEnd,
+internal sealed record InvoiceLine([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Id, string Type, string Description, DateOnly PeriodStart, DateOnly PeriodEnd,
     string Quantity, string Unit, decimal UnitPrice, string? StartReading, string? EndReading, long Amount);
 
 // The lines are only in the detail, not in a list.
@@ -47,8 +47,11 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
             records = records.Where(record => record.Invoice.RentalContractId == contractId);
         if (filter.BillingMonth is { } month)
             records = records.Where(record => record.Invoice.BillingMonth == month);
-        if (filter.OverdueOnly)
-            records = records.Where(record => record.Invoice.Status == InvoiceStatus.Unpaid && record.Invoice.DueDate < today);
+        // An unpaid invoice always has a due date.
+        if (filter.Overdue is { } overdue)
+            records = overdue
+                ? records.Where(record => record.Invoice.Status == InvoiceStatus.Unpaid && record.Invoice.DueDate < today)
+                : records.Where(record => record.Invoice.Status != InvoiceStatus.Unpaid || record.Invoice.DueDate >= today);
 
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         var total = await records.CountAsync(token);
@@ -85,10 +88,14 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
         join landlord in db.Set<AuthUser>() on property.OwnerUserId equals landlord.Id
         from ward in db.Set<WardRow>().Where(ward => ward.Code == property.WardCode).DefaultIfEmpty()
         where side == InvoiceSide.Landlord ? property.OwnerUserId == actorId : invoice.BillToUserId == actorId
+        // The same rule as ContractQueries: a tenant who left sees the period they signed and none of the later changes.
+        let former = side == InvoiceSide.Tenant && contract.PrimaryTenantUserId != actorId
         select new Record
         {
             Invoice = invoice,
             Contract = contract,
+            StartDate = former ? request.DesiredStartDate : contract.StartDate,
+            EndDate = former ? request.ExpectedEndDate : contract.EndDate,
             Total = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
                 .Sum(item => item.Amount),
             PeriodStart = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
@@ -109,7 +116,7 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
     private static object View(InvoiceSide side, Guid actorId, Record record, DateOnly today, IReadOnlyList<InvoiceLine>? lines)
     {
         var (invoice, contract) = (record.Invoice, record.Contract);
-        var contractStatus = RentalContract.StatusOn(contract.Status, contract.StartDate, contract.EndDate, today).ToString();
+        var contractStatus = RentalContract.StatusOn(contract.Status, record.StartDate, record.EndDate, today).ToString();
         var overdue = invoice.Status == InvoiceStatus.Unpaid && invoice.DueDate < today;
         var editing = invoice.EditingStartedAt is not null;
         var month = invoice.BillingMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
@@ -126,7 +133,8 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
                 invoice.PaidAt, invoice.CancelledAt, invoice.CancellationReason, lines);
     }
 
-    private static InvoiceLine Line(InvoiceItemRow item) => new(item.Id, item.ItemType.ToString(), item.DescriptionSnapshot,
+    // A preview has no stored lines, so it leaves the ID out.
+    internal static InvoiceLine Line(InvoiceItemRow item) => new(item.Id, item.ItemType.ToString(), item.DescriptionSnapshot,
         item.PeriodStart, item.PeriodEnd, item.Details.Quantity, item.Details.Unit,
         decimal.Parse(item.Details.UnitPrice, CultureInfo.InvariantCulture), item.Details.Inputs.StartReading,
         item.Details.Inputs.EndReading, (long)item.Amount);
@@ -137,6 +145,8 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
     {
         public required InvoiceRow Invoice { get; init; }
         public required RentalContractRow Contract { get; init; }
+        public DateOnly StartDate { get; init; }
+        public DateOnly EndDate { get; init; }
         public decimal Total { get; init; }
         public DateOnly PeriodStart { get; init; }
         public DateOnly PeriodEnd { get; init; }
