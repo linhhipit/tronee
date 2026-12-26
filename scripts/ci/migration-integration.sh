@@ -233,7 +233,7 @@ groups = (
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 46),
-    ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 13),
+    ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
     ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 13),
 )
 try:
