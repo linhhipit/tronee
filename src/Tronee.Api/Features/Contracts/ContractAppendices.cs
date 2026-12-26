@@ -4,6 +4,9 @@ using Tronee.Api.Features.Rental.Domain;
 
 namespace Tronee.Api.Features.Contracts;
 
+internal sealed class ContractHistoryMismatchException()
+    : InvalidOperationException("The applied appendices do not lead to the current terms of the contract.");
+
 public sealed record TenantTransfer(Guid IncomingTenantUserId, DateOnly BillingCutover,
     TenantTransferDeposit Deposit, IReadOnlyList<Guid> AssumedInvoiceIds)
 {
@@ -230,16 +233,13 @@ public sealed partial class RentalContract
         appendices.AddRange(stored);
         foreach (var appendix in Appendices.Where(x => x.Status == AppendixStatus.Applied).ToArray())
         {
-            if (!appendix.Matches(Terms, PrimaryTenantUserId)) throw HistoryMismatch();
+            if (!appendix.Matches(Terms, PrimaryTenantUserId)) throw new ContractHistoryMismatchException();
             Apply(appendix, appendix.MergeInto(Terms));
         }
 
         // The row has no rules of its own, so the replayed ones are the current ones.
-        if (Terms != terms with { Rules = Terms.Rules } || PrimaryTenantUserId != tenant) throw HistoryMismatch();
+        if (Terms != terms with { Rules = Terms.Rules } || PrimaryTenantUserId != tenant) throw new ContractHistoryMismatchException();
     }
-
-    private static InvalidOperationException HistoryMismatch() =>
-        new("The applied appendices do not lead to the current terms of the contract.");
 
     internal ContractAppendixApplied Apply(ContractAppendix appendix, ContractTerms merged)
     {
