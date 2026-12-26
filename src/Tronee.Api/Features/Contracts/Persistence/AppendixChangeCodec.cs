@@ -101,7 +101,9 @@ internal static class AppendixChangeCodec
                     incoming = New<Guid>(row);
                     break;
                 case AppendixChangeKey.TransferTerms when New<StoredTransfer>(row) is { Version: TransferVersion } terms:
-                    if (terms.AssumedInvoices is null || terms.AssumedInvoices.Any(invoice => invoice is null))
+                    if (terms.KeepHeldAmount is null || terms.TransferToIncomingAmount is null ||
+                        terms.RefundToOutgoingAmount is null || terms.AssumedInvoices is null ||
+                        terms.AssumedInvoices.Any(invoice => invoice?.Amount is null))
                         throw Unreadable(row);
                     transfer = terms;
                     break;
