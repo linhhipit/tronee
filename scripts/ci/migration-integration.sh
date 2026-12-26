@@ -238,7 +238,7 @@ groups = (
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 46),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
-    ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 13),
+    ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 19),
 )
 try:
     root = ET.parse(sys.argv[1]).getroot()

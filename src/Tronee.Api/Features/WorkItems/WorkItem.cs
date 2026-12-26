@@ -12,13 +12,17 @@ internal sealed record WorkItemPlace(Guid PropertyId, string PropertyName, Guid?
 internal sealed record WorkItemTarget(string Type, Guid? Id);
 
 /// <summary>
-/// One thing a person can do or follow. DueAt is the first moment at which it can no longer be done.
+/// One thing a person can do or follow. DueAt anchors urgency and ordering, even for work that stays open after it.
 /// It must not carry anything about the other party.
 /// </summary>
 internal sealed record WorkItem(string Kind, WorkItemPriority Priority, WorkItemStatus Status, DateTimeOffset? DueAt,
     DateTimeOffset Since, WorkItemPlace? Place, WorkItemTarget Target)
 {
-    public string Id => Target.Id is { } id ? $"{Kind}:{id}" : Kind;
+    public string? BillingMonth { get; init; }
+    public DateOnly? ExpectedDueDate { get; init; }
+
+    public string Id => Target.Id is not { } id ? Kind
+        : BillingMonth is null ? $"{Kind}:{id}" : $"{Kind}:{id}:{BillingMonth}";
 
     /// <summary>When the item becomes urgent. Without it, that is 24 hours before DueAt.</summary>
     public DateTimeOffset? RaiseAt { get; init; }

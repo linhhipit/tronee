@@ -119,6 +119,7 @@ public static class Program
         builder.AddRentalApi();
         builder.Services.AddContracts();
         builder.Services.AddInvoices();
+        builder.Services.AddScoped<IWorkItemSource, InvoiceWorkItems>();
         builder.AddChatApi();
         builder.AddSupportApi();
         builder.AddWorkItemsApi();
