@@ -31,15 +31,6 @@ internal static class InvoiceEndpoints
     internal static bool OwnsPath(PathString path) =>
         path.StartsWithSegments(TenantPath) || path.StartsWithSegments(LandlordPath);
 
-    internal static IResult FrameworkProblem(int status) => status switch
-    {
-        400 => InvalidFilter("Dữ liệu gửi lên không hợp lệ."),
-        401 => IdentityEndpoints.Problem(401, "invoice_sign_in_required", "Vui lòng đăng nhập để tiếp tục."),
-        403 => IdentityEndpoints.Problem(403, "invoice_action_forbidden", "Bạn chưa có quyền thực hiện thao tác này."),
-        404 => NotFound(),
-        _ => IdentityEndpoints.Problem(status, "invoice_request_failed", "Không thể xử lý yêu cầu. Vui lòng thử lại.")
-    };
-
     internal static IResult FrameworkProblem(HttpRequest request, int status) => status switch
     {
         400 when !HttpMethods.IsGet(request.Method) => InvalidRequest("Dữ liệu gửi lên không hợp lệ."),
