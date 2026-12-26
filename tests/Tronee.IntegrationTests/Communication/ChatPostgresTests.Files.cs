@@ -255,6 +255,14 @@ public sealed partial class ChatPostgresTests
         var path = $"{Chat}/{id}/messages";
 
         var repeated = Message((await StageAsync(chat, tenant, id, Pdf), "a.pdf"));
+        // Keep the upload reserved while the other five clients contend for it.
+        var copies = 0;
+        s3.Intercept = async request =>
+        {
+            if (request.Headers.ContainsKey("x-amz-copy-source") && Interlocked.Increment(ref copies) == 1)
+                await Task.Delay(TimeSpan.FromSeconds(1));
+            return null;
+        };
         var same = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => chat.SendUntilTakenAsync(tenant, path, repeated)));
         Assert.Equal([200, 200, 200, 200, 200, 201], chat.Statuses(same));
         Assert.Single((await Task.WhenAll(same.Select(response => response.Content.ReadAsStringAsync()))).Distinct());
@@ -263,13 +271,35 @@ public sealed partial class ChatPostgresTests
         var rivals = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => chat.SendUntilTakenAsync(tenant, path, Message((shared, "b.pdf")))));
         Assert.Equal([201, 409, 409, 409], chat.Statuses(rivals));
 
+        Assert.Equal(2, copies);
+        Assert.Equal(2L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessages" """));
         Assert.Equal(2L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessageAttachments" """));
         Assert.Equal(2, s3.Keys(FakeS3Server.PrivateBucket, StoredFiles.ChatPrefix).Length);
         foreach (var item in (await chat.ReadAsync(tenant, HttpMethod.Get, path)).GetProperty("items").EnumerateArray())
         {
             using var file = await chat.SendAsync(tenant, HttpMethod.Get, FilePath(id, item.GetProperty("attachments")[0]));
             Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+            Assert.Equal(Pdf, await file.Content.ReadAsByteArrayAsync());
         }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task ConcurrentSendingDoesNotRetryStorageErrors()
+    {
+        await using var s3 = await FakeS3Server.StartAsync();
+        await using var chat = await ChatFixture.StartAsync(s3: s3);
+        var (_, tenant, _, id) = await chat.ConversationAsync();
+        var message = Message((await StageAsync(chat, tenant, id, Pdf), "a.pdf"));
+        var copies = 0;
+        s3.Intercept = request => Task.FromResult<int?>(
+            request.Headers.ContainsKey("x-amz-copy-source") && ++copies == 1 ? 500 : null);
+
+        using var response = await chat.SendUntilTakenAsync(tenant, $"{Chat}/{id}/messages", message);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("file_storage_unavailable", await CodeAsync(response));
+        Assert.Equal(1, copies);
+        Assert.Empty(s3.Keys(FakeS3Server.PrivateBucket, StoredFiles.ChatPrefix));
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessages" """));
     }
 
     [FixtureFact(OptIn)]
@@ -490,7 +520,7 @@ public sealed partial class ChatPostgresTests
         $"{Chat}/{conversation}/attachments/{attachment.GetProperty("id").GetGuid()}";
 
     private static async Task<string?> CodeAsync(HttpResponseMessage response) =>
-        (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString();
+        JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync()).GetProperty("code").GetString();
 
     private static async Task<Guid> StageAsync(ChatFixture chat, Account account, Guid conversation, byte[] content)
     {

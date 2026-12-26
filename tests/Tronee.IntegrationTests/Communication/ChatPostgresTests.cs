@@ -776,7 +776,7 @@ public sealed partial class ChatPostgresTests
         public int[] Statuses(IEnumerable<HttpResponseMessage> responses)
         {
             var statuses = responses.Select(response => (int)response.StatusCode).Order().ToArray();
-            Assert.True(statuses[^1] < 500, LastError());
+            Assert.True(statuses[^1] < 500, $"HTTP [{string.Join(", ", statuses)}] {LastError()}");
             return statuses;
         }
 
@@ -794,9 +794,15 @@ public sealed partial class ChatPostgresTests
             for (var attempt = 1; ; attempt++)
             {
                 var response = await SendAsync(account, HttpMethod.Post, path, message);
-                if (response.StatusCode != HttpStatusCode.ServiceUnavailable || attempt == 10)
+                if (response.StatusCode != HttpStatusCode.ServiceUnavailable || attempt == 10 ||
+                    await CodeAsync(response) != "chat_busy")
                     return response;
+
+                // A competing send holds the upload lock across storage I/O. Respect the server's retry window.
+                var delay = response.Headers.RetryAfter?.Delta ?? TimeSpan.Zero;
                 response.Dispose();
+                Assert.Equal(TimeSpan.FromSeconds(1), delay);
+                await Task.Delay(delay);
             }
         }
 
