@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Communication.Support;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental;
@@ -64,7 +65,8 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
 
     public async Task<ConversationPage> ReadInboxAsync(Guid userId, NotificationCursor? after, int limit, CancellationToken token)
     {
-        var inbox = Inbox(userId);
+        // Support cases have their own list.
+        var inbox = Inbox(userId).Where(row => !row.IsSupport);
         if (after is { } cursor)
         {
             inbox = inbox.Where(row => EF.Functions.LessThan(
@@ -113,7 +115,8 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
 
     // The last message may come from any period of membership. Unread messages belong to the current one.
     private IQueryable<InboxRow> Inbox(Guid userId) => db.Database.SqlQuery<InboxRow>($"""
-        SELECT c."Id", COALESCE(c."Title", other."DisplayName", '') AS "Title",
+        SELECT c."Id", CASE c."Type" WHEN 'Support' THEN {SupportRules.StaffName} ELSE COALESCE(c."Title", other."DisplayName", '') END AS "Title",
+               c."Type" = 'Support' AS "IsSupport",
                COALESCE(last."SentAt", c."CreatedAt") AS "ActivityAt",
                last."SentAt" AS "LastSentAt", left(last."Body", {PreviewLength}) AS "Preview",
                num_nonnulls(last."SharedRentalPropertyId", last."SharedRoomId") > 0 AS "HasListing",
@@ -146,7 +149,7 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
         WHERE me."UserId" = {userId} AND me."LeftAt" IS NULL
         """);
 
-    private sealed record InboxRow(Guid Id, string Title, DateTimeOffset ActivityAt, DateTimeOffset? LastSentAt, string? Preview,
+    private sealed record InboxRow(Guid Id, string Title, bool IsSupport, DateTimeOffset ActivityAt, DateTimeOffset? LastSentAt, string? Preview,
         bool HasListing, int AttachmentCount, bool IsMine, int UnreadCount)
     {
         public ConversationView ToView() => new(Id, Title,

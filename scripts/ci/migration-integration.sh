@@ -26,8 +26,9 @@ amenities_migration=20261225025556_CreateAmenities
 favorites_migration=20261225065610_CreateFavoriteListings
 contracts_migration=20261225085057_CreateRentalContracts
 chat_files_migration=20261225132213_CreateChatMessageAttachments
-migration=20261225170549_CreateInvoices
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$migration")
+invoices_migration=20261225170549_CreateInvoices
+migration=20261225215459_CreateSupportCases
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -165,6 +166,8 @@ GRANT SELECT, INSERT, DELETE ON TABLE "RentalPropertyAmenities", "RoomAmenities"
 GRANT SELECT, INSERT, DELETE ON TABLE "FavoriteListings" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "Invoices" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "InvoiceItems", "InvoiceRevisions" TO tronee_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE "SupportCases" TO tronee_runtime;
+GRANT SELECT, INSERT ON TABLE "SupportCaseStatusHistory" TO tronee_runtime;
 GRANT SELECT ON TABLE
     "ContractFiles", "ContractSignatures", "ContractSigningSessions", "RentalContracts" TO tronee_runtime;
 GRANT SELECT ON TABLE
@@ -223,7 +226,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 groups = (
-    ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 25),
+    ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 35),
     ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 25),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 15),

@@ -5,6 +5,7 @@ using Npgsql;
 using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Communication.Chat;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Communication.Support;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
@@ -119,6 +120,7 @@ public static class Program
         builder.Services.AddContracts();
         builder.Services.AddInvoices();
         builder.AddChatApi();
+        builder.AddSupportApi();
         builder.AddWorkItemsApi();
 
         var app = builder.Build();
@@ -140,6 +142,7 @@ public static class Program
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
                     context.Request.Path.StartsWithSegments(ChatEndpoints.Path) ||
+                    SupportEndpoints.OwnsPath(context.Request.Path) ||
                     KycEndpoints.OwnsPath(context.Request.Path) ||
                     RentalEndpoints.OwnsPath(context.Request.Path) ||
                     ContractEndpoints.OwnsPath(context.Request.Path) ||
@@ -202,6 +205,7 @@ public static class Program
         app.MapContractEndpoints();
         app.MapInvoiceEndpoints();
         app.MapChatEndpoints();
+        app.MapSupportEndpoints();
         app.MapFileEndpoints();
         app.MapWorkItemEndpoints();
         if (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))

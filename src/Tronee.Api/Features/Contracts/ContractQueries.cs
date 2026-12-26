@@ -89,6 +89,10 @@ internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
                 .SingleOrDefaultAsync(file => file.Id == documentId && file.RentalContractId == id, token)
             : null;
 
+    /// <summary>The same right as opening the contract itself.</summary>
+    public Task<bool> CanSeeAsync(ContractSide side, Guid actorId, Guid id, CancellationToken token) =>
+        VisibleTo(side, actorId).AnyAsync(record => record.Contract.RentalRequestId == id, token);
+
     // The incoming tenant of a transfer never signed these documents, and they identify the earlier tenant.
     private static bool SeesDocuments(ContractSide side, Guid actorId, Record record) =>
         side == ContractSide.Landlord || record.Request.ApplicantUserId == actorId;

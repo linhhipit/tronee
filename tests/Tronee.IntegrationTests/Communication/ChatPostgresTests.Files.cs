@@ -375,6 +375,24 @@ public sealed partial class ChatPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task ABusyConversationAfterCopyingCountsTheMessageAndRemovesTheCopy()
+    {
+        await using var s3 = await FakeS3Server.StartAsync();
+        await using var chat = await ChatFixture.StartAsync(new(MessagesPerMinute: 1), s3);
+        var (_, tenant, _, id) = await chat.ConversationAsync();
+        var path = $"{Chat}/{id}/messages";
+        var message = Message((await StageAsync(chat, tenant, id, Pdf), "a.pdf"));
+        await using (await chat.LockConversationAsync(id))
+            await chat.FailsAsync(tenant, HttpMethod.Post, path, message, HttpStatusCode.ServiceUnavailable, "chat_busy");
+
+        Assert.Single(s3.Requests, request =>
+            request.StartsWith($"PUT {FakeS3Server.PrivateBucket}/{StoredFiles.ChatPrefix}", StringComparison.Ordinal));
+        Assert.Empty(s3.Keys(FakeS3Server.PrivateBucket, StoredFiles.ChatPrefix));
+        await chat.FailsAsync(tenant, HttpMethod.Post, path, new { Id = Guid.NewGuid(), Body = "Tiếp" }, HttpStatusCode.TooManyRequests, "chat_rate_limited");
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessages" """));
+    }
+
+    [FixtureFact(OptIn)]
     public async Task LeavingWhileFilesAreCopiedStopsTheMessage()
     {
         await using var s3 = await FakeS3Server.StartAsync();
