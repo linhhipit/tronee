@@ -107,7 +107,7 @@ internal sealed class SupportCases(TroneeDbContext db, SupportContexts contexts,
 
     /// <summary>Accepts exact names only, not numbers.</summary>
     internal static bool TryParse<T>(string? text, out T value) where T : struct, Enum =>
-        Enum.TryParse(text, out value) && value.ToString() == text;
+        Enum.TryParse(text, out value) && Enum.IsDefined(value) && value.ToString() == text;
 
     // One open case for each subject. Asking again leads back to it, whatever workspace the person is in.
     private Task<SupportCaseRow?> FindOpenAsync(Guid userId, SupportContextType type, Guid? contextId, CancellationToken token) =>
