@@ -314,7 +314,13 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
                 return null;
             }
 
-            changes = changes with { EndOccupantIds = Array.AsReadOnly((changes.EndOccupantIds ?? []).Distinct().ToArray()) };
+            var endIds = (changes.EndOccupantIds ?? []).Distinct().ToArray();
+            if (!contract.CanEndOccupants(effectiveDate, endIds))
+            {
+                return null;
+            }
+
+            changes = changes with { EndOccupantIds = Array.AsReadOnly(endIds) };
             if (changes.Transfer is { } transfer)
             {
                 if (transfer.AssumedInvoiceIds is null) return null;
