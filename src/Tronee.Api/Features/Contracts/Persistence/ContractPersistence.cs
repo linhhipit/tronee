@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
@@ -9,6 +10,11 @@ namespace Tronee.Api.Features.Contracts.Persistence;
 
 internal static class ContractPersistence
 {
+    public static bool IsAppendixIdTaken(Exception error) => error is DbUpdateException
+    {
+        InnerException: PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_ContractAppendices" }
+    };
+
     public static void Configure(ModelBuilder model)
     {
         var contracts = model.Entity<RentalContractRow>();

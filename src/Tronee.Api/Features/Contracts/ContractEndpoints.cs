@@ -25,6 +25,7 @@ internal static class ContractEndpoints
         401 => IdentityEndpoints.Problem(401, "contract_sign_in_required", "Vui lòng đăng nhập để tiếp tục."),
         403 => IdentityEndpoints.Problem(403, "contract_action_forbidden", "Bạn chưa có quyền thực hiện thao tác này."),
         404 => NotFound(),
+        415 => IdentityEndpoints.Problem(415, "contract_invalid_content_type", "Vui lòng gửi dữ liệu ở định dạng JSON."),
         _ => IdentityEndpoints.Problem(status, "contract_request_failed", "Không thể xử lý yêu cầu. Vui lòng thử lại.")
     };
 
@@ -38,6 +39,7 @@ internal static class ContractEndpoints
         group.MapGet("/{id:guid}/documents/{documentId:guid}", (Guid id, Guid documentId, ClaimsPrincipal user, ContractQueries queries,
             StoredFiles files, HttpContext context, ILogger<ContractQueries> logger, CancellationToken token) =>
             DownloadAsync(side, id, documentId, user, queries, files, context.Response, logger, token));
+        ContractAppendixEndpoints.Map(group, side);
     }
 
     private static async Task<IResult> ListAsync(ContractSide side, string? status, int? offset, ClaimsPrincipal user,
@@ -80,6 +82,6 @@ internal static class ContractEndpoints
     }
 
     // One answer for an unknown contract and for one of other people, so a guessed ID reveals nothing.
-    private static IResult NotFound() => IdentityEndpoints.Problem(404, "contract_not_found", "Không tìm thấy hợp đồng.");
-    private static IResult InvalidFilter(string title) => IdentityEndpoints.Problem(400, "contract_invalid_filter", title);
+    internal static IResult NotFound() => IdentityEndpoints.Problem(404, "contract_not_found", "Không tìm thấy hợp đồng.");
+    internal static IResult InvalidFilter(string title) => IdentityEndpoints.Problem(400, "contract_invalid_filter", title);
 }

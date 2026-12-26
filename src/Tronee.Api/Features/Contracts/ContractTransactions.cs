@@ -1,3 +1,4 @@
+using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
 
@@ -34,7 +35,8 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
             {
                 contract = await contracts.LoadAsync(tx, rentalRequestId, cancellationToken);
             }
-            catch (ContractHistoryMismatchException) when (onHistoryMismatch is not null)
+            catch (InvalidOperationException error) when (onHistoryMismatch is not null &&
+                (error is ContractHistoryMismatchException || AppendixChangeCodec.IsUnreadable(error)))
             {
                 return await onHistoryMismatch(target);
             }

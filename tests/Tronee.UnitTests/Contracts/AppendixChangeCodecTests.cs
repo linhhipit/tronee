@@ -12,7 +12,7 @@ public sealed class AppendixChangeCodecTests
     public void InvalidStoredTransferIsUnreadable(string field)
     {
         var error = Assert.Throws<InvalidOperationException>(() => ReadTransfer(field));
-        Assert.Contains("TransferTerms", error.Message);
+        Assert.True(AppendixChangeCodec.IsUnreadable(error));
     }
 
     [Fact]
