@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.TestHost;
 using Npgsql;
@@ -45,16 +46,17 @@ public sealed partial class InvoicePostgresTests
         var path = $"/{invoice.Id}";
         var changes = Changes(test);
         Assert.Equal("invoice_not_being_edited", Text(await WriteAsync(test, path, changes, HttpStatusCode.Conflict), "code"));
-        var begin = new { revision = 1 };
-        await PostAsync(test, path + "/edit", begin, HttpStatusCode.OK);
+        var editToken = await BeginEditAsync(test, path);
+        changes = changes with { editToken = editToken };
         var started = (await test.RowsAsync<InvoiceRow>()).Single().EditingStartedAt;
         test.Rentals.Clock.Now = test.Rentals.Clock.Now.AddSeconds(1);
-        await PostAsync(test, path + "/edit", begin, HttpStatusCode.OK);
+        Assert.Equal(editToken, await BeginEditAsync(test, path));
         Assert.Equal(started, (await test.RowsAsync<InvoiceRow>()).Single().EditingStartedAt);
-        var preview = await PostAsync(test, "/preview", new { invoiceId = invoice.Id, revision = 1, changes.readings }, HttpStatusCode.OK);
+        var preview = await PostAsync(test, "/preview", new { invoiceId = invoice.Id, revision = 1, editToken, changes.readings }, HttpStatusCode.OK);
         Assert.Equal(("2027-05-05", "2027-06-05"), (Text(preview, "currentDueDate"), Text(preview, "dueDate")));
         var visible = await test.Rentals.ReadAsync(Tenants + path, test.Tenant.Token);
         Assert.True(visible.GetProperty("isBeingEdited").GetBoolean());
+        Assert.Null(Text(visible, "editToken"));
         Assert.Equal("2027-05-05", Text(visible, "dueDate"));
         Assert.Equal(old.Sum(item => item.Amount), visible.GetProperty("total").GetDecimal());
         Assert.Empty(await NoticesAsync(test));
@@ -85,16 +87,16 @@ public sealed partial class InvoicePostgresTests
         await using var test = await StartAsync(Mid);
         var original = await PostAsync(test, "", Form(test), HttpStatusCode.Created);
         var path = $"/{Text(original, "id")}";
-        await PostAsync(test, path + "/edit", new { revision = 1 }, HttpStatusCode.OK);
+        var editToken = await BeginEditAsync(test, path);
         var before = Assert.Single(await test.RowsAsync<InvoiceRow>());
         var total = original.GetProperty("total").GetInt64();
-        var invalid = await WriteAsync(test, path, Changes(test, total + 1), HttpStatusCode.UnprocessableEntity);
+        var invalid = await WriteAsync(test, path, Changes(test, total + 1, editToken), HttpStatusCode.UnprocessableEntity);
         Assert.Contains("total_negative", Codes(invalid));
         Assert.Equal(before, Assert.Single(await test.RowsAsync<InvoiceRow>()));
         Assert.Single(await test.RowsAsync<InvoiceRevisionRow>());
         Assert.Single(await NoticesAsync(test));
 
-        var zero = Changes(test, total);
+        var zero = Changes(test, total, editToken);
         var result = await WriteAsync(test, path, zero, HttpStatusCode.OK);
         Assert.Equal("NoPaymentRequired", Text(result, "status"));
         Assert.Equal(0, result.GetProperty("total").GetInt64());
@@ -130,9 +132,14 @@ public sealed partial class InvoicePostgresTests
         }
         var current = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.Null(current.EditingStartedAt);
-        await PostAsync(test, path + "/edit", command, HttpStatusCode.OK);
+        var editToken = await BeginEditAsync(test, path);
+        await PostAsync(test, path + "/edit", command, HttpStatusCode.NotFound, other.Token);
+        await PostAsync(test, path + "/edit", command, HttpStatusCode.Forbidden, test.Tenant.Token);
         for (var i = 0; i < 2; i++)
-            await WriteAsync(test, path + "/edit?revision=1", null, HttpStatusCode.OK);
+            await WriteAsync(test, DiscardPath(path, editToken), null, HttpStatusCode.OK);
+        await WriteAsync(test, path + "/edit?revision=1", null, HttpStatusCode.OK);
+        Assert.Equal("invoice_edit_conflict", Text(await PostAsync(test, path + "/cancel",
+            new { revision = 1, reason = "Sai", editToken }, HttpStatusCode.Conflict), "code"));
         Assert.Equal(current, Assert.Single(await test.RowsAsync<InvoiceRow>()));
         await WriteAsync(test, path, Changes(test), HttpStatusCode.Conflict);
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 1 """);
@@ -161,7 +168,7 @@ public sealed partial class InvoicePostgresTests
         Assert.Single(notices, row => row.TargetId == id && row.Type == NotificationKind.InvoiceIssued);
 
         var begin = new { revision = 1 };
-        await PostAsync(test, path + "/edit", begin, HttpStatusCode.OK);
+        var editToken = await BeginEditAsync(test, path);
         var editing = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.NotNull(editing.EditingStartedAt);
         Assert.Equal(published with { EditingStartedAt = editing.EditingStartedAt }, editing);
@@ -188,7 +195,7 @@ public sealed partial class InvoicePostgresTests
         }
 
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 4000000 """);
-        await WriteAsync(test, discard, null, HttpStatusCode.OK);
+        await WriteAsync(test, DiscardPath(path, editToken), null, HttpStatusCode.OK);
         await AssertStateAsync(published);
 
         async Task AssertStateAsync(InvoiceRow expected)
@@ -212,10 +219,10 @@ public sealed partial class InvoicePostgresTests
                 await using var test = await StartAsync(Mid);
                 var original = await PostAsync(test, "", Form(test), HttpStatusCode.Created);
                 var path = $"/{Text(original, "id")}";
-                await PostAsync(test, path + "/edit", new { revision = 1 }, HttpStatusCode.OK);
+                var editToken = await BeginEditAsync(test, path);
                 Task<HttpResponseMessage> Run(bool cancel) => cancel
-                    ? test.Rentals.SendAsync(Landlords + path + "/cancel", test.Landlord.Token, new { revision = 1, reason = "Sai" })
-                    : SendEditAsync(test, path, Changes(test, 1));
+                    ? test.Rentals.SendAsync(Landlords + path + "/cancel", test.Landlord.Token, new { revision = 1, reason = "Sai", editToken })
+                    : SendEditAsync(test, path, Changes(test, 1, editToken));
                 async Task<int> ReminderCountAsync()
                 {
                     var page = await test.Rentals.ReadAsync("/api/landlord/work-items", test.Landlord.Token);
@@ -254,14 +261,14 @@ public sealed partial class InvoicePostgresTests
         await using var test = await StartAsync(Mid);
         var original = await PostAsync(test, "", Form(test), HttpStatusCode.Created);
         var id = original.GetProperty("id").GetGuid();
-        await PostAsync(test, $"/{id}/edit", new { revision = 1 }, HttpStatusCode.OK);
+        var editToken = await BeginEditAsync(test, $"/{id}");
         var before = Assert.Single(await test.RowsAsync<InvoiceRow>());
         var lines = await test.ItemsAsync();
         await test.Rentals.ExecuteTableAsync("Notifications", "ADD CONSTRAINT reject_notice CHECK (false) NOT VALID");
         foreach (var edit in new InvoiceEdit[]
         {
-            new(InvoiceAction.Publish, 1, Changes: new([new(test.Power, "120", "150")], [])),
-            new(InvoiceAction.Cancel, 1, "Nhập nhầm")
+            new(InvoiceAction.Publish, 1, Changes: new([new(test.Power, "120", "150")], []), EditToken: editToken),
+            new(InvoiceAction.Cancel, 1, "Nhập nhầm", EditToken: editToken)
         })
         {
             var error = await Assert.ThrowsAsync<PostgresException>(() =>
@@ -287,19 +294,21 @@ public sealed partial class InvoicePostgresTests
         var id = original.GetProperty("id").GetGuid();
         var path = $"/{id}";
         await PostAsync(test, "", Form(test, null, "200", month: "2027-05"), HttpStatusCode.Created);
-        await PostAsync(test, path + "/edit", new { revision = 1 }, HttpStatusCode.OK);
-        var wrong = Changes(test) with { readings = [Reading(test.Power, "120", "146")] };
+        var editToken = await BeginEditAsync(test, path);
+        var wrong = Changes(test, editToken: editToken) with { readings = [Reading(test.Power, "120", "146")] };
         Assert.Equal("invoice_reading_conflict", Text(await WriteAsync(test, path, wrong, HttpStatusCode.Conflict), "code"));
 
-        Task<HttpResponseMessage> Publish() => SendEditAsync(test, path, Changes(test, 1));
+        Task<HttpResponseMessage> Publish() => SendEditAsync(test, path, Changes(test, 1, editToken));
         var (one, two) = await test.Rentals.RaceAsync("UPDATE \"Invoices\"", Publish, Publish);
         using (one)
         using (two)
             Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (one.StatusCode, two.StatusCode));
         Assert.Equal(2, (await test.RowsAsync<InvoiceRevisionRow>()).Count(row => row.InvoiceId == id));
         Assert.Equal(2, (await NoticesAsync(test)).Count(row => row.TargetId == id));
-        await PostAsync(test, path + "/edit", new { revision = 2 }, HttpStatusCode.OK);
-        await WriteAsync(test, path, Changes(test, 2) with { revision = 2 }, HttpStatusCode.OK);
+        var nextToken = await BeginEditAsync(test, path, 2);
+        await WriteAsync(test, path, Changes(test, 1, editToken), HttpStatusCode.OK);
+        Assert.Equal(nextToken, await BeginEditAsync(test, path, 2));
+        await WriteAsync(test, path, Changes(test, 2, nextToken) with { revision = 2 }, HttpStatusCode.OK);
         var replay = await PostAsync(test, "", first, HttpStatusCode.OK);
         Assert.Equal(3, replay.GetProperty("revision").GetInt32());
         Assert.Equal(3, (await NoticesAsync(test)).Count(row => row.TargetId == id));
@@ -311,18 +320,91 @@ public sealed partial class InvoicePostgresTests
         await using var test = await StartAsync(Mid);
         var original = await PostAsync(test, "", Form(test), HttpStatusCode.Created);
         var path = $"/{Text(original, "id")}";
-        await PostAsync(test, path + "/edit", new { revision = 1 }, HttpStatusCode.OK);
+        var editToken = await BeginEditAsync(test, path);
         var former = await test.Rentals.AccountAsync();
         await test.Rentals.ExecuteTableUpdateAsync("Invoices", $""" "BillToUserId" = '{former.Id}' """);
-        Assert.Equal("invoice_terms_changed", Text(await WriteAsync(test, path, Changes(test), HttpStatusCode.Conflict), "code"));
+        Assert.Equal("invoice_terms_changed", Text(await WriteAsync(test, path, Changes(test, editToken: editToken), HttpStatusCode.Conflict), "code"));
         Assert.Single(await test.RowsAsync<InvoiceRevisionRow>());
         Assert.Single(await NoticesAsync(test));
     }
 
-    private sealed record EditBody(int revision, object[] readings, object[] adjustments);
+    [FixtureFact(OptIn)]
+    public async Task LatePutCannotPublishADiscardedEditAfterReopening()
+    {
+        await CheckReopenedEditAsync(discard: false);
+    }
 
-    private static EditBody Changes(InvoiceTest test, long deduction = 0) =>
-        new(1, [Reading(test.Power, "120", "145.5")], deduction == 0 ? [] : [Deduction("Giảm tiền thuê", deduction)]);
+    [FixtureFact(OptIn)]
+    public async Task RepeatedDeleteCannotDiscardTheNextEdit()
+    {
+        await CheckReopenedEditAsync(discard: true);
+    }
+
+    private static async Task CheckReopenedEditAsync(bool discard)
+    {
+        await using var test = await StartAsync(Mid);
+        var original = await PostAsync(test, "", Form(test), HttpStatusCode.Created);
+        var id = original.GetProperty("id").GetGuid();
+        var path = $"/{id}";
+        var now = test.Rentals.Clock.Now;
+        var first = await BeginEditAsync(test, path);
+        var delete = DiscardPath(path, first);
+        await WriteAsync(test, delete, null, HttpStatusCode.OK);
+        var second = await BeginEditAsync(test, path);
+        Assert.Equal(now, test.Rentals.Clock.Now);
+        Assert.NotEqual(first, second);
+        var editing = Assert.Single(await test.RowsAsync<InvoiceRow>());
+        Assert.NotNull(editing.EditingStartedAt);
+        Assert.Equal(1, editing.Revision);
+        var history = Assert.Single(await test.RowsAsync<InvoiceRevisionRow>());
+        var lines = await test.ItemsAsync();
+        var notices = await test.RowsAsync<NotificationRow>();
+        var changes = Changes(test);
+        const HttpStatusCode conflict = HttpStatusCode.Conflict;
+        if (discard)
+        {
+            await RejectedAsync(await WriteAsync(test, delete, null, conflict));
+            await RejectedAsync(await WriteAsync(test, path + "/edit?revision=1", null, conflict));
+            await RejectedAsync(await PostAsync(test, path + "/cancel", new { revision = 1, reason = "Sai", editToken = first }, conflict));
+            await RejectedAsync(await PostAsync(test, path + "/cancel", new { revision = 1, reason = "Sai" }, conflict));
+            await WriteAsync(test, DiscardPath(path, second), null, HttpStatusCode.OK);
+        }
+        else
+        {
+            await RejectedAsync(await WriteAsync(test, path, changes with { editToken = first }, conflict));
+            await RejectedAsync(await WriteAsync(test, path, changes, conflict));
+            await RejectedAsync(await PostAsync(test, "/preview", new { invoiceId = id, revision = 1, changes.readings, editToken = first }, conflict));
+            await RejectedAsync(await PostAsync(test, "/preview", new { invoiceId = id, revision = 1, changes.readings }, conflict));
+            await PostAsync(test, "/preview", new { invoiceId = id, revision = 1, changes.readings, editToken = second }, HttpStatusCode.OK);
+        }
+
+        async Task RejectedAsync(JsonElement error)
+        {
+            Assert.Equal("invoice_edit_conflict", Text(error, "code"));
+            Assert.Equal(editing, Assert.Single(await test.RowsAsync<InvoiceRow>()));
+            Assert.Equal(history, Assert.Single(await test.RowsAsync<InvoiceRevisionRow>()));
+            Assert.Equal(lines, await test.ItemsAsync());
+            Assert.Equivalent(notices, await test.RowsAsync<NotificationRow>(), strict: true);
+            Assert.Equal(second, await BeginEditAsync(test, path));
+        }
+    }
+
+    private static async Task<string> BeginEditAsync(InvoiceTest test, string path, int revision = 1)
+    {
+        var opened = await PostAsync(test, path + "/edit", new { revision }, HttpStatusCode.OK);
+        var token = opened.GetProperty("editToken").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(token));
+        return token;
+    }
+
+    private static string DiscardPath(string path, string editToken) =>
+        $"{path}/edit?revision=1&editToken={Uri.EscapeDataString(editToken)}";
+
+    private sealed record EditBody(int revision, object[] readings, object[] adjustments,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? editToken);
+
+    private static EditBody Changes(InvoiceTest test, long deduction = 0, string? editToken = null) =>
+        new(1, [Reading(test.Power, "120", "145.5")], deduction == 0 ? [] : [Deduction("Giảm tiền thuê", deduction)], editToken);
 
     private static async Task<JsonElement> WriteAsync(InvoiceTest test, string path, object? body, HttpStatusCode expected, string? token = null)
     {
