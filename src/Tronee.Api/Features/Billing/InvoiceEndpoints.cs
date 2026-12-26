@@ -10,8 +10,8 @@ namespace Tronee.Api.Features.Billing;
 internal sealed record InvoiceReadingRequest(Guid? ServiceTypeId, string? StartReading, string? EndReading);
 internal sealed record InvoiceAdjustmentRequest(string? Type, string? Description, decimal? Amount);
 internal sealed record InvoiceRequest(Guid? Id, Guid? ContractId, string? BillingMonth, InvoiceReadingRequest?[]? Readings,
-    InvoiceAdjustmentRequest?[]? Adjustments, Guid? InvoiceId = null, int? Revision = null);
-internal sealed record InvoiceActionRequest(int? Revision, string? Reason);
+    InvoiceAdjustmentRequest?[]? Adjustments, Guid? InvoiceId = null, int? Revision = null, string? EditToken = null);
+internal sealed record InvoiceActionRequest(int? Revision, string? Reason, string? EditToken = null);
 
 internal static class InvoiceEndpoints
 {
@@ -28,15 +28,15 @@ internal static class InvoiceEndpoints
         landlord.MapPost("/preview", PreviewAsync);
         landlord.MapPost("/{id:guid}/cancel", (Guid id, InvoiceActionRequest request, ClaimsPrincipal user, InvoiceIssuing issuing,
             InvoiceQueries queries, CancellationToken token) =>
-            ChangeAsync(id, InvoiceAction.Cancel, request.Revision, user, issuing, queries, token, request.Reason))
+            ChangeAsync(id, InvoiceAction.Cancel, request.Revision, user, issuing, queries, token, request.Reason, editToken: request.EditToken))
             .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         landlord.MapPost("/{id:guid}/edit", (Guid id, InvoiceActionRequest request, ClaimsPrincipal user, InvoiceIssuing issuing,
             InvoiceQueries queries, CancellationToken token) =>
             ChangeAsync(id, InvoiceAction.Begin, request.Revision, user, issuing, queries, token))
             .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
-        landlord.MapDelete("/{id:guid}/edit", (Guid id, int? revision, ClaimsPrincipal user, InvoiceIssuing issuing,
+        landlord.MapDelete("/{id:guid}/edit", (Guid id, int? revision, string? editToken, ClaimsPrincipal user, InvoiceIssuing issuing,
             InvoiceQueries queries, CancellationToken token) =>
-            ChangeAsync(id, InvoiceAction.Discard, revision, user, issuing, queries, token))
+            ChangeAsync(id, InvoiceAction.Discard, revision, user, issuing, queries, token, editToken: editToken))
             .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         landlord.MapPut("/{id:guid}", (Guid id, InvoiceRequest request, ClaimsPrincipal user, InvoiceIssuing issuing,
             InvoiceQueries queries, CancellationToken token) =>
@@ -107,7 +107,7 @@ internal static class InvoiceEndpoints
     }
 
     private static async Task<IResult> ChangeAsync(Guid id, InvoiceAction action, int? revision, ClaimsPrincipal user, InvoiceIssuing issuing,
-        InvoiceQueries queries, CancellationToken token, string? reason = null, InvoiceRequest? request = null)
+        InvoiceQueries queries, CancellationToken token, string? reason = null, InvoiceRequest? request = null, string? editToken = null)
     {
         if (revision is null or < 1)
             return InvalidRequest("Vui lòng gửi phiên bản hóa đơn đang xem.");
@@ -124,7 +124,10 @@ internal static class InvoiceEndpoints
         }
 
         var actorId = PropertyEndpoints.ActorId(user);
-        var (preview, refused) = await issuing.EditAsync(actorId, id, new(action, revision.Value, reason, changes), token);
+        var edit = new InvoiceEdit(action, revision.Value, reason, changes, request?.EditToken ?? editToken);
+        var (preview, refused, opened) = await issuing.EditAsync(actorId, id, edit, token);
+        if (opened is not null)
+            return Results.Ok(opened);
         if (refused is not null)
             return Refused(refused);
         if (preview is not null)
@@ -195,6 +198,7 @@ internal static class InvoiceEndpoints
         {
             InvoiceRefusal.NotFound => (404, "invoice_not_found", "Không tìm thấy hóa đơn."),
             InvoiceRefusal.Locked => (409, "invoice_locked", "Hóa đơn đã khóa, không thể sửa hoặc hủy."),
+            InvoiceRefusal.EditConflict => (409, "invoice_edit_conflict", "Lượt sửa hóa đơn không khớp. Vui lòng tải lại."),
             InvoiceRefusal.NotEditing => (409, "invoice_not_being_edited", "Vui lòng bắt đầu sửa hóa đơn trước."),
             InvoiceRefusal.RevisionConflict => (409, "invoice_revision_conflict", "Phiên bản hóa đơn đã thay đổi. Vui lòng tải lại."),
             InvoiceRefusal.ContractNotFound => (404, "invoice_contract_not_found", "Không tìm thấy hợp đồng."),

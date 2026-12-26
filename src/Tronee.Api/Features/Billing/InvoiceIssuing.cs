@@ -19,7 +19,7 @@ internal sealed record InvoiceInput(Guid ContractId, DateOnly BillingMonth, IRea
 internal enum InvoiceRefusal
 {
     ContractNotFound, ContractNotBillable, PeriodUnavailable, TermsChanged, AlreadyIssued, TooEarly, ReadingConflict,
-    RequestConflict, Incomplete, NotFound, Locked, RevisionConflict, NotEditing
+    RequestConflict, Incomplete, NotFound, Locked, RevisionConflict, NotEditing, EditConflict
 }
 
 internal sealed record InvoiceRefused(InvoiceRefusal Reason, Guid? InvoiceId = null, DateOnly? IssuableFrom = null,

@@ -31,7 +31,8 @@ internal sealed record LandlordInvoice(Guid Id, string InvoiceNumber, Guid Contr
     string Status, bool IsOverdue, bool IsBeingEdited, int Revision, string? BillToDisplayName, RentalPlaceSummary Place,
     string BillingMonth, DateOnly PeriodStart, DateOnly PeriodEnd, DateOnly? DueDate, long Total, DateTimeOffset CreatedAt,
     DateTimeOffset IssuedAt, DateTimeOffset? PaidAt, DateTimeOffset? CancelledAt, string? CancellationReason,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<InvoiceLine>? Items = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<InvoiceLine>? Items = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EditToken = null);
 
 internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
 {
@@ -64,6 +65,11 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
     public async Task<object?> FindAsync(InvoiceSide side, Guid actorId, Guid id, CancellationToken token)
     {
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+        return await FindInTransactionAsync(side, actorId, id, token);
+    }
+
+    internal async Task<object?> FindInTransactionAsync(InvoiceSide side, Guid actorId, Guid id, CancellationToken token)
+    {
         if (await VisibleTo(side, actorId).SingleOrDefaultAsync(record => record.Invoice.Id == id, token) is not { } record)
             return null;
 
