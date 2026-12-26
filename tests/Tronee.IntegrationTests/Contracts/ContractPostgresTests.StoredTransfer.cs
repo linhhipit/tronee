@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Billing.Persistence;
+using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 
@@ -16,6 +18,14 @@ public sealed partial class ContractPostgresTests
 
     [FixtureFact(OptIn)]
     public Task InvalidStoredTransferNullInvoice() => CheckInvalidTransferAsync(""","assumedInvoices":[null]""");
+
+    [FixtureFact(OptIn)]
+    public Task InvalidStoredTransferMissingAmount() =>
+        CheckInvalidTransferAsync($$""","assumedInvoices":[{"invoiceId":"{{Guid.NewGuid()}}","billingMonth":"2027-04-01"}]""");
+
+    [FixtureFact(OptIn)]
+    public Task InvalidStoredTransferNullAmount() =>
+        CheckInvalidTransferAsync($$""","assumedInvoices":[{"invoiceId":"{{Guid.NewGuid()}}","billingMonth":"2027-04-01","amount":null}]""");
 
     private static async Task CheckInvalidTransferAsync(string field)
     {
@@ -52,12 +62,17 @@ public sealed partial class ContractPostgresTests
             return await db.SaveChangesAsync();
         });
 
+        var notifications = await NotificationIdsAsync(test);
         var conflict = (HttpStatusCode.Conflict, "appendix_history_inconsistent");
         Assert.Equal(conflict, await ProblemAsync(test, test.Drafts, test.Landlord.Token));
         Assert.Equal(conflict, await ProblemAsync(test, $"{test.Drafts}/{id}", test.Landlord.Token));
         Assert.Equal(conflict, await test.PostAsync(test.Drafts, input));
         Assert.Equal(conflict, await test.PostAsync($"{test.Drafts}/{id}/cancel", new { }));
-        Assert.Equal((HttpStatusCode.NotFound, "contract_not_found"), await test.PostAsync(test.Drafts, input, other.Token));
+        var hidden = (HttpStatusCode.NotFound, "contract_not_found");
+        Assert.Equal(hidden, await ProblemAsync(test, test.Drafts, other.Token));
+        Assert.Equal(hidden, await ProblemAsync(test, $"{test.Drafts}/{id}", other.Token));
+        Assert.Equal(hidden, await test.PostAsync(test.Drafts, input, other.Token));
+        Assert.Equal(hidden, await test.PostAsync($"{test.Drafts}/{id}/cancel", new { }, other.Token));
         var tenantPath = $"{Tenants}/{test.Id}/appendices";
         Assert.Equal(0, (await test.Rentals.ReadAsync(tenantPath, test.Tenant.Token)).GetProperty("total").GetInt32());
         Assert.Equal((HttpStatusCode.NotFound, "appendix_not_found"), await ProblemAsync(test, $"{tenantPath}/{id}", test.Tenant.Token));
@@ -70,5 +85,12 @@ public sealed partial class ContractPostgresTests
         }
         Assert.Equal(AppendixStatus.Draft, Assert.Single(await test.RowsAsync<ContractAppendixRow>()).Status);
         Assert.Equal(3, (await test.RowsAsync<ContractAppendixChangeRow>()).Count);
+        Assert.Empty(await test.RowsAsync<InvoiceRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceRevisionRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceItemRow>());
+        Assert.Equal(notifications, await NotificationIdsAsync(test));
     }
+
+    private static async Task<Guid[]> NotificationIdsAsync(ContractTest test) =>
+        (await test.RowsAsync<NotificationRow>()).Select(row => row.Id).Order().ToArray();
 }
