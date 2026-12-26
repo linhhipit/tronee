@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing.Domain;
@@ -192,13 +194,17 @@ public sealed partial class InvoicePostgresTests
         public RentalPostgresFixture.Account Tenant { get; private set; } = null!;
         public RentalPostgresFixture.Account Landlord { get; private set; } = null!;
         public Guid Power { get; private set; }
+        public Guid Unmetered { get; private set; }
 
         /// <summary>A signed contract for two people in a room that charges for power by meter and waste by person.</summary>
-        public static async Task<InvoiceTest> StartAsync(DateOnly start, DateOnly end, decimal rent = 4_000_000, bool wasteFirst = false)
+        public static async Task<InvoiceTest> StartAsync(DateOnly start, DateOnly end, decimal rent = 4_000_000, bool wasteFirst = false,
+            bool whole = false, string? at = null)
         {
             var test = new InvoiceTest(await RentalPostgresFixture.StartAsync());
+            if (at is not null)
+                await test.UseTimeAsync(DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture));
             var (landlord, tenant) = (await test.Rentals.AccountAsync(AuthRoles.Landlord), await test.Rentals.AccountAsync());
-            var place = await test.Rentals.PlaceAsync(landlord);
+            var place = await test.Rentals.PlaceAsync(landlord, whole);
             (test.Contract, test.Tenant) = (await test.Rentals.SendRequestAsync(tenant, place), tenant);
             test.Landlord = landlord;
             (await test.Rentals.AcceptAsync(landlord, test.Contract)).EnsureSuccessStatusCode();
@@ -237,13 +243,23 @@ public sealed partial class InvoicePostgresTests
                     db.Add(new ContractSignatureRow { SigningSessionId = session.Id, SignerParty = party, SignerUserId = signer, SignedAt = now });
                 // Lines of services follow the order of these IDs.
                 var (first, second) = (Guid.CreateVersion7(now), Guid.CreateVersion7(now.AddMilliseconds(1)));
-                test.Power = wasteFirst ? second : first;
+                (test.Power, test.Unmetered) = wasteFirst ? (second, first) : (first, second);
                 AddService(db, test.Power, place.PropertyId, "Điện", "kWh", ServicePricing.MeterReading, 4_000);
-                AddService(db, wasteFirst ? first : second, place.PropertyId, "Phí rác", null, ServicePricing.PerPersonPerMonth, 30_000);
+                AddService(db, test.Unmetered, place.PropertyId, "Phí rác", null, ServicePricing.PerPersonPerMonth, 30_000);
                 return await db.SaveChangesAsync();
             });
             return test;
         }
+
+        // Call it before the accounts sign in. The lifetime of an access token is otherwise checked against the real time.
+        private Task<bool> UseTimeAsync(DateTimeOffset now) => rentals.ServiceAsync<IOptionsMonitor<JwtBearerOptions>, bool>(options =>
+        {
+            var clock = rentals.Clock;
+            clock.Now = now;
+            options.Get(JwtBearerDefaults.AuthenticationScheme).TokenValidationParameters.LifetimeValidator =
+                (from, until, _, _) => from <= clock.Now && clock.Now < until;
+            return Task.FromResult(true);
+        });
 
         private static ContractFileRow DocumentRow(Guid contract, ContractFileKind kind, DateTimeOffset now)
         {
@@ -262,7 +278,10 @@ public sealed partial class InvoicePostgresTests
         private static void AddService(TroneeDbContext db, Guid id, Guid property, string name, string? unit, ServicePricing method, decimal price)
         {
             db.Add(new BillingServiceTypeRow { Id = id, Name = name, IconKey = "fixtures/icon", MeterUnit = unit, IsActive = true });
-            var from = new DateOnly(2027, 1, 1);
+            AddPrice(db, id, property, method, price, new(2027, 1, 1));
+        }
+
+        private static void AddPrice(TroneeDbContext db, Guid id, Guid property, ServicePricing method, decimal price, DateOnly from) =>
             db.Add(new PropertyServicePriceRow
             {
                 RentalPropertyId = property,
@@ -275,10 +294,18 @@ public sealed partial class InvoicePostgresTests
                     RentalPropertyId = property,
                     ServiceTypeId = id,
                     EffectiveFrom = from,
-                    PublishedAt = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero)
+                    // A price is published in the month before it applies (BILL-03).
+                    PublishedAt = new(from.AddMonths(-1).AddDays(9), default, TimeSpan.Zero)
                 }
             });
-        }
+
+        public Task<int> ChangePowerPriceAsync(DateOnly from, decimal price) => rentals.QueryAsync(async db =>
+        {
+            var current = await db.Set<PropertyServicePriceRow>().SingleAsync(row => row.ServiceTypeId == Power);
+            current.EffectiveTo = from;
+            AddPrice(db, Power, current.RentalPropertyId, ServicePricing.MeterReading, price, from);
+            return await db.SaveChangesAsync();
+        });
 
         public async Task<InvoiceRow?> IssueAsync(DateOnly month, string at, InvoiceReading[] readings, InvoiceCharge[]? charges = null,
             Action<InvoiceDraft>? seen = null, Func<InvoiceDraft, InvoiceDraft>? change = null) =>
