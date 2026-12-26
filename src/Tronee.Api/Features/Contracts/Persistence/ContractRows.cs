@@ -20,11 +20,12 @@ internal sealed record RentalContractRow
 
 internal enum ContractFileKind { SigningOriginal, FullySigned }
 
-// Written once. A file that must be produced again gets a new row and a new object key.
+// Written once, for the contract or for one of its appendices. A file produced again gets a new row and a new object key.
 internal sealed class ContractFileRow
 {
     public Guid Id { get; init; }
-    public Guid RentalContractId { get; init; }
+    public Guid? RentalContractId { get; init; }
+    public Guid? ContractAppendixId { get; init; }
     public ContractFileKind FileKind { get; init; }
     public required string ObjectKey { get; init; }
     public required byte[] Sha256Hash { get; init; }
@@ -50,4 +51,34 @@ internal sealed class ContractSignatureRow
     public SignerParty SignerParty { get; init; }
     public Guid SignerUserId { get; init; }
     public DateTimeOffset SignedAt { get; init; }
+}
+
+internal sealed class ContractAppendixRow
+{
+    public Guid Id { get; init; }
+    public Guid RentalContractId { get; init; }
+    public Guid CreatedByUserId { get; init; }
+
+    /// <summary>The tenant who must sign, taken when the draft was made. A later transfer does not change it.</summary>
+    public Guid TenantUserId { get; init; }
+
+    public DateOnly EffectiveDate { get; init; }
+
+    /// <summary>The new end date of the EndDate change, repeated here for the queries on held places.</summary>
+    public DateOnly? NewEndDate { get; init; }
+
+    public AppendixStatus Status { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
+}
+
+internal enum AppendixChangeKey { MonthlyRent, PaymentDay, EndDate, OccupantCount, Rules, Occupant, PrimaryTenant, TransferTerms }
+
+// Written once, together with its appendix. AppendixChangeCodec defines the shape of the values of each key.
+internal sealed class ContractAppendixChangeRow
+{
+    public Guid Id { get; init; }
+    public Guid ContractAppendixId { get; init; }
+    public AppendixChangeKey ChangeKey { get; init; }
+    public string? OldValue { get; init; }
+    public string? NewValue { get; init; }
 }

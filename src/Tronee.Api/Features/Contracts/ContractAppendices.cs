@@ -5,7 +5,13 @@ using Tronee.Api.Features.Rental.Domain;
 namespace Tronee.Api.Features.Contracts;
 
 public sealed record TenantTransfer(Guid IncomingTenantUserId, DateOnly BillingCutover,
-    TenantTransferDeposit Deposit, IReadOnlyList<Guid> AssumedInvoiceIds);
+    TenantTransferDeposit Deposit, IReadOnlyList<Guid> AssumedInvoiceIds)
+{
+    // Taken from the invoices when the draft is made. The incoming tenant sees these amounts, never the original invoices.
+    internal IReadOnlyList<AssumedInvoice>? AssumedInvoices { get; init; }
+}
+
+public sealed record AssumedInvoice(Guid InvoiceId, DateOnly BillingMonth, decimal Amount);
 
 // A signed, simulated disposition of the current held balance for T08.
 public sealed record TenantTransferDeposit(decimal KeepHeldAmount, decimal TransferToIncomingAmount,
@@ -25,11 +31,12 @@ public sealed record AppendixChanges(decimal? MonthlyRent = null, int? PaymentDa
     DateOnly? EndDate = null, int? OccupantCount = null, string? Rules = null,
     TenantTransfer? Transfer = null, IReadOnlyList<Guid>? EndOccupantIds = null);
 
-public enum AppendixStatus { PendingSignatures, AwaitingDocument, Signed, Applied, Withdrawn, Declined, Conflict }
+// Cancelled is a draft that only the landlord ever saw. Withdrawn is an appendix that the parties were asked to sign.
+public enum AppendixStatus { Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined, Conflict }
 
 public sealed record ContractAppendixView(Guid Id, DateOnly EffectiveDate, AppendixStatus Status,
-    SigningDocument Original, SigningDocument? FinalDocument, IReadOnlyList<ContractSignature> Signatures,
-    AppendixChanges Changes);
+    SigningDocument? Original, SigningDocument? FinalDocument, IReadOnlyList<ContractSignature> Signatures,
+    AppendixChanges Changes, AppendixChanges Previous);
 
 internal interface IContractAppendixPolicy
 {
@@ -46,7 +53,8 @@ internal interface IContractAppendixPolicy
 }
 
 internal sealed record TenantTransferFacts(decimal HeldDepositAmount, IReadOnlyList<TransferInvoice> Invoices);
-internal sealed record TransferInvoice(Guid InvoiceId, Guid RentalRequestId, Guid BillToUserId, bool IsUnpaid);
+internal sealed record TransferInvoice(Guid InvoiceId, Guid RentalRequestId, Guid BillToUserId, bool IsUnpaid,
+    DateOnly BillingMonth, decimal Amount);
 
 public sealed record AppendixDocumentBasis(Guid RentalRequestId, Guid AppendixId, DateOnly EffectiveDate,
     ContractTerms Before, ContractTerms After, Guid BeforeTenant, AppendixChanges Changes);
@@ -77,24 +85,48 @@ public sealed record CurrentContractTerms(Guid PrimaryTenantUserId, RentalContra
 public sealed record BillingTermSlice(Guid BillToUserId, DateOnly Start, DateOnly EndExclusive,
     decimal MonthlyRent, int OccupantCount, int PaymentDay);
 
-internal sealed class ContractAppendix(AppendixDocumentBasis basis, Guid landlord, SigningDocument original)
+// Previous holds the value that each changed term had, and nothing for the other terms.
+internal sealed class ContractAppendix(Guid id, Guid landlord, Guid tenant, DateOnly effectiveDate,
+    AppendixChanges changes, AppendixChanges previous, DateTimeOffset createdAt)
 {
     private readonly List<ContractSignature> signatures = [];
     internal IReadOnlyList<(Guid UserId, SignerParty Party)> RequiredSigners { get; } =
-        basis.Changes.Transfer is { } transfer
-            ? [(landlord, SignerParty.Landlord), (basis.BeforeTenant, SignerParty.Tenant),
+        changes.Transfer is { } transfer
+            ? [(landlord, SignerParty.Landlord), (tenant, SignerParty.Tenant),
                (transfer.IncomingTenantUserId, SignerParty.IncomingTenant)]
-            : [(landlord, SignerParty.Landlord), (basis.BeforeTenant, SignerParty.Tenant)];
-    internal Guid Id => basis.AppendixId;
-    internal DateOnly EffectiveDate => basis.EffectiveDate;
-    internal ContractTerms Before => basis.Before;
-    internal ContractTerms After => basis.After;
-    internal Guid BeforeTenant => basis.BeforeTenant;
-    internal Guid AfterTenant => basis.Changes.Transfer?.IncomingTenantUserId ?? BeforeTenant;
-    internal AppendixChanges Changes => basis.Changes;
-    internal AppendixStatus Status { get; set; } = AppendixStatus.PendingSignatures;
-    internal DateOnly? SignedOn { get; private set; }
+            : [(landlord, SignerParty.Landlord), (tenant, SignerParty.Tenant)];
+    internal Guid Id => id;
+    internal Guid CreatedBy => landlord;
+    internal DateTimeOffset CreatedAt => createdAt;
+    internal DateOnly EffectiveDate => effectiveDate;
+    internal Guid BeforeTenant => tenant;
+    internal Guid AfterTenant => Changes.Transfer?.IncomingTenantUserId ?? BeforeTenant;
+    internal AppendixChanges Changes => changes;
+    internal AppendixChanges Previous => previous;
+    internal AppendixStatus Status { get; set; } = AppendixStatus.Draft;
+    internal AppendixSigning? Signing { get; private set; }
+
+    // The other parties learn about an appendix when they are asked to sign it, and keep it from then on.
+    internal bool IsReleased => Signing is not null;
+    internal IReadOnlyList<ContractSignature> Signatures => signatures.AsReadOnly();
     internal SigningDocument? FinalDocument { get; private set; }
+
+    // The last of all required signatures.
+    internal DateOnly? SignedOn => signatures.Count == RequiredSigners.Count
+        ? RentalContract.LocalDate(signatures.Max(signature => signature.SignedAt)) : null;
+
+    internal void Restore(AppendixStatus status, AppendixSigning? signing, IEnumerable<ContractSignature> stored,
+        SigningDocument? final)
+    {
+        (Status, Signing, FinalDocument) = (status, signing, final);
+        signatures.AddRange(stored);
+    }
+
+    internal void Submit(SigningDocument original, DateTimeOffset now)
+    {
+        Signing = new(Guid.NewGuid(), original, now);
+        Status = AppendixStatus.PendingSignatures;
+    }
 
     internal SignerParty? PartyFor(Guid userId)
     {
@@ -113,7 +145,6 @@ internal sealed class ContractAppendix(AppendixDocumentBasis basis, Guid landlor
             signatures.Add(new ContractSignature(party, actor, now));
             if (signatures.Count == RequiredSigners.Count)
             {
-                SignedOn = RentalContract.LocalDate(now);
                 Status = AppendixStatus.AwaitingDocument;
             }
         }
@@ -123,7 +154,7 @@ internal sealed class ContractAppendix(AppendixDocumentBasis basis, Guid landlor
 
     internal void Finalize(IAppendixDocumentFixture documents)
     {
-        if (Status == AppendixStatus.AwaitingDocument &&
+        if (Status == AppendixStatus.AwaitingDocument && Signing is { Original: var original } &&
             documents.Finalize(Id, original, signatures.ToArray()) is { } final &&
             final.IsValid() && final.Id != original.Id && final.ObjectKey != original.ObjectKey)
         {
@@ -135,15 +166,10 @@ internal sealed class ContractAppendix(AppendixDocumentBasis basis, Guid landlor
     internal ContractTerms MergeInto(ContractTerms terms) => ApplyChanges(terms, Changes);
 
     internal bool Matches(ContractTerms terms, Guid currentTenant) =>
-        BeforeTenant == currentTenant &&
-        (Changes.MonthlyRent is null || Before.MonthlyRent == terms.MonthlyRent) &&
-        (Changes.PaymentDay is null || Before.PaymentDay == terms.PaymentDay) &&
-        (Changes.EndDate is null || Before.EndDate == terms.EndDate) &&
-        (Changes.OccupantCount is null || Before.OccupantCount == terms.OccupantCount) &&
-        (Changes.Rules is null || Before.Rules == terms.Rules);
+        BeforeTenant == currentTenant && Previous == PreviousValues(terms, Changes);
 
-    internal ContractAppendixView View() => new(Id, EffectiveDate, Status, original, FinalDocument,
-        signatures.ToArray(), Changes);
+    internal ContractAppendixView View() => new(Id, EffectiveDate, Status, Signing?.Original, FinalDocument,
+        signatures.ToArray(), Changes, Previous);
 
     internal static ContractTerms ApplyChanges(ContractTerms terms, AppendixChanges changes) => terms with
     {
@@ -153,7 +179,14 @@ internal sealed class ContractAppendix(AppendixDocumentBasis basis, Guid landlor
         EndDate = changes.EndDate ?? terms.EndDate,
         Rules = changes.Rules ?? terms.Rules
     };
+
+    internal static AppendixChanges PreviousValues(ContractTerms terms, AppendixChanges changes) => new(
+        changes.MonthlyRent is null ? null : terms.MonthlyRent, changes.PaymentDay is null ? null : terms.PaymentDay,
+        changes.EndDate is null ? null : terms.EndDate, changes.OccupantCount is null ? null : terms.OccupantCount,
+        changes.Rules is null ? null : terms.Rules);
 }
+
+internal sealed record AppendixSigning(Guid SessionId, SigningDocument Original, DateTimeOffset OpenedAt);
 
 public sealed partial class RentalContract
 {
@@ -167,7 +200,8 @@ public sealed partial class RentalContract
     internal bool IsOperational => Status is RentalContractStatus.Signed or RentalContractStatus.Active;
     internal bool IsManager(Guid actor) => actor == Source.LandlordUserId;
     internal bool IsCurrentParty(Guid actor) => IsManager(actor) || actor == PrimaryTenantUserId;
-    internal IEnumerable<ContractAppendix> Appendices => appendices.OrderBy(x => x.EffectiveDate);
+    internal IEnumerable<ContractAppendix> Appendices => appendices
+        .OrderBy(x => x.EffectiveDate).ThenBy(x => x.CreatedAt).ThenBy(x => x.Id);
     internal void AddAppendix(ContractAppendix appendix) => appendices.Add(appendix);
     internal ContractAppendix? FindAppendix(Guid id) => appendices.Find(x => x.Id == id);
     internal bool HasLaterAppliedTerms(DateOnly effective) =>
@@ -187,6 +221,25 @@ public sealed partial class RentalContract
 
         Status = StatusOn(Status, Terms.StartDate, Terms.EndDate, today);
     }
+
+    // The contract row keeps only the current terms. The earlier ones come from replaying the applied appendices.
+    private void Replay(IEnumerable<ContractAppendix> stored)
+    {
+        var (terms, tenant) = (Terms, PrimaryTenantUserId);
+        (Terms, PrimaryTenantUserId) = (Source.Terms, Source.TenantUserId);
+        appendices.AddRange(stored);
+        foreach (var appendix in Appendices.Where(x => x.Status == AppendixStatus.Applied).ToArray())
+        {
+            if (!appendix.Matches(Terms, PrimaryTenantUserId)) throw HistoryMismatch();
+            Apply(appendix, appendix.MergeInto(Terms));
+        }
+
+        // The row has no rules of its own, so the replayed ones are the current ones.
+        if (Terms != terms with { Rules = Terms.Rules } || PrimaryTenantUserId != tenant) throw HistoryMismatch();
+    }
+
+    private static InvalidOperationException HistoryMismatch() =>
+        new("The applied appendices do not lead to the current terms of the contract.");
 
     internal ContractAppendixApplied Apply(ContractAppendix appendix, ContractTerms merged)
     {
@@ -242,73 +295,98 @@ public sealed partial class RentalContract
 internal sealed class ContractAppendixService(ContractTransactions repository, IContractAppendixPolicy policy,
     IAppendixDocumentFixture documents, TimeProvider clock)
 {
-    public ValueTask<ContractAppendixView?> CreateAsync(Guid contractId, Guid actor, DateOnly effectiveDate,
+    // Only the landlord sees a draft. It asks nobody to sign and holds nothing.
+    public ValueTask<ContractAppendixView?> DraftAsync(Guid contractId, Guid appendixId, Guid actor, DateOnly effectiveDate,
         AppendixChanges changes, CancellationToken cancellationToken = default) =>
         repository.TransactAsync<ContractAppendixView?>(contractId, tx =>
         {
-            if (tx.Contract is not { IsOperational: true } contract || !contract.IsManager(actor))
+            var now = clock.GetUtcNow();
+            if (tx.Contract is not { IsOperational: true } contract || !contract.IsManager(actor) ||
+                appendixId == Guid.Empty || contract.FindAppendix(appendixId) is not null)
             {
                 return null;
             }
 
-            var today = RentalContract.LocalDate(clock.GetUtcNow());
             // A new payment day starts at 2. A contract signed with day 1 keeps it until an appendix changes it.
-            if (changes.PaymentDay is < 2 or > 28 ||
-                today >= contract.Terms.EndDate || effectiveDate < today || effectiveDate < contract.Terms.StartDate)
+            if (changes.PaymentDay is < 2 or > 28 || (changes.Rules is not null && string.IsNullOrWhiteSpace(changes.Rules)) ||
+                !IsOpenFor(contract, effectiveDate, now))
             {
                 return null;
             }
 
-            var before = contract.Terms;
-            var tenant = contract.PrimaryTenantUserId;
-            var scheduledTransfers = new List<TenantTransfer>();
-            foreach (var planned in contract.Appendices.Where(x => x.Status == AppendixStatus.Signed &&
-                         x.EffectiveDate < effectiveDate))
-            {
-                if (planned.Matches(before, tenant))
-                {
-                    before = planned.MergeInto(before);
-                    tenant = planned.AfterTenant;
-                    if (planned.Changes.Transfer is { } scheduled)
-                    {
-                        scheduledTransfers.Add(scheduled);
-                    }
-                }
-            }
-
-            var removed = (changes.EndOccupantIds ?? []).Distinct().ToArray();
-            changes = changes with { EndOccupantIds = Array.AsReadOnly(removed) };
+            changes = changes with { EndOccupantIds = Array.AsReadOnly((changes.EndOccupantIds ?? []).Distinct().ToArray()) };
             if (changes.Transfer is { } transfer)
             {
                 if (transfer.AssumedInvoiceIds is null) return null;
                 changes = changes with
                 {
-                    Transfer = transfer with { AssumedInvoiceIds = Array.AsReadOnly(transfer.AssumedInvoiceIds.ToArray()) }
+                    Transfer = transfer with
+                    {
+                        AssumedInvoiceIds = Array.AsReadOnly(transfer.AssumedInvoiceIds.ToArray()),
+                        AssumedInvoices = null
+                    }
                 };
             }
 
-            var after = ContractAppendix.ApplyChanges(before, changes);
-            if ((after == before && changes.Transfer is null && removed.Length == 0) ||
-                !CanChange(tx.Rental, contract, before, after, tenant, effectiveDate, changes, scheduledTransfers))
+            var (before, tenant, scheduledTransfers) = Expected(contract, effectiveDate);
+            var previous = ContractAppendix.PreviousValues(before, changes);
+            if (!ChangesEveryTerm(previous, changes) || !CanChange(tx.Rental, contract, before,
+                    ContractAppendix.ApplyChanges(before, changes), tenant, effectiveDate, changes, scheduledTransfers))
             {
                 return null;
             }
 
-            var basis = new AppendixDocumentBasis(contractId, Guid.NewGuid(), effectiveDate, before, after, tenant, changes);
-            if (documents.Issue(basis) is not { } original || !original.IsValid())
+            if (changes.Transfer is { } accepted)
             {
-                return null;
+                var facts = policy.GetTransferFacts(tx.Rental, contractId, contract.Source.DepositId, accepted.AssumedInvoiceIds)!;
+                changes = changes with { Transfer = accepted with { AssumedInvoices = Assumed(facts) } };
             }
 
-            var appendix = new ContractAppendix(basis, actor, original);
+            var appendix = new ContractAppendix(appendixId, actor, tenant, effectiveDate, changes, previous, now);
             contract.AddAppendix(appendix);
+            return appendix.View();
+        }, cancellationToken);
+
+    // Everything is checked again, because the terms, the schedule and the room can change while the draft waits.
+    public ValueTask<ContractAppendixView?> SubmitAsync(Guid contractId, Guid appendixId, Guid actor,
+        CancellationToken cancellationToken = default) =>
+        repository.TransactAsync<ContractAppendixView?>(contractId, tx =>
+        {
+            var now = clock.GetUtcNow();
+            if (tx.Contract is not { IsOperational: true } contract || !contract.IsManager(actor) ||
+                contract.FindAppendix(appendixId) is not { Status: AppendixStatus.Draft } appendix ||
+                !IsOpenFor(contract, appendix.EffectiveDate, now))
+            {
+                return null;
+            }
+
+            var (before, tenant, scheduledTransfers) = Expected(contract, appendix.EffectiveDate);
+            var after = appendix.MergeInto(before);
+            if (!appendix.Matches(before, tenant) || !CanChange(tx.Rental, contract, before, after, tenant,
+                    appendix.EffectiveDate, appendix.Changes, scheduledTransfers))
+            {
+                return null;
+            }
+
+            if (documents.Issue(new(contractId, appendixId, appendix.EffectiveDate, before, after, tenant, appendix.Changes))
+                    is not { } original || !original.IsValid())
+            {
+                return null;
+            }
+
+            appendix.Submit(original, now);
             foreach (var (userId, party) in appendix.RequiredSigners)
             {
-                tx.Enqueue(new AppendixSigningReady(contractId, appendix.Id, userId, party, effectiveDate));
+                tx.Enqueue(new AppendixSigningReady(contractId, appendix.Id, userId, party, appendix.EffectiveDate));
             }
 
             return appendix.View();
         }, cancellationToken);
+
+    public ValueTask<ContractAppendixView?> CancelAsync(Guid contractId, Guid appendixId, Guid actor,
+        CancellationToken cancellationToken = default) =>
+        Change(contractId, appendixId, (contract, appendix) => contract.IsManager(actor)
+            ? Close(appendix, AppendixStatus.Draft, AppendixStatus.Cancelled) : null, cancellationToken);
 
     public ValueTask<ContractAppendixView?> SignAsync(Guid contractId, Guid appendixId, Guid actor,
         CancellationToken cancellationToken = default) =>
@@ -316,7 +394,7 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         {
             var now = clock.GetUtcNow();
             var today = RentalContract.LocalDate(now);
-            if (!contract.IsOperational || appendix.PartyFor(actor) is not { } party) return null;
+            if (!contract.IsOperational || !appendix.IsReleased || appendix.PartyFor(actor) is not { } party) return null;
             if (today <= appendix.EffectiveDate && today < contract.Terms.EndDate)
             {
                 appendix.Sign(actor, party, now, documents);
@@ -336,12 +414,12 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
     public ValueTask<ContractAppendixView?> WithdrawAsync(Guid contractId, Guid appendixId, Guid actor,
         CancellationToken cancellationToken = default) =>
         Change(contractId, appendixId, (contract, appendix) => contract.IsManager(actor)
-            ? Close(appendix, AppendixStatus.Withdrawn) : null, cancellationToken);
+            ? Close(appendix, AppendixStatus.PendingSignatures, AppendixStatus.Withdrawn) : null, cancellationToken);
 
     public ValueTask<ContractAppendixView?> DeclineAsync(Guid contractId, Guid appendixId, Guid actor,
         CancellationToken cancellationToken = default) =>
         Change(contractId, appendixId, (_, appendix) => appendix.PartyFor(actor) is not null
-            ? Close(appendix, AppendixStatus.Declined) : null, cancellationToken);
+            ? Close(appendix, AppendixStatus.PendingSignatures, AppendixStatus.Declined) : null, cancellationToken);
 
     public ValueTask<IReadOnlyList<ContractAppendixView>> ApplyDueAsync(Guid contractId,
         CancellationToken cancellationToken = default) =>
@@ -391,8 +469,9 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
 
     public ValueTask<ContractAppendixView?> GetAsync(Guid contractId, Guid appendixId, Guid actor,
         CancellationToken cancellationToken = default) =>
-        Change(contractId, appendixId, (_, appendix) => appendix.PartyFor(actor) is not null
-            ? appendix.View() : null, cancellationToken);
+        Change(contractId, appendixId, (contract, appendix) => contract.IsManager(actor) ||
+            (appendix.IsReleased && appendix.PartyFor(actor) is not null)
+                ? appendix.View() : null, cancellationToken);
 
     // Trusted T07 read. Issued invoices retain their own BillToUserId and never use this projection to reassign it.
     public ValueTask<IReadOnlyList<BillingTermSlice>> GetBillingTermsAsync(Guid contractId, DateOnly start,
@@ -406,6 +485,41 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         CancellationToken cancellationToken = default) =>
         repository.TransactAsync<IReadOnlyList<InvoiceViewGrant>>(contractId,
             tx => tx.Contract?.InvoiceViewGrants() ?? [], cancellationToken, unavailable: []);
+
+    private static bool IsOpenFor(RentalContract contract, DateOnly effectiveDate, DateTimeOffset now)
+    {
+        var today = RentalContract.LocalDate(now);
+        return today < contract.Terms.EndDate && effectiveDate >= today && effectiveDate >= contract.Terms.StartDate;
+    }
+
+    // The terms and the tenant just before that day, with the signed appendices that take effect earlier.
+    private static (ContractTerms Terms, Guid Tenant, IReadOnlyList<TenantTransfer> Transfers) Expected(
+        RentalContract contract, DateOnly effectiveDate)
+    {
+        var (terms, tenant, transfers) = (contract.Terms, contract.PrimaryTenantUserId, new List<TenantTransfer>());
+        foreach (var planned in contract.Appendices.Where(x => x.Status == AppendixStatus.Signed && x.EffectiveDate < effectiveDate))
+        {
+            if (!planned.Matches(terms, tenant)) continue;
+            terms = planned.MergeInto(terms);
+            tenant = planned.AfterTenant;
+            if (planned.Changes.Transfer is { } scheduled) transfers.Add(scheduled);
+        }
+
+        return (terms, tenant, transfers);
+    }
+
+    // An appendix lists only real changes, so a term that keeps its value is a mistake in the request.
+    private static bool ChangesEveryTerm(AppendixChanges previous, AppendixChanges changes) =>
+        (changes.Transfer is not null || changes.EndOccupantIds is { Count: > 0 } ||
+            changes with { EndOccupantIds = null } != new AppendixChanges()) &&
+        (changes.MonthlyRent is null || changes.MonthlyRent != previous.MonthlyRent) &&
+        (changes.PaymentDay is null || changes.PaymentDay != previous.PaymentDay) &&
+        (changes.EndDate is null || changes.EndDate != previous.EndDate) &&
+        (changes.OccupantCount is null || changes.OccupantCount != previous.OccupantCount) &&
+        (changes.Rules is null || changes.Rules != previous.Rules);
+
+    private static AssumedInvoice[] Assumed(TenantTransferFacts facts) =>
+        [.. facts.Invoices.Select(x => new AssumedInvoice(x.InvoiceId, x.BillingMonth, x.Amount)).OrderBy(x => x.InvoiceId)];
 
     private bool CanChange(IRentalTransaction rental, RentalContract contract, ContractTerms before, ContractTerms after,
         Guid tenant, DateOnly effectiveDate, AppendixChanges changes, IReadOnlyList<TenantTransfer>? scheduledTransfers = null)
@@ -437,7 +551,8 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         if (invoiceIds.Contains(Guid.Empty) || invoiceIds.Count != transfer.AssumedInvoiceIds.Count ||
             policy.GetTransferFacts(rental, contract.RentalRequestId, contract.Source.DepositId,
                 transfer.AssumedInvoiceIds) is not { } facts ||
-            transfer.Deposit is not { } deposit || !deposit.MatchesHeldBalance(facts.HeldDepositAmount))
+            transfer.Deposit is not { } deposit || !deposit.MatchesHeldBalance(facts.HeldDepositAmount) ||
+            (transfer.AssumedInvoices is { } signed && !signed.SequenceEqual(Assumed(facts))))
         {
             return false;
         }
@@ -467,9 +582,9 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         repository.TransactAsync(contractId, tx => tx.Contract is { } contract &&
             contract.FindAppendix(appendixId) is { } appendix ? action(contract, appendix) : null, cancellationToken);
 
-    private static ContractAppendixView? Close(ContractAppendix appendix, AppendixStatus status)
+    private static ContractAppendixView? Close(ContractAppendix appendix, AppendixStatus open, AppendixStatus status)
     {
-        if (appendix.Status == AppendixStatus.PendingSignatures) appendix.Status = status;
+        if (appendix.Status == open) appendix.Status = status;
         return appendix.Status == status ? appendix.View() : null;
     }
 }

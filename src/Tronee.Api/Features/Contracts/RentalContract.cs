@@ -1,3 +1,4 @@
+using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
 
 namespace Tronee.Api.Features.Contracts;
@@ -24,14 +25,15 @@ public sealed partial class RentalContract
     internal SigningResolution SigningResolution =>
         ResolutionOf(Status, Session?.Stage, DocumentIssueAt is not null, DocumentIssueEscalated);
 
-    // The tables hold one signing session and no appendix, occupant or handover yet.
+    // The tables hold one signing session of the contract, and no invitation or handover yet.
     internal bool HasUnstoredState => Session is { HasUnstoredState: true } || previousSessions.Count != 0 ||
-        appendices.Count != 0 || termsHistory.Count != 0 || invitations.Count != 0 || occupants.Count != 0 ||
-        PhysicalReturn is not null || depositProposals.Count != 0;
+        invitations.Count != 0 || PhysicalReturn is not null || depositProposals.Count != 0;
 
     internal static RentalContract Restore(HeldRentalRequest source, Guid primaryTenantUserId, ContractTerms terms,
-        RentalContractStatus status, DateTimeOffset? documentIssueAt, bool documentIssueEscalated, SigningSession? session) =>
-        new(source)
+        RentalContractStatus status, DateTimeOffset? documentIssueAt, bool documentIssueEscalated, SigningSession? session,
+        IEnumerable<ContractAppendix> appendices, IEnumerable<ContractOccupant> occupants)
+    {
+        var contract = new RentalContract(source)
         {
             PrimaryTenantUserId = primaryTenantUserId,
             Terms = terms,
@@ -40,6 +42,10 @@ public sealed partial class RentalContract
             DocumentIssueEscalated = documentIssueEscalated,
             Session = session
         };
+        contract.Replay(appendices);
+        contract.occupants.AddRange(occupants);
+        return contract;
+    }
 
     // The stored status moves only when a command runs. Reads use this rule, so a new day shows at once.
     internal static RentalContractStatus StatusOn(RentalContractStatus status, DateOnly start, DateOnly end, DateOnly today) =>

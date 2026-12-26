@@ -98,8 +98,8 @@ public sealed class ContractLifecycleTests
         var retained = new IssuedInvoiceAccess(Guid.NewGuid(), property, f.Tenant);
         var newPeriod = new IssuedInvoiceAccess(Guid.NewGuid(), property, f.Other);
         var policy = new AppendixPolicy();
-        policy.Invoices.Add(assumed.InvoiceId, new(assumed.InvoiceId, f.Id, assumed.BillToUserId, true));
-        policy.Invoices.Add(retained.InvoiceId, new(retained.InvoiceId, f.Id, retained.BillToUserId, true));
+        policy.Invoices.Add(assumed.InvoiceId, new(assumed.InvoiceId, f.Id, assumed.BillToUserId, true, new(2027, 3, 1), 3_000_000m));
+        policy.Invoices.Add(retained.InvoiceId, new(retained.InvoiceId, f.Id, retained.BillToUserId, true, new(2027, 3, 1), 3_000_000m));
         var service = Appendices(f, policy);
         var day = new DateOnly(2027, 4, 15);
         var invoiceIds = new List<Guid> { assumed.InvoiceId };
@@ -163,7 +163,7 @@ public sealed class ContractLifecycleTests
         if (issue != "missing invoice")
         {
             policy.Invoices.Add(invoice, new(invoice, issue == "foreign contract" ? Guid.NewGuid() : f.Id,
-                issue == "different payer" ? Guid.NewGuid() : f.Tenant, issue != "paid invoice"));
+                issue == "different payer" ? Guid.NewGuid() : f.Tenant, issue != "paid invoice", new(2027, 3, 1), 3_000_000m));
         }
 
         Guid[] invoices = issue switch
@@ -187,13 +187,14 @@ public sealed class ContractLifecycleTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Signed_transfer_rechecks_invoice_and_deposit_facts_before_applying(bool invoicePaid)
+    [InlineData("paid")]
+    [InlineData("amount")]
+    [InlineData("deposit")]
+    public async Task Signed_transfer_rechecks_invoice_and_deposit_facts_before_applying(string change)
     {
         var f = new ContractFixture();
         await Activate(f);
-        var invoice = new TransferInvoice(Guid.NewGuid(), f.Id, f.Tenant, true);
+        var invoice = new TransferInvoice(Guid.NewGuid(), f.Id, f.Tenant, true, new(2027, 3, 1), 3_000_000m);
         var policy = new AppendixPolicy();
         policy.Invoices.Add(invoice.InvoiceId, invoice);
         var service = Appendices(f, policy);
@@ -206,13 +207,13 @@ public sealed class ContractLifecycleTests
             await service.SignAsync(f.Id, appendix.Id, signer);
         }
 
-        if (invoicePaid)
+        if (change == "deposit")
         {
-            policy.Invoices[invoice.InvoiceId] = invoice with { IsUnpaid = false };
+            policy.HeldAmount = 1_500_000m;
         }
         else
         {
-            policy.HeldAmount = 1_500_000m;
+            policy.Invoices[invoice.InvoiceId] = change == "paid" ? invoice with { IsUnpaid = false } : invoice with { Amount = 1m };
         }
 
         f.Clock.Now = new(2027, 4, 14, 17, 0, 0, TimeSpan.Zero);
@@ -289,6 +290,82 @@ public sealed class ContractLifecycleTests
         f.Clock.Now = new(2027, 3, 31, 17, 0, 0, TimeSpan.Zero);
         Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
         Assert.Equal((4_000_000m, 1), (f.Contract!.Terms.MonthlyRent, f.Contract.Terms.PaymentDay));
+    }
+
+    [Fact]
+    public async Task A_draft_stays_with_the_landlord_and_takes_its_old_values_from_the_contract()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var service = Appendices(f);
+        var (id, day) = (Guid.NewGuid(), new DateOnly(2027, 4, 1));
+        var draft = (await service.DraftAsync(f.Id, id, f.Landlord, day, new(MonthlyRent: 4_000_000m, OccupantCount: 3)))!;
+        Assert.Equal((id, AppendixStatus.Draft, null), (draft.Id, draft.Status, draft.Original));
+        Assert.Equal(new AppendixChanges(MonthlyRent: 3_000_000m, OccupantCount: 2), draft.Previous);
+        Assert.Null(await service.DraftAsync(f.Id, id, f.Landlord, day, new(MonthlyRent: 5_000_000m)));
+
+        Assert.Null(await service.GetAsync(f.Id, id, f.Tenant));
+        Assert.Null(await service.SignAsync(f.Id, id, f.Tenant));
+        Assert.Null(await service.DeclineAsync(f.Id, id, f.Tenant));
+        Assert.Null(await service.SubmitAsync(f.Id, id, f.Tenant));
+        Assert.Null(await service.CancelAsync(f.Id, id, f.Tenant));
+        Assert.NotNull(await service.GetAsync(f.Id, id, f.Landlord));
+        Assert.Empty(f.Events.OfType<AppendixSigningReady>());
+
+        Assert.Equal(AppendixStatus.PendingSignatures, (await service.SubmitAsync(f.Id, id, f.Landlord))!.Status);
+        Assert.NotNull(await service.GetAsync(f.Id, id, f.Tenant));
+        Assert.Null(await service.CancelAsync(f.Id, id, f.Landlord));
+
+        var second = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, day, new(PaymentDay: 6)))!;
+        Assert.Equal(AppendixStatus.Cancelled, (await service.CancelAsync(f.Id, second.Id, f.Landlord))!.Status);
+        Assert.Equal(AppendixStatus.Cancelled, (await service.CancelAsync(f.Id, second.Id, f.Landlord))!.Status);
+        Assert.Null(await service.SubmitAsync(f.Id, second.Id, f.Landlord));
+        Assert.Null(await service.GetAsync(f.Id, second.Id, f.Tenant));
+    }
+
+    [Fact]
+    public async Task A_draft_with_outdated_old_values_cannot_be_sent_for_signing()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var service = Appendices(f);
+        var draft = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(MonthlyRent: 5_000_000m)))!;
+        var other = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(PaymentDay: 6)))!;
+        await SignAll(f, service, (await service.CreateAsync(f.Id, f.Landlord, new(2027, 3, 1), new(MonthlyRent: 4_000_000m)))!);
+        Assert.Null(await service.SubmitAsync(f.Id, draft.Id, f.Landlord));
+        Assert.NotNull(await service.SubmitAsync(f.Id, other.Id, f.Landlord));
+
+        // A new draft counts the signed appendix that takes effect earlier.
+        var next = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(MonthlyRent: 5_000_000m)))!;
+        Assert.Equal(4_000_000m, next.Previous.MonthlyRent);
+    }
+
+    [Fact]
+    public async Task Only_an_extension_can_take_effect_on_the_end_date()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var service = Appendices(f);
+        var end = f.Contract!.Terms.EndDate;
+        Assert.Null(await service.CreateAsync(f.Id, f.Landlord, end, new(MonthlyRent: 4_000_000m)));
+        Assert.Null(await service.CreateAsync(f.Id, f.Landlord, end, new(EndDate: end.AddDays(-1))));
+        Assert.Null(await service.CreateAsync(f.Id, f.Landlord, end.AddDays(1), new(EndDate: end.AddMonths(1))));
+        Assert.NotNull(await service.CreateAsync(f.Id, f.Landlord, end, new(EndDate: end.AddMonths(1))));
+        Assert.NotNull(await service.CreateAsync(f.Id, f.Landlord, end.AddDays(-1), new(MonthlyRent: 4_000_000m)));
+    }
+
+    [Fact]
+    public async Task An_appendix_lists_only_terms_that_change()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var service = Appendices(f);
+        foreach (var changes in new AppendixChanges[]
+        {
+            new(), new(EndOccupantIds: []), new(MonthlyRent: 3_000_000m), new(MonthlyRent: 4_000_000m, PaymentDay: 5),
+            new(OccupantCount: 2), new(OccupantCount: 6), new(Rules: "Fixture rules"), new(Rules: " "), new(MonthlyRent: 0m)
+        })
+            Assert.Null(await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), changes));
     }
 
     [Fact]
@@ -811,6 +888,12 @@ public sealed class ContractLifecycleTests
         f.Clock.Now = new(2027, 1, 3, 0, 0, 0, TimeSpan.Zero);
     }
 
+    private static async Task SignAll(ContractFixture f, ContractAppendixService service, ContractAppendixView appendix)
+    {
+        await service.SignAsync(f.Id, appendix.Id, f.Tenant);
+        Assert.Equal(AppendixStatus.Signed, (await service.SignAsync(f.Id, appendix.Id, f.Landlord))!.Status);
+    }
+
     private static ContractAppendixService Appendices(ContractFixture f, AppendixPolicy? policy = null)
     {
         policy ??= new AppendixPolicy();
@@ -857,4 +940,13 @@ public sealed class ContractLifecycleTests
 
         public DepositHandoverFacts Get(Guid rentalRequestId, Guid depositId) => new(HeldAmount, [payer, affected]);
     }
+}
+
+internal static class ContractAppendixServiceExtensions
+{
+    // Most cases start with an appendix that is ready to sign.
+    internal static async ValueTask<ContractAppendixView?> CreateAsync(this ContractAppendixService service, Guid contractId,
+        Guid landlord, DateOnly effectiveDate, AppendixChanges changes) =>
+        await service.DraftAsync(contractId, Guid.NewGuid(), landlord, effectiveDate, changes) is { } draft
+            ? await service.SubmitAsync(contractId, draft.Id, landlord) : null;
 }
