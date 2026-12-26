@@ -1,3 +1,4 @@
+using System.Data;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -10,15 +11,15 @@ using Tronee.Api.Infrastructure;
 
 namespace Tronee.Api.Features.Communication.Support;
 
-internal sealed record MoveSupportCaseRequest(string? From, string? To);
+internal sealed record MoveSupportCaseRequest(string? From, string? To, int? Version);
 internal sealed record SupportReplyRequest(Guid Id, string? Body);
 /// <summary>WaitsForReply is true when nobody has answered the requester's last message.</summary>
-internal sealed record SupportQueueItem(Guid Id, string CaseNumber, string Workspace, string ContextType, string Status,
+internal sealed record SupportQueueItem(Guid Id, string CaseNumber, string Workspace, string ContextType, string Status, int Version,
     DateTimeOffset CreatedAt, DateTimeOffset? LastRequesterMessageAt, bool WaitsForReply);
 internal sealed record SupportQueuePage(IReadOnlyList<SupportQueueItem> Items, string? NextCursor);
 internal sealed record SupportDeskCase(Guid Id, string CaseNumber, string Workspace, string ContextType, Guid? ContextId,
-    Guid? DiagnosticRef, string Status, bool CanSendMessage, DateTimeOffset CreatedAt, IReadOnlyList<SupportDeskStatus> History);
-internal sealed record SupportDeskStatus(string Status, DateTimeOffset ChangedAt, Guid? ChangedByUserId);
+    Guid? DiagnosticRef, string Status, int Version, bool CanSendMessage, DateTimeOffset CreatedAt, IReadOnlyList<SupportDeskStatus> History);
+internal sealed record SupportDeskStatus(int Sequence, string Status, DateTimeOffset ChangedAt, Guid? ChangedByUserId);
 
 /// <summary>
 /// The Admin side of the support center. Every call checks the right to that case again. Being a member of the conversation
@@ -53,6 +54,7 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
             .Select(row => new
             {
                 Case = row,
+                Version = db.Set<SupportCaseStatusRow>().Where(step => step.SupportCaseId == row.Id).Max(step => step.Sequence),
                 Asked = db.Set<ChatMessageRow>().Where(message => message.ConversationId == row.ConversationId &&
                     db.Set<ParticipantRow>().Any(sender => sender.Id == message.SenderParticipantId && sender.UserId == row.RequesterUserId))
                     .Max(message => (DateTimeOffset?)message.SentAt),
@@ -61,38 +63,59 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
                     .Max(message => (DateTimeOffset?)message.SentAt)
             }).ToListAsync(token);
         var items = rows.Take(SupportRules.PageSize).Select(row => new SupportQueueItem(row.Case.Id, row.Case.CaseNumber,
-            row.Case.Workspace.ToString(), row.Case.ContextType.ToString(), row.Case.Status.ToString(), row.Case.CreatedAt,
+            row.Case.Workspace.ToString(), row.Case.ContextType.ToString(), row.Case.Status.ToString(), row.Version, row.Case.CreatedAt,
             row.Asked, row.Asked is { } asked && !(row.Answered > asked))).ToArray();
+        if (items.Length > 0)
+        {
+            // Save the whole page atomically, excluding the extra row used to detect the next page.
+            foreach (var item in items)
+                AddAudit(user, AdminAuditActions.SupportQueueViewed, item.Id, "Admin xem hồ sơ trong hàng chờ hỗ trợ.");
+            await db.SaveChangesAsync(token);
+        }
         return Results.Ok(new SupportQueuePage(items, rows.Count > items.Length
             ? NotificationEndpoints.WriteCursor(new(items[^1].CreatedAt, items[^1].Id)) : null));
     }
 
     public async Task<IResult> GetAsync(ClaimsPrincipal user, Guid id, CancellationToken token)
     {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         if (await FindAsync(user, id, token) is not { } found)
             return SupportCases.NotFound();
 
         var history = await db.Set<SupportCaseStatusRow>().Where(row => row.SupportCaseId == id).OrderBy(row => row.Sequence)
-            .Select(row => new SupportDeskStatus(row.Status.ToString(), row.ChangedAt, row.ChangedByUserId)).ToListAsync(token);
+            .Select(row => new SupportDeskStatus(row.Sequence, row.Status.ToString(), row.ChangedAt, row.ChangedByUserId)).ToListAsync(token);
         await RecordAsync(user, AdminAuditActions.SupportCaseViewed, id, "Admin mở hồ sơ hỗ trợ.", token);
+        await transaction.CommitAsync(token);
         return Results.Ok(new SupportDeskCase(id, found.CaseNumber, found.Workspace.ToString(), found.ContextType.ToString(), found.ContextId,
-            found.DiagnosticRef, found.Status.ToString(), SupportRules.AcceptsMessages(found.Status), found.CreatedAt, history));
+            found.DiagnosticRef, found.Status.ToString(), history[^1].Sequence, SupportRules.AcceptsMessages(found.Status), found.CreatedAt, history));
     }
 
     public async Task<IResult> MoveAsync(ClaimsPrincipal user, Guid id, MoveSupportCaseRequest input, CancellationToken token)
     {
         if (await FindAsync(user, id, token) is not { } found)
             return SupportCases.NotFound();
-        if (!SupportCases.TryParse(input.From, out SupportCaseStatus from) || !SupportCases.TryParse(input.To, out SupportCaseStatus to))
-            return IdentityEndpoints.Problem(400, "support_status_invalid", "Trạng thái không hợp lệ.");
+        if (input.Version is null or <= 0 || !SupportCases.TryParse(input.From, out SupportCaseStatus from) ||
+            !SupportCases.TryParse(input.To, out SupportCaseStatus to))
+            return IdentityEndpoints.Problem(400, "support_status_invalid", "Trạng thái hoặc phiên bản không hợp lệ.");
 
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         // Writers of messages take the same lock, so no message is saved after the case closes.
         if (!await messages.TryLockConversationAsync(found.ConversationId, token))
             return ChatMessages.Busy();
-        // The status it starts from is part of the update, so a second click changes nothing.
-        var moved = SupportRules.CanMove(from, to) && await db.Set<SupportCaseRow>().Where(row => row.Id == id && row.Status == from)
-            .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, to), token) == 1;
+        // The claims predate the wait for the lock. A revoked grant must no longer authorize the move.
+        var actor = PropertyEndpoints.ActorId(user);
+        var grantedAt = clock.GetUtcNow();
+        if (!await db.Set<AdminPermissionGrant>().AnyAsync(grant => grant.AdminUserId == actor &&
+            grant.Permission == AdminPermissions.Support && grant.RevokedAt == null && grant.GrantedAt <= grantedAt &&
+            ((grant.ScopeType == AdminAuthorizationScope.Global && grant.ScopeId == null) ||
+             (grant.ScopeType == AdminAuthorizationScope.SupportCase && grant.ScopeId == id)), token))
+            return SupportCases.NotFound();
+
+        // A case can return to the same status, but never to an earlier sequence.
+        var version = await db.Set<SupportCaseStatusRow>().Where(row => row.SupportCaseId == id).MaxAsync(row => row.Sequence, token);
+        var moved = version == input.Version && SupportRules.CanMove(from, to) &&
+            await db.Set<SupportCaseRow>().Where(row => row.Id == id && row.Status == from)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, to), token) == 1;
         if (!moved)
         {
             return IdentityEndpoints.Problem(409, "support_status_conflict",
@@ -100,13 +123,13 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
         }
 
         var now = ChatMessages.DatabaseTime(clock.GetUtcNow());
-        var sequence = 1 + await db.Set<SupportCaseStatusRow>().Where(row => row.SupportCaseId == id).MaxAsync(row => row.Sequence, token);
+        var sequence = version + 1;
         db.Add(new SupportCaseStatusRow
         {
             SupportCaseId = id,
             Sequence = sequence,
             Status = to,
-            ChangedByUserId = PropertyEndpoints.ActorId(user),
+            ChangedByUserId = actor,
             ChangedAt = now
         });
         await RecordAsync(user, AdminAuditActions.SupportCaseMoved, id, $"Chuyển trạng thái hồ sơ hỗ trợ từ {from} sang {to}.", token);
@@ -153,6 +176,12 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
     // Call this before returning data. When the event cannot be saved, the exception keeps the data back.
     private async Task RecordAsync(ClaimsPrincipal user, string action, Guid caseId, string reason, CancellationToken token)
     {
+        AddAudit(user, action, caseId, reason);
+        await db.SaveChangesAsync(token);
+    }
+
+    private void AddAudit(ClaimsPrincipal user, string action, Guid caseId, string reason)
+    {
         db.Add(new AdminAuditEvent
         {
             Id = Guid.NewGuid(),
@@ -163,6 +192,5 @@ internal sealed class SupportDesk(TroneeDbContext db, IAuthorizationService auth
             TargetId = caseId,
             Reason = reason
         });
-        await db.SaveChangesAsync(token);
     }
 }
