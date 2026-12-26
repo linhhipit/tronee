@@ -10,7 +10,8 @@ namespace Tronee.Api.Features.Billing;
 internal sealed record InvoiceReadingRequest(Guid? ServiceTypeId, string? StartReading, string? EndReading);
 internal sealed record InvoiceAdjustmentRequest(string? Type, string? Description, decimal? Amount);
 internal sealed record InvoiceRequest(Guid? Id, Guid? ContractId, string? BillingMonth, InvoiceReadingRequest?[]? Readings,
-    InvoiceAdjustmentRequest?[]? Adjustments);
+    InvoiceAdjustmentRequest?[]? Adjustments, Guid? InvoiceId = null, int? Revision = null);
+internal sealed record InvoiceActionRequest(int? Revision, string? Reason);
 
 internal static class InvoiceEndpoints
 {
@@ -25,6 +26,22 @@ internal static class InvoiceEndpoints
         var landlord = endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord);
         MapReads(landlord, InvoiceSide.Landlord);
         landlord.MapPost("/preview", PreviewAsync);
+        landlord.MapPost("/{id:guid}/cancel", (Guid id, InvoiceActionRequest request, ClaimsPrincipal user, InvoiceIssuing issuing,
+            InvoiceQueries queries, CancellationToken token) =>
+            ChangeAsync(id, InvoiceAction.Cancel, request.Revision, user, issuing, queries, token, request.Reason))
+            .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
+        landlord.MapPost("/{id:guid}/edit", (Guid id, InvoiceActionRequest request, ClaimsPrincipal user, InvoiceIssuing issuing,
+            InvoiceQueries queries, CancellationToken token) =>
+            ChangeAsync(id, InvoiceAction.Begin, request.Revision, user, issuing, queries, token))
+            .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
+        landlord.MapDelete("/{id:guid}/edit", (Guid id, int? revision, ClaimsPrincipal user, InvoiceIssuing issuing,
+            InvoiceQueries queries, CancellationToken token) =>
+            ChangeAsync(id, InvoiceAction.Discard, revision, user, issuing, queries, token))
+            .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
+        landlord.MapPut("/{id:guid}", (Guid id, InvoiceRequest request, ClaimsPrincipal user, InvoiceIssuing issuing,
+            InvoiceQueries queries, CancellationToken token) =>
+            ChangeAsync(id, InvoiceAction.Publish, request.Revision, user, issuing, queries, token, request: request))
+            .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         landlord.MapPost("", IssueAsync).RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
     }
 
@@ -77,13 +94,42 @@ internal static class InvoiceEndpoints
                 new(selected, contractId, month, overdue), offset ?? 0, token));
     }
 
-    private static async Task<IResult> PreviewAsync(InvoiceRequest request, ClaimsPrincipal user, InvoiceIssuing issuing, CancellationToken token)
+    private static async Task<IResult> PreviewAsync(InvoiceRequest request, ClaimsPrincipal user, InvoiceIssuing issuing, InvoiceQueries queries,
+        CancellationToken token)
     {
+        if (request.InvoiceId is { } id)
+            return await ChangeAsync(id, InvoiceAction.Preview, request.Revision, user, issuing, queries, token, request: request);
         var (input, invalid) = Read(request);
         if (input is null)
             return invalid!;
         var (preview, refused) = await issuing.PreviewAsync(PropertyEndpoints.ActorId(user), input, token);
         return preview is null ? Refused(refused!) : Results.Ok(preview);
+    }
+
+    private static async Task<IResult> ChangeAsync(Guid id, InvoiceAction action, int? revision, ClaimsPrincipal user, InvoiceIssuing issuing,
+        InvoiceQueries queries, CancellationToken token, string? reason = null, InvoiceRequest? request = null)
+    {
+        if (revision is null or < 1)
+            return InvalidRequest("Vui lòng gửi phiên bản hóa đơn đang xem.");
+        reason = reason?.Trim();
+        if (action == InvoiceAction.Cancel && !PropertySubmission.IsText(reason, 1000))
+            return InvalidRequest("Vui lòng nhập lý do hủy, tối đa 1000 ký tự.");
+        InvoiceChanges? changes = null;
+        if (request is not null)
+        {
+            var (lines, invalid) = ReadLines(request);
+            if (lines is null)
+                return invalid!;
+            changes = lines;
+        }
+
+        var actorId = PropertyEndpoints.ActorId(user);
+        var (preview, refused) = await issuing.EditAsync(actorId, id, new(action, revision.Value, reason, changes), token);
+        if (refused is not null)
+            return Refused(refused);
+        if (preview is not null)
+            return Results.Ok(preview);
+        return await queries.FindAsync(InvoiceSide.Landlord, actorId, id, token) is { } detail ? Results.Ok(detail) : NotFound();
     }
 
     private static async Task<IResult> IssueAsync(InvoiceRequest request, ClaimsPrincipal user, InvoiceIssuing issuing, InvoiceQueries queries,
@@ -113,6 +159,12 @@ internal static class InvoiceEndpoints
         if (month is { Year: 9999, Month: 12 })
             return (null, InvalidRequest("Kỳ hóa đơn vượt giới hạn ngày được hỗ trợ."));
 
+        var (lines, invalid) = ReadLines(request);
+        return lines is null ? (null, invalid) : (new(contractId, month, lines.Readings, lines.Charges), null);
+    }
+
+    private static (InvoiceChanges? Lines, IResult? Invalid) ReadLines(InvoiceRequest request)
+    {
         var (readings, adjustments) = (request.Readings ?? [], request.Adjustments ?? []);
         if (readings.Length > MaximumRows || adjustments.Length > MaximumRows)
             return (null, InvalidRequest($"Mỗi hóa đơn có tối đa {MaximumRows} chỉ số và {MaximumRows} khoản điều chỉnh."));
@@ -130,7 +182,7 @@ internal static class InvoiceEndpoints
                 adjustment.Type == nameof(InvoiceItemType.Deduction) ? -adjustment.Amount : adjustment.Amount));
         }
 
-        return (new(contractId, month, [.. readings.Select(reading =>
+        return (new([.. readings.Select(reading =>
             new InvoiceReading(reading!.ServiceTypeId!.Value, reading.StartReading, reading.EndReading))], charges), null);
     }
 
@@ -141,6 +193,10 @@ internal static class InvoiceEndpoints
     {
         var (status, code, title) = refused.Reason switch
         {
+            InvoiceRefusal.NotFound => (404, "invoice_not_found", "Không tìm thấy hóa đơn."),
+            InvoiceRefusal.Locked => (409, "invoice_locked", "Hóa đơn đã khóa, không thể sửa hoặc hủy."),
+            InvoiceRefusal.NotEditing => (409, "invoice_not_being_edited", "Vui lòng bắt đầu sửa hóa đơn trước."),
+            InvoiceRefusal.RevisionConflict => (409, "invoice_revision_conflict", "Phiên bản hóa đơn đã thay đổi. Vui lòng tải lại."),
             InvoiceRefusal.ContractNotFound => (404, "invoice_contract_not_found", "Không tìm thấy hợp đồng."),
             InvoiceRefusal.ContractNotBillable => (409, "invoice_contract_not_billable", "Hợp đồng chưa ký xong hoặc đã hoàn tất nên không lập được hóa đơn."),
             InvoiceRefusal.PeriodUnavailable => (409, "invoice_period_unavailable", "Hợp đồng không có ngày thuê nào trong kỳ này."),

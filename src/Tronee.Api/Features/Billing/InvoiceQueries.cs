@@ -76,6 +76,10 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
     public Task<bool> CanViewAsync(InvoiceSide side, Guid actorId, Guid id, CancellationToken token) =>
         VisibleTo(side, actorId).AnyAsync(record => record.Invoice.Id == id, token);
 
+    public Task<Guid?> OwnedContractAsync(Guid actorId, Guid id, CancellationToken token) =>
+        VisibleTo(InvoiceSide.Landlord, actorId).Where(record => record.Invoice.Id == id)
+            .Select(record => (Guid?)record.Invoice.RentalContractId).SingleOrDefaultAsync(token);
+
     // An invoice belongs to the person it names, whoever holds the contract now. The landlord is the present owner of the place.
     private IQueryable<Record> VisibleTo(InvoiceSide side, Guid actorId) =>
         from invoice in db.Set<InvoiceRow>().AsNoTracking()
