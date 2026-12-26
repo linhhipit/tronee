@@ -176,7 +176,10 @@ public sealed partial class ContractPostgresTests
         })
         {
             await test.Rentals.ExecuteTableUpdateAsync(table, change);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => test.ReadAsync(contract => contract.Terms));
+            if (table == "ContractAppendices") // The date column contradicts the signed change before replay.
+                await Assert.ThrowsAsync<InvalidOperationException>(() => test.ReadAsync(contract => contract.Terms));
+            else
+                await Assert.ThrowsAsync<ContractHistoryMismatchException>(() => test.ReadAsync(contract => contract.Terms));
             await test.Rentals.ExecuteTableUpdateAsync(table, undo);
             await test.ReadAsync(contract => contract.Terms);
         }
