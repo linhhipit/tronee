@@ -161,7 +161,23 @@ public sealed partial class WorkItemPostgresTests
     }
 
     [FixtureFact(OptIn)]
-    public async Task Work04_ContradictoryDraftOnlyExcludesItsOwnContractBeforeTheCap()
+    public Task Work04_ContradictoryDraftOnlyExcludesItsOwnContractBeforeTheCap() =>
+        AssertDraftExcludedBeforeCapAsync((fixture, blocked) => fixture.ExecuteTableUpdateAsync("ContractAppendices",
+            $""" "NewEndDate" = "NewEndDate" + 1 WHERE "RentalContractId" = '{blocked}' """));
+
+    [FixtureFact(OptIn)]
+    public Task Work04_MissingOldEndDateOnlyExcludesItsOwnContractBeforeTheCap() =>
+        AssertDraftExcludedBeforeCapAsync(async (fixture, blocked) =>
+        {
+            // Keep the new date consistent with the draft. Only the previous date is missing.
+            var changed = await fixture.QueryAsync(db => db.Set<ContractAppendixChangeRow>()
+                .Where(change => change.ChangeKey == AppendixChangeKey.EndDate &&
+                    db.Set<ContractAppendixRow>().Any(draft => draft.Id == change.ContractAppendixId && draft.RentalContractId == blocked))
+                .ExecuteUpdateAsync(update => update.SetProperty(change => change.OldValue, (string?)null)));
+            Assert.Equal(1, changed);
+        });
+
+    private static async Task AssertDraftExcludedBeforeCapAsync(Func<RentalPostgresFixture, Guid, Task> corruptDraft)
     {
         await using var fixture = await RentalPostgresFixture.StartAsync();
         var owner = await fixture.AccountAsync(AuthRoles.Landlord);
@@ -185,8 +201,7 @@ public sealed partial class WorkItemPostgresTests
         before.EnsureSuccessStatusCode();
         Assert.True((await before.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("canIssue").GetBoolean());
         Assert.Equal(blocked, Target(Assert.Single(await ItemsAsync(fixture, page, owner))).Id);
-        await fixture.ExecuteTableUpdateAsync("ContractAppendices",
-            $""" "NewEndDate" = "NewEndDate" + 1 WHERE "RentalContractId" = '{blocked}' """);
+        await corruptDraft(fixture, blocked);
         await AssertProblemAsync(await fixture.SendAsync(preview, owner.Token, form), 409, "invoice_terms_changed");
         await AssertProblemAsync(await fixture.SendAsync(preview, other.Token, form), 404, "invoice_contract_not_found");
         Assert.Empty(await ItemsAsync(fixture, Received, other));
