@@ -11,7 +11,7 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
 
     public async ValueTask<TResult> TransactLockedAsync<TResult>(Guid rentalRequestId,
         Func<IContractTransaction, RentalRequest, Task<TResult>> change, CancellationToken cancellationToken,
-        TResult unavailable = default!)
+        TResult unavailable = default!, Func<RentalTarget, Task<TResult>>? onHistoryMismatch = null)
     {
         var target = await rentals.FindTargetAsync(rentalRequestId, cancellationToken);
         if (target is null)
@@ -29,7 +29,16 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
                 return unavailable;
             }
 
-            var contract = await contracts.LoadAsync(tx, rentalRequestId, cancellationToken);
+            IContractTransaction contract;
+            try
+            {
+                contract = await contracts.LoadAsync(tx, rentalRequestId, cancellationToken);
+            }
+            catch (ContractHistoryMismatchException) when (onHistoryMismatch is not null)
+            {
+                return await onHistoryMismatch(target);
+            }
+
             var result = await change(contract, request);
             await contract.SaveAsync(cancellationToken);
             return result;

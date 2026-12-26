@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Infrastructure;
 
@@ -20,17 +21,54 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         var row = await db.Set<RentalContractRow>().AsNoTracking()
             .SingleOrDefaultAsync(contract => contract.RentalRequestId == rentalRequestId, cancellationToken);
         if (row is null)
-            return new Transaction(db, notifications, clock, rental, null, null, null);
+            return new Transaction(db, notifications, clock, rental, null, null, null, []);
 
         var request = await rental.GetRequestAsync(rentalRequestId, cancellationToken)
             ?? throw new InvalidOperationException("The contract must belong to a rental request of this place.");
         var stored = await ContractPersistence.Sessions(db, rentalRequestId).SingleOrDefaultAsync(cancellationToken);
         var session = stored is null ? null : await RestoreAsync(stored, cancellationToken);
         var source = HeldRentalRequest.From(request);
+        var appendices = await AppendicesAsync(rentalRequestId, cancellationToken);
+        var occupants = await db.Set<ContractOccupant>().AsNoTracking().Where(occupant => occupant.RentalContractId == rentalRequestId)
+            .OrderBy(occupant => occupant.CreatedAt).ThenBy(occupant => occupant.Id).ToListAsync(cancellationToken);
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
-            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session);
-        return new Transaction(db, notifications, clock, rental, contract, row, stored);
+            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants);
+        return new Transaction(db, notifications, clock, rental, contract, row, stored, occupants);
+    }
+
+    private async Task<List<ContractAppendix>> AppendicesAsync(Guid rentalRequestId, CancellationToken token)
+    {
+        var rows = await db.Set<ContractAppendixRow>().AsNoTracking().Where(row => row.RentalContractId == rentalRequestId)
+            .ToListAsync(token);
+        if (rows.Count == 0)
+            return [];
+
+        var ids = rows.Select(row => row.Id).ToArray();
+        var changes = (await db.Set<ContractAppendixChangeRow>().AsNoTracking().Where(row => ids.Contains(row.ContractAppendixId))
+            .ToListAsync(token)).ToLookup(row => row.ContractAppendixId);
+        var files = await db.Set<ContractFileRow>().AsNoTracking()
+            .Where(file => file.ContractAppendixId != null && ids.Contains(file.ContractAppendixId.Value)).ToDictionaryAsync(file => file.Id, token);
+        var fileIds = files.Keys.ToArray();
+        var sessions = files.Count == 0 ? [] : await db.Set<ContractSigningSessionRow>().AsNoTracking()
+            .Where(session => fileIds.Contains(session.SigningOriginalFileId))
+            .ToDictionaryAsync(session => files[session.SigningOriginalFileId].ContractAppendixId!.Value, token);
+        var sessionIds = sessions.Values.Select(session => session.Id).ToArray();
+        var signatures = (sessions.Count == 0 ? [] : await db.Set<ContractSignatureRow>().AsNoTracking()
+            .Where(row => sessionIds.Contains(row.SigningSessionId)).ToListAsync(token)).ToLookup(row => row.SigningSessionId);
+
+        return [.. rows.Select(row =>
+        {
+            var (changed, previous) = AppendixChangeCodec.Read(row, changes[row.Id]);
+            var appendix = new ContractAppendix(row.Id, row.CreatedByUserId, row.TenantUserId, row.EffectiveDate, changed, previous, row.CreatedAt);
+            if (sessions.GetValueOrDefault(row.Id) is { } session)
+                appendix.Restore(row.Status, new(session.Id, files[session.SigningOriginalFileId].ToDocument(), session.CreatedAt),
+                    signatures[session.Id].Select(signature => new ContractSignature(signature.SignerParty, signature.SignerUserId, signature.SignedAt)),
+                    session.FullySignedFileId is { } final ? files[final].ToDocument() : null);
+            else
+                appendix.Restore(row.Status, null, [], null);
+            return appendix;
+        })];
     }
 
     private async Task<SigningSession> RestoreAsync(ContractSigningSessionRow stored, CancellationToken token)
@@ -45,10 +83,14 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
     }
 
     private sealed class Transaction(TroneeDbContext db, BusinessNotificationPublisher notifications, TimeProvider clock,
-        IRentalTransaction rental, RentalContract? contract, RentalContractRow? savedContract, ContractSigningSessionRow? savedSession)
+        IRentalTransaction rental, RentalContract? contract, RentalContractRow? savedContract, ContractSigningSessionRow? savedSession,
+        IReadOnlyList<ContractOccupant> savedOccupants)
         : IContractTransaction
     {
         private readonly List<ContractEvent> events = [];
+        private readonly Dictionary<Guid, SavedAppendix> savedAppendices =
+            contract?.Appendices.ToDictionary(appendix => appendix.Id, SavedAppendix.Of) ?? [];
+        private IReadOnlyList<ContractOccupant> savedOccupants = savedOccupants;
         private readonly HashSet<SignerParty> savedSignatures = [.. contract?.Session?.Signatures.Select(signature => signature.Party) ?? []];
 
         public IRentalTransaction Rental => rental;
@@ -72,6 +114,9 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
 
             var now = clock.GetUtcNow();
             await SaveChangesAsync(current, now, cancellationToken);
+            foreach (var appendix in current.Appendices)
+                await SaveAppendixAsync(current.RentalRequestId, appendix, now, cancellationToken);
+            await SaveOccupantsAsync(current.Occupants, cancellationToken);
             foreach (var intent in events)
                 await notifications.PublishAsync(intent, current, now, cancellationToken);
             events.Clear();
@@ -129,9 +174,9 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             if (sessionRow is not null)
             {
                 if (savedSession is null)
-                    await InsertAsync(FileRow(contractRow, ContractFileKind.SigningOriginal, session!.Original, now), token);
+                    await InsertAsync(FileRow(contractRow.RentalRequestId, null, ContractFileKind.SigningOriginal, session!.Original, now), token);
                 if (session!.FinalDocument is { } final && savedSession?.FullySignedFileId is null)
-                    await InsertAsync(FileRow(contractRow, ContractFileKind.FullySigned, final, now), token);
+                    await InsertAsync(FileRow(contractRow.RentalRequestId, null, ContractFileKind.FullySigned, final, now), token);
                 if (savedSession is null)
                     await InsertAsync(sessionRow, token);
                 else if (sessionRow != savedSession)
@@ -143,24 +188,94 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
 
             foreach (var signature in signatures)
             {
-                await InsertAsync(new ContractSignatureRow
-                {
-                    SigningSessionId = sessionRow!.Id,
-                    SignerParty = signature.Party,
-                    SignerUserId = signature.SignerUserId,
-                    SignedAt = signature.SignedAt
-                }, token);
+                await InsertAsync(SignatureRow(sessionRow!.Id, signature), token);
                 savedSignatures.Add(signature.Party);
             }
 
             (savedContract, savedSession) = (contractRow, sessionRow);
         }
 
-        private static ContractFileRow FileRow(RentalContractRow contract, ContractFileKind kind, SigningDocument document,
+        // The contract row is written first, so the terms never run ahead of the appendix that changed them.
+        private async Task SaveAppendixAsync(Guid contractId, ContractAppendix appendix, DateTimeOffset now, CancellationToken token)
+        {
+            var current = SavedAppendix.Of(appendix);
+            if (savedAppendices.TryGetValue(appendix.Id, out var saved) && saved == current)
+                return;
+
+            if (saved is null)
+            {
+                await InsertAsync(new ContractAppendixRow
+                {
+                    Id = appendix.Id,
+                    RentalContractId = contractId,
+                    CreatedByUserId = appendix.CreatedBy,
+                    TenantUserId = appendix.BeforeTenant,
+                    EffectiveDate = appendix.EffectiveDate,
+                    NewEndDate = appendix.Changes.EndDate,
+                    Status = appendix.Status,
+                    CreatedAt = appendix.CreatedAt
+                }, token);
+                foreach (var change in AppendixChangeCodec.Write(appendix))
+                    await InsertAsync(change, token);
+            }
+            else if (saved.Status != current.Status && await db.Set<ContractAppendixRow>()
+                .Where(row => row.Id == appendix.Id && row.Status == saved.Status)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, appendix.Status), token) != 1)
+                throw new InvalidOperationException("The appendix changed outside the locks of its contract.");
+
+            if (appendix.Signing is { } signing)
+            {
+                if (saved?.Session is null)
+                    await InsertAsync(FileRow(null, appendix.Id, ContractFileKind.SigningOriginal, signing.Original, now), token);
+                if (appendix.FinalDocument is { } final && saved?.HasFinal is not true)
+                    await InsertAsync(FileRow(null, appendix.Id, ContractFileKind.FullySigned, final, now), token);
+                if (saved?.Session is null)
+                    await InsertAsync(new ContractSigningSessionRow
+                    {
+                        Id = signing.SessionId,
+                        SigningOriginalFileId = signing.Original.Id,
+                        FullySignedFileId = appendix.FinalDocument?.Id,
+                        Status = current.Session!.Value,
+                        CreatedAt = signing.OpenedAt
+                    }, token);
+                else if (saved.Session != current.Session)
+                    await db.Set<ContractSigningSessionRow>().Where(row => row.Id == signing.SessionId)
+                        .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, current.Session!.Value)
+                            .SetProperty(row => row.FullySignedFileId, appendix.FinalDocument == null ? null : (Guid?)appendix.FinalDocument.Id), token);
+                foreach (var signature in appendix.Signatures.Skip(saved?.Signatures ?? 0))
+                    await InsertAsync(SignatureRow(signing.SessionId, signature), token);
+            }
+
+            savedAppendices[appendix.Id] = current;
+        }
+
+        // An occupant is added only through an invitation, which has no storage yet. An appendix can only end a stay.
+        private async Task SaveOccupantsAsync(IReadOnlyList<ContractOccupant> occupants, CancellationToken token)
+        {
+            foreach (var occupant in occupants.Except(savedOccupants))
+            {
+                if (await db.Set<ContractOccupant>().Where(row => row.Id == occupant.Id)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.MoveOutDate, occupant.MoveOutDate), token) != 1)
+                    throw new NotSupportedException("A new occupant has no storage yet.");
+            }
+
+            savedOccupants = [.. occupants];
+        }
+
+        private static ContractSignatureRow SignatureRow(Guid sessionId, ContractSignature signature) => new()
+        {
+            SigningSessionId = sessionId,
+            SignerParty = signature.Party,
+            SignerUserId = signature.SignerUserId,
+            SignedAt = signature.SignedAt
+        };
+
+        private static ContractFileRow FileRow(Guid? contractId, Guid? appendixId, ContractFileKind kind, SigningDocument document,
             DateTimeOffset now) => new()
             {
                 Id = document.Id,
-                RentalContractId = contract.RentalRequestId,
+                RentalContractId = contractId,
+                ContractAppendixId = appendixId,
                 FileKind = kind,
                 ObjectKey = document.ObjectKey,
                 Sha256Hash = Convert.FromHexString(document.Sha256 ??
@@ -174,5 +289,16 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             await db.SaveChangesAsync(token);
             db.Entry(row).State = EntityState.Detached;
         }
+    }
+    // What the tables hold about an appendix. Everything else about it is written once, with the draft.
+    private sealed record SavedAppendix(AppendixStatus Status, SigningStage? Session, bool HasFinal, int Signatures)
+    {
+        public static SavedAppendix Of(ContractAppendix appendix) => new(appendix.Status, appendix.Signing is null ? null : appendix.Status switch
+        {
+            AppendixStatus.PendingSignatures => SigningStage.AwaitingSignatures,
+            AppendixStatus.AwaitingDocument => SigningStage.Finalizing,
+            AppendixStatus.Withdrawn or AppendixStatus.Declined => SigningStage.Expired,
+            _ => SigningStage.Completed
+        }, appendix.FinalDocument is not null, appendix.Signatures.Count);
     }
 }

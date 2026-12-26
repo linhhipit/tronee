@@ -39,10 +39,13 @@ public sealed partial class RentalContract
         return occupant;
     }
 
+    internal bool CanEndOccupants(DateOnly effective, IReadOnlyList<Guid> endIds) =>
+        endIds.All(id => id != Guid.Empty && FindOccupant(id) is { } stay &&
+            stay.MoveInDate < effective && (stay.MoveOutDate is null || stay.MoveOutDate > effective));
+
     internal bool TryChangeOccupants(DateOnly effective, int total, Guid primary, DateOnly newEnd, IReadOnlyList<Guid> endIds)
     {
-        if (occupants.Any(x => x.MoveInDate >= newEnd) || endIds.Any(id => occupants.All(o => o.Id != id || o.MoveInDate >= effective ||
-                (o.MoveOutDate is { } end && end <= effective))))
+        if (occupants.Any(x => x.MoveInDate >= newEnd) || !CanEndOccupants(effective, endIds))
         {
             return false;
         }

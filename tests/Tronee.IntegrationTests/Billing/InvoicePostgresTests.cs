@@ -171,8 +171,12 @@ public sealed partial class InvoicePostgresTests
     {
         await using var test = await InvoiceTest.StartAsync(new(2027, 3, 10), new(2028, 3, 10));
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 1 """);
-        await Assert.ThrowsAsync<NotSupportedException>(() => test.IssueAsync(April, "2027-05-10T02:00:00Z", [new(test.Power, "1", "2")]));
+        var error = await Assert.ThrowsAsync<ContractHistoryMismatchException>(() =>
+            test.IssueAsync(April, "2027-05-10T02:00:00Z", [new(test.Power, "1", "2")]));
+        Assert.Equal("The applied appendices do not lead to the current terms of the contract.", error.Message);
         Assert.Empty(await test.RowsAsync<InvoiceRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceRevisionRow>());
+        Assert.Empty(await test.RowsAsync<InvoiceItemRow>());
     }
 
     private static async Task AssertRefusedAsync(string constraint, Func<Task> act)

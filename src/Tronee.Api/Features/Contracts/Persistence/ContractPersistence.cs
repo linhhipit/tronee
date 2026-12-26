@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Infrastructure;
@@ -33,14 +34,21 @@ internal static class ContractPersistence
         contracts.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.PrimaryTenantUserId).OnDelete(DeleteBehavior.Restrict);
 
         var files = model.Entity<ContractFileRow>();
-        files.ToTable("ContractFiles", table => table.HasCheckConstraint("CK_ContractFiles_Values", """
-            "FileKind" IN ('SigningOriginal', 'FullySigned') AND btrim("ObjectKey") <> '' AND octet_length("Sha256Hash") = 32
-            """));
+        files.ToTable("ContractFiles", table =>
+        {
+            table.HasCheckConstraint("CK_ContractFiles_Values", """
+                "FileKind" IN ('SigningOriginal', 'FullySigned') AND btrim("ObjectKey") <> '' AND octet_length("Sha256Hash") = 32
+                """);
+            table.HasCheckConstraint("CK_ContractFiles_Owner", """
+                ("RentalContractId" IS NULL) <> ("ContractAppendixId" IS NULL)
+                """);
+        });
         files.HasKey(row => row.Id);
         files.Property(row => row.Id).ValueGeneratedNever();
         files.Property(row => row.FileKind).HasConversion<string>().HasMaxLength(30);
         files.HasIndex(row => row.ObjectKey).IsUnique();
         files.HasOne<RentalContractRow>().WithMany().HasForeignKey(row => row.RentalContractId).OnDelete(DeleteBehavior.Restrict);
+        files.HasOne<ContractAppendixRow>().WithMany().HasForeignKey(row => row.ContractAppendixId).OnDelete(DeleteBehavior.Restrict);
 
         var sessions = model.Entity<ContractSigningSessionRow>();
         sessions.ToTable("ContractSigningSessions", table => table.HasCheckConstraint("CK_ContractSigningSessions_Status", """
@@ -65,6 +73,49 @@ internal static class ContractPersistence
         signatures.HasOne<ContractSigningSessionRow>().WithMany().HasForeignKey(row => row.SigningSessionId)
             .OnDelete(DeleteBehavior.Restrict);
         signatures.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.SignerUserId).OnDelete(DeleteBehavior.Restrict);
+
+        var appendices = model.Entity<ContractAppendixRow>();
+        appendices.ToTable("ContractAppendices", table =>
+        {
+            table.HasCheckConstraint("CK_ContractAppendices_Status", """
+                "Status" IN ('Draft', 'PendingSignatures', 'AwaitingDocument', 'Signed', 'Applied', 'Cancelled', 'Withdrawn',
+                    'Declined', 'Conflict')
+                """);
+            // The signing package removes this constraint. Until then no appendix can be signed or applied, even by mistake.
+            table.HasCheckConstraint("CK_ContractAppendices_SigningClosed", """ "Status" IN ('Draft', 'Cancelled') """);
+        });
+        appendices.HasKey(row => row.Id);
+        appendices.Property(row => row.Id).ValueGeneratedNever();
+        appendices.Property(row => row.Status).HasConversion<string>().HasMaxLength(30);
+        appendices.HasIndex(row => row.EffectiveDate).HasFilter("\"Status\" = 'Signed'").HasDatabaseName("IX_ContractAppendices_Due");
+        appendices.HasOne<RentalContractRow>().WithMany().HasForeignKey(row => row.RentalContractId).OnDelete(DeleteBehavior.Restrict);
+        appendices.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+        appendices.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.TenantUserId).OnDelete(DeleteBehavior.Restrict);
+
+        var changes = model.Entity<ContractAppendixChangeRow>();
+        changes.ToTable("ContractAppendixChanges", table => table.HasCheckConstraint("CK_ContractAppendixChanges_Values", """
+            "ChangeKey" IN ('MonthlyRent', 'PaymentDay', 'EndDate', 'OccupantCount', 'Rules', 'Occupant', 'PrimaryTenant', 'TransferTerms')
+            AND "OldValue" IS DISTINCT FROM "NewValue"
+            AND COALESCE(jsonb_typeof("OldValue") <> 'null', true) AND COALESCE(jsonb_typeof("NewValue") <> 'null', true)
+            """));
+        changes.HasKey(row => row.Id);
+        changes.Property(row => row.Id).ValueGeneratedNever();
+        changes.Property(row => row.ChangeKey).HasConversion<string>().HasMaxLength(40);
+        changes.Property(row => row.OldValue).HasColumnType("jsonb");
+        changes.Property(row => row.NewValue).HasColumnType("jsonb");
+        changes.HasIndex(row => row.ContractAppendixId);
+        changes.HasIndex(row => new { row.ContractAppendixId, row.ChangeKey }).IsUnique()
+            .HasFilter("\"ChangeKey\" <> 'Occupant'").HasDatabaseName("IX_ContractAppendixChanges_OnePerTerm");
+        changes.HasOne<ContractAppendixRow>().WithMany().HasForeignKey(row => row.ContractAppendixId).OnDelete(DeleteBehavior.Restrict);
+
+        var occupants = model.Entity<ContractOccupant>();
+        occupants.ToTable("ContractOccupants", table => table.HasCheckConstraint("CK_ContractOccupants_Dates", """
+            "MoveOutDate" > "MoveInDate"
+            """));
+        occupants.HasKey(row => row.Id);
+        occupants.Property(row => row.Id).ValueGeneratedNever();
+        occupants.HasOne<RentalContractRow>().WithMany().HasForeignKey(row => row.RentalContractId).OnDelete(DeleteBehavior.Restrict);
+        occupants.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.UserId).OnDelete(DeleteBehavior.Restrict);
     }
 
     /// <summary>Sessions of the original contract. The session table does not repeat the contract ID of its files.</summary>
