@@ -427,6 +427,49 @@ public sealed class RentalPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task LoweringTheRoomCapacityAndAcceptanceAreSerialized()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var place = await fixture.PlaceAsync(owner);
+        var id = await fixture.SendRequestAsync(await fixture.AccountAsync(), place);
+        Task<HttpResponseMessage> RoomAsync(string command, object body) =>
+            fixture.SendAsync($"/api/properties/{place.PropertyId}/rooms/{place.RoomId}/{command}", owner.Token, body);
+        Task<HttpResponseMessage> CapacityAsync(int people) => RoomAsync("draft", new
+        {
+            RoomNumber = "101",
+            Floor = 1,
+            AreaM2 = 20m,
+            MaxOccupants = people,
+            PricingMode = "ByOccupancy",
+            PriceTiers = new[] { new { OccupantCount = 1, MonthlyRent = 3_000_000m }, new { OccupantCount = 2, MonthlyRent = 4_000_000m } }[..people]
+        });
+
+        // The capacity goes first: the request for two people no longer fits, also after the room is public again.
+        using (var hidden = await RoomAsync("publication", new { Published = false }))
+            Assert.Equal(HttpStatusCode.OK, hidden.StatusCode);
+        var (lowered, late) = await fixture.RaceAsync("UPDATE \"Rooms\"", () => CapacityAsync(1), () => fixture.AcceptAsync(owner, id));
+        Assert.Equal(HttpStatusCode.OK, lowered.StatusCode);
+        await AssertProblemAsync(late, 409, "rental_period_unavailable");
+        using (var shown = await RoomAsync("publication", new { Published = true }))
+            Assert.Equal(HttpStatusCode.OK, shown.StatusCode);
+        await AssertProblemAsync(await fixture.AcceptAsync(owner, id), 409, "rental_period_unavailable");
+        Assert.Equal(RentalRequestStatus.Pending, await StatusAsync(fixture, id));
+
+        // Acceptance goes first: the waiting change is refused, and hiding the room does not open a way around it.
+        using (await RoomAsync("publication", new { Published = false }))
+        using (var restored = await CapacityAsync(2))
+        using (await RoomAsync("publication", new { Published = true }))
+            Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+        var (accepted, refused) = await fixture.RaceAsync("INSERT INTO \"RentalDeposits\"", () => fixture.AcceptAsync(owner, id), () => CapacityAsync(1));
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        await AssertProblemAsync(refused, 409, "room_state_conflict");
+        using (await RoomAsync("publication", new { Published = false }))
+            await AssertProblemAsync(await CapacityAsync(1), 409, "room_capacity_committed");
+        Assert.Equal(2, await fixture.QueryAsync(db => db.Set<RoomRow>().Select(room => room.MaxOccupants).SingleAsync()));
+    }
+
+    [FixtureFact(OptIn)]
     public async Task Q04_HidingAndAcceptanceAreSerialized()
     {
         await using var fixture = await RentalPostgresFixture.StartAsync();
