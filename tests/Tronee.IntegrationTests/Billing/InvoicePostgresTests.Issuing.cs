@@ -18,6 +18,17 @@ public sealed partial class InvoicePostgresTests
     private static readonly DateOnly May = new(2027, 5, 1);
 
     [FixtureFact(OptIn)]
+    public async Task EarlyPreviewUsesFirstIssuableDayForDueDate()
+    {
+        await using var test = await StartAsync("2027-04-01T02:00:00Z");
+        var preview = await PostAsync(test, "/preview", Form(test), HttpStatusCode.OK);
+        Assert.False(preview.GetProperty("canIssue").GetBoolean());
+        Assert.Equal("2027-05-01", Text(preview, "issuableFrom"));
+        Assert.Equal("2027-05-05", Text(preview, "dueDate"));
+        Assert.Empty(await test.RowsAsync<InvoiceRow>());
+    }
+
+    [FixtureFact(OptIn)]
     public async Task Inv02_AdjustmentsBecomeLinesAndThePreviewShowsWhatIsIssued()
     {
         foreach (var adjustments in new object[][] { [], [Surcharge("Sửa khóa", 150_000)],
