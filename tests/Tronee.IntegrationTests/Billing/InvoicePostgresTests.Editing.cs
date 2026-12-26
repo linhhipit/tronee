@@ -38,6 +38,80 @@ public sealed partial class InvoicePostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task Inv04_ReplayingTheOriginalIssueKeepsTheCancelledInvoiceBeforeAndAfterReplacement()
+    {
+        await using var test = await StartAsync(Mid);
+        var command = Form(test);
+        var original = await PostAsync(test, "", command, HttpStatusCode.Created);
+        var id = original.GetProperty("id").GetGuid();
+        var cancelled = await PostAsync(test, $"/{id}/cancel", new { revision = 1, reason = "Sai chỉ số" }, HttpStatusCode.OK);
+        Assert.Equal("Cancelled", Text(cancelled, "status"));
+        Assert.Equal(id, cancelled.GetProperty("id").GetGuid());
+        var changed = Form(test, end: "146");
+        changed["id"] = id;
+        await CheckRetriesAsync(null);
+
+        var replacement = await PostAsync(test, "", Form(test, end: "146"), HttpStatusCode.Created);
+        var replacementId = replacement.GetProperty("id").GetGuid();
+        Assert.NotEqual(id, replacementId);
+        Assert.NotEqual(Text(original, "invoiceNumber"), Text(replacement, "invoiceNumber"));
+        Assert.Equal("Unpaid", Text(replacement, "status"));
+        await CheckRetriesAsync(replacementId);
+
+        async Task CheckRetriesAsync(Guid? activeId)
+        {
+            var invoices = (await test.RowsAsync<InvoiceRow>()).OrderBy(row => row.Id).ToArray();
+            var revisions = (await test.RowsAsync<InvoiceRevisionRow>()).OrderBy(row => row.InvoiceId).ToArray();
+            var items = await test.ItemsAsync();
+            var notices = await test.RowsAsync<NotificationRow>();
+            Assert.Equal(activeId.HasValue ? 2 : 1, invoices.Length);
+            Assert.Equal(InvoiceStatus.Cancelled, Assert.Single(invoices, row => row.Id == id).Status);
+            Assert.Equal(invoices.Select(row => row.Id), revisions.Select(row => row.InvoiceId));
+            Assert.Equal(invoices.Select(row => row.Id), items.Select(row => row.InvoiceId).Distinct().Order());
+            var issued = notices.Where(row => row.Type == NotificationKind.InvoiceIssued).ToArray();
+            Assert.Equal(invoices.Select(row => row.Id), issued.Select(row => row.TargetId!.Value).Order());
+            var cancellation = Assert.Single(notices, row => row.Type == NotificationKind.InvoiceCancelled);
+            Assert.Equal(id, cancellation.TargetId);
+            Assert.All(issued.Append(cancellation), row => Assert.Equal(test.Tenant.Id, row.RecipientUserId));
+            if (activeId.HasValue)
+                Assert.Equal(InvoiceStatus.Unpaid, Assert.Single(invoices, row => row.Id == activeId).Status);
+            await CheckReminderAsync();
+
+            var replay = await PostAsync(test, "", command, HttpStatusCode.OK);
+            Assert.True(JsonElement.DeepEquals(cancelled, replay));
+            await AssertUnchangedAsync();
+            var conflict = await PostAsync(test, "", changed, HttpStatusCode.Conflict);
+            Assert.Equal("invoice_request_conflict", Text(conflict, "code"));
+            await AssertUnchangedAsync();
+
+            async Task AssertUnchangedAsync()
+            {
+                Assert.Equal(invoices, (await test.RowsAsync<InvoiceRow>()).OrderBy(row => row.Id));
+                Assert.Equal(revisions, (await test.RowsAsync<InvoiceRevisionRow>()).OrderBy(row => row.InvoiceId));
+                Assert.Equal(items, await test.ItemsAsync());
+                Assert.Equivalent(notices, await test.RowsAsync<NotificationRow>(), strict: true);
+                await CheckReminderAsync();
+            }
+
+            async Task CheckReminderAsync()
+            {
+                var page = await test.Rentals.ReadAsync("/api/landlord/work-items", test.Landlord.Token);
+                var reminders = page.GetProperty("items").EnumerateArray().Where(item =>
+                    Text(item, "id") == $"invoice-issue:{test.Contract}:2027-04");
+                if (activeId.HasValue)
+                    Assert.Empty(reminders);
+                else
+                {
+                    var reminder = Assert.Single(reminders);
+                    Assert.Equal("2027-04", Text(reminder, "billingMonth"));
+                    Assert.Equal("2027-06-05", Text(reminder, "expectedDueDate"));
+                    Assert.Equal("P2", Text(reminder, "priority"));
+                }
+            }
+        }
+    }
+
+    [FixtureFact(OptIn)]
     public async Task Inv17_TheNewDueDateAndLinesTakeEffectOnlyOnPublication()
     {
         await using var test = await StartAsync("2027-05-06T02:00:00Z");
