@@ -299,26 +299,26 @@ public sealed class ContractLifecycleTests
         await Activate(f);
         var service = Appendices(f);
         var (id, day) = (Guid.NewGuid(), new DateOnly(2027, 4, 1));
-        var draft = (await service.DraftAsync(f.Id, id, f.Landlord, day, new(MonthlyRent: 4_000_000m, OccupantCount: 3)))!;
+        var draft = (await service.DraftViewAsync(f.Id, id, f.Landlord, day, new(MonthlyRent: 4_000_000m, OccupantCount: 3)))!;
         Assert.Equal((id, AppendixStatus.Draft, null), (draft.Id, draft.Status, draft.Original));
         Assert.Equal(new AppendixChanges(MonthlyRent: 3_000_000m, OccupantCount: 2), draft.Previous);
-        Assert.Null(await service.DraftAsync(f.Id, id, f.Landlord, day, new(MonthlyRent: 5_000_000m)));
+        Assert.Null(await service.DraftViewAsync(f.Id, id, f.Landlord, day, new(MonthlyRent: 5_000_000m)));
 
         Assert.Null(await service.GetAsync(f.Id, id, f.Tenant));
         Assert.Null(await service.SignAsync(f.Id, id, f.Tenant));
         Assert.Null(await service.DeclineAsync(f.Id, id, f.Tenant));
         Assert.Null(await service.SubmitAsync(f.Id, id, f.Tenant));
-        Assert.Null(await service.CancelAsync(f.Id, id, f.Tenant));
+        Assert.Null(await service.CancelViewAsync(f.Id, id, f.Tenant));
         Assert.NotNull(await service.GetAsync(f.Id, id, f.Landlord));
         Assert.Empty(f.Events.OfType<AppendixSigningReady>());
 
         Assert.Equal(AppendixStatus.PendingSignatures, (await service.SubmitAsync(f.Id, id, f.Landlord))!.Status);
         Assert.NotNull(await service.GetAsync(f.Id, id, f.Tenant));
-        Assert.Null(await service.CancelAsync(f.Id, id, f.Landlord));
+        Assert.Null(await service.CancelViewAsync(f.Id, id, f.Landlord));
 
-        var second = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, day, new(PaymentDay: 6)))!;
-        Assert.Equal(AppendixStatus.Cancelled, (await service.CancelAsync(f.Id, second.Id, f.Landlord))!.Status);
-        Assert.Equal(AppendixStatus.Cancelled, (await service.CancelAsync(f.Id, second.Id, f.Landlord))!.Status);
+        var second = (await service.DraftViewAsync(f.Id, Guid.NewGuid(), f.Landlord, day, new(PaymentDay: 6)))!;
+        Assert.Equal(AppendixStatus.Cancelled, (await service.CancelViewAsync(f.Id, second.Id, f.Landlord))!.Status);
+        Assert.Equal(AppendixStatus.Cancelled, (await service.CancelViewAsync(f.Id, second.Id, f.Landlord))!.Status);
         Assert.Null(await service.SubmitAsync(f.Id, second.Id, f.Landlord));
         Assert.Null(await service.GetAsync(f.Id, second.Id, f.Tenant));
     }
@@ -329,14 +329,14 @@ public sealed class ContractLifecycleTests
         var f = new ContractFixture();
         await Activate(f);
         var service = Appendices(f);
-        var draft = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(MonthlyRent: 5_000_000m)))!;
-        var other = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(PaymentDay: 6)))!;
+        var draft = (await service.DraftViewAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(MonthlyRent: 5_000_000m)))!;
+        var other = (await service.DraftViewAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(PaymentDay: 6)))!;
         await SignAll(f, service, (await service.CreateAsync(f.Id, f.Landlord, new(2027, 3, 1), new(MonthlyRent: 4_000_000m)))!);
         Assert.Null(await service.SubmitAsync(f.Id, draft.Id, f.Landlord));
         Assert.NotNull(await service.SubmitAsync(f.Id, other.Id, f.Landlord));
 
         // A new draft counts the signed appendix that takes effect earlier.
-        var next = (await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(MonthlyRent: 5_000_000m)))!;
+        var next = (await service.DraftViewAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), new(MonthlyRent: 5_000_000m)))!;
         Assert.Equal(4_000_000m, next.Previous.MonthlyRent);
     }
 
@@ -365,7 +365,7 @@ public sealed class ContractLifecycleTests
             new(), new(EndOccupantIds: []), new(MonthlyRent: 3_000_000m), new(MonthlyRent: 4_000_000m, PaymentDay: 5),
             new(OccupantCount: 2), new(OccupantCount: 6), new(Rules: "Fixture rules"), new(Rules: " "), new(MonthlyRent: 0m)
         })
-            Assert.Null(await service.DraftAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), changes));
+            Assert.Null(await service.DraftViewAsync(f.Id, Guid.NewGuid(), f.Landlord, new(2027, 4, 1), changes));
     }
 
     [Fact]
@@ -912,8 +912,8 @@ public sealed class ContractLifecycleTests
 
         public bool IsEligibleIncomingTenant(Guid userId) => true;
 
-        public bool CanCommitEndDate(IRentalTransaction rental, Guid rentalRequestId, RentalTarget target, DateOnly start,
-            DateOnly endExclusive) => true;
+        public Task<bool> CanCommitEndDateAsync(Guid rentalRequestId, RentalTarget target, DateOnly start, DateOnly endExclusive,
+            CancellationToken cancellationToken) => Task.FromResult(true);
 
         public TenantTransferFacts GetTransferFacts(IRentalTransaction rental, Guid rentalRequestId, Guid depositId,
             IReadOnlyList<Guid> invoiceIds) =>
@@ -944,9 +944,17 @@ public sealed class ContractLifecycleTests
 
 internal static class ContractAppendixServiceExtensions
 {
+    internal static async ValueTask<ContractAppendixView?> DraftViewAsync(this ContractAppendixDrafts service, Guid contractId,
+        Guid id, Guid landlord, DateOnly effectiveDate, AppendixChanges changes) =>
+        await service.DraftAsync(contractId, id, landlord, effectiveDate, changes) is { Outcome: AppendixOutcome.Drafted } drafted
+            ? drafted.Appendix : null;
+
+    internal static async ValueTask<ContractAppendixView?> CancelViewAsync(this ContractAppendixDrafts service, Guid contractId,
+        Guid id, Guid landlord) => (await service.CancelAsync(contractId, id, landlord)).Appendix;
+
     // Most cases start with an appendix that is ready to sign.
     internal static async ValueTask<ContractAppendixView?> CreateAsync(this ContractAppendixService service, Guid contractId,
         Guid landlord, DateOnly effectiveDate, AppendixChanges changes) =>
-        await service.DraftAsync(contractId, Guid.NewGuid(), landlord, effectiveDate, changes) is { } draft
+        await service.DraftViewAsync(contractId, Guid.NewGuid(), landlord, effectiveDate, changes) is { } draft
             ? await service.SubmitAsync(contractId, draft.Id, landlord) : null;
 }

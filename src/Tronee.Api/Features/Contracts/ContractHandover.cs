@@ -94,7 +94,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
 
     public ValueTask<PhysicalHandoverView?> RecordReturnAsync(Guid contractId, Guid actor, string evidenceReference,
         CancellationToken cancellationToken = default) =>
-        repository.TransactAsync<PhysicalHandoverView?>(contractId, tx =>
+        repository.TransactLockedAsync<PhysicalHandoverView?>(contractId, async (tx, _) =>
         {
             if (tx.Contract is not { Session.Stage: SigningStage.Completed } contract ||
                 !contract.IsManager(actor) || string.IsNullOrWhiteSpace(evidenceReference))
@@ -109,7 +109,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             }
 
             var now = clock.GetUtcNow();
-            appendices.ApplyDue(tx, contract, RentalContract.LocalDate(now));
+            await appendices.ApplyDueAsync(tx, contract, RentalContract.LocalDate(now), cancellationToken);
             if (contract.Status != RentalContractStatus.AwaitingHandover)
             {
                 return null;
@@ -227,7 +227,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
     private ValueTask<HandoverView?> Change(Guid contractId,
         Func<IContractTransaction, RentalContract, HandoverCalculation, bool> action, CancellationToken cancellationToken,
         bool refresh = false) =>
-        repository.TransactAsync<HandoverView?>(contractId, tx =>
+        repository.TransactLockedAsync<HandoverView?>(contractId, async (tx, _) =>
         {
             if (tx.Contract is not { Session.Stage: SigningStage.Completed } contract)
             {
@@ -235,7 +235,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             }
 
             var now = clock.GetUtcNow();
-            if (refresh) appendices.ApplyDue(tx, contract, RentalContract.LocalDate(now));
+            if (refresh) await appendices.ApplyDueAsync(tx, contract, RentalContract.LocalDate(now), cancellationToken);
             var lastDay = contract.Terms.EndDate.AddDays(-1);
             var month = new DateOnly(lastDay.Year, lastDay.Month, 1);
             var calculation = new HandoverCalculation(month, contract.BillingTerms(month, contract.Terms.EndDate),
