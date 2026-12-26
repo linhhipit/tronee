@@ -38,13 +38,13 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
               AND c."StartDate" = r."DesiredStartDate" AND c."EndDate" = r."ExpectedEndDate"
               AND c."MonthlyRent" = r."MonthlyRentSnapshot" AND c."PaymentDay" = r."PaymentDaySnapshot"
               AND c."OccupantCount" = r."ExpectedOccupantCount"
-              -- AppendixChangeCodec rejects a disagreement even on an unapplied draft.
+              -- AppendixChangeCodec requires both dates and a matching new date even on an unapplied draft.
               AND NOT EXISTS (
                   SELECT 1 FROM "ContractAppendices" a
                   LEFT JOIN "ContractAppendixChanges" d ON d."ContractAppendixId" = a."Id" AND d."ChangeKey" = 'EndDate'
                   WHERE a."RentalContractId" = c."RentalRequestId"
                     AND (d."NewValue" IS DISTINCT FROM to_jsonb(a."NewEndDate")
-                         OR (d."Id" IS NOT NULL AND d."NewValue" IS NULL)))
+                         OR (d."Id" IS NOT NULL AND (d."OldValue" IS NULL OR d."NewValue" IS NULL))))
               AND NOT EXISTS (SELECT 1 FROM "Invoices" i
                               WHERE i."RentalContractId" = c."RentalRequestId" AND i."BillToUserId" = c."PrimaryTenantUserId"
                                 AND i."BillingMonth" = m.start_date::date AND i."Status" <> 'Cancelled')
