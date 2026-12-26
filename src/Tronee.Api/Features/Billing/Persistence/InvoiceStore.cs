@@ -32,7 +32,7 @@ internal sealed class InvoiceStore(TroneeDbContext db)
         if (terms.Count == 0)
             return null;
 
-        var propertyId = await PropertyIdAsync(contract, token);
+        var propertyId = await PropertyIdAsync(contract.Source.Target, token);
         var prices = await db.Set<PropertyServicePriceRow>().AsNoTracking().Include(row => row.Publication)
             .Where(row => row.RentalPropertyId == propertyId)
             .OrderBy(row => row.ServiceTypeId).ThenBy(row => row.EffectiveFrom).ToListAsync(token);
@@ -57,9 +57,9 @@ internal sealed class InvoiceStore(TroneeDbContext db)
         contract.Terms != contract.Source.Terms || contract.PrimaryTenantUserId != contract.Source.TenantUserId;
 
     /// <summary>The landlord of an invoice is the present owner of the place, the same rule as for reading it.</summary>
-    public async Task<bool> IsOwnerAsync(RentalContract contract, Guid userId, CancellationToken token)
+    public async Task<bool> IsOwnerAsync(RentalTarget target, Guid userId, CancellationToken token)
     {
-        var propertyId = await PropertyIdAsync(contract, token);
+        var propertyId = await PropertyIdAsync(target, token);
         return await db.Set<PropertyRow>().AnyAsync(row => row.Id == propertyId && row.OwnerUserId == userId, token);
     }
 
@@ -135,9 +135,8 @@ internal sealed class InvoiceStore(TroneeDbContext db)
             InvoiceItemRow.From(line, Guid.CreateVersion7(now.AddMilliseconds(index)), invoiceId, revision))];
     }
 
-    private async Task<Guid> PropertyIdAsync(RentalContract contract, CancellationToken token)
+    private async Task<Guid> PropertyIdAsync(RentalTarget target, CancellationToken token)
     {
-        var target = contract.Source.Target;
         return target.Kind == RentalTargetKind.Room
             ? await db.Set<RoomRow>().Where(room => room.Id == target.Id).Select(room => room.RentalPropertyId).SingleAsync(token)
             : target.Id;

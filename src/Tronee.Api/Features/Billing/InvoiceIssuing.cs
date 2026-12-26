@@ -54,7 +54,7 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
             return (new(prepared.Issues.Count == 0 && !early, prepared.Period.Start, prepared.Period.End, prepared.DueDate, prepared.Period.End,
                 prepared.Draft.Calculation.TotalVnd, [.. lines], prepared.Meters,
                 early ? [.. prepared.Issues, NotYet(prepared.Period.End)] : prepared.Issues), null);
-        }, token, NotFound<InvoicePreview>());
+        }, token, NotFound<InvoicePreview>(), target => HistoryMismatchAsync<InvoicePreview>(target, actorId, token));
 
     /// <summary>
     /// Creates and issues one invoice in its own transaction. The client chooses the ID, so sending the same command again
@@ -66,7 +66,7 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
         {
             return await contracts.TransactLockedAsync<(InvoiceIssued?, InvoiceRefused?)>(input.ContractId, async (tx, _) =>
             {
-                if (tx.Contract is not { } contract || !await store.IsOwnerAsync(contract, actorId, token))
+                if (tx.Contract is not { } contract || !await store.IsOwnerAsync(contract.Source.Target, actorId, token))
                     return NotFound<InvoiceIssued>();
                 if (await db.Set<InvoiceRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, token) is { } earlier)
                     return await IsSameCommandAsync(earlier, input, token) ? (new(id, Created: false), null) : (null, new(InvoiceRefusal.RequestConflict));
@@ -84,7 +84,7 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
                 var invoice = await store.IssueAsync(id, actorId, contract, prepared.Source, prepared.Draft, now, token);
                 await notifications.PublishAsync(id, new(id, prepared.Source.PropertyId, invoice.BillToUserId), cancelled: false, now, token);
                 return (new(id, Created: true), null);
-            }, token, NotFound<InvoiceIssued>());
+            }, token, NotFound<InvoiceIssued>(), target => HistoryMismatchAsync<InvoiceIssued>(target, actorId, token));
         }
         catch (DbUpdateException error) when (error.InnerException is PostgresException { ConstraintName: "PK_Invoices" })
         {
@@ -96,7 +96,7 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
     private async Task<(Prepared? Prepared, InvoiceRefused? Refused)> PrepareAsync(RentalContract? contract, Guid actorId, InvoiceInput input,
         DateTimeOffset now, CancellationToken token)
     {
-        if (contract is null || !await store.IsOwnerAsync(contract, actorId, token))
+        if (contract is null || !await store.IsOwnerAsync(contract.Source.Target, actorId, token))
             return (null, new(InvoiceRefusal.ContractNotFound));
 
         var today = RentalContract.LocalDate(now);
@@ -152,6 +152,10 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
                 .Where(item => item.ItemType is InvoiceItemType.Surcharge or InvoiceItemType.Deduction)
                 .Select(item => (item.DescriptionSnapshot, (decimal?)decimal.Parse(item.Details.UnitPrice, CultureInfo.InvariantCulture))));
     }
+
+    // Replay can fail before PrepareAsync checks ownership. Keep the same visibility under the same locks.
+    private async Task<(T?, InvoiceRefused?)> HistoryMismatchAsync<T>(RentalTarget target, Guid actorId, CancellationToken token) where T : class =>
+        await store.IsOwnerAsync(target, actorId, token) ? (null, new(InvoiceRefusal.TermsChanged)) : NotFound<T>();
 
     private static (T?, InvoiceRefused?) NotFound<T>() where T : class => (null, new(InvoiceRefusal.ContractNotFound));
 
