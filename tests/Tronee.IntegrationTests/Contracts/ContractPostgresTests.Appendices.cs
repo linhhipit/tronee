@@ -45,6 +45,59 @@ public sealed partial class ContractPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task Q11_DraftRejectsOccupantsOutsideTheContractOrStay()
+    {
+        await using var test = await ContractTest.StartWithAppendicesAsync(signingOpen: false);
+        var start = test.Rentals.Start;
+        var roommate = await test.Rentals.AccountAsync();
+        var stay = new ContractOccupant(Guid.NewGuid(), test.Id, roommate.Id, start.AddDays(10), start.AddDays(30), test.Clock.Now);
+        var otherId = await test.AddPendingAsync(test.Tenant, startAfterDays: 200);
+        var other = new ContractOccupant(Guid.NewGuid(), otherId, (await test.Rentals.AccountAsync()).Id, start, null, test.Clock.Now);
+        var contract = (await test.ContractAsync())!;
+        await test.Rentals.QueryAsync(db =>
+        {
+            db.Add(contract with { RentalRequestId = otherId });
+            db.AddRange(stay, other);
+            return db.SaveChangesAsync();
+        });
+
+        await RejectAsync(20, Guid.Empty);
+        await RejectAsync(20, Guid.NewGuid());
+        await RejectAsync(20, other.Id);
+        await RejectAsync(9, stay.Id);
+        await RejectAsync(10, stay.Id);
+        await RejectAsync(30, stay.Id);
+        await RejectAsync(31, stay.Id);
+        await RejectAsync(20, stay.Id, other.Id);
+
+        async Task RejectAsync(int day, params Guid[] ids)
+        {
+            Assert.Null(await test.DraftAsync(day, new(EndOccupantIds: ids)));
+            Assert.Empty(await test.RowsAsync<ContractAppendixRow>());
+            Assert.Empty(await test.RowsAsync<ContractAppendixChangeRow>());
+            Assert.Equivalent(new[] { stay, other }, await test.RowsAsync<ContractOccupant>(), strict: true);
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Q11_DraftRecordsEachEligibleOccupantOnceWithoutEndingTheStay()
+    {
+        await using var test = await ContractTest.StartWithAppendicesAsync(signingOpen: false);
+        var start = test.Rentals.Start;
+        var roommate = await test.Rentals.AccountAsync();
+        var stay = new ContractOccupant(Guid.NewGuid(), test.Id, roommate.Id, start.AddDays(19), start.AddDays(21), test.Clock.Now);
+        await test.Rentals.QueryAsync(db => { db.Add(stay); return db.SaveChangesAsync(); });
+
+        var draft = await test.DraftAsync(20, new(EndOccupantIds: [stay.Id, stay.Id]));
+        Assert.NotNull(draft);
+        Assert.Equal(stay.Id, Assert.Single(draft.Changes.EndOccupantIds!));
+        Assert.Equal(draft.Id, Assert.Single(await test.RowsAsync<ContractAppendixRow>()).Id);
+        var detail = Assert.Single(await test.RowsAsync<ContractAppendixChangeRow>());
+        Assert.Equal((draft.Id, AppendixChangeKey.Occupant, $"\"{stay.Id}\""), (detail.ContractAppendixId, detail.ChangeKey, detail.OldValue));
+        Assert.Equal(stay, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+    }
+
+    [FixtureFact(OptIn)]
     public async Task ARepeatedDraftIsStoredOnce()
     {
         await using var test = await ContractTest.StartWithAppendicesAsync(signingOpen: false);
