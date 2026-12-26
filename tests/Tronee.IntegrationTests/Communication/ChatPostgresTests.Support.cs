@@ -87,6 +87,30 @@ public sealed partial class ChatPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task OpeningACaseRequiresExactWorkspaceAndContextNames()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var tenant = await chat.AccountAsync(AuthRoles.Tenant, "Khách mẫu");
+        foreach (var (workspace, type, id) in new (string, string, Guid?)[]
+        {
+            ("99", "Kyc", null), ("0", "Kyc", null), ("tenant", "Kyc", null),
+            ("Tenant", "99", Guid.NewGuid()), ("Tenant", "0", null), ("Tenant", "kyc", null)
+        })
+        {
+            await chat.FailsAsync(tenant, HttpMethod.Post, Support, new { Workspace = workspace, ContextType = type, ContextId = id },
+                HttpStatusCode.BadRequest, "support_context_invalid");
+        }
+
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "SupportCases" """));
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "Conversations" """));
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "SupportCaseStatusHistory" """));
+
+        var opened = await OpenCaseAsync(chat, tenant, "Kyc", null);
+        Assert.Equal("Tenant", opened.GetProperty("workspace").GetString());
+        Assert.Equal("Kyc", opened.GetProperty("contextType").GetString());
+    }
+
+    [FixtureFact(OptIn)]
     public async Task ACaseNeedsASubjectThatTheRequesterMaySee()
     {
         await using var chat = await ChatFixture.StartAsync();
