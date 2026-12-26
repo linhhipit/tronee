@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json.Serialization;
 using Tronee.Api.Features.Identity;
 
 namespace Tronee.Api.Features.WorkItems;
@@ -45,7 +46,7 @@ internal static class WorkItemEndpoints
             limit ?? DefaultLimit, token);
         return Results.Ok(new WorkItemsResponse(
             [.. page.Items.Select(item => new WorkItemView(item.Id, item.Kind, item.Priority.ToString(), item.Status.ToString(),
-                item.DueAt, item.Since, item.Place, item.Target))],
+                item.DueAt, item.Since, item.Place, item.Target, item.BillingMonth, item.ExpectedDueDate))],
             new(Names(page.Actionable), Names(page.ByStatus)), page.CountsCapped, page.Next?.Write()));
     }
 
@@ -56,7 +57,9 @@ internal static class WorkItemEndpoints
         IdentityEndpoints.Problem(400, "work_items_invalid_query", "Phân trang danh sách việc không hợp lệ.");
 
     internal sealed record WorkItemView(string Id, string Kind, string Priority, string Status, DateTimeOffset? DueAt,
-        DateTimeOffset Since, WorkItemPlace? Place, WorkItemTarget Target);
+        DateTimeOffset Since, WorkItemPlace? Place, WorkItemTarget Target,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BillingMonth,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? ExpectedDueDate);
     internal sealed record WorkItemCounts(IReadOnlyDictionary<string, int> Actionable, IReadOnlyDictionary<string, int> ByStatus);
     internal sealed record WorkItemsResponse(IReadOnlyList<WorkItemView> Items, WorkItemCounts Counts, bool CountsCapped,
         string? NextCursor);
