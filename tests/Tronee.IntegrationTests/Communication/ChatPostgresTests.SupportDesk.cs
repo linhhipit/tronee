@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Identity;
 using Tronee.IntegrationTests.Files;
@@ -28,7 +29,7 @@ public sealed partial class ChatPostgresTests
         await chat.PostMessageAsync(tenant, conversation, "Cần giúp");
 
         Assert.True(Item(await chat.ReadAsync(admin, HttpMethod.Get, Desk)).GetProperty("waitsForReply").GetBoolean());
-        await MoveAsync(chat, admin, id, "Received", "InProgress");
+        await MoveAsync(chat, admin, id, "Received", "InProgress", 1);
         // Messages from before the first answer are visible, and the first answer does not need to come first.
         var asked = Item(await chat.ReadAsync(admin, HttpMethod.Get, $"{Desk}/{id}/messages"));
         Assert.Equal(("Cần giúp", false), (asked.GetProperty("body").GetString(), asked.GetProperty("isMine").GetBoolean()));
@@ -42,12 +43,12 @@ public sealed partial class ChatPostgresTests
         // A colleague answers in the same case.
         var colleague = await chat.StaffAsync("Tên thật của đồng nghiệp");
         await chat.ReadAsync(colleague, HttpMethod.Post, $"{Desk}/{id}/messages", new { Id = Guid.NewGuid(), Body = "Bổ sung" }, HttpStatusCode.Created);
-        await MoveAsync(chat, admin, id, "InProgress", "AwaitingRequester");
+        await MoveAsync(chat, admin, id, "InProgress", "AwaitingRequester", 2);
         await chat.PostMessageAsync(tenant, conversation, "Đã bổ sung");
         // An answer does not move the case, so the queue shows it.
         var waiting = Item(await chat.ReadAsync(admin, HttpMethod.Get, $"{Desk}?status=AwaitingRequester"));
         Assert.True(waiting.GetProperty("waitsForReply").GetBoolean());
-        await MoveAsync(chat, admin, id, "AwaitingRequester", "Closed");
+        await MoveAsync(chat, admin, id, "AwaitingRequester", "Closed", 3);
         await chat.FailsAsync(admin, HttpMethod.Post, $"{Desk}/{id}/messages", new { Id = Guid.NewGuid(), Body = "Muộn" }, HttpStatusCode.Conflict, "support_case_closed");
         Assert.Empty((await chat.ReadAsync(admin, HttpMethod.Get, Desk)).GetProperty("items").EnumerateArray());
 
@@ -105,6 +106,7 @@ public sealed partial class ChatPostgresTests
         var tenant = await chat.AccountAsync(AuthRoles.Tenant, "Người thuê");
 
         Assert.Equal(first, Item(await chat.ReadAsync(scoped, HttpMethod.Get, Desk)).GetProperty("id").GetGuid());
+        Assert.Equal(1L, await AuditsAsync(chat, scoped, first, "support-queue-viewed"));
         await AllowedAsync();
         await RefusedAsync(scoped, second, secondFile, HttpStatusCode.NotFound);
         // A file of another case is not reached through the case that is allowed.
@@ -148,7 +150,7 @@ public sealed partial class ChatPostgresTests
             Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
             Assert.DoesNotContain("Cần giúp", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         }
-        using (var move = await chat.SendAsync(admin, HttpMethod.Post, $"{Desk}/{first}/status", new { From = "Received", To = "InProgress" }))
+        using (var move = await chat.SendAsync(admin, HttpMethod.Post, $"{Desk}/{first}/status", new { From = "Received", To = "InProgress", Version = 1 }))
             Assert.Equal(HttpStatusCode.InternalServerError, move.StatusCode);
         Assert.Equal("Received", await chat.ScalarAsync($"""SELECT "Status" FROM "SupportCases" WHERE "Id" = '{first}' """));
 
@@ -171,7 +173,7 @@ public sealed partial class ChatPostgresTests
             {
                 (HttpMethod.Get, "", null), (HttpMethod.Get, "/messages", null), (HttpMethod.Get, $"/attachments/{file}", null),
                 (HttpMethod.Post, "/messages", new { Id = Guid.NewGuid(), Body = "Chào" }),
-                (HttpMethod.Post, "/status", new { From = "Received", To = "InProgress" })
+                (HttpMethod.Post, "/status", new { From = "Received", To = "InProgress", Version = 1 })
             })
             {
                 using var response = await chat.SendAsync(account, method, $"{Desk}/{id}{path}", body);
@@ -203,16 +205,16 @@ public sealed partial class ChatPostgresTests
             var opened = await OpenCaseAsync(chat, tenant, "Kyc", null);
             var (id, conversation) = (opened.GetProperty("id").GetGuid(), opened.GetProperty("conversationId").GetGuid());
             foreach (var (from, to) in new[] { ("Received", "Closed"), ("Received", "Received"), ("InProgress", "Closed"), ("Closed", "InProgress") })
-                await chat.FailsAsync(admin, HttpMethod.Post, $"{Desk}/{id}/status", new { From = from, To = to }, HttpStatusCode.Conflict, "support_status_conflict");
+                await chat.FailsAsync(admin, HttpMethod.Post, $"{Desk}/{id}/status", new { From = from, To = to, Version = 1 }, HttpStatusCode.Conflict, "support_status_conflict");
 
             var clicks = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ =>
-                chat.SendUntilTakenAsync(admin, $"{Desk}/{id}/status", new { From = "Received", To = "InProgress" })));
+                chat.SendUntilTakenAsync(admin, $"{Desk}/{id}/status", new { From = "Received", To = "InProgress", Version = 1 })));
             Assert.Equal([204, 409, 409], chat.Statuses(clicks));
             Assert.Equal(1L, await chat.ScalarAsync($"""SELECT count(*) FROM "Notifications" WHERE "RecipientUserId" = '{tenant.Id}' """));
 
             var sending = Enumerable.Range(0, 4).Select(_ =>
                 chat.SendUntilTakenAsync(tenant, $"{Chat}/{conversation}/messages", new { Id = Guid.NewGuid(), Body = "Chào" })).ToArray();
-            var closing = chat.SendUntilTakenAsync(admin, $"{Desk}/{id}/status", new { From = "InProgress", To = "Closed" });
+            var closing = chat.SendUntilTakenAsync(admin, $"{Desk}/{id}/status", new { From = "InProgress", To = "Closed", Version = 2 });
             var sent = await Task.WhenAll(sending);
             Assert.Equal(HttpStatusCode.NoContent, (await closing).StatusCode);
             Assert.All(sent, response => Assert.True(response.StatusCode is HttpStatusCode.Created or HttpStatusCode.Conflict));
@@ -243,9 +245,175 @@ public sealed partial class ChatPostgresTests
         Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessages" """));
     }
 
-    private static async Task MoveAsync(ChatFixture chat, Account admin, Guid id, string from, string to)
+    [FixtureFact(OptIn)]
+    public async Task DeskAuditsOnlyTheReturnedPage()
     {
-        using var response = await chat.SendAsync(admin, HttpMethod.Post, $"{Desk}/{id}/status", new { From = from, To = to });
+        await using var chat = await ChatFixture.StartAsync();
+        var admin = await chat.StaffAsync("Quản trị");
+        var tenant = await chat.AccountAsync(AuthRoles.Tenant, "Khách");
+        var last = await OpenCaseAsync(chat, tenant, "Kyc", null);
+        await chat.ExecuteAsync($"""
+            WITH conversations AS (
+                INSERT INTO "Conversations" ("Id", "Type", "CreatedAt")
+                SELECT gen_random_uuid(), 'Support', now() FROM generate_series(1, 20) RETURNING "Id"
+            ), cases AS (
+                INSERT INTO "SupportCases" ("Id", "CaseNumber", "RequesterUserId", "Workspace", "ContextType", "ConversationId", "Status", "CreatedAt")
+                SELECT gen_random_uuid(), 'MAU-' || row_number() OVER (), '{tenant.Id}', 'Tenant', 'Kyc', "Id", 'Received', now() - interval '1 day'
+                FROM conversations RETURNING "Id"
+            )
+            INSERT INTO "SupportCaseStatusHistory" ("SupportCaseId", "Sequence", "Status", "ChangedAt")
+            SELECT "Id", 1, 'Received', now() - interval '1 day' FROM cases
+            """);
+        var page = await chat.ReadAsync(admin, HttpMethod.Get, Desk);
+        Assert.Equal(20, page.GetProperty("items").GetArrayLength());
+        Assert.Equal(20L, await chat.ScalarAsync("""SELECT count(*) FROM "AdminAuditEvents" """));
+        foreach (var item in page.GetProperty("items").EnumerateArray())
+            Assert.Equal(1L, await AuditsAsync(chat, admin, item.GetProperty("id").GetGuid(), "support-queue-viewed"));
+        var id = last.GetProperty("id").GetGuid();
+        Assert.Equal(0L, await AuditsAsync(chat, admin, id, "support-queue-viewed"));
+        var rest = await chat.ReadAsync(admin, HttpMethod.Get, $"{Desk}?cursor={page.GetProperty("nextCursor").GetString()}");
+        Assert.Equal(id, Item(rest).GetProperty("id").GetGuid());
+        Assert.Equal(1L, await AuditsAsync(chat, admin, id, "support-queue-viewed"));
+        Assert.Empty((await chat.ReadAsync(admin, HttpMethod.Get, $"{Desk}?status=Closed")).GetProperty("items").EnumerateArray());
+        Assert.Equal(21L, await chat.ScalarAsync("""SELECT count(*) FROM "AdminAuditEvents" """));
+        var reasons = (string)(await chat.ScalarAsync("""SELECT string_agg("Reason", ' ') FROM "AdminAuditEvents" """))!;
+        Assert.DoesNotContain("MAU-", reasons, StringComparison.Ordinal);
+        Assert.DoesNotContain(last.GetProperty("caseNumber").GetString()!, reasons, StringComparison.Ordinal);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task DeskQueueRejectsTheWholePageWhenAuditFails()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var admin = await chat.StaffAsync("Quản trị");
+        var first = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Một"), "Kyc", null);
+        var second = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Hai"), "Kyc", null);
+        var id = second.GetProperty("id").GetGuid();
+        await chat.ExecuteAsync($"""
+            ALTER TABLE "AdminAuditEvents" ADD CONSTRAINT "CK_Fixture_BlockOne"
+            CHECK ("TargetId" <> '{id}') NOT VALID
+            """);
+        using var response = await chat.SendAsync(admin, HttpMethod.Get, Desk);
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        foreach (var item in new[] { first, second })
+        {
+            Assert.DoesNotContain(item.GetProperty("caseNumber").GetString()!, body, StringComparison.Ordinal);
+            Assert.DoesNotContain(item.GetProperty("id").GetString()!, body, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "AdminAuditEvents" """));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task DeskRejectsMissingVersion()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var admin = await chat.StaffAsync("Quản trị");
+        var opened = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Khách"), "Kyc", null);
+        var id = opened.GetProperty("id").GetGuid();
+        await chat.FailsAsync(admin, HttpMethod.Post, $"{Desk}/{id}/status", new { From = "Received", To = "InProgress" },
+            HttpStatusCode.BadRequest, "support_status_invalid");
+        Assert.Equal(1L, await chat.ScalarAsync("""SELECT count(*) FROM "SupportCaseStatusHistory" """));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task DeskRejectsOldVersionEvenAfterReturningToTheSameStatus()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var admin = await chat.StaffAsync("Quản trị");
+        var opened = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Khách"), "Kyc", null);
+        var id = opened.GetProperty("id").GetGuid();
+        await MoveAsync(chat, admin, id, "Received", "InProgress", 1);
+        await MoveAsync(chat, admin, id, "InProgress", "AwaitingRequester", 2);
+        await MoveAsync(chat, admin, id, "AwaitingRequester", "InProgress", 3);
+        await chat.FailsAsync(admin, HttpMethod.Post, $"{Desk}/{id}/status",
+            new { From = "InProgress", To = "AwaitingRequester", Version = 2 }, HttpStatusCode.Conflict, "support_status_conflict");
+        Assert.Equal(4L, await chat.ScalarAsync("""SELECT count(*) FROM "SupportCaseStatusHistory" """));
+        Assert.Equal(3L, await AuditsAsync(chat, admin, id, AdminAuditActions.SupportCaseMoved));
+        Assert.Equal(3L, await chat.ScalarAsync("""SELECT count(*) FROM "Notifications" """));
+        var item = Item(await chat.ReadAsync(admin, HttpMethod.Get, Desk));
+        Assert.Equal("InProgress", item.GetProperty("status").GetString());
+        Assert.Equal(4, item.GetProperty("version").GetInt32());
+        await MoveAsync(chat, admin, id, "InProgress", "Closed", 4);
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task DeskDetailUsesOneSnapshotWhenClosingInterruptsHistoryRead()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var admin = await chat.StaffAsync("Quản trị");
+        var opened = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Khách"), "Kyc", null);
+        var id = opened.GetProperty("id").GetGuid();
+        await MoveAsync(chat, admin, id, "Received", "InProgress", 1);
+        await using var writer = await chat.LockConversationAsync(opened.GetProperty("conversationId").GetGuid());
+        await using var transaction = await writer.BeginTransactionAsync();
+        await using var command = new NpgsqlCommand("""LOCK TABLE "SupportCaseStatusHistory" IN ACCESS EXCLUSIVE MODE""", writer);
+        await command.ExecuteNonQueryAsync();
+        var reading = chat.ReadAsync(admin, HttpMethod.Get, $"{Desk}/{id}");
+        await chat.WaitForWaiterAsync(writer);
+        command.CommandText = $"""
+            UPDATE "SupportCases" SET "Status" = 'Closed' WHERE "Id" = '{id}';
+            INSERT INTO "SupportCaseStatusHistory" ("SupportCaseId", "Sequence", "Status", "ChangedByUserId", "ChangedAt")
+            VALUES ('{id}', 3, 'Closed', '{admin.Id}', now())
+            """;
+        await command.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
+        var detail = await reading;
+        Assert.Equal(detail.GetProperty("status").GetString(), detail.GetProperty("history").EnumerateArray().Last().GetProperty("status").GetString());
+        Assert.Equal("InProgress", detail.GetProperty("status").GetString());
+        Assert.True(detail.GetProperty("canSendMessage").GetBoolean());
+        Assert.Equal(2, detail.GetProperty("version").GetInt32());
+        var closed = await chat.ReadAsync(admin, HttpMethod.Get, $"{Desk}/{id}");
+        Assert.Equal("Closed", closed.GetProperty("status").GetString());
+        Assert.False(closed.GetProperty("canSendMessage").GetBoolean());
+        Assert.Equal(3, closed.GetProperty("version").GetInt32());
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task DeskRechecksGrantAfterWaitingForTheWriter()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var opened = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Khách"), "Kyc", null);
+        var id = opened.GetProperty("id").GetGuid();
+        var admin = await chat.StaffAsync("Quản trị", scope: id);
+        Task<HttpResponseMessage> waiting;
+        await using (var writer = await chat.LockConversationAsync(opened.GetProperty("conversationId").GetGuid()))
+        {
+            waiting = chat.SendAsync(admin, HttpMethod.Post, $"{Desk}/{id}/status", new { From = "Received", To = "InProgress", Version = 1 });
+            await chat.WaitForWaiterAsync(writer);
+            await chat.ExecuteAsync($"""UPDATE "AdminPermissionGrants" SET "RevokedAt" = now() WHERE "AdminUserId" = '{admin.Id}' """);
+        }
+        using var response = await waiting;
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(NoCase, await CodeAsync(response));
+        Assert.Equal(1L, await chat.ScalarAsync("""SELECT count(*) FROM "SupportCaseStatusHistory" """));
+        Assert.Equal(0L, await AuditsAsync(chat, admin, id, AdminAuditActions.SupportCaseMoved));
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "Notifications" """));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task DeskReplyWaitingBehindClosingIsRefused()
+    {
+        await using var chat = await ChatFixture.StartAsync();
+        var opened = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Khách"), "Kyc", null);
+        var id = opened.GetProperty("id").GetGuid();
+        var admin = await chat.StaffAsync("Quản trị");
+        Task<HttpResponseMessage> waiting;
+        await using (var writer = await chat.LockConversationAsync(opened.GetProperty("conversationId").GetGuid()))
+        {
+            waiting = chat.SendAsync(admin, HttpMethod.Post, $"{Desk}/{id}/messages", new { Id = Guid.NewGuid(), Body = "Chào" });
+            await chat.WaitForWaiterAsync(writer);
+            await chat.CloseCasesAsync();
+        }
+        using var response = await waiting;
+        Assert.Equal((HttpStatusCode.Conflict, "support_case_closed"), (response.StatusCode, await CodeAsync(response)));
+        Assert.Equal(0L, await chat.ScalarAsync("""SELECT count(*) FROM "ChatMessages" """));
+        Assert.Equal(0L, await AuditsAsync(chat, admin, id, AdminAuditActions.SupportReplied));
+    }
+
+    private static async Task MoveAsync(ChatFixture chat, Account admin, Guid id, string from, string to, int version)
+    {
+        using var response = await chat.SendAsync(admin, HttpMethod.Post, $"{Desk}/{id}/status", new { From = from, To = to, Version = version });
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }
 
