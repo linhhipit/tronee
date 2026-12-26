@@ -10,7 +10,8 @@ DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
-        'ContractFiles', 'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
+        'ContractAppendices', 'ContractAppendixChanges', 'ContractFiles', 'ContractOccupants',
+        'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
         'IdentityDocumentClaims', 'InvoiceItems', 'InvoiceRevisions', 'Invoices', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
         'RefreshCredentials', 'RentalContracts', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
@@ -42,7 +43,8 @@ BEGIN
             '20261225085057_CreateRentalContracts',
             '20261225132213_CreateChatMessageAttachments',
             '20261225170549_CreateInvoices',
-            '20261225215459_CreateSupportCases'
+            '20261225215459_CreateSupportCases',
+            '20261225224613_AddContractAppendices'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -70,8 +72,19 @@ BEGIN
         ('ChatMessages', 'CK_ChatMessages_Content', 'c'),
         ('ChatMessages', 'CK_ChatMessages_Sender', 'c'),
         ('ChatMessages', 'FK_ChatMessages_SenderParticipant', 'f'),
+        ('ContractAppendices', 'CK_ContractAppendices_SigningClosed', 'c'),
+        ('ContractAppendices', 'CK_ContractAppendices_Status', 'c'),
+        ('ContractAppendices', 'FK_ContractAppendices_AuthUsers_CreatedByUserId', 'f'),
+        ('ContractAppendices', 'FK_ContractAppendices_AuthUsers_TenantUserId', 'f'),
+        ('ContractAppendices', 'FK_ContractAppendices_RentalContracts_RentalContractId', 'f'),
+        ('ContractAppendixChanges', 'CK_ContractAppendixChanges_Values', 'c'),
+        ('ContractFiles', 'CK_ContractFiles_Owner', 'c'),
         ('ContractFiles', 'CK_ContractFiles_Values', 'c'),
+        ('ContractFiles', 'FK_ContractFiles_ContractAppendices_ContractAppendixId', 'f'),
         ('ContractFiles', 'FK_ContractFiles_RentalContracts_RentalContractId', 'f'),
+        ('ContractOccupants', 'CK_ContractOccupants_Dates', 'c'),
+        ('ContractOccupants', 'FK_ContractOccupants_AuthUsers_UserId', 'f'),
+        ('ContractOccupants', 'FK_ContractOccupants_RentalContracts_RentalContractId', 'f'),
         ('ContractSignatures', 'CK_ContractSignatures_Party', 'c'),
         ('ContractSignatures', 'FK_ContractSignatures_AuthUsers_SignerUserId', 'f'),
         ('ContractSigningSessions', 'CK_ContractSigningSessions_Status', 'c'),
@@ -233,6 +246,10 @@ BEGIN
           AND indexdef LIKE 'CREATE UNIQUE INDEX%("UserId", "RoomId") WHERE ("RoomId" IS NOT NULL)'
     ) OR NOT EXISTS (
         SELECT FROM pg_indexes WHERE schemaname = 'public'
+          AND indexname = 'IX_ContractAppendixChanges_OnePerTerm'
+          AND indexdef LIKE 'CREATE UNIQUE INDEX%("ContractAppendixId", "ChangeKey") WHERE%Occupant%'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_indexes WHERE schemaname = 'public'
           AND indexname = 'IX_ContractFiles_ObjectKey'
           AND indexdef LIKE 'CREATE UNIQUE INDEX%'
     ) OR NOT EXISTS (
@@ -335,6 +352,12 @@ BEGIN
         'UPDATE "RentalPropertyAmenities" SET "AmenityId" = 1',
         'UPDATE "RoomAmenities" SET "AmenityId" = 1',
         'UPDATE "FavoriteListings" SET "CreatedAt" = now()',
+        'DELETE FROM "ContractAppendices"',
+        'UPDATE "ContractAppendixChanges" SET "NewValue" = NULL',
+        'DELETE FROM "ContractAppendixChanges"',
+        'INSERT INTO "ContractOccupants" DEFAULT VALUES',
+        'UPDATE "ContractOccupants" SET "MoveOutDate" = NULL',
+        'DELETE FROM "ContractOccupants"',
         'INSERT INTO "ContractFiles" DEFAULT VALUES',
         'UPDATE "ContractFiles" SET "ObjectKey" = NULL',
         'DELETE FROM "ContractFiles"',
@@ -389,10 +412,33 @@ BEGIN
     END IF;
     RAISE NOTICE 'PASS runtime INSERT, UPDATE, SELECT and DELETE';
     PERFORM FROM "RentalContracts", "ContractFiles", "ContractSigningSessions", "ContractSignatures";
+    PERFORM FROM "ContractAppendices", "ContractAppendixChanges", "ContractOccupants";
     RAISE NOTICE 'PASS runtime reads the contract tables';
     PERFORM FROM "Invoices", "InvoiceItems", "InvoiceRevisions";
     PERFORM FROM "SupportCases", "SupportCaseStatusHistory";
     RAISE NOTICE 'PASS runtime reads the invoice tables';
+END;
+$$;
+
+-- No appendix can be signed or applied, even by direct SQL, until the signing package removes this constraint.
+DO $$
+DECLARE
+    closed text;
+    violated text;
+BEGIN
+    FOREACH closed IN ARRAY ARRAY['PendingSignatures', 'AwaitingDocument', 'Signed', 'Applied', 'Withdrawn', 'Declined', 'Conflict'] LOOP
+        BEGIN
+            INSERT INTO "ContractAppendices" ("Id", "RentalContractId", "CreatedByUserId", "TenantUserId", "EffectiveDate", "Status", "CreatedAt")
+            VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), '2027-01-01', closed, now());
+            RAISE EXCEPTION 'Runtime unexpectedly stored an appendix with status %', closed;
+        EXCEPTION WHEN check_violation THEN
+            GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+            IF violated <> 'CK_ContractAppendices_SigningClosed' THEN
+                RAISE EXCEPTION 'Unexpected constraint % for status %', violated, closed;
+            END IF;
+        END;
+    END LOOP;
+    RAISE NOTICE 'PASS runtime cannot store an appendix past Draft and Cancelled';
 END;
 $$;
 
