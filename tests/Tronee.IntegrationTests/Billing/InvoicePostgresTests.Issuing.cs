@@ -240,6 +240,55 @@ public sealed partial class InvoicePostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task ReplayCurrentlyAcceptsOmittingAManuallyEnteredOpeningReading()
+    {
+        await using var test = await StartAsync(Mid);
+        await CheckOpeningReadingReplayAsync(test, Form(test), "120", "145.5", "121");
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task ReplayUsesTheOpeningReadingCarriedOverFromThePreviousInvoice()
+    {
+        await using var test = await StartAsync("2027-06-10T02:00:00Z");
+        await PostAsync(test, "", Form(test), HttpStatusCode.Created);
+        var may = Form(test, month: "2027-05", readings: [new { serviceTypeId = test.Power, endReading = "200" }]);
+        await CheckOpeningReadingReplayAsync(test, may, "145.5", "200", "146");
+    }
+
+    private static async Task CheckOpeningReadingReplayAsync(InvoiceTest test, Dictionary<string, object?> body,
+        string opening, string end, string wrongOpening)
+    {
+        var issued = await PostAsync(test, "", body, HttpStatusCode.Created);
+        var id = issued.GetProperty("id").GetGuid();
+        var invoices = (await test.RowsAsync<InvoiceRow>()).OrderBy(row => row.Id).ToArray();
+        var revisions = (await test.RowsAsync<InvoiceRevisionRow>()).OrderBy(row => row.InvoiceId).ToArray();
+        var items = await test.ItemsAsync();
+        var notices = await test.RowsAsync<NotificationRow>();
+        Assert.Equal(opening, items.Single(item => item.InvoiceId == id && item.ServiceTypeId == test.Power).Details.Inputs.StartReading);
+        Assert.Single(notices, row => row.Type == NotificationKind.InvoiceIssued && row.TargetId == id);
+
+        body["readings"] = new[] { new { serviceTypeId = test.Power, endReading = end } };
+        Assert.Equal(issued.GetRawText(), (await PostAsync(test, "", body, HttpStatusCode.OK)).GetRawText());
+        await AssertUnchangedAsync();
+
+        body["readings"] = new[] { Reading(test.Power, opening, end) };
+        Assert.Equal(issued.GetRawText(), (await PostAsync(test, "", body, HttpStatusCode.OK)).GetRawText());
+        await AssertUnchangedAsync();
+
+        body["readings"] = new[] { Reading(test.Power, wrongOpening, end) };
+        Assert.Equal("invoice_request_conflict", Text(await PostAsync(test, "", body, HttpStatusCode.Conflict), "code"));
+        await AssertUnchangedAsync();
+
+        async Task AssertUnchangedAsync()
+        {
+            Assert.Equal(invoices, (await test.RowsAsync<InvoiceRow>()).OrderBy(row => row.Id));
+            Assert.Equal(revisions, (await test.RowsAsync<InvoiceRevisionRow>()).OrderBy(row => row.InvoiceId));
+            Assert.Equal(items, await test.ItemsAsync());
+            Assert.Equivalent(notices, await test.RowsAsync<NotificationRow>(), strict: true);
+        }
+    }
+
+    [FixtureFact(OptIn)]
     public async Task SendingTheSameCommandAgainGivesTheSameInvoiceAndOneNotice()
     {
         await using var test = await StartAsync(Mid);
