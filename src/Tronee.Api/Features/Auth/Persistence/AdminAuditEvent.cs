@@ -20,6 +20,7 @@ internal static class AdminAuditActions
     public const string MfaReset = "mfa-reset";
     public const string PropertyApplicationViewed = "property-application-viewed";
     public const string PropertyDocumentViewed = "property-document-viewed";
+    public const string SupportQueueViewed = "support-queue-viewed";
     public const string SupportCaseViewed = "support-case-viewed";
     public const string SupportCaseMoved = "support-case-moved";
     public const string SupportMessagesViewed = "support-messages-viewed";
