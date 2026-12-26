@@ -26,6 +26,7 @@ public sealed partial class ChatPostgresTests
         var before = await SubjectsAsync();
         var opened = await OpenCaseAsync(chat, tenant, "Contract", request);
         var (id, conversation) = (opened.GetProperty("id").GetGuid(), opened.GetProperty("conversationId").GetGuid());
+        await JoinAsync(chat, admin, id);
         await chat.PostMessageAsync(tenant, conversation, "Cần giúp");
 
         Assert.True(Item(await chat.ReadAsync(admin, HttpMethod.Get, Desk)).GetProperty("waitsForReply").GetBoolean());
@@ -42,6 +43,7 @@ public sealed partial class ChatPostgresTests
         Assert.False(Item(await chat.ReadAsync(admin, HttpMethod.Get, Desk)).GetProperty("waitsForReply").GetBoolean());
         // A colleague answers in the same case.
         var colleague = await chat.StaffAsync("Tên thật của đồng nghiệp");
+        await JoinAsync(chat, colleague, id);
         await chat.ReadAsync(colleague, HttpMethod.Post, $"{Desk}/{id}/messages", new { Id = Guid.NewGuid(), Body = "Bổ sung" }, HttpStatusCode.Created);
         await MoveAsync(chat, admin, id, "InProgress", "AwaitingRequester", 2);
         await chat.PostMessageAsync(tenant, conversation, "Đã bổ sung");
@@ -98,9 +100,19 @@ public sealed partial class ChatPostgresTests
     {
         await using var s3 = await FakeS3Server.StartAsync();
         await using var chat = await ChatFixture.StartAsync(s3: s3);
-        var (first, firstConversation, firstFile, requester) = await CaseWithFileAsync("Khách một");
-        var (second, _, secondFile, _) = await CaseWithFileAsync("Khách hai");
+        var admin = await chat.StaffAsync("Toàn hệ thống");
+        var requester = await chat.AccountAsync(AuthRoles.Tenant, "Khách một");
+        var opened = await OpenCaseAsync(chat, requester, "Kyc", null);
+        var first = opened.GetProperty("id").GetGuid();
+        var firstConversation = opened.GetProperty("conversationId").GetGuid();
         var scoped = await chat.StaffAsync("Một hồ sơ", scope: first);
+        await JoinAsync(chat, scoped, first);
+        await JoinAsync(chat, admin, first);
+        var firstFile = await SendFileAsync(requester, firstConversation);
+        var another = await chat.AccountAsync(AuthRoles.Tenant, "Khách hai");
+        var secondCase = await OpenCaseAsync(chat, another, "Kyc", null);
+        var second = secondCase.GetProperty("id").GetGuid();
+        var secondFile = await SendFileAsync(another, secondCase.GetProperty("conversationId").GetGuid());
         var other = await chat.StaffAsync("Quyền khác", AdminPermissions.Catalog);
         var noMfa = await chat.StaffAsync("Chưa xác minh", mfa: false);
         var tenant = await chat.AccountAsync(AuthRoles.Tenant, "Người thuê");
@@ -121,7 +133,7 @@ public sealed partial class ChatPostgresTests
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal(0L, await chat.ScalarAsync($"""SELECT count(*) FROM "AdminAuditEvents" WHERE "TargetId" = '{second}' """));
 
-        // Having answered makes the Admin a member, which opens nothing: not here after the right is taken away, not in the chat.
+        // Membership alone opens nothing: not here after the right is taken away, not in the chat.
         await chat.ReadAsync(scoped, HttpMethod.Post, $"{Desk}/{first}/messages", new { Id = Guid.NewGuid(), Body = "Chào" }, HttpStatusCode.Created);
         await chat.ExecuteAsync($"""UPDATE "AdminPermissionGrants" SET "RevokedAt" = now() WHERE "AdminUserId" = '{scoped.Id}' """);
         await RefusedAsync(scoped, first, firstFile, HttpStatusCode.NotFound);
@@ -142,7 +154,6 @@ public sealed partial class ChatPostgresTests
         }
 
         // Without an audit there is no data.
-        var admin = await chat.StaffAsync("Toàn hệ thống");
         await chat.ExecuteAsync("""ALTER TABLE "AdminAuditEvents" ADD CONSTRAINT "CK_Fixture_NoSupport" CHECK ("Action" NOT LIKE 'support-%') NOT VALID""");
         foreach (var path in new[] { "", "/messages", $"/attachments/{firstFile}" })
         {
@@ -172,6 +183,7 @@ public sealed partial class ChatPostgresTests
             foreach (var (method, path, body) in new (HttpMethod, string, object?)[]
             {
                 (HttpMethod.Get, "", null), (HttpMethod.Get, "/messages", null), (HttpMethod.Get, $"/attachments/{file}", null),
+                (HttpMethod.Post, "/join", null),
                 (HttpMethod.Post, "/messages", new { Id = Guid.NewGuid(), Body = "Chào" }),
                 (HttpMethod.Post, "/status", new { From = "Received", To = "InProgress", Version = 1 })
             })
@@ -183,14 +195,11 @@ public sealed partial class ChatPostgresTests
             }
         }
 
-        async Task<(Guid Case, Guid Conversation, Guid File, Account Requester)> CaseWithFileAsync(string name)
+        async Task<Guid> SendFileAsync(Account requester, Guid conversation)
         {
-            var requester = await chat.AccountAsync(AuthRoles.Tenant, name);
-            var opened = await OpenCaseAsync(chat, requester, "Kyc", null);
-            var conversation = opened.GetProperty("conversationId").GetGuid();
             var message = Message((await StageAsync(chat, requester, conversation, Pdf), "bi-mat.pdf")) with { Body = "Cần giúp" };
             var sent = await chat.ReadAsync(requester, HttpMethod.Post, $"{Chat}/{conversation}/messages", message, HttpStatusCode.Created);
-            return (opened.GetProperty("id").GetGuid(), conversation, sent.GetProperty("attachments")[0].GetProperty("id").GetGuid(), requester);
+            return sent.GetProperty("attachments")[0].GetProperty("id").GetGuid();
         }
     }
 
@@ -344,6 +353,7 @@ public sealed partial class ChatPostgresTests
         var admin = await chat.StaffAsync("Quản trị");
         var opened = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Khách"), "Kyc", null);
         var id = opened.GetProperty("id").GetGuid();
+        await JoinAsync(chat, admin, id);
         await MoveAsync(chat, admin, id, "Received", "InProgress", 1);
         await using var writer = await chat.LockConversationAsync(opened.GetProperty("conversationId").GetGuid());
         await using var transaction = await writer.BeginTransactionAsync();
@@ -398,6 +408,7 @@ public sealed partial class ChatPostgresTests
         var opened = await OpenCaseAsync(chat, await chat.AccountAsync(AuthRoles.Tenant, "Khách"), "Kyc", null);
         var id = opened.GetProperty("id").GetGuid();
         var admin = await chat.StaffAsync("Quản trị");
+        await JoinAsync(chat, admin, id);
         Task<HttpResponseMessage> waiting;
         await using (var writer = await chat.LockConversationAsync(opened.GetProperty("conversationId").GetGuid()))
         {
