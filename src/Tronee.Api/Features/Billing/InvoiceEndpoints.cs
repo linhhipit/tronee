@@ -109,6 +109,10 @@ internal static class InvoiceEndpoints
         if (request.ContractId is not { } contractId || Month(request.BillingMonth) is not { } month)
             return (null, InvalidRequest("Vui lòng chọn hợp đồng và kỳ hóa đơn."));
 
+        // Preview and issue require a representable exclusive upper bound for the billing month.
+        if (month is { Year: 9999, Month: 12 })
+            return (null, InvalidRequest("Kỳ hóa đơn vượt giới hạn ngày được hỗ trợ."));
+
         var (readings, adjustments) = (request.Readings ?? [], request.Adjustments ?? []);
         if (readings.Length > MaximumRows || adjustments.Length > MaximumRows)
             return (null, InvalidRequest($"Mỗi hóa đơn có tối đa {MaximumRows} chỉ số và {MaximumRows} khoản điều chỉnh."));

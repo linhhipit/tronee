@@ -68,7 +68,9 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
             {
                 if (tx.Contract is not { } contract || !await store.IsOwnerAsync(contract.Source.Target, actorId, token))
                     return NotFound<InvoiceIssued>();
-                if (await db.Set<InvoiceRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, token) is { } earlier)
+                // Only a request for this contract can be a replay. Validate unrelated requests before any ID conflict.
+                if (await db.Set<InvoiceRow>().AsNoTracking().SingleOrDefaultAsync(row =>
+                    row.Id == id && row.RentalContractId == input.ContractId, token) is { } earlier)
                     return await IsSameCommandAsync(earlier, input, token) ? (new(id, Created: false), null) : (null, new(InvoiceRefusal.RequestConflict));
 
                 // The time is read after the locks, so a command that waited over midnight counts for the new day.
@@ -88,7 +90,7 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
         }
         catch (DbUpdateException error) when (error.InnerException is PostgresException { ConstraintName: "PK_Invoices" })
         {
-            // The same ID was used at the same time for another contract, which has other locks.
+            // Another contract already used this ID or claimed it concurrently under different locks.
             return (null, new(InvoiceRefusal.RequestConflict));
         }
     }
