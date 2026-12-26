@@ -402,10 +402,26 @@ public sealed partial class InvoicePostgresTests
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "Status" = 'AwaitingSettlement' """);
         Assert.True((await PostAsync(test, "/preview", Form(test), HttpStatusCode.OK)).GetProperty("canIssue").GetBoolean());
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "Status" = 'Active', "MonthlyRent" = 1 """);
+        await AssertHistoryRefusedAsync(test, stranger.Token);
+
+        await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 4000000 """);
+        var drafts = $"/api/landlord/contracts/{test.Contract}/appendices";
+        var id = Guid.NewGuid();
+        var draft = new { id, effectiveDate = "2027-06-01", changes = new { endDate = "2028-04-10" } };
+        using var created = await test.Rentals.SendAsync(drafts, test.Landlord.Token, draft);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.True((await PostAsync(test, "/preview", Form(test), HttpStatusCode.OK)).GetProperty("canIssue").GetBoolean());
+        await test.Rentals.ExecuteTableUpdateAsync("ContractAppendices", """ "NewEndDate" = "NewEndDate" + 1 """);
+        await AssertHistoryRefusedAsync(test, stranger.Token);
+        Assert.Equal(AppendixStatus.Draft, Assert.Single(await test.RowsAsync<ContractAppendixRow>()).Status);
+    }
+
+    private static async Task AssertHistoryRefusedAsync(InvoiceTest test, string strangerToken)
+    {
         foreach (var path in new[] { "/preview", "" })
         {
             Assert.Equal("invoice_terms_changed", Text(await PostAsync(test, path, Form(test), HttpStatusCode.Conflict), "code"));
-            Assert.Equal("invoice_contract_not_found", Text(await PostAsync(test, path, Form(test), HttpStatusCode.NotFound, stranger.Token), "code"));
+            Assert.Equal("invoice_contract_not_found", Text(await PostAsync(test, path, Form(test), HttpStatusCode.NotFound, strangerToken), "code"));
         }
         Assert.Empty(await test.RowsAsync<InvoiceRow>());
         Assert.Empty(await test.RowsAsync<InvoiceRevisionRow>());

@@ -37,7 +37,7 @@ public sealed partial class ContractPostgresTests
         Assert.Equal("CK_ContractAppendices_SigningClosed", closed.ConstraintName);
         Assert.Equal(AppendixStatus.Draft, (await test.AppendixAsync(draft.Id))!.Status);
 
-        Assert.Equal(AppendixStatus.Cancelled, (await test.AppendicesAsync(service => service.CancelAsync(test.Id, draft.Id, test.Landlord.Id)))!.Status);
+        Assert.Equal(AppendixStatus.Cancelled, (await test.CancelAsync(draft.Id))!.Status);
         Assert.Equal(AppendixStatus.Cancelled, (await test.AppendixAsync(draft.Id))!.Status);
         Assert.Equal(before, await test.ContractAsync());
         Assert.Equal(2, (await test.RowsAsync<ContractFileRow>()).Count);
@@ -113,18 +113,17 @@ public sealed partial class ContractPostgresTests
     {
         await using var test = await ContractTest.StartWithAppendicesAsync();
         var first = (await test.DraftAsync(20, new(4_500_000m)))!.Id;
-        var (submitted, late) = await test.Rentals.RaceAsync("UPDATE \"ContractAppendices\"", () => SubmitAsync(first), () => CancelAsync(first));
+        var (submitted, late) = await test.Rentals.RaceAsync("UPDATE \"ContractAppendices\"", () => SubmitAsync(first), () => test.CancelAsync(first));
         Assert.Equal((AppendixStatus.PendingSignatures, null), (submitted!.Status, late));
 
         var second = (await test.DraftAsync(20, new(4_500_000m)))!.Id;
-        var (cancelled, refused) = await test.Rentals.RaceAsync("UPDATE \"ContractAppendices\"", () => CancelAsync(second), () => SubmitAsync(second));
+        var (cancelled, refused) = await test.Rentals.RaceAsync("UPDATE \"ContractAppendices\"", () => test.CancelAsync(second), () => SubmitAsync(second));
         Assert.Equal((AppendixStatus.Cancelled, null), (cancelled!.Status, refused));
         Assert.Equal((AppendixStatus.PendingSignatures, AppendixStatus.Cancelled),
             ((await test.AppendixAsync(first))!.Status, (await test.AppendixAsync(second))!.Status));
         Assert.Equal(2, await test.NoticesAsync(NotificationKind.AppendixReady));
 
         Task<ContractAppendixView?> SubmitAsync(Guid id) => test.AppendicesAsync(service => service.SubmitAsync(test.Id, id, test.Landlord.Id));
-        Task<ContractAppendixView?> CancelAsync(Guid id) => test.AppendicesAsync(service => service.CancelAsync(test.Id, id, test.Landlord.Id));
     }
 
     [FixtureFact(OptIn)]
@@ -295,7 +294,11 @@ public sealed partial class ContractPostgresTests
         }
 
         public Task<ContractAppendixView?> DraftAsync(int daysAfterStart, AppendixChanges changes, Guid? id = null) =>
-            AppendicesAsync(service => service.DraftAsync(Id, id ?? Guid.NewGuid(), Landlord.Id, Rentals.Start.AddDays(daysAfterStart), changes));
+            AppendicesAsync(async service => await service.DraftAsync(Id, id ?? Guid.NewGuid(), Landlord.Id, Rentals.Start.AddDays(daysAfterStart),
+                changes) is { Outcome: AppendixOutcome.Drafted } drafted ? drafted.Appendix : null);
+
+        public Task<ContractAppendixView?> CancelAsync(Guid id) =>
+            AppendicesAsync(async service => (await service.CancelAsync(Id, id, Landlord.Id)).Appendix);
 
         public Task<ContractAppendixView?> AppendixAsync(Guid id) => AppendicesAsync(service => service.GetAsync(Id, id, Landlord.Id));
 
@@ -322,7 +325,8 @@ public sealed partial class ContractPostgresTests
 
         public bool IsEligibleIncomingTenant(Guid userId) => true;
 
-        public bool CanCommitEndDate(IRentalTransaction rental, Guid rentalRequestId, RentalTarget target, DateOnly start, DateOnly endExclusive) => true;
+        public Task<bool> CanCommitEndDateAsync(Guid rentalRequestId, RentalTarget target, DateOnly start, DateOnly endExclusive,
+            CancellationToken cancellationToken) => Task.FromResult(true);
 
         public TenantTransferFacts? GetTransferFacts(IRentalTransaction rental, Guid rentalRequestId, Guid depositId, IReadOnlyList<Guid> invoiceIds) =>
             new(8_000_000m, [.. Invoices.Where(invoice => invoiceIds.Contains(invoice.InvoiceId))]);
