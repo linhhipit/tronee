@@ -111,18 +111,38 @@ internal sealed class InvoiceStore(TroneeDbContext db)
             IssuedAt = now
         };
         db.Add(invoice);
+        await SaveRevisionAsync(invoice, items, issuedByUserId, token);
+        return invoice;
+    }
+
+    public async Task ReviseAsync(InvoiceRow invoice, Guid actorId, InvoiceDraft draft, DateOnly? due, DateTimeOffset now, CancellationToken token)
+    {
+        RequireTransaction();
+        var next = invoice with
+        {
+            Revision = checked(invoice.Revision + 1),
+            DueDate = due,
+            Status = draft.Calculation.PaymentRequired ? InvoiceStatus.Unpaid : InvoiceStatus.NoPaymentRequired,
+            IssuedAt = now,
+            EditingStartedAt = null
+        };
+        db.Entry(invoice).CurrentValues.SetValues(next);
+        await SaveRevisionAsync(next, Items(draft, next.Id, next.Revision, now), actorId, token);
+    }
+
+    private async Task SaveRevisionAsync(InvoiceRow invoice, InvoiceItemRow[] items, Guid issuedByUserId, CancellationToken token)
+    {
         db.Add(new InvoiceRevisionRow
         {
-            InvoiceId = id,
+            InvoiceId = invoice.Id,
             Revision = invoice.Revision,
-            IssuedAt = now,
+            IssuedAt = invoice.IssuedAt,
             IssuedByUserId = issuedByUserId,
             DueDate = invoice.DueDate
         });
         db.AddRange(items);
         await db.SaveChangesAsync(token);
         db.ChangeTracker.Clear();
-        return invoice;
     }
 
     private static InvoiceItemRow[] Items(InvoiceDraft draft, Guid invoiceId, int revision, DateTimeOffset now)

@@ -19,7 +19,7 @@ internal sealed record InvoiceInput(Guid ContractId, DateOnly BillingMonth, IRea
 internal enum InvoiceRefusal
 {
     ContractNotFound, ContractNotBillable, PeriodUnavailable, TermsChanged, AlreadyIssued, TooEarly, ReadingConflict,
-    RequestConflict, Incomplete
+    RequestConflict, Incomplete, NotFound, Locked, RevisionConflict, NotEditing, EditConflict
 }
 
 internal sealed record InvoiceRefused(InvoiceRefusal Reason, Guid? InvoiceId = null, DateOnly? IssuableFrom = null,
@@ -31,13 +31,14 @@ internal sealed record InvoiceFormIssue(string Code, Guid? ServiceTypeId, int? A
 internal sealed record InvoiceMeter(Guid ServiceTypeId, string Name, string Unit, decimal UnitPrice, string? StartReading, bool StartReadingLocked);
 
 internal sealed record InvoicePreview(bool CanIssue, DateOnly PeriodStart, DateOnly PeriodEnd, DateOnly? DueDate, DateOnly IssuableFrom,
-    long? Total, IReadOnlyList<InvoiceLine> Items, IReadOnlyList<InvoiceMeter> Meters, IReadOnlyList<InvoiceFormIssue> Issues);
+    long? Total, IReadOnlyList<InvoiceLine> Items, IReadOnlyList<InvoiceMeter> Meters, IReadOnlyList<InvoiceFormIssue> Issues,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? CurrentDueDate = null);
 
 internal sealed record InvoiceIssued(Guid Id, bool Created);
 
 /// <summary>Calculates an invoice for the landlord and issues it. Both use <see cref="PrepareAsync"/>, so they cannot disagree.</summary>
-internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, ContractTransactions contracts,
-    BusinessNotificationPublisher notifications, TimeProvider clock)
+internal sealed partial class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, ContractTransactions contracts,
+    BusinessNotificationPublisher notifications, NotificationPublisher notices, InvoiceQueries queries, TimeProvider clock)
 {
     /// <summary>Stores nothing. It takes the locks of the contract, so it reads one consistent state of terms and prices.</summary>
     public async Task<(InvoicePreview? Preview, InvoiceRefused? Refused)> PreviewAsync(Guid actorId, InvoiceInput input, CancellationToken token) =>
@@ -48,13 +49,18 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
             if (prepared is null)
                 return (null, refused);
 
-            var early = !InvoiceStore.HasEnded(prepared.Source, now);
-            var lines = prepared.Draft.Lines.Select(line =>
-                InvoiceQueries.Line(InvoiceItemRow.From(line, Guid.Empty, Guid.Empty, 0)) with { Id = null });
-            return (new(prepared.Issues.Count == 0 && !early, prepared.Period.Start, prepared.Period.End, prepared.DueDate, prepared.Period.End,
-                prepared.Draft.Calculation.TotalVnd, [.. lines], prepared.Meters,
-                early ? [.. prepared.Issues, NotYet(prepared.Period.End)] : prepared.Issues), null);
+            return (Preview(prepared, now), null);
         }, token, NotFound<InvoicePreview>(), target => HistoryMismatchAsync<InvoicePreview>(target, actorId, token));
+
+    private static InvoicePreview Preview(Prepared prepared, DateTimeOffset now)
+    {
+        var early = !InvoiceStore.HasEnded(prepared.Source, now);
+        var lines = prepared.Draft.Lines.Select(line =>
+            InvoiceQueries.Line(InvoiceItemRow.From(line, Guid.Empty, Guid.Empty, 0)) with { Id = null });
+        return new(prepared.Issues.Count == 0 && !early, prepared.Period.Start, prepared.Period.End, prepared.DueDate, prepared.Period.End,
+            prepared.Draft.Calculation.TotalVnd, [.. lines], prepared.Meters,
+            early ? [.. prepared.Issues, NotYet(prepared.Period.End)] : prepared.Issues);
+    }
 
     /// <summary>
     /// Creates and issues one invoice in its own transaction. The client chooses the ID, so sending the same command again
@@ -78,10 +84,8 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
                 var (prepared, refused) = await PrepareAsync(contract, actorId, input, now, token);
                 if (prepared is null)
                     return (null, refused);
-                if (!InvoiceStore.HasEnded(prepared.Source, now))
-                    return (null, new(InvoiceRefusal.TooEarly, IssuableFrom: prepared.Period.End, Issues: [NotYet(prepared.Period.End)]));
-                if (prepared.Issues.Count != 0)
-                    return (null, new(prepared.HasReadingConflict ? InvoiceRefusal.ReadingConflict : InvoiceRefusal.Incomplete, Issues: prepared.Issues));
+                if (PublicationError(prepared, now) is { } error)
+                    return (null, error);
 
                 var invoice = await store.IssueAsync(id, actorId, contract, prepared.Source, prepared.Draft, now, token);
                 await notifications.PublishAsync(id, new(id, prepared.Source.PropertyId, invoice.BillToUserId), cancelled: false, now, token);
@@ -95,8 +99,16 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
         }
     }
 
+    private static InvoiceRefused? PublicationError(Prepared prepared, DateTimeOffset now)
+    {
+        if (!InvoiceStore.HasEnded(prepared.Source, now))
+            return new(InvoiceRefusal.TooEarly, IssuableFrom: prepared.Period.End, Issues: [NotYet(prepared.Period.End)]);
+        return prepared.Issues.Count == 0 ? null :
+            new(prepared.HasReadingConflict ? InvoiceRefusal.ReadingConflict : InvoiceRefusal.Incomplete, Issues: prepared.Issues);
+    }
+
     private async Task<(Prepared? Prepared, InvoiceRefused? Refused)> PrepareAsync(RentalContract? contract, Guid actorId, InvoiceInput input,
-        DateTimeOffset now, CancellationToken token)
+        DateTimeOffset now, CancellationToken token, Guid? replacing = null)
     {
         if (contract is null || !await store.IsOwnerAsync(contract.Source.Target, actorId, token))
             return (null, new(InvoiceRefusal.ContractNotFound));
@@ -112,7 +124,9 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
         var payer = source.Terms[0].BillToUserId;
         var existing = await db.Set<InvoiceRow>().Where(row => row.RentalContractId == contract.RentalRequestId && row.BillToUserId == payer &&
             row.BillingMonth == input.BillingMonth && row.Status != InvoiceStatus.Cancelled).Select(row => (Guid?)row.Id).SingleOrDefaultAsync(token);
-        if (existing is not null)
+        if (replacing is not null && existing != replacing)
+            return (null, new(InvoiceRefusal.TermsChanged));
+        if (existing is not null && replacing is null)
             return (null, new(InvoiceRefusal.AlreadyIssued, existing));
 
         var period = (Start: source.Terms[0].Start, End: source.Terms[^1].EndExclusive);
@@ -137,13 +151,13 @@ internal sealed class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, Con
             opening.GetValueOrDefault(price.ServiceTypeId), opening.ContainsKey(price.ServiceTypeId)))]), null);
     }
 
-    // Compared with the first revision, because a later one holds what the landlord changed afterwards.
-    private async Task<bool> IsSameCommandAsync(InvoiceRow invoice, InvoiceInput input, CancellationToken token)
+    // Creation retries compare with the first revision. Edit retries compare with the revision they published.
+    private async Task<bool> IsSameCommandAsync(InvoiceRow invoice, InvoiceInput input, CancellationToken token, int revision = 1)
     {
         if (invoice.RentalContractId != input.ContractId || invoice.BillingMonth != input.BillingMonth)
             return false;
 
-        var items = await db.Set<InvoiceItemRow>().AsNoTracking().Where(item => item.InvoiceId == invoice.Id && item.Revision == 1)
+        var items = await db.Set<InvoiceItemRow>().AsNoTracking().Where(item => item.InvoiceId == invoice.Id && item.Revision == revision)
             .OrderBy(item => item.Id).ToListAsync(token);
         var metered = items.Where(item => item.Details.Inputs.EndReading is not null).ToDictionary(item => item.ServiceTypeId!.Value,
             item => item.Details.Inputs);
