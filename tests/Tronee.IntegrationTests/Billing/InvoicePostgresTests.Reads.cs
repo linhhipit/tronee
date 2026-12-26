@@ -119,7 +119,7 @@ public sealed partial class InvoicePostgresTests
         {
             test.Rentals.Clock.Now = DateTimeOffset.Parse(at, CultureInfo.InvariantCulture);
             var (listed, late) = await test.Rentals.ServiceAsync<InvoiceQueries, (InvoicePage, InvoicePage)>(async queries =>
-                (await queries.ListAsync(InvoiceSide.Tenant, test.Tenant.Id, new(null, null, null, false), 0, default),
+                (await queries.ListAsync(InvoiceSide.Tenant, test.Tenant.Id, new(null, null, null, null), 0, default),
                     await queries.ListAsync(InvoiceSide.Tenant, test.Tenant.Id, new(null, null, null, true), 0, default)));
             Assert.Equal((at, overdue, overdue ? 1 : 0), (at, Assert.IsType<TenantInvoice>(Assert.Single(listed.Items)).IsOverdue, late.Total));
         }
@@ -129,14 +129,80 @@ public sealed partial class InvoicePostgresTests
     public async Task OnlyAnUnpaidInvoiceCanBeOverdue()
     {
         await using var test = await IssuedAsync();
+        Assert.Equal((0, 1, 1), await OverdueAsync());
         await test.Rentals.ExecuteTableUpdateAsync("Invoices", """ "DueDate" = '2020-01-05' """);
-        Assert.Equal(1, await TotalAsync(test, $"{Tenants}?overdue=true", test.Tenant.Token));
+        Assert.Equal((1, 0, 1), await OverdueAsync());
         await test.Rentals.ExecuteTableUpdateAsync("Invoices", """
             "Status" = 'Cancelled', "CancelledAt" = now(), "CancellationReason" = 'Nhập sai'
             """);
-        Assert.Equal(0, await TotalAsync(test, $"{Tenants}?overdue=true", test.Tenant.Token));
+        Assert.Equal((0, 1, 1), await OverdueAsync());
         Assert.False((await SingleAsync(test, Tenants, test.Tenant.Token)).GetProperty("isOverdue").GetBoolean());
-        Assert.Equal(1, await TotalAsync(test, $"{Tenants}?overdue=false", test.Tenant.Token));
+
+        async Task<(int Overdue, int Others, int All)> OverdueAsync() => (await TotalAsync(test, $"{Tenants}?overdue=true", test.Tenant.Token),
+            await TotalAsync(test, $"{Tenants}?overdue=false", test.Tenant.Token), await TotalAsync(test, Tenants, test.Tenant.Token));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task AFormerTenantSeesTheContractStatusOfThePeriodTheySigned()
+    {
+        await using var test = await IssuedAsync();
+        var invoice = (await test.RowsAsync<InvoiceRow>()).Single().Id;
+        var incoming = await test.Rentals.AccountAsync();
+        // The period they signed has begun. The one of the contract now has ended.
+        await test.Rentals.ExecuteTableUpdateAsync("RentalRequests", """ "DesiredStartDate" = '2026-01-01', "ExpectedEndDate" = '2090-01-01' """);
+        await test.Rentals.ExecuteTableUpdateAsync("RentalContracts",
+            $""" "PrimaryTenantUserId" = '{incoming.Id}', "StartDate" = '2026-01-01', "EndDate" = '2026-02-01' """);
+
+        foreach (var (contracts, invoices, account, expected) in new[] { ("/api/contracts", Tenants, test.Tenant, "Active"),
+            ("/api/landlord/contracts", Landlords, test.Landlord, "AwaitingHandover") })
+        {
+            Assert.Equal(expected, Text(await test.Rentals.ReadAsync($"{contracts}/{test.Contract}", account.Token), "status"));
+            Assert.Equal(expected, Text(await test.Rentals.ReadAsync($"{invoices}/{invoice}", account.Token), "contractStatus"));
+            Assert.Equal(expected, Text(await SingleAsync(test, invoices, account.Token), "contractStatus"));
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Inv10_AnInvoiceOfZeroIsReadWithoutADueDate()
+    {
+        await using var test = await InvoiceTest.StartAsync(new(2027, 3, 10), new(2028, 3, 10));
+        await test.IssueAsync(April, "2027-05-10T02:00:00Z", [new(test.Power, "1", "1")], [new("Miễn kỳ này", -4_060_000)]);
+        foreach (var (path, token) in new[] { (Tenants, test.Tenant.Token), (Landlords, test.Landlord.Token) })
+        {
+            var listed = await SingleAsync(test, $"{path}?status=NoPaymentRequired&overdue=false", token);
+            Assert.Equal(("NoPaymentRequired", "0", null, null, "False"), (Text(listed, "status"), Text(listed, "total"), Text(listed, "dueDate"),
+                Text(listed, "paidAt"), Text(listed, "isOverdue")));
+            Assert.Equal(4, (await test.Rentals.ReadAsync($"{path}/{Text(listed, "id")}", token)).GetProperty("items").GetArrayLength());
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task TheInvoiceOfAWholeHouseHasNoRoom()
+    {
+        await using var test = await InvoiceTest.StartAsync(new(2027, 3, 10), new(2028, 3, 10), whole: true);
+        await test.IssueAsync(April, "2027-05-10T02:00:00Z", [new(test.Power, "1", "2")]);
+        foreach (var (path, token) in new[] { (Tenants, test.Tenant.Token), (Landlords, test.Landlord.Token) })
+        {
+            var listed = await SingleAsync(test, path, token);
+            var place = (await test.Rentals.ReadAsync($"{path}/{Text(listed, "id")}", token)).GetProperty("place");
+            Assert.Equal((null, null, "Nhà mẫu"), (Text(place, "roomId"), Text(place, "roomNumber"), Text(place, "propertyName")));
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task AnAdminReadsNoInvoiceOnEitherSide()
+    {
+        await using var test = await IssuedAsync();
+        var id = (await test.RowsAsync<InvoiceRow>()).Single().Id;
+        var admin = await test.Rentals.AccountAsync(AuthRoles.Admin);
+        foreach (var path in new[] { Tenants, Landlords, $"{Tenants}/{id}", $"{Landlords}/{id}" })
+            Assert.Equal((path, HttpStatusCode.Forbidden, "invoice_action_forbidden"), await AskAsync(path));
+
+        async Task<(string, HttpStatusCode, string?)> AskAsync(string path)
+        {
+            var (status, code) = await ProblemAsync(test, path, admin.Token);
+            return (path, status, code);
+        }
     }
 
     [FixtureFact(OptIn)]

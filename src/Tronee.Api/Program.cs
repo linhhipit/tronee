@@ -180,7 +180,7 @@ public static class Program
                 : WorkItemEndpoints.OwnsPath(http.Request.Path)
                 ? WorkItemEndpoints.FrameworkProblem(http.Response.StatusCode)
                 : InvoiceEndpoints.OwnsPath(http.Request.Path)
-                ? InvoiceEndpoints.FrameworkProblem(http.Response.StatusCode)
+                ? InvoiceEndpoints.FrameworkProblem(http.Request, http.Response.StatusCode)
                 : kycSimulated && KycEndpoints.OwnsPath(http.Request.Path)
                     ? KycEndpoints.FrameworkProblem(http.Response.StatusCode)
                     : Results.Problem(statusCode: http.Response.StatusCode,

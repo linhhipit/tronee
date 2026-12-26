@@ -4,6 +4,7 @@ using Tronee.Api.Features.Billing.Domain;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental.Domain;
+using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Infrastructure;
 
 namespace Tronee.Api.Features.Billing.Persistence;
@@ -21,18 +22,17 @@ internal sealed class InvoiceStore(TroneeDbContext db)
     public async Task<InvoiceSource?> ReadSourceAsync(RentalContract contract, DateOnly billingMonth, CancellationToken token)
     {
         RequireTransaction();
+        if (!IsBillable(contract))
+            throw new InvalidOperationException("Only a contract that both parties have signed and that is not completed can be billed.");
         // Changes of terms have no history in the database yet. Billing a changed contract by the signed terms would be wrong.
-        if (contract.Terms != contract.Source.Terms || contract.PrimaryTenantUserId != contract.Source.TenantUserId)
+        if (HasChangedTerms(contract))
             throw new NotSupportedException("The contract terms changed after signing and their history is not stored yet.");
 
         var terms = contract.BillingTerms(billingMonth, billingMonth.AddMonths(1));
         if (terms.Count == 0)
             return null;
 
-        var target = contract.Source.Target;
-        var propertyId = target.Kind == RentalTargetKind.Room
-            ? await db.Set<RoomRow>().Where(room => room.Id == target.Id).Select(room => room.RentalPropertyId).SingleAsync(token)
-            : target.Id;
+        var propertyId = await PropertyIdAsync(contract.Source.Target, token);
         var prices = await db.Set<PropertyServicePriceRow>().AsNoTracking().Include(row => row.Publication)
             .Where(row => row.RentalPropertyId == propertyId)
             .OrderBy(row => row.ServiceTypeId).ThenBy(row => row.EffectiveFrom).ToListAsync(token);
@@ -42,11 +42,59 @@ internal sealed class InvoiceStore(TroneeDbContext db)
         return new(propertyId, billingMonth, terms, contract.Source.MaxOccupants, [.. prices.Select(price => price.ToDomain())], services);
     }
 
+    /// <summary>
+    /// From the last signature, the same rule as <see cref="ContractAppendixService.GetBillingTermsAsync"/>, until the contract is
+    /// completed. A final invoice is still possible while the deposit is settled.
+    /// </summary>
+    public static bool IsBillable(RentalContract contract) =>
+        contract is { Session.Stage: SigningStage.Completed, Status: not RentalContractStatus.Completed };
+
+    /// <summary>Tenants pay in arrears: from 00:00 in Vietnam of the day on which the billed period ends (D57-187).</summary>
+    public static bool HasEnded(InvoiceSource source, DateTimeOffset now) =>
+        RentalContract.LocalDate(now) >= source.Terms[^1].EndExclusive;
+
+    public static bool HasChangedTerms(RentalContract contract) =>
+        contract.Terms != contract.Source.Terms || contract.PrimaryTenantUserId != contract.Source.TenantUserId;
+
+    /// <summary>The landlord of an invoice is the present owner of the place, the same rule as for reading it.</summary>
+    public async Task<bool> IsOwnerAsync(RentalTarget target, Guid userId, CancellationToken token)
+    {
+        var propertyId = await PropertyIdAsync(target, token);
+        return await db.Set<PropertyRow>().AnyAsync(row => row.Id == propertyId && row.OwnerUserId == userId, token);
+    }
+
+    /// <summary>
+    /// The meter values that invoices in force of this room or house already state at the start and at the end of a period,
+    /// whichever contract they belong to.
+    /// </summary>
+    public async Task<(Dictionary<Guid, string> Opening, Dictionary<Guid, string> Closing)> ReadBoundariesAsync(
+        RentalContract contract, DateOnly start, DateOnly end, CancellationToken token)
+    {
+        RequireTransaction();
+        var target = contract.Source.Target;
+        var isRoom = target.Kind == RentalTargetKind.Room;
+        var items = await (from item in db.Set<InvoiceItemRow>().AsNoTracking()
+                           join invoice in db.Set<InvoiceRow>() on item.InvoiceId equals invoice.Id
+                           join request in db.Set<RentalRequestRow>() on invoice.RentalContractId equals request.Id
+                           where item.Revision == invoice.Revision && invoice.Status != InvoiceStatus.Cancelled &&
+                               (isRoom ? request.RoomId == target.Id : request.RentalPropertyId == target.Id) &&
+                               item.ServiceTypeId != null && (item.PeriodEnd == start || item.PeriodStart == end)
+                           select item).ToListAsync(token);
+        return (Values(items.Where(item => item.PeriodEnd == start), inputs => inputs.EndReading),
+            Values(items.Where(item => item.PeriodStart == end), inputs => inputs.StartReading));
+
+        static Dictionary<Guid, string> Values(IEnumerable<InvoiceItemRow> items, Func<InvoiceItemInputs, string?> value) =>
+            items.Where(item => value(item.Details.Inputs) is not null).GroupBy(item => item.ServiceTypeId!.Value)
+                .ToDictionary(group => group.Key, group => value(group.First().Details.Inputs)!);
+    }
+
     /// <summary>Stores a new invoice, which is issued at once.</summary>
     public async Task<InvoiceRow> IssueAsync(Guid id, Guid issuedByUserId, RentalContract contract, InvoiceSource source,
         InvoiceDraft draft, DateTimeOffset now, CancellationToken token)
     {
         RequireTransaction();
+        if (!HasEnded(source, now))
+            throw new InvalidOperationException("An invoice is issued only after its period ends.");
         var items = Items(draft, id, revision: 1, now);
         var paymentRequired = draft.Calculation.PaymentRequired;
         var invoice = new InvoiceRow
@@ -85,6 +133,13 @@ internal sealed class InvoiceStore(TroneeDbContext db)
         // The time part of the ID rises by one per line, so ordering by ID gives the lines in the order of the invoice.
         return [.. draft.Lines.Select((line, index) =>
             InvoiceItemRow.From(line, Guid.CreateVersion7(now.AddMilliseconds(index)), invoiceId, revision))];
+    }
+
+    private async Task<Guid> PropertyIdAsync(RentalTarget target, CancellationToken token)
+    {
+        return target.Kind == RentalTargetKind.Room
+            ? await db.Set<RoomRow>().Where(room => room.Id == target.Id).Select(room => room.RentalPropertyId).SingleAsync(token)
+            : target.Id;
     }
 
     // The number is random, so that one payer cannot work out how many invoices others have.

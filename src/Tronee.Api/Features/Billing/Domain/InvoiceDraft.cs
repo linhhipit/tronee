@@ -1,5 +1,6 @@
 using System.Globalization;
 using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Features.Billing.Domain;
 
@@ -20,7 +21,12 @@ internal sealed record InvoiceSource(
     IReadOnlyList<BillingTermSlice> Terms,
     int? RoomCapacity,
     IReadOnlyList<ServicePriceVersion> PriceHistory,
-    IReadOnlyDictionary<Guid, BilledServiceType> ServiceTypes);
+    IReadOnlyDictionary<Guid, BilledServiceType> ServiceTypes)
+{
+    /// <summary>The prices in force in the billing month.</summary>
+    public IReadOnlyList<ServicePriceVersion> Prices { get; } = [.. PriceHistory.Where(price => price.EffectiveFrom <= BillingMonth &&
+        (price.EffectiveToExclusive is null || BillingMonth < price.EffectiveToExclusive))];
+}
 
 internal sealed record InvoiceDraftLine(
     InvoiceItemType Type, Guid? ServiceTypeId, string Description, DateOnly PeriodStart, DateOnly PeriodEnd,
@@ -28,6 +34,7 @@ internal sealed record InvoiceDraftLine(
 
 internal sealed record InvoiceDraft(InvoiceCalculationResult Calculation, IReadOnlyList<InvoiceDraftLine> Lines)
 {
+    public const int MaximumDescriptionLength = 255;
     private const string RentDescription = "Giá thuê";
 
     /// <summary>
@@ -55,8 +62,7 @@ internal sealed record InvoiceDraft(InvoiceCalculationResult Calculation, IReadO
                 InvoiceUnits.Month, null, line));
         }
 
-        var prices = source.PriceHistory.Where(price => price.EffectiveFrom <= month &&
-            (price.EffectiveToExclusive is null || month < price.EffectiveToExclusive)).ToArray();
+        var prices = source.Prices;
         var usages = new List<ServiceUsage>();
         foreach (var price in prices)
         {
@@ -93,6 +99,8 @@ internal sealed record InvoiceDraft(InvoiceCalculationResult Calculation, IReadO
         {
             var key = $"3:{index.ToString("D4", CultureInfo.InvariantCulture)}";
             adjustments.Add(new(key, charge.AmountVnd));
+            if (!PropertySubmission.IsText(charge.Description, MaximumDescriptionLength))
+                issues.Add(new(InvoiceIssueCode.InvalidDescription, key));
             lines.Add(key, line => new(charge.AmountVnd < 0 ? InvoiceItemType.Deduction : InvoiceItemType.Surcharge, null,
                 charge.Description, period.Start!.Value, period.EndExclusive!.Value, "", null, line));
         }
@@ -109,6 +117,14 @@ internal sealed record InvoiceDraft(InvoiceCalculationResult Calculation, IReadO
                 [.. result.Issues, .. issues.Except(result.Issues)]), []);
         return new(result, [.. result.Lines.Select(line => lines[line.LineKey](line))]);
     }
+
+    /// <summary>The service or the position of the adjustment that an issue of <see cref="Create"/> is about.</summary>
+    public static (Guid? ServiceTypeId, int? ChargeIndex) Subject(string? lineKey) => lineKey switch
+    {
+        ['3', ':', .. var index] => (null, int.Parse(index, NumberStyles.None, CultureInfo.InvariantCulture)),
+        ['2', ':', .. var rest] => (Guid.ParseExact(rest.Split(':')[0], "D"), null),
+        _ => (Guid.TryParseExact(lineKey, "D", out var id) ? id : null, null)
+    };
 
     private static BillingDays Days(BillingTermSlice slice) => new(slice.Start, slice.EndExclusive);
     private static string ServiceKey(Guid id) => id.ToString("D");
