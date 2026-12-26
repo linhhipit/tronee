@@ -147,6 +147,9 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
                 LIMIT {UnreadCap}) AS counted
         ) AS unread
         WHERE me."UserId" = {userId} AND me."LeftAt" IS NULL
+          AND (c."Type" <> 'Support' OR EXISTS (
+              SELECT 1 FROM "SupportCases" AS support
+              WHERE support."ConversationId" = c."Id" AND support."RequesterUserId" = me."UserId"))
         """);
 
     private sealed record InboxRow(Guid Id, string Title, bool IsSupport, DateTimeOffset ActivityAt, DateTimeOffset? LastSentAt, string? Preview,
