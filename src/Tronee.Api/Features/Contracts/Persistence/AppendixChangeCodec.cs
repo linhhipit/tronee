@@ -83,6 +83,8 @@ internal static class AppendixChangeCodec
                     incoming = New<Guid>(row);
                     break;
                 case AppendixChangeKey.TransferTerms when New<StoredTransfer>(row) is { Version: TransferVersion } terms:
+                    if (terms.AssumedInvoices is null || terms.AssumedInvoices.Any(invoice => invoice is null))
+                        throw Unreadable(row);
                     transfer = terms;
                     break;
                 default:
