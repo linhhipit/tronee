@@ -17,11 +17,14 @@ internal sealed record IssuedInvoiceEvidence(Guid InvoiceId, string InvoiceNumbe
     internal string Reference => FormattableString.Invariant($"invoice/{InvoiceId:D}/revision/{Revision}");
 }
 
-// T06's current facts keep only the states for earlier invoices. Retain the actual references for the async adapter.
+// T06's current facts keep only the states for earlier invoices. Billing retains their references in Evidence.
 internal sealed record HandoverInvoices(FinalInvoiceFacts Facts, IReadOnlyList<IssuedInvoiceEvidence> Evidence);
 
-internal sealed class FinalInvoiceSource(TroneeDbContext db)
+internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSource
 {
+    public async Task<FinalInvoiceFacts> GetAsync(RentalContract contract, CancellationToken token) =>
+        (await ReadAsync(contract, token)).Facts;
+
     // Call inside TransactLockedAsync after applying due appendices. The target and request locks prevent new issues.
     // No T08 dispute source yet. These facts alone cannot authorize settlement.
     internal async Task<HandoverInvoices> ReadAsync(RentalContract contract, CancellationToken token)
