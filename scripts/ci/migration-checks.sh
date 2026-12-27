@@ -9,7 +9,7 @@ DO $$
 DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
-        'Amenities', 'AuthSessions', 'AuthUsers', 'BankAccountConnections', 'BankAccounts', 'BankTransactions',
+        'Amenities', 'AuthSessions', 'AuthUsers', 'BankAccountConnections', 'BankAccounts', 'BankTransactionConflicts', 'BankTransactions',
         'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
         'ContractAppendices', 'ContractAppendixChanges', 'ContractFiles', 'ContractOccupants',
         'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
@@ -47,7 +47,8 @@ BEGIN
             '20261225215459_CreateSupportCases',
             '20261225224613_AddContractAppendices',
             '20261227015548_CreatePayments',
-            '20261227055358_PreservePaymentInstants'
+            '20261227055358_PreservePaymentInstants',
+            '20261227112315_RetainBankTransactionConflicts'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -388,6 +389,37 @@ FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
 JOIN pg_namespace n ON n.oid = r.relnamespace
 WHERE n.nspname = 'public' ORDER BY r.relname, c.conname;
 
+DO $check$
+DECLARE
+    tbl oid := 'public."BankTransactionConflicts"'::regclass;
+    col text;
+    parent text;
+BEGIN
+    FOR col,parent IN VALUES ('BankTransactionId','BankTransactions'),('PaymentRequestId','PaymentRequests') LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid=tbl AND a.attname=col
+            JOIN pg_attribute b ON b.attrelid=c.confrelid AND b.attname='Id'
+            WHERE c.conrelid=tbl AND c.contype='f' AND c.convalidated AND c.confdeltype='r'
+            AND c.confrelid=format('public.%I',parent)::regclass
+            AND c.conkey=ARRAY[a.attnum] AND c.confkey=ARRAY[b.attnum]
+            AND a.attnotnull=(col='BankTransactionId')
+        ) THEN RAISE EXCEPTION 'Missing conflict FK %',col; END IF;
+    END LOOP;
+    FOREACH col IN ARRAY ARRAY['BankTransactionId','PaymentRequestId','ReportedInvoiceId','ReportedDepositId'] LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_index i JOIN pg_attribute a ON a.attrelid=tbl AND a.attname=col
+            WHERE i.indrelid=tbl AND i.indisvalid AND i.indisready AND NOT i.indisunique
+            AND i.indnatts=1 AND i.indkey[0]=a.attnum AND i.indpred IS NULL
+        ) THEN RAISE EXCEPTION 'Missing conflict index %',col; END IF;
+    END LOOP;
+    IF (SELECT count(*) FROM pg_constraint WHERE conrelid=tbl AND contype='c' AND convalidated
+        AND conname IN ('CK_BankTransactionConflicts_Values','CK_BankTransactionConflicts_Instants')) <> 2 THEN
+        RAISE EXCEPTION 'Missing conflict checks';
+    END IF;
+END;
+$check$;
+
 SELECT * FROM public."__EFMigrationsHistory" ORDER BY "MigrationId";
 SQL
 }
@@ -493,7 +525,7 @@ BEGIN
     PERFORM FROM "Invoices", "InvoiceItems", "InvoiceRevisions";
     IF EXISTS (
         SELECT FROM (VALUES ('BankAccounts', false), ('BankAccountConnections', false),
-                            ('PaymentRequests', true), ('BankTransactions', true)) AS perms(tab, can_insert)
+                            ('PaymentRequests', true), ('BankTransactions', true), ('BankTransactionConflicts', true)) AS perms(tab, can_insert)
         WHERE NOT has_table_privilege(format('public.%I', tab), 'SELECT')
            OR has_table_privilege(format('public.%I', tab), 'INSERT') <> can_insert
            OR has_table_privilege(format('public.%I', tab), 'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
@@ -504,6 +536,30 @@ BEGIN
     RAISE NOTICE 'PASS runtime reads the invoice tables';
 END;
 $$;
+
+DO $check$
+DECLARE
+    tbl oid := 'public."BankTransactionConflicts"'::regclass;
+    op text;
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname='tronee_runtime' AND (rolsuper OR rolbypassrls))
+        OR pg_has_role('tronee_runtime', (SELECT relowner FROM pg_class WHERE oid=tbl), 'USAGE')
+        OR has_schema_privilege('tronee_runtime','public','CREATE')
+        OR NOT has_schema_privilege('tronee_runtime','public','USAGE') THEN
+        RAISE EXCEPTION 'Unexpected runtime role or schema privileges';
+    END IF;
+    FOREACH op IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] LOOP
+        IF has_table_privilege('tronee_runtime',tbl,op) IS DISTINCT FROM (op IN ('SELECT','INSERT'))
+            OR has_table_privilege('tronee_runtime',tbl,op || ' WITH GRANT OPTION') THEN
+            RAISE EXCEPTION 'Unexpected conflict privilege %',op;
+        END IF;
+    END LOOP;
+    IF has_any_column_privilege('tronee_runtime',tbl,'UPDATE, REFERENCES')
+        OR has_any_column_privilege('tronee_runtime',tbl,'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION') THEN
+        RAISE EXCEPTION 'Unexpected conflict column privileges';
+    END IF;
+END;
+$check$;
 
 -- No appendix can be signed or applied, even by direct SQL, until the signing package removes this constraint.
 DO $$
