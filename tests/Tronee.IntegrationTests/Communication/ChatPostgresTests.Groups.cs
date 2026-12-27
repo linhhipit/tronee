@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.IntegrationTests.Files;
 
@@ -230,6 +231,27 @@ public sealed partial class ChatPostgresTests
         var sent = await chat.ReadAsync(owner, HttpMethod.Post, $"{path}/messages", message, HttpStatusCode.Created);
         var gap = sent.GetProperty("id").GetGuid();
         var file = sent.GetProperty("attachments")[0].GetProperty("id").GetGuid();
+
+        async Task AssertOutsideGroupAsync(HttpMethod method, string url, object? body = null)
+        {
+            var problem = await chat.ReadAsync(tenant, method, url, body, HttpStatusCode.NotFound);
+            Assert.Equal(MissingGroup, problem.GetProperty("code").GetString());
+            var json = JsonSerializer.Serialize(problem);
+            Assert.DoesNotContain(JsonSerializer.Serialize(message.Body).Trim('"'), json, StringComparison.Ordinal);
+            Assert.DoesNotContain("test.pdf", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("%PDF", json, StringComparison.Ordinal);
+            Assert.DoesNotContain(Convert.ToBase64String(Pdf), json, StringComparison.Ordinal);
+        }
+
+        await AssertOutsideGroupAsync(HttpMethod.Get, $"{path}/messages");
+        await AssertOutsideGroupAsync(HttpMethod.Get, $"{path}/attachments/{file}");
+        await AssertOutsideGroupAsync(HttpMethod.Post, $"{path}/read", new { MessageId = gap });
+        Assert.Equal(1L, await chat.ScalarAsync($"""
+            SELECT CASE WHEN count(*) = 1 AND bool_and("LeftAt" IS NOT NULL AND "LastReadMessageId" IS NULL)
+                        THEN 1::bigint ELSE 0 END
+            FROM "ConversationParticipants" WHERE "ConversationId" = '{id}' AND "UserId" = '{tenant.Id}'
+            """));
+
         await ChangeAsync(chat, owner, id, tenant, true);
 
         var view = await chat.ReadAsync(tenant, HttpMethod.Get, path);
