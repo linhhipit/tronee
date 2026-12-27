@@ -199,4 +199,64 @@ public sealed partial class ChatPostgresTests
             return (result.GetProperty("id").GetGuid(), result.GetProperty("attachments")[0].GetProperty("id").GetGuid());
         }
     }
+
+    [FixtureFact(OptIn)]
+    public async Task Chat03_ClockRollbackImmediatelyAfterLeavingKeepsGapMessagePrivate()
+    {
+        await using var storage = await FakeS3Server.StartAsync();
+        await using var chat = await ChatFixture.StartAsync(s3: storage);
+        var owner = await chat.AccountAsync(AuthRoles.Landlord, "Chủ khu");
+        var tenant = await chat.AccountAsync(AuthRoles.Tenant, "Người thuê");
+        var place = await chat.ListingAsync(owner.Id);
+        await LeaseAsync(chat, place, tenant);
+        var group = await chat.ReadAsync(owner, HttpMethod.Post, $"{Groups}/{place.PropertyId}", null, HttpStatusCode.Created);
+        var id = group.GetProperty("id").GetGuid();
+        var path = $"{Chat}/{id}";
+        var before = await chat.PostMessageAsync(owner, id, "Trước khi rời");
+        await ChangeAsync(chat, tenant, id, tenant, false);
+
+        // The clock ran an hour ahead at departure, then rolled back before the next send.
+        // Advancing the last message by one microsecond would still place it inside the old membership.
+        await chat.ExecuteAsync($"""
+            UPDATE "ConversationParticipants" SET "LeftAt" = "LeftAt" + interval '1 hour'
+            WHERE "ConversationId" = '{id}' AND "UserId" = '{tenant.Id}' AND "LeftAt" IS NOT NULL
+            """);
+        Assert.Equal(1L, await chat.ScalarAsync($"""
+            SELECT count(*) FROM "ConversationParticipants"
+            WHERE "ConversationId" = '{id}' AND "UserId" = '{tenant.Id}'
+              AND "LeftAt" >= (SELECT max("SentAt") FROM "ChatMessages" WHERE "ConversationId" = '{id}') + interval '1 hour'
+            """));
+        var message = Message((await StageAsync(chat, owner, id, Pdf), "test.pdf")) with { Body = "Trong lúc vắng" };
+        var sent = await chat.ReadAsync(owner, HttpMethod.Post, $"{path}/messages", message, HttpStatusCode.Created);
+        var gap = sent.GetProperty("id").GetGuid();
+        var file = sent.GetProperty("attachments")[0].GetProperty("id").GetGuid();
+        await ChangeAsync(chat, owner, id, tenant, true);
+
+        var view = await chat.ReadAsync(tenant, HttpMethod.Get, path);
+        Assert.Equal("Trước khi rời", view.GetProperty("lastMessage").GetProperty("preview").GetString());
+        Assert.Equal(0, view.GetProperty("unreadCount").GetInt32());
+        await chat.FailsAsync(tenant, HttpMethod.Get, $"{path}/attachments/{file}", null, HttpStatusCode.NotFound, "chat_attachment_not_found");
+        await chat.FailsAsync(tenant, HttpMethod.Post, $"{path}/read", new { MessageId = gap }, HttpStatusCode.NotFound, "chat_message_not_found");
+        Assert.Equal(1L, await chat.ScalarAsync($"""
+            SELECT count(*) FROM "ConversationParticipants" old
+            JOIN "ConversationParticipants" active ON active."ConversationId" = old."ConversationId" AND active."UserId" = old."UserId"
+            JOIN "ChatMessages" m ON m."ConversationId" = old."ConversationId"
+            JOIN "ChatMessageAttachments" a ON a."ChatMessageId" = m."Id"
+            WHERE old."ConversationId" = '{id}' AND old."UserId" = '{tenant.Id}' AND m."Id" = '{gap}' AND a."Id" = '{file}'
+              AND old."LeftAt" <= m."SentAt" AND m."SentAt" < active."JoinedAt"
+              AND active."LeftAt" IS NULL AND active."LastReadMessageId" IS NULL
+            """));
+
+        var after = await chat.PostMessageAsync(owner, id, "Sau khi vào lại");
+        var page = await chat.ReadAsync(tenant, HttpMethod.Get, $"{path}/messages");
+        Assert.Equal([before, after], page.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("id").GetGuid()));
+        view = await chat.ReadAsync(tenant, HttpMethod.Get, path);
+        Assert.Equal(1, view.GetProperty("unreadCount").GetInt32());
+        using var read = await chat.SendAsync(tenant, HttpMethod.Post, $"{path}/read", new { MessageId = after });
+        Assert.Equal(HttpStatusCode.NoContent, read.StatusCode);
+        Assert.Equal(1L, await chat.ScalarAsync($"""
+            SELECT count(*) FROM "ConversationParticipants"
+            WHERE "ConversationId" = '{id}' AND "UserId" = '{tenant.Id}' AND "LeftAt" IS NULL AND "LastReadMessageId" = '{after}'
+            """));
+    }
 }
