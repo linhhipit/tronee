@@ -17,7 +17,7 @@ using Tronee.IntegrationTests.Rentals;
 
 namespace Tronee.IntegrationTests.Payments;
 
-public sealed class PaymentPostgresTests
+public sealed partial class PaymentPostgresTests
 {
     private const string OptIn = "TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE";
 
