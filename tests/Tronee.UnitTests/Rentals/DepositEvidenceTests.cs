@@ -33,7 +33,7 @@ public sealed class DepositEvidenceTests
         var deposit = fixture.Deposits[id];
         fixture.ReadEvidence = _ => new ClosedIntakePendingReview(id);
         foreach (var instant in new[] { deposit.PaymentDeadlineAt.AddTicks(-1), deposit.PaymentDeadlineAt,
-            deposit.ReconciliationEndsAt.AddTicks(-1) })
+            deposit.PaymentDeadlineAt.AddHours(2).AddTicks(-1) })
         {
             fixture.Clock.Now = instant;
             Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
@@ -43,7 +43,7 @@ public sealed class DepositEvidenceTests
             Assert.Equal(deposit, fixture.Deposits[id]);
         }
 
-        fixture.Clock.Now = deposit.ReconciliationEndsAt.AddTicks(ticks);
+        fixture.Clock.Now = deposit.PaymentDeadlineAt.AddHours(2).AddTicks(ticks);
         Assert.Equal(RentalOutcome.ReconciliationUnavailable,
             (await fixture.Service.ApplyReconciledTransactionAsync(id, Guid.NewGuid())).Outcome);
         Assert.Equal(RentalRequestStatus.Accepted, fixture.Requests[id].Status);
@@ -78,7 +78,7 @@ public sealed class DepositEvidenceTests
     {
         var id = await fixture.AcceptNewAsync();
         var deposit = fixture.Deposits[id];
-        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        fixture.Clock.Now = deposit.PaymentDeadlineAt.AddHours(2);
         fixture.Deposits[id] = fault switch
         {
             "foreign-deposit" => RentalDeposit.Open(Guid.NewGuid(), deposit.CreatedAt),
@@ -109,7 +109,7 @@ public sealed class DepositEvidenceTests
     {
         var id = await fixture.AcceptNewAsync();
         var deposit = fixture.Deposits[id];
-        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        fixture.Clock.Now = deposit.PaymentDeadlineAt.AddHours(2);
         using var cancellation = new CancellationTokenSource();
         fixture.ReadEvidence = _ =>
         {
@@ -262,7 +262,7 @@ public sealed class DepositEvidenceTests
         Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
         Assert.Equal(RentalOutcome.ReconciliationUnavailable,
             (await fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant)).Outcome);
-        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        fixture.Clock.Now = deposit.PaymentDeadlineAt.AddHours(2);
         Assert.Equal(RentalOutcome.ReconciliationUnavailable,
             (await fixture.Service.ApplyReconciledTransactionAsync(id, receipt)).Outcome);
         Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
@@ -282,7 +282,7 @@ public sealed class DepositEvidenceTests
     {
         var id = await fixture.AcceptNewAsync();
         var deposit = fixture.Deposits[id];
-        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        fixture.Clock.Now = deposit.PaymentDeadlineAt.AddHours(2);
         fixture.ReadEvidence = _ => throw new IOException();
         await Assert.ThrowsAsync<IOException>(() => fixture.Service.ReconcileDepositAsync(id));
         Assert.Equal(deposit, fixture.Deposits[id]);

@@ -382,7 +382,7 @@ public sealed class RentalRequestTests
         var id = await fixture.AcceptNewAsync();
         fixture.Unresolved.Add(id);
         fixture.UnresolvedAtDeadline.Add(id);
-        fixture.Clock.Now = fixture.Deposits[id].ReconciliationEndsAt;
+        fixture.Clock.Now = fixture.Deposits[id].PaymentDeadlineAt.AddHours(2);
         Assert.Equal(RentalOutcome.Expired, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
         Assert.Equal(RentalRequestStatus.Expired, fixture.Requests[id].Status);
         Assert.Empty(fixture.Jobs);
