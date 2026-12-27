@@ -128,8 +128,17 @@ public static class Program
         builder.AddSupportApi();
         builder.AddWorkItemsApi();
 
-        builder.Services.AddPaymentStoreWithClosedIntake();
+        var validatePayments = builder.Services.AddPaymentStoreWithClosedIntake();
         var app = builder.Build();
+        try
+        {
+            validatePayments();
+        }
+        catch
+        {
+            ((IDisposable)app).Dispose();
+            throw;
+        }
 
         if (forwarding is not null)
         {
