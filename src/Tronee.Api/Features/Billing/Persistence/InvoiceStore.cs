@@ -15,6 +15,13 @@ namespace Tronee.Api.Features.Billing.Persistence;
 /// </summary>
 internal sealed class InvoiceStore(TroneeDbContext db)
 {
+    // FOR UPDATE cannot protect an ID until issuance inserts the row. Observers take this same lock first.
+    internal static Task LockIssuanceAsync(TroneeDbContext db, Guid id, CancellationToken token)
+    {
+        var key = $"payment-invoice:{id:N}";
+        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", token);
+    }
+
     // Without 0, O, 1, I, L and U, so that a number read aloud or copied by hand stays the same.
     private const string NumberAlphabet = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 

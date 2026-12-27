@@ -80,6 +80,7 @@ internal sealed partial class InvoiceIssuing(TroneeDbContext db, InvoiceStore st
                     row.Id == id && row.RentalContractId == input.ContractId, token) is { } earlier)
                     return await IsSameCommandAsync(earlier, input, token) ? (new(id, Created: false), null) : (null, new(InvoiceRefusal.RequestConflict));
 
+                await InvoiceStore.LockIssuanceAsync(db, id, token);
                 // The time is read after the locks, so a command that waited over midnight counts for the new day.
                 var now = clock.GetUtcNow();
                 var (prepared, refused) = await PrepareAsync(contract, actorId, input, now, token);
