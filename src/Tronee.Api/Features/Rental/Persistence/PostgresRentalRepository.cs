@@ -125,6 +125,10 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                 .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, deposit.Status)
                     .SetProperty(row => row.UpdatedAt, deposit.UpdatedAt), cancellationToken);
             if (updated == 0)
+            {
+                // Match PaymentStore.LockObligationsAsync only on creation. An update already holds the row.
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({$"payment-deposit:{deposit.RentalRequestId:N}"}, 0))", cancellationToken);
                 await InsertAsync(new RentalDepositRow
                 {
                     RentalRequestId = deposit.RentalRequestId,
@@ -133,6 +137,7 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                     CreatedAt = deposit.CreatedAt,
                     UpdatedAt = deposit.UpdatedAt
                 }, cancellationToken);
+            }
         }
 
         public async Task<DepositReconciliation?> ReadDepositReconciliationAsync(Guid rentalRequestId, CancellationToken cancellationToken)
