@@ -110,6 +110,7 @@ public sealed partial class PropertyPostgresTests
         HttpStatusCode status, string code)
     {
         Assert.Equal(status, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
         var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(code, problem.GetProperty("code").GetString());
         var body = Plain(problem);
