@@ -109,7 +109,9 @@ public sealed record ContractSigningView(Guid RentalRequestId, Guid? SessionId, 
         ? "Hệ thống đang kiểm tra và khôi phục tài liệu hợp đồng của bạn."
         : null;
 
-    public IReadOnlyList<string> RecoveryActions => StatusMessage is null
+    public IReadOnlyList<string> RecoveryActions => ActionsFor(Stage);
+
+    internal static IReadOnlyList<string> ActionsFor(SigningStage stage) => MessageFor(stage) is null
         ? []
         : ["Theo dõi tiến độ", "Liên hệ hỗ trợ"];
 }

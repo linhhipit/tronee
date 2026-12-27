@@ -31,7 +31,7 @@ internal sealed record LandlordContract(Guid Id, string Status, string? TenantDi
     RentalPlaceSummary Place, ContractReadTerms Terms, decimal DepositAmount, ContractSigningState Signing,
     IReadOnlyList<ContractDocument> Documents, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
-internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
+internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider clock)
 {
     private const int PageSize = 20;
 
@@ -57,9 +57,7 @@ internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
             return null;
 
         var contract = record.Contract;
-        var session = await ContractPersistence.Sessions(db, id).SingleOrDefaultAsync(token);
-        var signatures = session is null ? [] : await db.Set<ContractSignatureRow>().AsNoTracking()
-            .Where(signature => signature.SigningSessionId == session.Id).ToListAsync(token);
+        var signing = await ReadSigningAsync(contract, record.Request.ApplicantUserId, record.LandlordId, token);
         var documents = !SeesDocuments(side, actorId, record) ? [] :
             await db.Set<ContractFileRow>().AsNoTracking().Where(file => file.RentalContractId == id)
                 .OrderBy(file => file.CreatedAt).ThenBy(file => file.Id)
@@ -68,17 +66,12 @@ internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
         var status = Status(record, RentalContract.LocalDate(clock.GetUtcNow()));
         var terms = new ContractReadTerms(record.StartDate, record.EndDate, record.MonthlyRent, record.PaymentDay, record.Occupants,
             record.Request.RulesTextSnapshot);
-        var stage = session?.Status ??
-            (contract.DocumentIssueEscalated ? SigningStage.OperationalReview : SigningStage.DocumentRecovery);
-        var signing = new ContractSigningState(stage.ToString(), contract.SigningDeadlineAt, SignedAt(SignerParty.Tenant),
-            SignedAt(SignerParty.Landlord), ContractSigningView.MessageFor(stage));
+        var state = new ContractSigningState(signing.Stage, signing.DeadlineAt, signing.TenantSignedAt, signing.LandlordSignedAt, signing.Message);
         return side == ContractSide.Tenant
             ? new TenantContract(id, status, Relationship(record, actorId), Name(record.LandlordName), Place(record), terms,
-                record.Request.DepositAmountSnapshot, signing, documents, contract.CreatedAt, contract.UpdatedAt)
+                record.Request.DepositAmountSnapshot, state, documents, contract.CreatedAt, contract.UpdatedAt)
             : new LandlordContract(id, status, Name(record.TenantName), Place(record), terms,
-                record.Request.DepositAmountSnapshot, signing, documents, contract.CreatedAt, contract.UpdatedAt);
-
-        DateTimeOffset? SignedAt(SignerParty party) => signatures.SingleOrDefault(signature => signature.SignerParty == party)?.SignedAt;
+                record.Request.DepositAmountSnapshot, state, documents, contract.CreatedAt, contract.UpdatedAt);
     }
 
     /// <summary>The record of a document this person may open, or null.</summary>
@@ -127,6 +120,7 @@ internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
             WardName = ward!.Name,
             ProvinceName = ward.Province.Name,
             TenantName = tenant.DisplayName,
+            LandlordId = landlord.Id,
             LandlordName = landlord.DisplayName
         };
 
@@ -182,6 +176,7 @@ internal sealed class ContractQueries(TroneeDbContext db, TimeProvider clock)
         public string? WardName { get; init; }
         public string? ProvinceName { get; init; }
         public string? TenantName { get; init; }
+        public Guid LandlordId { get; init; }
         public string? LandlordName { get; init; }
     }
 }
