@@ -231,7 +231,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 groups = (
-    ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 59),
+    ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 60),
     ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 56),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 55),
