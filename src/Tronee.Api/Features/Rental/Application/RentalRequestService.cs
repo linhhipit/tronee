@@ -209,7 +209,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 return RentalOutcome.Expired;
             if (request.Status != RentalRequestStatus.Accepted || deposit.Status != RentalDepositStatus.PendingPayment ||
                 deposit.CreatedAt == default || deposit.PaymentDeadlineAt - deposit.CreatedAt != TimeSpan.FromHours(24) ||
-                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > now || now - deposit.PaymentDeadlineAt < TimeSpan.FromHours(2))
+                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > now || !deposit.HasReconciliationWindowEnded(now))
                 return RentalOutcome.ReconciliationUnavailable;
 
             await ExpireDepositAsync(tx, request, deposit, now, token);
@@ -284,7 +284,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             return RentalOutcome.Held;
         if (request.Status != RentalRequestStatus.Accepted || deposit.Status != RentalDepositStatus.PendingPayment)
             return RentalOutcome.InvalidState;
-        if (now >= deposit.ReconciliationEndsAt || (now >= deposit.PaymentDeadlineAt &&
+        if (deposit.HasReconciliationWindowEnded(now) || (now >= deposit.PaymentDeadlineAt &&
             (!reconciliation.HasUnresolvedTransfer || !reconciliation.WasUnresolvedAtPaymentDeadline)))
         {
             await ExpireDepositAsync(tx, request, deposit, now, token);
@@ -491,7 +491,8 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
 
     private static bool IsWithinReconciliationWindow(ReconciledDepositTransaction receipt, RentalDeposit deposit,
         bool wasUnresolvedAtDeadline) =>
-        receipt.ReconciledAt <= deposit.PaymentDeadlineAt || (wasUnresolvedAtDeadline && receipt.ReconciledAt < deposit.ReconciliationEndsAt);
+        receipt.ReconciledAt <= deposit.PaymentDeadlineAt ||
+        (wasUnresolvedAtDeadline && !deposit.HasReconciliationWindowEnded(receipt.ReconciledAt));
 
     private static bool IsInPaymentWindow(ReconciledDepositTransaction receipt, RentalDeposit deposit) =>
         receipt.ReceivedAt >= deposit.CreatedAt && receipt.ReceivedAt <= deposit.PaymentDeadlineAt &&

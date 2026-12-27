@@ -81,9 +81,11 @@ internal sealed record RentalDeposit
     public Guid RentalRequestId { get; }
     public DateTimeOffset CreatedAt { get; }
     public DateTimeOffset PaymentDeadlineAt { get; }
-    public DateTimeOffset ReconciliationEndsAt => PaymentDeadlineAt.AddHours(2);
     public RentalDepositStatus Status { get; private init; }
     public DateTimeOffset UpdatedAt { get; private init; }
+
+    public bool HasReconciliationWindowEnded(DateTimeOffset at) =>
+        at - PaymentDeadlineAt >= TimeSpan.FromHours(2);
 
     public static RentalDeposit Open(Guid id, DateTimeOffset now) =>
         new(id, now, now.AddHours(24), RentalDepositStatus.PendingPayment, now);
