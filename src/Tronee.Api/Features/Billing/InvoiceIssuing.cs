@@ -38,7 +38,8 @@ internal sealed record InvoiceIssued(Guid Id, bool Created);
 
 /// <summary>Calculates an invoice for the landlord and issues it. Both use <see cref="PrepareAsync"/>, so they cannot disagree.</summary>
 internal sealed partial class InvoiceIssuing(TroneeDbContext db, InvoiceStore store, ContractTransactions contracts,
-    BusinessNotificationPublisher notifications, NotificationPublisher notices, InvoiceQueries queries, TimeProvider clock)
+    BusinessNotificationPublisher notifications, NotificationPublisher notices, InvoiceQueries queries, TimeProvider clock,
+    IInvoicePaymentSource? payments = null)
 {
     /// <summary>Stores nothing. It takes the locks of the contract, so it reads one consistent state of terms and prices.</summary>
     public async Task<(InvoicePreview? Preview, InvoiceRefused? Refused)> PreviewAsync(Guid actorId, InvoiceInput input, CancellationToken token) =>
