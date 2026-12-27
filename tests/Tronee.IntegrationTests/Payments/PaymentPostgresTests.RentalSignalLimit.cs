@@ -34,14 +34,40 @@ public sealed partial class PaymentPostgresTests
     {
         await using var fixture = await StartRentalSignalAsync();
         var rental = await AcceptedRentalAsync(fixture, await fixture.AccountAsync());
-        await OpenLimitRequestAsync(rental);
+        var request = await OpenLimitRequestAsync(rental);
         var before = await NoticeIdsAsync(fixture);
-        fixture.Clock.Now = await LimitAsync(fixture);
+        var payments = await PaymentVersionsAsync(fixture);
+        var limit = await LimitAsync(fixture);
+        fixture.Clock.Now = limit;
         await fixture.ExecuteTableAsync("BankTransactions", "RENAME TO unavailable");
         var error = await Assert.ThrowsAsync<PostgresException>(() => RetryLimitAsync(rental));
         Assert.Equal(PostgresErrorCodes.UndefinedTable, error.SqlState);
         await AssertRentalStateAsync(rental, RentalRequestStatus.Accepted, RentalDepositStatus.PendingPayment);
         Assert.Equal(before, await NoticeIdsAsync(fixture));
+        Assert.Equal(limit, await LimitAsync(fixture));
+
+        await fixture.ExecuteTableAsync("unavailable", "RENAME TO \"BankTransactions\"");
+        await AssertEvidenceAsync();
+        fixture.Clock.Now = limit.AddMicroseconds(1);
+        Assert.Equal(1, await fixture.SweepAsync());
+        var added = await RentalLimitRace_CheckAsync(rental, request, before);
+        var after = await NoticeIdsAsync(fixture);
+        Assert.Equal(before.Concat(added).Order(), after);
+        await AssertEvidenceAsync();
+
+        fixture.Clock.Now = limit.AddMinutes(7);
+        Assert.Equal(0, await fixture.SweepAsync());
+        Assert.Equal(added, await RentalLimitRace_CheckAsync(rental, request, before));
+        Assert.Equal(after, await NoticeIdsAsync(fixture));
+        await AssertEvidenceAsync();
+
+        async Task AssertEvidenceAsync()
+        {
+            Assert.Equal(limit, await LimitAsync(fixture));
+            Assert.Equal(DepositPaymentState.UnresolvedRequest, await ReadDepositAsync(rental));
+            Assert.Equal(payments, await PaymentVersionsAsync(fixture));
+            Assert.False(await rental.RunAsync(db => db.Set<BankTransactionConflictRow>().AnyAsync()));
+        }
     }
 
     private enum LimitSignal { Request, Candidate, Mismatch }

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Tronee.Api.Features.Rental.Domain;
 
 namespace Tronee.Api.Features.Payments.Domain;
@@ -14,16 +15,42 @@ internal sealed record CreditBindingKey(Guid TransactionId, Guid RequestId, Guid
 internal sealed record CreditBindingRequest(Guid Id, Guid ConnectionId, string ReferenceCode,
     PaymentScope Scope, decimal Amount, DateTimeOffset? CreatedAt);
 
+internal sealed record CreditSourceEntry(Guid EvidenceId, CreditSourceIdentity? Source);
+
+internal sealed record CreditSourceHistory(Guid TransactionId, Guid ConnectionId, string ExternalTransactionId,
+    Guid Version, int? ReceiptCount, int? PendingCount, ImmutableArray<CreditSourceEntry?> Entries)
+{
+    internal bool Matches(CreditBindingKey key)
+    {
+        if (TransactionId != key.TransactionId || Version != key.Version ||
+            ConnectionId != key.ConnectionId || ExternalTransactionId != key.ExternalTransactionId ||
+            PendingCount != 0 || Entries.IsDefaultOrEmpty || ReceiptCount != Entries.Length)
+            return false;
+
+        var found = false;
+        foreach (var entry in Entries)
+        {
+            if (entry is null || entry.EvidenceId == Guid.Empty || entry.Source != key.PinnedSource)
+                return false;
+
+            found |= entry.EvidenceId == key.EvidenceId;
+        }
+        return found;
+    }
+}
+
 // Observation uses the original transaction and the account resolved from its connection.
 // ConflictCount covers the original and all related obligations. Unknown history stays null.
 internal sealed record CreditBindingSnapshot(Guid Version, Guid TransactionId, Guid? LinkedRequestId,
     TransferReview Review, int? ConflictCount, CreditObservation Observation, VerifiedCredit? Evidence,
     CreditBindingRequest Request, RentalDeposit Deposit, decimal DepositAmount, Guid FundAccountId,
-    CreditSourceIdentity? AuthenticatedSource);
+    CreditSourceIdentity? AuthenticatedSource, CreditSourceHistory? SourceHistory);
 
 // Server-only, never bound from a callback. Read authenticated evidence and current stored
 // facts together. Load AuthenticatedSource from the attestation independently of the
-// server's prior pin. Change Version whenever any fact or the replay history changes.
+// server's prior pin. Include every authenticated receipt for the connection and external
+// transaction ID, even replays and other evidence IDs. Count receipts independently of the
+// projection. Return null if coverage is uncertain. Change Version on any fact/history change.
 internal interface ICreditBindingSource
 {
     CreditBindingSnapshot? Read(CreditBindingKey key);
@@ -46,6 +73,7 @@ internal static class CreditBinding
             pinned.ConnectionId != key.ConnectionId || source.Read(key) is not
             {
                 ConflictCount: 0,
+                SourceHistory: { } history,
                 Review: TransferReview.Candidate,
                 Evidence: { } proof,
                 Request: { Scope: { } scope, CreatedAt: { } created } request,
@@ -64,6 +92,10 @@ internal static class CreditBinding
             request.Amount != snapshot.DepositAmount || string.IsNullOrWhiteSpace(request.ReferenceCode) ||
             observation.CreatedAt != created || created < deposit.CreatedAt ||
             observation.Deadline != deposit.PaymentDeadlineAt)
+            return null;
+
+        // Even a legitimate configuration rotation needs review for the same transaction.
+        if (!history.Matches(key))
             return null;
 
         var assessment = observation.Assess(proof);
