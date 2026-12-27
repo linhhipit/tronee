@@ -22,6 +22,14 @@ internal sealed partial class PaymentStore
         this.intake = intake ?? throw new ArgumentNullException(nameof(intake));
     }
 
+    private IPaymentIntakeBlocks CheckedIntake()
+    {
+        if (intake is IScopedPaymentIntakeBlocks scoped && !ReferenceEquals(scoped.Context, db))
+            throw new InvalidOperationException("IPaymentIntakeBlocks must be bound to the current TroneeDbContext.");
+
+        return intake ?? throw new InvalidOperationException("Payment intake is closed.");
+    }
+
     private async Task<bool> BlocksDepositAsync(Guid id, CancellationToken token) =>
-        intake is not null && (await intake.FindDepositsAsync(db, [id], token)).Contains(id);
+        intake is not null && (await CheckedIntake().FindDepositsAsync(db, [id], token)).Contains(id);
 }

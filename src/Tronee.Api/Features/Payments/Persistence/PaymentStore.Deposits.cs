@@ -23,7 +23,7 @@ internal sealed partial class PaymentStore
                 (IsolationLevel.ReadCommitted or IsolationLevel.RepeatableRead))
                 throw new InvalidOperationException("Expected a read committed or repeatable read transaction.");
             // A classification committed between reads must be visible on at least one side.
-            blocked = await intake.FindDepositsAsync(db, rentalRequestIds, token)
+            blocked = await CheckedIntake().FindDepositsAsync(db, rentalRequestIds, token)
                 ?? throw new InvalidOperationException("Missing payment intake coverage.");
         }
 

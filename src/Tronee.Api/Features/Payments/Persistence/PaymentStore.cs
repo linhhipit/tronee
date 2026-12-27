@@ -32,7 +32,7 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
             throw new InvalidOperationException("Expected the current invoice revision.");
 
         // Even an old reference can still receive funds. There is no verified close operation yet.
-        if (intake is not null && await intake.BlocksInvoiceAsync(db, invoiceId, cancellationToken) ||
+        if (intake is not null && await CheckedIntake().BlocksInvoiceAsync(db, invoiceId, cancellationToken) ||
             await db.Set<BankTransactionRow>().AnyAsync(row => row.ReportedInvoiceId == invoiceId, cancellationToken) ||
             await db.Set<BankTransactionConflictRow>().AnyAsync(row => row.ReportedInvoiceId == invoiceId, cancellationToken))
             return InvoiceQrState.Reconciliation;
@@ -72,7 +72,7 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
 
         // ObserveAsync also takes the reference lock before the obligation row.
         await LockReferenceAsync(destination.ConnectionId, destination.ReferenceCode, token);
-        if (intake is not null && await intake.BlocksReferenceAsync(db, destination.ConnectionId, destination.ReferenceCode, token))
+        if (intake is not null && await CheckedIntake().BlocksReferenceAsync(db, destination.ConnectionId, destination.ReferenceCode, token))
             return null;
 
         decimal amount;
@@ -91,7 +91,7 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
             if (check.Outcome == InvoiceQrOutcome.PaymentPending)
             {
                 // PaymentPending also covers intake holds, which forbid even an exact retry.
-                if (intake is not null && await intake.BlocksInvoiceAsync(db, invoiceId, token))
+                if (intake is not null && await CheckedIntake().BlocksInvoiceAsync(db, invoiceId, token))
                     return null;
 
                 // The gate holds the payer's unpaid, non-editing invoice. Only an exact retry may return below.
