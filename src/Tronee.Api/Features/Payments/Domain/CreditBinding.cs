@@ -1,0 +1,63 @@
+using Tronee.Api.Features.Rental.Domain;
+
+namespace Tronee.Api.Features.Payments.Domain;
+
+internal enum CreditBindingResult { NeedsReview, EvidenceMatched }
+
+internal sealed record CreditBindingKey(Guid TransactionId, Guid RequestId, Guid DepositId,
+    Guid ConnectionId, string ExternalTransactionId, Guid EvidenceId, Guid Version);
+
+internal sealed record CreditBindingRequest(Guid Id, Guid ConnectionId, string ReferenceCode,
+    PaymentScope Scope, decimal Amount, DateTimeOffset? CreatedAt);
+
+// Observation uses the original transaction and the account resolved from its connection.
+// ConflictCount covers the original and all related obligations. Unknown history stays null.
+internal sealed record CreditBindingSnapshot(Guid Version, Guid TransactionId, Guid? LinkedRequestId,
+    TransferReview Review, int? ConflictCount, CreditObservation Observation, VerifiedCredit? Evidence,
+    CreditBindingRequest Request, RentalDeposit Deposit, decimal DepositAmount, Guid FundAccountId);
+
+// Server-only, never bound from a callback. Read authenticated evidence and current stored
+// facts together. Change Version whenever any fact or the replay history changes.
+internal interface ICreditBindingSource
+{
+    CreditBindingSnapshot? Read(CreditBindingKey key);
+}
+
+// Evidence only. Rental owns the decision at the deadline and after release.
+internal static class CreditBinding
+{
+    internal static CreditBindingResult Assess(CreditBindingKey key, ICreditBindingSource source)
+    {
+        if (key.Version == Guid.Empty || key.TransactionId == Guid.Empty || key.RequestId == Guid.Empty ||
+            key.DepositId == Guid.Empty || source.Read(key) is not
+            {
+                ConflictCount: 0,
+                Review: TransferReview.Candidate,
+                Evidence: { } proof,
+                Request: { Scope: { } scope, CreatedAt: { } created } request,
+                Deposit: { } deposit,
+                Observation: { Transfer: { } transfer } observation
+            } snapshot)
+            return CreditBindingResult.NeedsReview;
+
+        if (snapshot.Version != key.Version || snapshot.TransactionId != key.TransactionId ||
+            snapshot.LinkedRequestId != request.Id || request.Id != key.RequestId ||
+            proof.EvidenceId != key.EvidenceId || transfer.ConnectionId != key.ConnectionId ||
+            transfer.ExternalTransactionId != key.ExternalTransactionId ||
+            snapshot.FundAccountId != observation.ReceivingAccountId ||
+            deposit.RentalRequestId != key.DepositId || scope.RentalDepositId != key.DepositId ||
+            request.Amount != snapshot.DepositAmount || string.IsNullOrWhiteSpace(request.ReferenceCode) ||
+            observation.CreatedAt != created || created < deposit.CreatedAt ||
+            observation.Deadline != deposit.PaymentDeadlineAt)
+            return CreditBindingResult.NeedsReview;
+
+        var assessment = observation.Assess(proof);
+        if (assessment.Timing != CreditTiming.WithinWindow || !(assessment.Latest <= proof.VerifiedAt))
+            return CreditBindingResult.NeedsReview;
+
+        return transfer.Assess(request.ConnectionId, request.ReferenceCode, scope, request.Amount,
+            created, deposit.PaymentDeadlineAt) == TransferReview.Candidate
+            ? CreditBindingResult.EvidenceMatched
+            : CreditBindingResult.NeedsReview;
+    }
+}
