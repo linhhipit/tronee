@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Contracts;
@@ -71,8 +73,12 @@ public sealed partial class ContractPostgresTests
         await test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == test.Id)
             .ExecuteUpdateAsync(update => update.SetProperty(row => row.PrimaryTenantUserId, incoming.Id)));
         var before = await SigningVersionsAsync(test);
-        var missing = (HttpStatusCode.NotFound, "contract_not_found");
-        Assert.Equal(missing, await ProblemAsync(test, $"{Tenants}/{test.Id}/signing", incoming.Token));
+        var session = Assert.Single(await test.RowsAsync<ContractSigningSessionRow>());
+        var final = Assert.Single(await test.RowsAsync<ContractFileRow>(), row => row.FileKind == ContractFileKind.FullySigned);
+        Assert.Equal(final.Id, session.FullySignedFileId);
+        Guid[] ids = [test.Id, otherId, session.Id, session.SigningOriginalFileId, final.Id, .. signatures.Select(row => row.SignerUserId)];
+        DateTimeOffset[] times = [session.CreatedAt, completed.Deadline!.Value, .. signatures.Select(row => row.SignedAt)];
+        await AssertPrivateNotFoundAsync();
         await AssertSigningForBothAsync(test, "Completed", completed,
             signatures.Single(row => row.SignerParty == SignerParty.Tenant).SignedAt,
             signatures.Single(row => row.SignerParty == SignerParty.Landlord).SignedAt);
@@ -89,8 +95,43 @@ public sealed partial class ContractPostgresTests
         Assert.Equal(1, moved);
         before = await SigningVersionsAsync(test);
         await AssertSigningForBothAsync(test, "DocumentRecovery");
-        Assert.Equal(missing, await ProblemAsync(test, $"{Tenants}/{test.Id}/signing", incoming.Token));
+        await AssertPrivateNotFoundAsync();
         Assert.Equal(before, await SigningVersionsAsync(test));
+
+        async Task AssertPrivateNotFoundAsync()
+        {
+            var path = $"{Tenants}/{test.Id}/signing";
+            using var response = await test.Rentals.SendAsync(path, incoming.Token);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("contract_not_found", Text(problem, "code"));
+
+            // Also check decoded strings: a standard detail or traceId can carry private values.
+            string[] allowed = ["type", "title", "status", "detail", "instance", "code", "traceId"];
+            foreach (var field in problem.EnumerateObject())
+            {
+                Assert.Contains(field.Name, allowed);
+                if (field.Name == "status")
+                {
+                    Assert.Equal(404, field.Value.GetInt32());
+                    continue;
+                }
+
+                var value = field.Value.GetString() ?? "";
+                if (field.Name == "instance")
+                    value = value.Replace(path, "", StringComparison.OrdinalIgnoreCase);
+                foreach (var id in ids)
+                {
+                    Assert.DoesNotContain(id.ToString("D"), value, StringComparison.OrdinalIgnoreCase);
+                    Assert.DoesNotContain(id.ToString("N"), value, StringComparison.OrdinalIgnoreCase);
+                }
+                foreach (var time in times)
+                    Assert.DoesNotContain(time.UtcDateTime.ToString("s", CultureInfo.InvariantCulture), value);
+                Assert.DoesNotContain("Completed", value, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("DocumentRecovery", value, StringComparison.OrdinalIgnoreCase);
+            }
+        }
     }
 
     [FixtureFact(OptIn)]
