@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Domain;
@@ -61,21 +62,39 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
             !await rental.HasWorkspaceAccessAsync(actorId, RentalWorkspace.Tenant, token))
             return null;
 
+        // Contract writers serialize on the target and request locks above.
+        if (scope.InvoiceId is not null &&
+            !await db.Set<RentalContractRow>().AnyAsync(row => row.RentalRequestId == id, token))
+            return null;
+
+        // ObserveAsync also takes the reference lock before the obligation row.
         await LockReferenceAsync(destination.ConnectionId, destination.ReferenceCode, token);
         decimal amount;
         DateTimeOffset? deadline = null;
         Guid? owner;
+        var replayOnly = false;
         if (scope.InvoiceId is { } invoiceId)
         {
-            var invoice = await LockInvoiceAsync(invoiceId, token);
-            if (invoice is not { Status: InvoiceStatus.Unpaid, EditingStartedAt: null } ||
-                invoice.Revision != scope.Revision || invoice.RentalContractId != id || invoice.BillToUserId != actorId ||
-                !await db.Set<RentalContractRow>().AnyAsync(row => row.RentalRequestId == id, token))
+            var check = await InvoicePaymentGate.LockForQrAsync(db, new InvoicePaymentSource(this), invoiceId, actorId, token);
+            if (check.Outcome is not (InvoiceQrOutcome.Eligible or InvoiceQrOutcome.PaymentPending) ||
+                !await db.Set<InvoiceRow>().AnyAsync(row => row.Id == invoiceId && row.RentalContractId == id &&
+                    row.Revision == scope.Revision, token))
                 return null;
 
             owner = request.LandlordUserId;
-            amount = await db.Set<InvoiceItemRow>().Where(row => row.InvoiceId == invoiceId && row.Revision == invoice.Revision)
-                .SumAsync(row => row.Amount, token);
+            if (check.Outcome == InvoiceQrOutcome.PaymentPending)
+            {
+                // The gate holds the payer's unpaid, non-editing invoice. Only an exact retry may return below.
+                replayOnly = true;
+                amount = await db.Set<InvoiceItemRow>().Where(row => row.InvoiceId == invoiceId && row.Revision == scope.Revision)
+                    .SumAsync(row => row.Amount, token);
+                if (amount != decimal.Truncate(amount))
+                    return null;
+            }
+            else if (check.Revision == scope.Revision && check.AmountVnd is { } vnd)
+                amount = vnd;
+            else
+                return null;
         }
         else
         {
@@ -114,7 +133,7 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
                 !await db.Set<BankTransactionRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token)
                 ? existing : null;
 
-        if (await db.Set<PaymentRequestRow>().AnyAsync(row => row.ConnectionId == destination.ConnectionId &&
+        if (replayOnly || await db.Set<PaymentRequestRow>().AnyAsync(row => row.ConnectionId == destination.ConnectionId &&
             row.ReferenceCode == destination.ReferenceCode, token) ||
             await db.Set<BankTransactionRow>().AnyAsync(row => row.ConnectionId == destination.ConnectionId &&
                 row.ReferenceCode == destination.ReferenceCode, token))
