@@ -29,10 +29,16 @@ internal interface ICreditBindingSource
     CreditBindingSnapshot? Read(CreditBindingKey key);
 }
 
+internal sealed record MatchedCredit(CreditBindingKey Key, DepositCreditInterval Interval);
+
 // Evidence only. Rental owns the decision at the deadline and after release.
 internal static class CreditBinding
 {
-    internal static CreditBindingResult Assess(CreditBindingKey key, ICreditBindingSource source)
+    internal static CreditBindingResult Assess(CreditBindingKey key, ICreditBindingSource source) =>
+        Match(key, source) is null ? CreditBindingResult.NeedsReview : CreditBindingResult.EvidenceMatched;
+
+    // Call directly when the interval is needed. A second read could see a different history.
+    internal static MatchedCredit? Match(CreditBindingKey key, ICreditBindingSource source)
     {
         if (key.Version == Guid.Empty || key.TransactionId == Guid.Empty || key.RequestId == Guid.Empty ||
             key.DepositId == Guid.Empty || key.PinnedSource is not { } pinned ||
@@ -46,7 +52,7 @@ internal static class CreditBinding
                 Deposit: { } deposit,
                 Observation: { Transfer: { } transfer } observation
             } snapshot)
-            return CreditBindingResult.NeedsReview;
+            return null;
 
         if (snapshot.AuthenticatedSource != pinned || proof.Source != pinned.Kind ||
             snapshot.Version != key.Version || snapshot.TransactionId != key.TransactionId ||
@@ -58,15 +64,19 @@ internal static class CreditBinding
             request.Amount != snapshot.DepositAmount || string.IsNullOrWhiteSpace(request.ReferenceCode) ||
             observation.CreatedAt != created || created < deposit.CreatedAt ||
             observation.Deadline != deposit.PaymentDeadlineAt)
-            return CreditBindingResult.NeedsReview;
+            return null;
 
         var assessment = observation.Assess(proof);
-        if (assessment.Timing != CreditTiming.WithinWindow || !(assessment.Latest <= proof.VerifiedAt))
-            return CreditBindingResult.NeedsReview;
+        if (assessment.Timing != CreditTiming.WithinWindow ||
+            assessment.Earliest is not { } earliest || assessment.Latest is not { } latest ||
+            proof.VerifiedAt is not { } verified || latest > verified)
+            return null;
 
-        return transfer.Assess(request.ConnectionId, request.ReferenceCode, scope, request.Amount,
-            created, deposit.PaymentDeadlineAt) == TransferReview.Candidate
-            ? CreditBindingResult.EvidenceMatched
-            : CreditBindingResult.NeedsReview;
+        if (transfer.Assess(request.ConnectionId, request.ReferenceCode, scope, request.Amount,
+            created, deposit.PaymentDeadlineAt) != TransferReview.Candidate)
+            return null;
+
+        return new(key, new(snapshot.TransactionId, deposit.RentalRequestId, snapshot.Version,
+            earliest, latest, verified.ToUniversalTime()));
     }
 }
