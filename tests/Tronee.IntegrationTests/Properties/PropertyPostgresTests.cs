@@ -56,7 +56,14 @@ public sealed partial class PropertyPostgresTests
         var invoices = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateInvoices", StringComparison.Ordinal));
         var support = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreateSupportCases", StringComparison.Ordinal));
         var appendices = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_AddContractAppendices", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices], db.Database.GetMigrations());
+        var payments = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreatePayments", StringComparison.Ordinal));
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments], db.Database.GetMigrations());
+        var paymentSql = db.GetService<IMigrator>().GenerateScript(appendices, payments);
+        Assert.Contains("CREATE TABLE \"BankAccounts\"", paymentSql, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE \"BankAccountConnections\"", paymentSql, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE \"PaymentRequests\"", paymentSql, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE \"BankTransactions\"", paymentSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER TABLE", paymentSql, StringComparison.Ordinal);
         var sql = db.GetService<IMigrator>().GenerateScript(notifications, property);
         Assert.Contains("CREATE TABLE \"RentalProperties\"", sql, StringComparison.Ordinal);
         Assert.Contains("CREATE UNIQUE INDEX \"IX_Rooms_ActiveNumber\"", sql, StringComparison.Ordinal);

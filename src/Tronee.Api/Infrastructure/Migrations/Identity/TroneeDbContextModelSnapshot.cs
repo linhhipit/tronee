@@ -1236,6 +1236,192 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankAccountConnectionRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BankAccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ExternalConnectionId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BankAccountId");
+
+                    b.HasIndex("Provider", "ExternalConnectionId")
+                        .IsUnique();
+
+                    b.ToTable("BankAccountConnections", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_BankAccountConnections_Details", "btrim(\"Provider\") <> '' AND btrim(\"ExternalConnectionId\") <> '' AND btrim(\"Status\") <> ''");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankAccountRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccountHolderName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<byte[]>("AccountNumberEncrypted")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("BankBin")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("DisabledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("VerifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerUserId");
+
+                    b.ToTable("BankAccounts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_BankAccounts_Details", "btrim(\"BankBin\") <> '' AND btrim(\"AccountHolderName\") <> '' AND octet_length(\"AccountNumberEncrypted\") > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankTransactionRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("ConnectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ExternalTransactionId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PaymentRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReferenceCode")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ReportedDepositId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ReportedInvoiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("ReportedRevision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Review")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReportedDepositId");
+
+                    b.HasIndex("ReportedInvoiceId");
+
+                    b.HasIndex("ConnectionId", "ExternalTransactionId")
+                        .IsUnique();
+
+                    b.HasIndex("ConnectionId", "ReferenceCode");
+
+                    b.HasIndex("PaymentRequestId", "ConnectionId");
+
+                    b.ToTable("BankTransactions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_BankTransactions_Review", "(\"PaymentRequestId\" IS NULL AND \"Review\" = 'Unmatched')\nOR (\"PaymentRequestId\" IS NOT NULL AND \"Review\" IN ('Candidate','Mismatch','Additional','Unavailable'))");
+
+                            t.HasCheckConstraint("CK_BankTransactions_Values", "btrim(\"ExternalTransactionId\") <> '' AND btrim(\"Currency\") <> ''\nAND \"Amount\" > 0 AND \"Amount\" < 'Infinity'::numeric AND \"Direction\" IN ('Incoming','Outgoing')");
+                        });
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.PaymentRequestRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("ConnectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("InvoiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReferenceCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("RentalDepositId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("Revision")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InvoiceId")
+                        .IsUnique();
+
+                    b.HasIndex("RentalDepositId")
+                        .IsUnique();
+
+                    b.HasIndex("ConnectionId", "ReferenceCode")
+                        .IsUnique();
+
+                    b.HasIndex("InvoiceId", "Revision");
+
+                    b.ToTable("PaymentRequests", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PaymentRequests_Scope", "(\"InvoiceId\" IS NOT NULL AND \"Revision\" IS NOT NULL AND \"RentalDepositId\" IS NULL)\nOR (\"InvoiceId\" IS NULL AND \"Revision\" IS NULL AND \"RentalDepositId\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_PaymentRequests_Values", "\"Amount\" > 0 AND \"Amount\" < 'Infinity'::numeric AND btrim(\"ReferenceCode\") <> ''");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Property.AmenityRow", b =>
                 {
                     b.Property<int>("Id")
@@ -2433,6 +2619,57 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankAccountConnectionRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Payments.Persistence.BankAccountRow", null)
+                        .WithMany()
+                        .HasForeignKey("BankAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankAccountRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankTransactionRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Payments.Persistence.BankAccountConnectionRow", null)
+                        .WithMany()
+                        .HasForeignKey("ConnectionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Payments.Persistence.PaymentRequestRow", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentRequestId", "ConnectionId")
+                        .HasPrincipalKey("Id", "ConnectionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.PaymentRequestRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Payments.Persistence.BankAccountConnectionRow", null)
+                        .WithMany()
+                        .HasForeignKey("ConnectionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Rental.Persistence.RentalDepositRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalDepositId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Billing.Persistence.InvoiceRevisionRow", null)
+                        .WithMany()
+                        .HasForeignKey("InvoiceId", "Revision")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Property.FavoriteListingRow", b =>

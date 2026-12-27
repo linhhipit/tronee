@@ -28,8 +28,9 @@ contracts_migration=20261225085057_CreateRentalContracts
 chat_files_migration=20261225132213_CreateChatMessageAttachments
 invoices_migration=20261225170549_CreateInvoices
 support_migration=20261225215459_CreateSupportCases
-migration=20261225224613_AddContractAppendices
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$migration")
+appendices_migration=20261225224613_AddContractAppendices
+migration=20261227015548_CreatePayments
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$appendices_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -166,6 +167,8 @@ GRANT SELECT, INSERT, UPDATE ON TABLE "ConversationParticipants" TO tronee_runti
 GRANT SELECT, INSERT, UPDATE ON TABLE "Amenities" TO tronee_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE "RentalPropertyAmenities", "RoomAmenities" TO tronee_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE "FavoriteListings" TO tronee_runtime;
+GRANT SELECT ON TABLE "BankAccounts", "BankAccountConnections" TO tronee_runtime;
+GRANT SELECT, INSERT ON TABLE "PaymentRequests", "BankTransactions" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "Invoices" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "InvoiceItems", "InvoiceRevisions" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "SupportCases" TO tronee_runtime;
@@ -206,6 +209,7 @@ grant_runtime_tables "$identity_database"
 
 run_postgres_tests() (
     local test_results rc=0
+    local payments='FullyQualifiedName~Tronee.IntegrationTests.Payments.PaymentPostgresTests'
     local invoices='FullyQualifiedName~Tronee.IntegrationTests.Billing.InvoicePostgresTests'
     local contracts='FullyQualifiedName~Tronee.IntegrationTests.Contracts.ContractPostgresTests'
     local identity='FullyQualifiedName~Tronee.IntegrationTests.Identity.AuthPostgres'
@@ -222,7 +226,7 @@ run_postgres_tests() (
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter "$chat|$contracts|$identity|$invoices|$kyc|$notifications|$property|$rentals|$sweep|$work_items" \
+        --filter "$chat|$contracts|$identity|$invoices|$kyc|$notifications|$payments|$property|$rentals|$sweep|$work_items" \
         --results-directory "$test_results" --logger 'trx;LogFileName=postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
     python3 - "$test_results/postgres.trx" <<'PY' || return
@@ -237,6 +241,7 @@ groups = (
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 55),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
+    ("Payments", "Tronee.IntegrationTests.Payments.PaymentPostgresTests", 11),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 91),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
     ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 2),
@@ -275,7 +280,7 @@ PY
 )
 
 # Preserve the console and verified TRX counts, without retaining raw TRX or credentials.
-step 'Run Chat, Contracts, Identity, Invoice, Notifications, Property, Rental and Work item PostgreSQL integration tests' run_postgres_tests 2>&1 |
+step 'Run Chat, Contracts, Identity, Invoice, Notifications, Payments, Property, Rental and Work item PostgreSQL integration tests' run_postgres_tests 2>&1 |
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line//"$migrator_password"/[REDACTED]}
         printf '%s\n' "${line//"$runtime_password"/[REDACTED]}"
