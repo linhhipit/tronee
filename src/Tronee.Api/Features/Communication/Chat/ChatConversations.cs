@@ -110,7 +110,7 @@ internal sealed class ChatConversations(TroneeDbContext db, PublicListingLookup 
         return added == 1;
     }
 
-    private async Task<ConversationView?> FindAsync(Guid userId, Guid conversationId, CancellationToken token) =>
+    internal async Task<ConversationView?> FindAsync(Guid userId, Guid conversationId, CancellationToken token) =>
         (await Inbox(userId).SingleOrDefaultAsync(row => row.Id == conversationId, token))?.ToView();
 
     // The last message may come from any period of membership. Unread messages belong to the current one.

@@ -338,11 +338,17 @@ internal sealed class ChatMessages(TroneeDbContext db, ChatAccess access, Stored
 
     internal async Task<DateTimeOffset> NextSentAtAsync(Guid conversationId, DateTimeOffset joinedAt, CancellationToken token)
     {
-        var last = await db.Set<ChatMessageRow>().Where(row => row.ConversationId == conversationId)
-            .MaxAsync(row => (DateTimeOffset?)row.SentAt, token);
-        var floor = last?.AddMicroseconds(1) ?? joinedAt;
-        var now = DatabaseTime(clock.GetUtcNow());
-        return new[] { now, floor, joinedAt }.Max();
+        // A clock correction must not move a message into an earlier membership or a join before an existing message.
+        // Membership changes share this lock and may use the same boundary if no message intervenes.
+        var boundary = await db.Database.SqlQuery<DateTimeOffset?>($"""
+            SELECT greatest(
+                (SELECT max(m."SentAt") + interval '1 microsecond' FROM "ChatMessages" m WHERE m."ConversationId" = {conversationId}),
+                (SELECT max(coalesce(p."LeftAt", p."JoinedAt")) FROM "ConversationParticipants" p
+                 WHERE p."ConversationId" = c."Id" AND c."Type" = 'PropertyGroup')
+            ) AS "Value"
+            FROM "Conversations" c WHERE c."Id" = {conversationId}
+            """).SingleAsync(token);
+        return new[] { DatabaseTime(clock.GetUtcNow()), boundary ?? joinedAt, joinedAt }.Max();
     }
 
     private async Task<MessageView[]> ProjectAsync(Guid userId, Guid conversationId, IReadOnlyCollection<ChatMessageRow> rows,
