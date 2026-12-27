@@ -118,13 +118,16 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 var deposit = await tx.GetDepositAsync(id, token);
                 if (deposit?.Status != RentalDepositStatus.PendingPayment)
                     return RentalOutcome.WithdrawalBlocked;
+                // The deposit lock can delay a withdrawal past either deadline.
+                var read = await ReadEvidenceAsync(tx, request, deposit, token);
+                now = clock.GetUtcNow();
+                read = ValidateEvidence(request, deposit, read, now);
                 if (now >= deposit.PaymentDeadlineAt)
                 {
-                    var resolution = await ReconcileAsync(tx, request, deposit, null, now, token);
+                    var resolution = await ApplyEvidenceAsync(tx, request, deposit, read, null, now, token);
                     return resolution == RentalOutcome.Expired ? resolution : RentalOutcome.WithdrawalBlocked;
                 }
 
-                var read = await ReadEvidenceAsync(tx, request, deposit, now, token);
                 if (read is not DepositSnapshot evidence || evidence.HasUnresolvedTransfer || evidence.Transactions.Any(receipt =>
                     IsEligible(receipt, request, deposit, evidence.WasUnresolvedAtPaymentDeadline)))
                     return RentalOutcome.WithdrawalBlocked;
@@ -199,22 +202,30 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, Guid? transactionId,
         DateTimeOffset now, CancellationToken token)
     {
+        var read = await ReadEvidenceAsync(tx, request, deposit, token);
+        // Reading the signal may have waited on the deposit lock across the two-hour limit.
+        if (read is ClosedIntakePendingReview)
+            now = clock.GetUtcNow();
+        return await ApplyEvidenceAsync(tx, request, deposit, ValidateEvidence(request, deposit, read, now), transactionId, now, token);
+    }
+
+    private static async Task<RentalOutcome> ApplyEvidenceAsync(
+        IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, DepositReconciliation? read,
+        Guid? transactionId, DateTimeOffset now, CancellationToken token)
+    {
         var id = request.Id;
-        var read = await ReadEvidenceAsync(tx, request, deposit, now, token);
         if (read is ClosedIntakePendingReview)
         {
             if (transactionId is not null)
                 return RentalOutcome.ReconciliationUnavailable;
             if (request.Status == RentalRequestStatus.Expired && deposit.Status == RentalDepositStatus.Expired)
                 return RentalOutcome.Expired;
-            // Reading the signal may have waited on the deposit lock across the two-hour limit.
-            var decisionAt = clock.GetUtcNow();
             if (request.Status != RentalRequestStatus.Accepted || deposit.Status != RentalDepositStatus.PendingPayment ||
                 deposit.CreatedAt == default || deposit.PaymentDeadlineAt - deposit.CreatedAt != TimeSpan.FromHours(24) ||
-                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > decisionAt || !deposit.HasReconciliationWindowEnded(decisionAt))
+                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > now || !deposit.HasReconciliationWindowEnded(now))
                 return RentalOutcome.ReconciliationUnavailable;
 
-            await ExpireDepositAsync(tx, request, deposit, decisionAt, token);
+            await ExpireDepositAsync(tx, request, deposit, now, token);
             return RentalOutcome.Expired;
         }
         if (read is not DepositSnapshot reconciliation)
@@ -449,16 +460,22 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         return tx.StageNotificationOnceAsync(new(new(request.Id, source, transactionId), kind, recipient, workspace, now, deadline), token);
     }
 
-    // Validate the entire snapshot before any effect. Filtering malformed rows could make a paid
-    // obligation look unpaid, or let one of two conflicting copies authorize a contract.
     private static async Task<DepositReconciliation?> ReadEvidenceAsync(
-        IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, DateTimeOffset now, CancellationToken token)
+        IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, CancellationToken token)
     {
         if (request.Id == Guid.Empty || deposit.RentalRequestId != request.Id || !IsValidMoney(request.Terms.DepositAmount))
             return null;
 
         var read = await tx.ReadDepositReconciliationAsync(request.Id, token);
         token.ThrowIfCancellationRequested();
+        return read;
+    }
+
+    // Validate the entire snapshot before any effect. Filtering malformed rows could make a paid
+    // obligation look unpaid, or let one of two conflicting copies authorize a contract.
+    private static DepositReconciliation? ValidateEvidence(
+        RentalRequest request, RentalDeposit deposit, DepositReconciliation? read, DateTimeOffset now)
+    {
         if (read is null || read.RentalRequestId != request.Id)
             return null;
         if (read is ClosedIntakePendingReview)

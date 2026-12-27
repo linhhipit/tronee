@@ -10,6 +10,74 @@ public sealed class DepositEvidenceTests
     [Theory]
     [InlineData(-1, 0, true)]
     [InlineData(0, -1, false)]
+    [InlineData(-2, -1, false)]
+    public async Task Rent12_WithdrawalClockUsesOneRead(int before, int after, bool expires)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deadline = fixture.Deposits[id].PaymentDeadlineAt;
+        fixture.Clock.Now = deadline.AddTicks(before);
+        var reads = 0;
+        fixture.ReadEvidence = _ =>
+        {
+            reads++;
+            fixture.Clock.Now = deadline.AddTicks(after);
+            return new DepositSnapshot(id, null, false, false, []);
+        };
+
+        Assert.Equal(expires ? RentalOutcome.Expired : RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+        Assert.Equal(1, reads);
+        Assert.Equal(deadline.AddTicks(after), fixture.Deposits[id].UpdatedAt);
+        Assert.Empty(fixture.Jobs);
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)]
+    public async Task Rent12_WithdrawalClockKeepsOriginalVerificationTime(int verifiedOffset, bool eligible)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deadline = fixture.Deposits[id].PaymentDeadlineAt;
+        var limit = deadline.AddHours(2);
+        fixture.Clock.Now = deadline.AddTicks(-1);
+        var receipt = new ReconciledDepositTransaction(Guid.NewGuid(), id, fixture.Requests[id].Terms.DepositAmount,
+            deadline, limit.AddTicks(verifiedOffset));
+        fixture.ReadEvidence = _ =>
+        {
+            fixture.Clock.Now = limit;
+            return new DepositSnapshot(id, null, false, true, [receipt]);
+        };
+
+        var result = await fixture.Service.WithdrawAsync(id, fixture.Applicant);
+
+        Assert.Equal(eligible ? RentalOutcome.WithdrawalBlocked : RentalOutcome.Expired, result.Outcome);
+        Assert.Equal(eligible ? RentalDepositStatus.Held : RentalDepositStatus.Expired, fixture.Deposits[id].Status);
+        Assert.Equal(limit, fixture.Deposits[id].UpdatedAt);
+        Assert.Equal(eligible, fixture.Jobs.ContainsKey(id));
+        Assert.Equal(eligible, fixture.AcceptedTransactions.ContainsKey(id));
+        Assert.Equal(!eligible, fixture.Exceptions.ContainsKey(receipt.Id));
+    }
+
+    [Fact]
+    public async Task Rent12_WithdrawalClockMissingReadAtLimitKeepsHold()
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        fixture.Clock.Now = deposit.PaymentDeadlineAt.AddTicks(-1);
+        fixture.ReadEvidence = _ =>
+        {
+            fixture.Clock.Now = deposit.PaymentDeadlineAt.AddHours(2);
+            return null;
+        };
+
+        Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Equal(RentalRequestStatus.Accepted, fixture.Requests[id].Status);
+        Assert.Empty(fixture.Jobs);
+    }
+
+    [Theory]
+    [InlineData(-1, 0, true)]
+    [InlineData(0, -1, false)]
     public async Task Rent11_ClosedSignalUsesTimeAfterEvidenceRead(int before, int after, bool expires)
     {
         var id = await fixture.AcceptNewAsync();
