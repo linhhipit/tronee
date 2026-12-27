@@ -7,16 +7,19 @@ public sealed class CreditBindingTests
 {
     private static readonly DateTimeOffset Deadline = DateTimeOffset.UnixEpoch.AddTicks(7);
     private static readonly DateTimeOffset Created = Deadline.AddMinutes(-25).AddTicks(-2);
-
     private sealed record Source(CreditBindingSnapshot? Snapshot) : ICreditBindingSource
     {
         public CreditBindingSnapshot? Read(CreditBindingKey key) => Snapshot;
     }
 
-    private static (CreditBindingKey Key, CreditBindingSnapshot Snapshot) Fixture(DateTimeOffset occurred)
+    private static (CreditBindingKey Key, CreditBindingSnapshot Snapshot) Fixture(DateTimeOffset occurred,
+        CreditSource kind = CreditSource.Bank)
     {
-        var key = new CreditBindingKey(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            "tx", Guid.NewGuid(), Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var issuer = Guid.NewGuid();
+        var configuration = Guid.NewGuid();
+        var key = new CreditBindingKey(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), connection,
+            "tx", Guid.NewGuid(), Guid.NewGuid(), new(kind, issuer, configuration, connection));
         var account = Guid.NewGuid();
         var deposit = RentalDeposit.Open(key.DepositId, Deadline.AddHours(-24));
         var request = new CreditBindingRequest(key.RequestId, key.ConnectionId, "ref",
@@ -24,10 +27,81 @@ public sealed class CreditBindingTests
         var transfer = new Transfer(key.ConnectionId, "tx", "ref", request.Scope, 120000,
             "VND", TransferDirection.Incoming, occurred);
         var observation = new CreditObservation(transfer, account, Created, Deadline, occurred, Deadline.AddMinutes(1));
-        var proof = new VerifiedCredit(key.EvidenceId, CreditSource.Bank, account, transfer,
+        var proof = new VerifiedCredit(key.EvidenceId, kind, account, transfer,
             Deadline.AddMinutes(2), CreditQuantization.Exact, 100);
         return (key, new(key.Version, key.TransactionId, key.RequestId, TransferReview.Candidate, 0,
-            observation, proof, request, deposit, request.Amount, account));
+            observation, proof, request, deposit, request.Amount, account,
+            new(kind, issuer, configuration, connection)));
+    }
+
+    [Fact]
+    public void Pay07A_SourceSwapCannotReuseEvidenceAndVersion()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var changed = snapshot with { Evidence = snapshot.Evidence! with { Source = CreditSource.Provider } };
+        Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(changed)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pay07A_MatchesIndependentSourceValuesAndRejectsEachSubstitution(bool provider)
+    {
+        var kind = provider ? CreditSource.Provider : CreditSource.Bank;
+        var other = provider ? CreditSource.Bank : CreditSource.Provider;
+        var (key, snapshot) = Fixture(Deadline, kind);
+        var pinned = key.PinnedSource!;
+        var proof = snapshot.Evidence!;
+        var swapped = snapshot with { Evidence = proof with { Source = other } };
+        Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(swapped)));
+        Assert.Equal(CreditBindingResult.EvidenceMatched, CreditBinding.Assess(key, new Source(snapshot)));
+
+        foreach (var changed in new[]
+        {
+            pinned with { Kind = other },
+            pinned with { IssuerId = Guid.NewGuid() },
+            pinned with { ConfigurationVersion = Guid.NewGuid() },
+            pinned with { ConnectionId = Guid.NewGuid() }
+        })
+        {
+            var read = snapshot with { AuthenticatedSource = changed };
+            Assert.Equal(CreditBindingResult.NeedsReview,
+                CreditBinding.Assess(key with { PinnedSource = changed }, new Source(snapshot)));
+            Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(read)));
+            var rewritten = read with { Evidence = proof with { Source = changed.Kind } };
+            Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(rewritten)));
+        }
+
+        var wrongConnection = pinned with { ConnectionId = Guid.NewGuid() };
+        Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(
+            key with { PinnedSource = wrongConnection },
+            new Source(snapshot with { AuthenticatedSource = wrongConnection })));
+    }
+
+    [Fact]
+    public void Pay07A_IncompleteSourcesCannotValidateEachOther()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var pinned = key.PinnedSource!;
+        foreach (var invalid in new CreditSourceIdentity?[]
+        {
+            null,
+            pinned with { Kind = CreditSource.Unknown },
+            pinned with { Kind = (CreditSource)99 },
+            pinned with { IssuerId = Guid.Empty },
+            pinned with { ConfigurationVersion = Guid.Empty },
+            pinned with { ConnectionId = Guid.Empty }
+        })
+        {
+            var missing = key with { PinnedSource = invalid };
+            var read = snapshot with { AuthenticatedSource = invalid };
+            Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(missing, new Source(snapshot)));
+            Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(read)));
+            Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(missing, new Source(read)));
+            var proof = snapshot.Evidence! with { Source = invalid?.Kind ?? CreditSource.Unknown };
+            Assert.Equal(CreditBindingResult.NeedsReview,
+                CreditBinding.Assess(missing, new Source(read with { Evidence = proof })));
+        }
     }
 
     [Fact]
@@ -161,8 +235,8 @@ public sealed class CreditBindingTests
     [Fact]
     public void Pay07_MatchedEvidenceLeavesReviewWindowToRental()
     {
-        var (key, s) = Fixture(Created);
-        var proof = s.Evidence! with { Source = CreditSource.Provider, VerifiedAt = Deadline.AddHours(2) };
+        var (key, s) = Fixture(Created, CreditSource.Provider);
+        var proof = s.Evidence! with { VerifiedAt = Deadline.AddHours(2) };
         Assert.Equal(CreditBindingResult.EvidenceMatched,
             CreditBinding.Assess(key, new Source(s with { Evidence = proof })));
     }
