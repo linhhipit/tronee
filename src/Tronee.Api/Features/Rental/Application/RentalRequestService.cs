@@ -195,7 +195,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 : await ReconcileAsync(tx, request, deposit, transactionId, now, token);
         }, token);
 
-    private static async Task<RentalOutcome> ReconcileAsync(
+    private async Task<RentalOutcome> ReconcileAsync(
         IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, Guid? transactionId,
         DateTimeOffset now, CancellationToken token)
     {
@@ -207,12 +207,14 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 return RentalOutcome.ReconciliationUnavailable;
             if (request.Status == RentalRequestStatus.Expired && deposit.Status == RentalDepositStatus.Expired)
                 return RentalOutcome.Expired;
+            // Reading the signal may have waited on the deposit lock across the two-hour limit.
+            var decisionAt = clock.GetUtcNow();
             if (request.Status != RentalRequestStatus.Accepted || deposit.Status != RentalDepositStatus.PendingPayment ||
                 deposit.CreatedAt == default || deposit.PaymentDeadlineAt - deposit.CreatedAt != TimeSpan.FromHours(24) ||
-                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > now || !deposit.HasReconciliationWindowEnded(now))
+                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > decisionAt || !deposit.HasReconciliationWindowEnded(decisionAt))
                 return RentalOutcome.ReconciliationUnavailable;
 
-            await ExpireDepositAsync(tx, request, deposit, now, token);
+            await ExpireDepositAsync(tx, request, deposit, decisionAt, token);
             return RentalOutcome.Expired;
         }
         if (read is not DepositSnapshot reconciliation)

@@ -7,6 +7,30 @@ public sealed class DepositEvidenceTests
 {
     private readonly RentalFixture fixture = new();
 
+    [Theory]
+    [InlineData(-1, 0, true)]
+    [InlineData(0, -1, false)]
+    public async Task Rent11_ClosedSignalUsesTimeAfterEvidenceRead(int before, int after, bool expires)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        var limit = deposit.PaymentDeadlineAt.AddHours(2);
+        fixture.Clock.Now = limit.AddTicks(before);
+        fixture.ReadEvidence = _ =>
+        {
+            fixture.Clock.Now = limit.AddTicks(after);
+            return new ClosedIntakePendingReview(id);
+        };
+
+        var result = await fixture.Service.ReconcileDepositAsync(id);
+
+        Assert.Equal(expires ? RentalOutcome.Expired : RentalOutcome.ReconciliationUnavailable, result.Outcome);
+        Assert.Equal(expires ? RentalRequestStatus.Expired : RentalRequestStatus.Accepted, fixture.Requests[id].Status);
+        Assert.Equal(expires ? RentalDepositStatus.Expired : RentalDepositStatus.PendingPayment, fixture.Deposits[id].Status);
+        Assert.Equal(expires ? limit : deposit.UpdatedAt, fixture.Deposits[id].UpdatedAt);
+        Assert.Empty(fixture.Jobs);
+    }
+
     [Fact]
     public async Task Rent11_ClosedSignalWithinLastHourOfCalendarStillWaits()
     {
