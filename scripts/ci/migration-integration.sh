@@ -214,6 +214,7 @@ run_postgres_tests() (
     local notifications='FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests'
     local property='FullyQualifiedName~Tronee.IntegrationTests.Properties.PropertyPostgresTests'
     local rentals='FullyQualifiedName~Tronee.IntegrationTests.Rentals.RentalPostgresTests'
+    local sweep='FullyQualifiedName~Tronee.IntegrationTests.Rentals.RentalSweepPageTests'
     local work_items='FullyQualifiedName~Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests'
     test_results=$(mktemp -d "$output/postgres-trx.XXXXXXXX") || return
     trap 'rm -r -- "$test_results"' EXIT
@@ -221,7 +222,7 @@ run_postgres_tests() (
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter "$chat|$contracts|$identity|$invoices|$kyc|$notifications|$property|$rentals|$work_items" \
+        --filter "$chat|$contracts|$identity|$invoices|$kyc|$notifications|$property|$rentals|$sweep|$work_items" \
         --results-directory "$test_results" --logger 'trx;LogFileName=postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
     python3 - "$test_results/postgres.trx" <<'PY' || return
@@ -238,6 +239,7 @@ groups = (
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 46),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
+    ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 2),
     ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 19),
 )
 try:
