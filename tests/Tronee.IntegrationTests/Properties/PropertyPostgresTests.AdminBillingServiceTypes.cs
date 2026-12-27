@@ -17,15 +17,18 @@ public sealed partial class PropertyPostgresTests
     public async Task AdminBillingServiceTypesRequireCatalogAndMfa()
     {
         await using var fixture = await PropertyFixture.StartAsync();
+        await fixture.SeedSettingsAsync();
+        var service = await UseDbAsync(fixture, db => db.Set<BillingServiceTypeRow>().SingleAsync());
         using var anonymous = await fixture.SendAsync(AdminServices);
-        await AssertProblemAsync(anonymous, HttpStatusCode.Unauthorized, "property_sign_in_required");
+        await AssertCatalogProblemAsync(anonymous, service, HttpStatusCode.Unauthorized, "property_sign_in_required");
+        Assert.Empty(await ServiceViewsAsync(fixture));
         foreach (var token in new[] { (await fixture.AccountAsync(AuthRoles.Landlord)).Token,
             await CatalogAdminAsync(fixture, mfa: false), await CatalogAdminAsync(fixture, permission: AdminPermissions.PropertyReview) })
         {
             using var denied = await fixture.SendAsync(AdminServices, token);
-            await AssertProblemAsync(denied, HttpStatusCode.Forbidden, "property_action_forbidden");
+            await AssertCatalogProblemAsync(denied, service, HttpStatusCode.Forbidden, "property_action_forbidden");
+            Assert.Empty(await ServiceViewsAsync(fixture));
         }
-        Assert.Empty(await ServiceViewsAsync(fixture));
     }
 
     [FixtureFact(OptIn)]
@@ -77,10 +80,10 @@ public sealed partial class PropertyPostgresTests
         Assert.Equal(0, (await empty.Content.ReadFromJsonAsync<JsonElement>()).GetArrayLength());
         var view = Assert.Single(await ServiceViewsAsync(fixture));
         await UpcomingPrice.CreateAsync(fixture);
+        var service = await UseDbAsync(fixture, db => db.Set<BillingServiceTypeRow>().SingleAsync());
         await fixture.BlockAdminAuditAsync(true);
         using var failed = await fixture.SendAsync(AdminServices, admin);
-        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
-        Assert.DoesNotContain("meterUnit", await failed.Content.ReadAsStringAsync());
+        await AssertCatalogProblemAsync(failed, service, HttpStatusCode.InternalServerError, "property_request_failed");
         Assert.Equal(view.Id, Assert.Single(await ServiceViewsAsync(fixture)).Id);
     }
 
@@ -101,6 +104,18 @@ public sealed partial class PropertyPostgresTests
         var original = await UseDbAsync(fixture, db => db.Set<BillingServiceTypeRow>().SingleAsync());
         Assert.False(original.IsActive);
         Assert.Equal("Internet TV", original.Name);
+    }
+
+    private static async Task AssertCatalogProblemAsync(HttpResponseMessage response, BillingServiceTypeRow service,
+        HttpStatusCode status, string code)
+    {
+        Assert.Equal(status, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(code, problem.GetProperty("code").GetString());
+        var body = Plain(problem);
+        Assert.DoesNotContain("meterUnit", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(service.Name, body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(service.Id.ToString(), body, StringComparison.OrdinalIgnoreCase);
     }
 
     private static Task<AdminAuditEvent[]> ServiceViewsAsync(PropertyFixture fixture) =>
