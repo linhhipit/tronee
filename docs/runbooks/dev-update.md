@@ -389,7 +389,7 @@ python3 -B "$update" rehearse "$(ls -d /var/backups/tronee-dev/*-before-wave-4 |
 RUN
 ```
 
-4. Ngắt Tunnel rồi mới chạy migration. **Bước này bắt buộc:** migration `AddListingPublishedAt` khóa bảng phòng và tài sản. Nếu có người đang xem tin trên bản cũ, hai bên có thể khóa chéo và migration dừng giữa chừng.
+4. Ngắt Tunnel trước khi nâng cơ sở dữ liệu. Khi API cũ đang đọc bảng phòng và tài sản, PostgreSQL có thể hủy truy vấn vì khóa chéo. Người dùng có thể gặp HTTP 500 ngay cả khi lệnh `migrate` báo thành công.
 
 ```bash
 sudo bash <<'RUN'
@@ -397,6 +397,16 @@ set -euo pipefail
 . /var/lib/tronee-dev-release/next.env
 update="$source/infra/delivery/dev-update.py"
 python3 -B "$update" tunnel --stop
+RUN
+```
+
+Đợi `OK tunnel`. Tạm dừng cả lượt truy cập nội bộ, kiểm thử tự động và tác vụ liên quan. Chờ các yêu cầu đang xử lý kết thúc. Nếu chưa xác minh được lưu lượng đã ngừng, dừng tại đây và báo TL. Giữ Tunnel đóng trong suốt quá trình nâng và kiểm tra.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
 python3 -B "$update" migrate "$manifest" "$revision"
 python3 -B "$update" check-db
 python3 -B "$update" service-types "$manifest" "$revision"
@@ -405,9 +415,9 @@ python3 -B "$update" deploy "$manifest" "$revision"
 RUN
 ```
 
-Mong đợi `OK` ở cả sáu bước. Lỗi trước `deploy` thì DEV vẫn chạy bản cũ và Tunnel vẫn ngắt: báo TL. Lỗi ở `deploy` thì chạy mục 6.1.
+Đợi `OK` ở cả năm bước trong khối trên. Nếu gặp lỗi trước `deploy`, giữ Tunnel đóng và báo TL để kiểm tra phiên bản schema và quyền trước khi tiếp tục. Nếu `deploy` lỗi, thực hiện mục 6.1.
 
-5. Gọi thử trang tìm phòng cho tới khi ba lần liền trả lời được, rồi mới mở lại Tunnel bằng khối 3.8. Lần tìm đầu tiên sau khi API khởi động chậm và có thể lỗi 500.
+5. Khi chỉ cập nhật và dữ liệu đã đúng, kiểm tra trang tìm phòng. Đợi ba lần liền thành công rồi mới mở lại Tunnel bằng khối 3.8. Nếu cần khôi phục dữ liệu thì giữ Tunnel đóng và làm theo mục 6.2. Lần gọi đầu tiên sau khi API khởi động có thể chậm và trả lỗi 500.
 
 ```bash
 sudo bash <<'RUN'
@@ -424,7 +434,7 @@ RUN
 
 6. Sao lưu sau khi cập nhật bằng `backup after-wave-4`.
 
-Quay về `78c2dcfe` bằng mục 6.1: dữ liệu của bản mới vẫn được giữ, nhưng bản cũ không hiện yêu cầu thuê, chat, tiện ích và yêu thích. **Tunnel đã ngắt từ bước 4 và không tự bật lại:** sau `OK rollback`, bật bằng khối 3.8.
+Khi quay về `78c2dcfe` bằng mục 6.1, dữ liệu của bản mới vẫn được giữ nhưng bản cũ không hiện yêu cầu thuê, chat, tiện ích và yêu thích. Nếu chỉ lùi image, kiểm tra ứng dụng sau `OK rollback` rồi bật lại Tunnel theo mục 3.8. Nếu còn phải khôi phục dữ liệu, giữ Tunnel đóng và ngừng cả truy cập nội bộ qua mọi lần lùi image cho tới khi hoàn tất mục 6.2.
 
 ## 6. Quay lại
 
@@ -438,7 +448,7 @@ Luôn thử (a) trước. (b) làm mất mọi dữ liệu phát sinh sau bản 
 
 ### 6.1. (a) Quay về image trước
 
-Khối này đưa DEV rời khỏi bản `revision` trong `next.env`.
+Khối này đưa DEV rời khỏi bản `revision` trong `next.env`. **Nếu cần khôi phục dữ liệu, thực hiện bước ngắt truy cập ở đầu mục 6.2 trước khi lùi image.** Giữ ngắt truy cập trong suốt quá trình, kể cả khi lùi nhiều lần hoặc API và Web khởi động lại.
 
 ```bash
 sudo bash <<'RUN'
@@ -454,13 +464,13 @@ Script tự chọn đích và in ra trước khi làm:
 - Không có bản trước: `STOP`.
 - Cơ sở dữ liệu thiếu migration mà bản đích cần: `STOP`, DEV chưa đổi gì. Trường hợp này chỉ xảy ra sau khi khôi phục một bản sao lưu quá cũ, xem 6.2.
 
-Mong đợi: `Rolling back to <sha>`, `Deployed ...`, `OK rollback`. Chạy lại khối này không lùi thêm mà khởi động lại bản đích. Nếu dòng `Tunnel stopped` hiện ra, bật lại bằng khối 3.8.
+Đợi `Rolling back to <sha>`, `Deployed ...` và `OK rollback`. Chạy lại khối này không lùi thêm mà khởi động lại bản đích. Chỉ khi lùi image đơn thuần và đã kiểm tra ứng dụng mới bật lại Tunnel bằng khối 3.8. Nếu còn khôi phục dữ liệu thì tiếp tục mục 6.2 với Tunnel đóng.
 
 Không đổi cơ sở dữ liệu và `api.env`. Vì sao an toàn:
 
 - **Về `90c3ee93`:** bản này không đọc hay ghi bảng nào; kiểm tra sẵn sàng chỉ chạy `SELECT 1`. Các biến mới trong `api.env` bị bỏ qua. Mạng và overlay mới vẫn dùng được với bản này.
 - **Về bản đợt 1 hoặc đợt 2:** migration giữa các đợt chỉ thêm, theo quy tắc của TL. Bản cũ không biết cột và bảng mới nhưng vẫn ghi được; phần đã chạy thử ghi ở dưới. Tệp cần giữ: key ring và `Identity__SigningKey`, để phiên đăng nhập và thư chờ gửi còn dùng được.
-- Khi quay về, giữ Tunnel nếu Access vẫn đúng. Với `90c3ee93`, mọi người dùng chung một hạn mức theo IP vì Nginx cũ không đọc IP từ Cloudflare; bản này chưa có đăng nhập nên không ảnh hưởng.
+- Chỉ giữ Tunnel đang mở khi lùi image đơn thuần, không có sự cố truy cập và Access vẫn đúng. Với `90c3ee93`, mọi người dùng chung một hạn mức theo IP vì Nginx cũ không đọc IP từ Cloudflare; bản này chưa có đăng nhập nên không ảnh hưởng.
 
 Chỉ khi chính overlay mạng gây lỗi ở đợt 1, thêm `--without-overlay` vào cuối lệnh `rollback`. Tunnel sẽ bị dừng. Chỉ dùng với `90c3ee93`: các bản có Identity cần key ring do overlay gắn.
 
@@ -516,9 +526,11 @@ Ngày 24/12/2026 đã chạy binary thật của cả hai bản với môi trư�
 - Không cần khôi phục chỉ vì cơ sở dữ liệu còn bảng MFA hay KYC.
 - Cần khôi phục khi dữ liệu đã bị sửa hoặc mất sai và không vá được, hoặc khi bản cũ báo lỗi vì schema mới (lượt chạy thử không gặp). PO quyết định, vì mọi dữ liệu phát sinh sau bản sao lưu sẽ mất.
 
-Thứ tự khi vừa về đợt 1 vừa khôi phục dữ liệu của đợt 1: **lùi image xong trước**, rồi chạy `restore-db` ở mục 6.2 với `after-wave-1` hoặc `before-wave-2`, rồi chạy lại khối 6.1 mà không đổi `next.env` để bật bản đợt 1. Nếu khôi phục trước khi lùi image, `rollback` chọn bản liền trước là đợt 2 và `STOP` khi bản đó cần migration mà bản sao lưu không có. Nếu `restore-db` dừng giữa chừng trước dòng `Database restored`, cũng chạy lại khối 6.1 để bật bản đợt 1; không dùng khối thứ hai của mục 6.2.
+Thứ tự khi vừa về đợt 1 vừa khôi phục dữ liệu của đợt 1: **lùi image xong trước**, rồi chạy `restore-db` ở mục 6.2 với `after-wave-1` hoặc `before-wave-2`, rồi chạy lại khối 6.1 mà không đổi `next.env` để bật bản đợt 1. Nếu khôi phục trước khi lùi image, `rollback` chọn bản liền trước là đợt 2 và `STOP` khi bản đó cần migration mà bản sao lưu không có. Nếu `restore-db` bị ngắt hoặc báo `STOP`, thực hiện quy trình đối soát ở mục 6.2 trước khi bật lại ứng dụng.
 
 ### 6.2. (b) Khôi phục cơ sở dữ liệu
+
+**Ngắt truy cập trước khi lùi image để khôi phục và trước khi chạy `restore-db`.** Dùng khối 6.3 để dừng Tunnel, kiểm tra lệnh thành công và thấy `Còn chạy: 0`. Chặn cả đường truy cập nội bộ, dừng kiểm thử và tác vụ ghi, chờ các yêu cầu đang xử lý kết thúc. Kiểm tra lại các điều kiện này ngay trước `restore-db`, kể cả sau khi lùi image. Nếu chưa xác minh được, dừng và báo TL. Không mở lại Tunnel giữa các bước.
 
 Chỉ chạy khi PO đã duyệt. Khối hỏi đường dẫn đầy đủ của bản sao lưu trong `/var/backups/tronee-dev`; bản đó phải có bảng.
 
@@ -544,7 +556,7 @@ RUN
 2. Script cấp cho role runtime đúng quyền đã ghi trong `grants.json` của bản sao lưu, rồi kiểm lại từng bảng. Chỉ khi khớp hoàn toàn mới đổi tên hai cơ sở dữ liệu trong một giao dịch.
 3. Dữ liệu bị thay được giữ ở `tronee_before_<giờ>`. Không tự xoá. Script sao lưu lần nữa (`after-restore`) để bước `migrate` dùng được.
 
-Mong đợi: `Database restored...`, `Backup: ...-after-restore`, `OK restore-db`. API và Web vẫn đang dừng. Chạy 6.1 để về đợt trước, hoặc khối dưới đây để giữ bản `revision` hiện tại. Khối này sao lưu trước, nên dùng được cả khi `restore-db` dừng giữa chừng.
+Chỉ tiếp tục khi thấy đủ `Database restored...`, `Backup: ...-after-restore` và `OK restore-db`. API và Web vẫn dừng. Nếu thiếu bất kỳ xác nhận nào, thực hiện đối soát bên dưới. Sau khi phục hồi thành công, dùng mục 6.1 để về đợt trước hoặc dùng khối dưới để giữ bản `revision` hiện tại.
 
 ```bash
 sudo bash <<'RUN'
@@ -562,7 +574,13 @@ RUN
 
 Bản sao lưu chụp trước đợt 4 chưa có danh mục dịch vụ và tiện ích, nên khối trên chạy lại `service-types` và `amenities`. Hai lệnh này không đổi mục đã có. Khối này chỉ dùng cho bản từ đợt 4 trở đi; `revision` cũ hơn thì bỏ hai dòng đó.
 
-Nếu `STOP` trước dòng `Database restored`, dữ liệu cũ còn nguyên nhưng API và Web có thể đã dừng. Chạy khối ngay trên để bật lại bản hiện tại. Nếu `STOP` sau dòng đó, cơ sở dữ liệu đã thay xong: báo TL trước khi làm tiếp.
+**Nếu `restore-db` bị ngắt, báo `STOP` hoặc thiếu xác nhận**
+
+1. Kiểm tra lại Tunnel đã ngắt và các nguồn truy cập nội bộ vẫn dừng. Báo TL. Công cụ kiểm tra dung lượng, bản sao lưu và quyền trước khi dừng API và Web. Nếu lỗi ở đây, cả hai ứng dụng có thể vẫn chạy và chưa có `before-restore` của lượt này. Không tự chạy lại `restore-db`, `rollback`, `migrate` hoặc khởi động ứng dụng. Giữ nguyên các cơ sở dữ liệu và bản sao lưu.
+2. Quản trị viên kiểm tra chỉ đọc tên và định danh các cơ sở dữ liệu, bao gồm `tronee` và `tronee_before_<giờ>`, rồi so lịch sử migration, dữ liệu và quyền với bản sao lưu đã chọn và `before-restore` của đúng lượt này nếu có. Không lấy bản của lần khác thay thế. Lệnh đổi tên có thể đã `COMMIT` trước khi công cụ kiểm tra lịch sử và in `Database restored`. Thiếu dòng này chưa cho biết cơ sở dữ liệu nào đang mang tên `tronee`.
+3. Chỉ bật lại ứng dụng khi TL đã xác nhận đúng dữ liệu, schema, quyền và image tương thích. Nếu kết quả chưa rõ, giữ trạng thái bảo trì. Mọi lần khôi phục lại đều cần PO duyệt.
+
+**Mở lại sau phục hồi.** Chỉ cấp lại truy cập khi TL xác nhận dữ liệu, quyền, schema và image tương thích, đồng thời API, Web, readiness và các kiểm tra chức năng nội bộ đều đạt. Dùng khối 3.8 để mở Tunnel, kiểm tra Access rồi mới tiếp tục các tác vụ đã dừng. Nếu còn nghi ngờ, giữ ngắt truy cập.
 
 Key ring chỉ thêm khoá, không bỏ, nên thư mục hiện tại dùng được với mọi bản sao lưu cũ. Chỉ giải nén `keyring.tar` khi thư mục `/etc/tronee-apps/development/keyring` bị mất.
 
@@ -572,12 +590,15 @@ Bản `before-wave-1` không có bảng. Muốn quay về trước đợt 1 thì
 
 ```bash
 sudo bash <<'RUN'
+set -euo pipefail
 docker ps -q --filter label=com.docker.compose.project=tronee-dev-tunnel | xargs -r docker stop --time 30
-echo "Còn chạy: $(docker ps -q --filter label=com.docker.compose.project=tronee-dev-tunnel | wc -l)"
+remaining=$(docker ps -q --filter label=com.docker.compose.project=tronee-dev-tunnel | wc -l)
+echo "Còn chạy: $remaining"
+test "$remaining" -eq 0
 RUN
 ```
 
-Mong đợi: `Còn chạy: 0`. Bật lại bằng khối 3.8.
+Đợi lệnh thành công và `Còn chạy: 0`. Nếu có lỗi, chưa được coi là đã ngắt truy cập. Chỉ bật lại bằng khối 3.8 sau khi sự cố đã được xử lý. Khi khôi phục dữ liệu, phải đáp ứng đủ điều kiện mở lại ở mục 6.2.
 
 ## 7. Đã thử và chưa thử
 
