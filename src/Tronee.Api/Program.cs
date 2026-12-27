@@ -146,6 +146,7 @@ public static class Program
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
                     context.Request.Path.StartsWithSegments(ChatEndpoints.Path) ||
+                    context.Request.Path.StartsWithSegments(AdminBillingServiceTypes.Path) ||
                     SupportEndpoints.OwnsPath(context.Request.Path) ||
                     KycEndpoints.OwnsPath(context.Request.Path) ||
                     RentalEndpoints.OwnsPath(context.Request.Path) ||
