@@ -1305,6 +1305,72 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankTransactionConflictRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("BankTransactionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ObservedAtMicrosecondUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ObservedAt");
+
+                    b.Property<short>("ObservedAtTickRemainder")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateTimeOffset>("OccurredAtMicrosecondUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("OccurredAt");
+
+                    b.Property<short>("OccurredAtTickRemainder")
+                        .HasColumnType("smallint");
+
+                    b.Property<Guid?>("PaymentRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReferenceCode")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ReportedDepositId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ReportedInvoiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("ReportedRevision")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BankTransactionId");
+
+                    b.HasIndex("PaymentRequestId");
+
+                    b.HasIndex("ReportedDepositId");
+
+                    b.HasIndex("ReportedInvoiceId");
+
+                    b.ToTable("BankTransactionConflicts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_BankTransactionConflicts_Instants", "isfinite(\"OccurredAt\") AND \"OccurredAtTickRemainder\" BETWEEN 0 AND 9\nAND isfinite(\"ObservedAt\") AND \"ObservedAtTickRemainder\" BETWEEN 0 AND 9");
+
+                            t.HasCheckConstraint("CK_BankTransactionConflicts_Values", "btrim(\"Currency\") <> '' AND \"Amount\" > 0 AND \"Amount\" < 'Infinity'::numeric\nAND \"Direction\" IN ('Incoming','Outgoing')");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankTransactionRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2653,6 +2719,20 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
                         .WithMany()
                         .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Payments.Persistence.BankTransactionConflictRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Payments.Persistence.BankTransactionRow", null)
+                        .WithMany()
+                        .HasForeignKey("BankTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Payments.Persistence.PaymentRequestRow", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentRequestId")
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
