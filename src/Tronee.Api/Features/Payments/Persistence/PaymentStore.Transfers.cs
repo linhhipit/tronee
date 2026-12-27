@@ -40,18 +40,8 @@ internal sealed partial class PaymentStore
                 row.ConnectionId == transfer.ConnectionId && row.ReferenceCode == transfer.ReferenceCode, token);
         }
 
-        if (request is null && transfer.Scope.IsValid)
-        {
-            // Serialize an orphan observation with a concurrent first opening for the reported obligation.
-            if (transfer.Scope.InvoiceId is { } invoiceId)
-                await LockInvoiceAsync(invoiceId, token);
-            else
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"""SELECT 1 FROM "RentalDeposits" WHERE "RentalRequestId" = {transfer.Scope.RentalDepositId} FOR UPDATE""", token);
-        }
-
         var observedAt = clock.GetUtcNow();
-        var review = request is null ? TransferReview.Unmatched : await ReviewAsync(request, transfer, observedAt, token);
+        var review = await ReviewAsync(request, transfer, observedAt, token);
         if (review == TransferReview.Candidate &&
             await transactions.AnyAsync(row => row.PaymentRequestId == request!.Id, token))
             review = TransferReview.Additional;
@@ -78,26 +68,48 @@ internal sealed partial class PaymentStore
         return new(entry.Id, ObservationResult.Recorded, review);
     }
 
-    private async Task<TransferReview> ReviewAsync(PaymentRequestRow request, Transfer transfer,
+    private async Task<TransferReview> ReviewAsync(PaymentRequestRow? request, Transfer transfer,
         DateTimeOffset observedAt, CancellationToken token)
     {
-        DateTimeOffset? deadline = null;
-        if (request.InvoiceId is { } id)
+        // Readers block on every reported ID, even for malformed scopes or stale revisions.
+        // Lock invoices before deposits and sort within each table so crossed references cannot invert the order.
+        InvoiceRow? invoice = null;
+        foreach (var id in OrderedIds(request?.InvoiceId, transfer.Scope.InvoiceId))
         {
-            var invoice = await LockInvoiceAsync(id, token);
+            var locked = await LockInvoiceAsync(id, token);
+            if (request?.InvoiceId == id)
+                invoice = locked;
+        }
+
+        RentalDepositRow? deposit = null;
+        foreach (var id in OrderedIds(request?.RentalDepositId, transfer.Scope.RentalDepositId))
+        {
+            var locked = await db.Set<RentalDepositRow>()
+                .FromSql($"""SELECT * FROM "RentalDeposits" WHERE "RentalRequestId" = {id} FOR UPDATE""")
+                .AsNoTracking().SingleOrDefaultAsync(token);
+            if (request?.RentalDepositId == id)
+                deposit = locked;
+        }
+
+        if (request is null)
+            return TransferReview.Unmatched;
+
+        DateTimeOffset? deadline = null;
+        if (request.InvoiceId is not null)
+        {
             if (invoice is not { Status: InvoiceStatus.Unpaid, EditingStartedAt: null } || invoice.Revision != request.Revision)
                 return TransferReview.Unavailable;
         }
         else
         {
-            var deposit = await db.Set<RentalDepositRow>()
-                .FromSql($"""SELECT * FROM "RentalDeposits" WHERE "RentalRequestId" = {request.RentalDepositId} FOR UPDATE""")
-                .AsNoTracking().SingleAsync(token);
-            if (deposit.Status != RentalDepositStatus.PendingPayment)
+            if (deposit is not { Status: RentalDepositStatus.PendingPayment })
                 return TransferReview.Unavailable;
             deadline = deposit.PaymentDeadlineAt;
         }
         return transfer.OccurredAt > observedAt ? TransferReview.Mismatch :
             transfer.Assess(request.ConnectionId, request.ReferenceCode, request.Scope(), request.Amount, request.CreatedAt, deadline);
     }
+
+    private static IEnumerable<Guid> OrderedIds(Guid? requested, Guid? reported) =>
+        new[] { requested, reported }.OfType<Guid>().Distinct().Order();
 }
