@@ -31,7 +31,22 @@ internal sealed partial class PaymentStore
             from linked in requests.DefaultIfEmpty()
             select new { Row = row, Request = linked }).SingleOrDefaultAsync(token);
         if (prior is not null)
-            return Replay(prior.Row, prior.Request, transfer, occurred.MicrosecondUtc);
+        {
+            var replay = Replay(prior.Row, prior.Request, transfer, occurred.MicrosecondUtc);
+            if (replay.Result != ObservationResult.Conflict)
+                return replay;
+
+            // The transfer lock serializes this exact comparison and insert, including the first variant.
+            // Receipt time and the resolved request are local facts, not part of source identity.
+            if (await db.Set<BankTransactionConflictRow>().AnyAsync(row =>
+                row.BankTransactionId == prior.Row.Id && row.ReferenceCode == transfer.ReferenceCode &&
+                row.ReportedInvoiceId == transfer.Scope.InvoiceId && row.ReportedRevision == transfer.Scope.Revision &&
+                row.ReportedDepositId == transfer.Scope.RentalDepositId && row.Amount == transfer.Amount &&
+                row.Direction == transfer.Direction && row.Currency == transfer.Currency &&
+                row.OccurredAtMicrosecondUtc == occurred.MicrosecondUtc &&
+                row.OccurredAtTickRemainder == occurred.TickRemainder, token))
+                return replay;
+        }
 
         PaymentRequestRow? request = null;
         if (!string.IsNullOrWhiteSpace(transfer.ReferenceCode))
@@ -43,7 +58,31 @@ internal sealed partial class PaymentStore
 
         var observedAt = clock.GetUtcNow();
         var observed = PaymentInstant.Split(observedAt);
-        var review = await ReviewAsync(request, transfer, observedAt, token);
+        var (invoice, deposit) = await LockObligationsAsync(request, transfer, token);
+        if (prior is not null)
+        {
+            db.Add(new BankTransactionConflictRow
+            {
+                Id = Guid.NewGuid(),
+                BankTransactionId = prior.Row.Id,
+                PaymentRequestId = request?.Id,
+                ReferenceCode = transfer.ReferenceCode,
+                ReportedInvoiceId = transfer.Scope.InvoiceId,
+                ReportedRevision = transfer.Scope.Revision,
+                ReportedDepositId = transfer.Scope.RentalDepositId,
+                Direction = transfer.Direction,
+                Amount = transfer.Amount,
+                Currency = transfer.Currency,
+                OccurredAtMicrosecondUtc = occurred.MicrosecondUtc,
+                OccurredAtTickRemainder = occurred.TickRemainder,
+                ObservedAtMicrosecondUtc = observed.MicrosecondUtc,
+                ObservedAtTickRemainder = observed.TickRemainder
+            });
+            await db.SaveChangesAsync(token);
+            return new(prior.Row.Id, ObservationResult.Conflict, TransferReview.Mismatch);
+        }
+
+        var review = Review(request, transfer, observedAt, invoice, deposit);
         if (review == TransferReview.Candidate &&
             await transactions.AnyAsync(row => row.PaymentRequestId == request!.Id, token))
             review = TransferReview.Additional;
@@ -93,8 +132,8 @@ internal sealed partial class PaymentStore
         return new(prior.Id, ObservationResult.Replay, prior.Review);
     }
 
-    private async Task<TransferReview> ReviewAsync(PaymentRequestRow? request, Transfer transfer,
-        DateTimeOffset observedAt, CancellationToken token)
+    private async Task<(InvoiceRow?, RentalDepositRow?)> LockObligationsAsync(
+        PaymentRequestRow? request, Transfer transfer, CancellationToken token)
     {
         // Readers block on every reported ID, even for malformed scopes or stale revisions.
         // Lock invoices before deposits and sort within each table so crossed references cannot invert the order.
@@ -116,6 +155,12 @@ internal sealed partial class PaymentStore
                 deposit = locked;
         }
 
+        return (invoice, deposit);
+    }
+
+    private static TransferReview Review(PaymentRequestRow? request, Transfer transfer,
+        DateTimeOffset observedAt, InvoiceRow? invoice, RentalDepositRow? deposit)
+    {
         if (request is null)
             return TransferReview.Unmatched;
 

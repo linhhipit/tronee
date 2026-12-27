@@ -32,10 +32,12 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
             throw new InvalidOperationException("Expected the current invoice revision.");
 
         // Even an old reference can still receive funds. There is no verified close operation yet.
-        if (await db.Set<BankTransactionRow>().AnyAsync(row => row.ReportedInvoiceId == invoiceId, cancellationToken))
+        if (await db.Set<BankTransactionRow>().AnyAsync(row => row.ReportedInvoiceId == invoiceId, cancellationToken) ||
+            await db.Set<BankTransactionConflictRow>().AnyAsync(row => row.ReportedInvoiceId == invoiceId, cancellationToken))
             return InvoiceQrState.Reconciliation;
         return await db.Set<PaymentRequestRow>().Where(row => row.InvoiceId == invoiceId)
-            .Select(row => db.Set<BankTransactionRow>().Any(t => t.PaymentRequestId == row.Id)
+            .Select(row => db.Set<BankTransactionRow>().Any(t => t.PaymentRequestId == row.Id) ||
+                db.Set<BankTransactionConflictRow>().Any(t => t.PaymentRequestId == row.Id)
                 ? InvoiceQrState.Reconciliation : InvoiceQrState.Unresolved)
             .SingleOrDefaultAsync(cancellationToken);
     }
@@ -122,7 +124,10 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
 
         if (await db.Set<BankTransactionRow>().AnyAsync(row =>
             (scope.InvoiceId != null && row.ReportedInvoiceId == scope.InvoiceId) ||
-            (scope.RentalDepositId != null && row.ReportedDepositId == scope.RentalDepositId), token))
+            (scope.RentalDepositId != null && row.ReportedDepositId == scope.RentalDepositId), token) ||
+            await db.Set<BankTransactionConflictRow>().AnyAsync(row =>
+                (scope.InvoiceId != null && row.ReportedInvoiceId == scope.InvoiceId) ||
+                (scope.RentalDepositId != null && row.ReportedDepositId == scope.RentalDepositId), token))
             return null;
 
         var existing = await db.Set<PaymentRequestRow>().AsNoTracking().SingleOrDefaultAsync(row =>
@@ -131,7 +136,8 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
         if (existing is not null)
         {
             if (existing.Scope() != scope || existing.Amount != amount || existing.ConnectionId != destination.ConnectionId ||
-                await db.Set<BankTransactionRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token))
+                await db.Set<BankTransactionRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token) ||
+                await db.Set<BankTransactionConflictRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token))
                 return null;
 
             _ = existing.CreatedAt;
@@ -141,7 +147,11 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
         if (replayOnly || await db.Set<PaymentRequestRow>().AnyAsync(row => row.ConnectionId == destination.ConnectionId &&
             row.ReferenceCode == destination.ReferenceCode, token) ||
             await db.Set<BankTransactionRow>().AnyAsync(row => row.ConnectionId == destination.ConnectionId &&
-                row.ReferenceCode == destination.ReferenceCode, token))
+                row.ReferenceCode == destination.ReferenceCode, token) ||
+            await (from conflict in db.Set<BankTransactionConflictRow>()
+                   join original in db.Set<BankTransactionRow>() on conflict.BankTransactionId equals original.Id
+                   where original.ConnectionId == destination.ConnectionId && conflict.ReferenceCode == destination.ReferenceCode
+                   select conflict.Id).AnyAsync(token))
             return null;
 
         var created = PaymentInstant.Split(now);

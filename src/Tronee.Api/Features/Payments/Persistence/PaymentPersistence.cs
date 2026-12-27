@@ -59,6 +59,8 @@ internal static class PaymentPersistence
 {
     public static void Configure(ModelBuilder model)
     {
+        BankTransactionConflictRow.Configure(model);
+
         var requests = model.Entity<PaymentRequestRow>();
         requests.ToTable("PaymentRequests", table =>
         {

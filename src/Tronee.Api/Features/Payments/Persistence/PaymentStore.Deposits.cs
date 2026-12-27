@@ -16,7 +16,10 @@ internal sealed partial class PaymentStore
         var reported = db.Set<BankTransactionRow>()
             .Where(row => row.ReportedDepositId.HasValue && rentalRequestIds.Contains(row.ReportedDepositId.Value))
             .Select(row => row.ReportedDepositId!.Value);
-        return await requested.Union(reported).ToHashSetAsync(token);
+        var conflicts = db.Set<BankTransactionConflictRow>()
+            .Where(row => row.ReportedDepositId.HasValue && rentalRequestIds.Contains(row.ReportedDepositId.Value))
+            .Select(row => row.ReportedDepositId!.Value);
+        return await requested.Union(reported).Union(conflicts).ToHashSetAsync(token);
     }
 
     // These signals alone cannot confirm payment or authorize release of a reservation.
@@ -33,7 +36,9 @@ internal sealed partial class PaymentStore
         // A mismatched transfer concerns both the reported deposit and the one identified by reference.
         var requests = db.Set<PaymentRequestRow>().Where(row => row.RentalDepositId == rentalRequestId);
         if (await db.Set<BankTransactionRow>().AnyAsync(row => row.ReportedDepositId == rentalRequestId ||
-            requests.Any(request => request.Id == row.PaymentRequestId), token))
+            requests.Any(request => request.Id == row.PaymentRequestId), token) ||
+            await db.Set<BankTransactionConflictRow>().AnyAsync(row => row.ReportedDepositId == rentalRequestId ||
+                requests.Any(request => request.Id == row.PaymentRequestId), token))
             return DepositPaymentState.ReconciliationRequired;
 
         return await requests.AnyAsync(token) ? DepositPaymentState.UnresolvedRequest : DepositPaymentState.NoEvidence;
