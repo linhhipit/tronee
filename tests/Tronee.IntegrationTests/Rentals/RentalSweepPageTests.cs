@@ -170,6 +170,9 @@ public sealed class RentalSweepPageTests
         public Task LockRequestAsync(Guid rentalRequestId, CancellationToken token) =>
             inner.LockRequestAsync(rentalRequestId, token);
 
+        public Task LockDepositCreationAsync(Guid rentalRequestId, CancellationToken token) =>
+            throw new InvalidOperationException("A sweep must never acquire the deposit creation lock.");
+
         public Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken token) =>
             inner.HasWorkspaceAccessAsync(actorId, workspace, token);
 
