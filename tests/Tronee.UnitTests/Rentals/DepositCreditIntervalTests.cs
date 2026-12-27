@@ -14,6 +14,44 @@ public sealed class DepositCreditIntervalTests
         Guid.NewGuid(), Deposit.RentalRequestId, Guid.NewGuid(), D.AddTicks(-1), D, D);
 
     [Fact]
+    public void Rent11_PendingReportCannotReopenReleasedDeposit()
+    {
+        AssertPendingReport(RentalDepositStatus.Expired, AfterRelease);
+        AssertPendingReport(RentalDepositStatus.Cancelled, AfterRelease);
+    }
+
+    [Fact]
+    public void Rent11_PendingReportCannotReopenProcessedDeposit()
+    {
+        AssertPendingReport(RentalDepositStatus.Held, AlreadyProcessed);
+        AssertPendingReport(RentalDepositStatus.Settled, AlreadyProcessed);
+    }
+
+    private static void AssertPendingReport(RentalDepositStatus status, CreditTiming expected)
+    {
+        var deposit = Deposit.Transition(status, D);
+        foreach (var at in new[] { E.AddTicks(-1), E, E.AddTicks(1) })
+            Assert.Equal(new CreditAssessment(expected, false),
+                DepositCreditInterval.Assess(deposit, [], null, at, true));
+    }
+
+    [Fact]
+    public void Rent11_InvalidEvidenceTakesPrecedenceOverDepositStatus()
+    {
+        var invalid = new CreditAssessment(Invalid, false);
+        foreach (var status in Enum.GetValues<RentalDepositStatus>())
+        {
+            var deposit = Deposit.Transition(status, D);
+            Assert.Equal(invalid, DepositCreditInterval.Assess(deposit, null, null, E, true));
+            Assert.Equal(invalid, DepositCreditInterval.Assess(deposit, [], null, E, false));
+            Assert.Equal(invalid, DepositCreditInterval.Assess(deposit, [Credit with { Earliest = E }], null, E, true));
+            Assert.Equal(invalid, DepositCreditInterval.Assess(deposit,
+                [Credit, Credit with { EvidenceVersion = Guid.NewGuid() }], null, E, true));
+            Assert.Equal(invalid, DepositCreditInterval.Assess(deposit, [], null, D.AddTicks(-1), true));
+        }
+    }
+
+    [Fact]
     public void Rent10_CrossingDeadlineRequiresReview()
     {
         var crossing = Credit with { Latest = D.AddTicks(1), VerifiedAt = D.AddTicks(1) };
