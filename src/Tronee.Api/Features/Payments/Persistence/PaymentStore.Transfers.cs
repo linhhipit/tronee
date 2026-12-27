@@ -149,6 +149,8 @@ internal sealed partial class PaymentStore
         RentalDepositRow? deposit = null;
         foreach (var id in OrderedIds(request?.RentalDepositId, transfer.Scope.RentalDepositId))
         {
+            // A missing row cannot be locked. Serialize with SaveDepositAsync before taking a fresh snapshot.
+            await LockAsync($"payment-deposit:{id:N}", token);
             var locked = await db.Set<RentalDepositRow>()
                 .FromSql($"""SELECT * FROM "RentalDeposits" WHERE "RentalRequestId" = {id} FOR UPDATE""")
                 .AsNoTracking().SingleOrDefaultAsync(token);

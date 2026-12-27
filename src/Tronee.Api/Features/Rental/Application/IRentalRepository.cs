@@ -64,6 +64,8 @@ internal interface IRentalTransaction : IDepositReconciliation, IRentalTargetLoc
 {
     // Lock by request identity after the target lock, including a new ID before its first write.
     Task LockRequestAsync(Guid rentalRequestId, CancellationToken cancellationToken);
+    // Only for authorized Pending acceptance, after the request lock and before sampling the decision time.
+    Task LockDepositCreationAsync(Guid rentalRequestId, CancellationToken cancellationToken);
     // Use current account/workspace authorization from the current transaction.
     Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken cancellationToken);
 
