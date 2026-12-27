@@ -140,6 +140,7 @@ internal sealed partial class PaymentStore
         InvoiceRow? invoice = null;
         foreach (var id in OrderedIds(request?.InvoiceId, transfer.Scope.InvoiceId))
         {
+            await InvoiceStore.LockIssuanceAsync(db, id, token);
             var locked = await LockInvoiceAsync(id, token);
             if (request?.InvoiceId == id)
                 invoice = locked;
