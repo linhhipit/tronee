@@ -14,6 +14,10 @@ internal sealed class RentalExpiry(IServiceScopeFactory services, TimeProvider c
 {
     private const int BatchSize = 200;
 
+    // The host awaits one sweep at a time. Each process can restart at the beginning safely.
+    private sealed record DepositCursor(DateTimeOffset Cutoff, DateTimeOffset Deadline, Guid RequestId);
+    private DepositCursor? after;
+
     public async Task<int> SweepAsync(CancellationToken token)
     {
         var now = clock.GetUtcNow();
@@ -23,15 +27,31 @@ internal sealed class RentalExpiry(IServiceScopeFactory services, TimeProvider c
         var pending = await db.Set<RentalRequestRow>()
             .Where(row => row.Status == RentalRequestStatus.Pending && row.DesiredStartDate < today)
             .OrderBy(row => row.DesiredStartDate).Select(row => row.Id).Take(BatchSize).ToListAsync(token);
-        var unpaid = await db.Set<RentalDepositRow>()
-            .Where(row => row.Status == RentalDepositStatus.PendingPayment && row.PaymentDeadlineAt <= now)
-            .OrderBy(row => row.PaymentDeadlineAt).Select(row => row.RentalRequestId).Take(BatchSize).ToListAsync(token);
+        // Freeze eligibility for a pass so newly due deposits cannot postpone retries indefinitely.
+        var cursor = after;
+        var cutoff = cursor?.Cutoff ?? now;
+        var due = db.Set<RentalDepositRow>()
+            .Where(row => row.Status == RentalDepositStatus.PendingPayment && row.PaymentDeadlineAt <= cutoff);
+        if (cursor is not null)
+        {
+            due = due.Where(row => EF.Functions.GreaterThan(
+                ValueTuple.Create(row.PaymentDeadlineAt, row.RentalRequestId),
+                ValueTuple.Create(cursor.Deadline, cursor.RequestId)));
+        }
+        var unpaid = await due.OrderBy(row => row.PaymentDeadlineAt).ThenBy(row => row.RentalRequestId)
+            .Select(row => new { row.PaymentDeadlineAt, row.RentalRequestId }).Take(BatchSize).ToListAsync(token);
 
         var expired = 0;
         foreach (var id in pending)
             expired += await ExpireAsync(id, (rentals, request) => rentals.ExpirePendingAsync(request, token), token);
-        foreach (var id in unpaid)
-            expired += await ExpireAsync(id, (rentals, request) => rentals.ReconcileDepositAsync(request, token), token);
+        foreach (var row in unpaid)
+            expired += await ExpireAsync(row.RentalRequestId, (rentals, request) => rentals.ReconcileDepositAsync(request, token), token);
+
+        // Advance even when evidence was unavailable. A short page ends this pass.
+        token.ThrowIfCancellationRequested();
+        after = unpaid.Count == BatchSize
+            ? new(cutoff, unpaid[^1].PaymentDeadlineAt, unpaid[^1].RentalRequestId)
+            : null;
         return expired;
     }
 
@@ -47,7 +67,7 @@ internal sealed class RentalExpiry(IServiceScopeFactory services, TimeProvider c
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
-            // One failing record must not keep the others from expiring. The next sweep tries it again.
+            // One failing record must not keep the others from expiring. A later sweep retries it.
             logger.LogWarning("Rental request {RentalRequestId} could not expire: {ErrorType}", id, error.GetType().Name);
             return 0;
         }

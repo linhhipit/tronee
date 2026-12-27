@@ -63,7 +63,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     public Guid Template { get; } = Guid.NewGuid();
     public DateOnly Start => DateOnly.FromDateTime(Clock.Now.ToOffset(TimeSpan.FromHours(7)).DateTime).AddDays(10);
 
-    public static async Task<RentalPostgresFixture> StartAsync(FakeS3Server? storage = null, bool kyc = true)
+    public static async Task<RentalPostgresFixture> StartAsync(FakeS3Server? storage = null, bool kyc = true,
+        Action<IServiceCollection>? configure = null)
     {
         var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres") ??
             throw new InvalidOperationException("Cần PostgreSQL Testing cô lập.");
@@ -76,7 +77,7 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
         try
         {
             await fixture.ExecuteAsync($"""CREATE SCHEMA "{fixture.schema}" """);
-            var app = fixture.CreateApp();
+            var app = fixture.CreateApp(configure);
             await using (var scope = app.Services.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
@@ -98,7 +99,7 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     }
 
     /// <summary>Another process of the same release on the same database.</summary>
-    public WebApplication CreateApp()
+    public WebApplication CreateApp(Action<IServiceCollection>? configure = null)
     {
         var app = ApiTests.CreateApp(overrides: settings, configure: builder =>
         {
@@ -107,6 +108,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
             builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
             builder.Services.AddSingleton<TimeProvider>(Clock);
             builder.Services.AddDbContext<TroneeDbContext>(options => options.AddInterceptors(pauses));
+            if (configure is not null)
+                builder.Host.ConfigureContainer<IServiceCollection>((_, services) => configure(services));
         });
         apps.Add(app);
         return app;
