@@ -9,12 +9,13 @@ DO $$
 DECLARE
     expected_tables text[] := ARRAY[
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
-        'Amenities', 'AuthSessions', 'AuthUsers', 'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
+        'Amenities', 'AuthSessions', 'AuthUsers', 'BankAccountConnections', 'BankAccounts', 'BankTransactions',
+        'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
         'ContractAppendices', 'ContractAppendixChanges', 'ContractFiles', 'ContractOccupants',
         'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
         'IdentityDocumentClaims', 'InvoiceItems', 'InvoiceRevisions', 'Invoices', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
-        'RefreshCredentials', 'RentalContracts', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
+        'PaymentRequests', 'RefreshCredentials', 'RentalContracts', 'RentalDeposits', 'RentalProperties', 'RentalPropertyAmenities', 'RentalPropertyApplications', 'RentalPropertyEvidence',
         'RentalPropertyLegalDocuments', 'RentalPropertyPolicies', 'RentalPropertyReviewDecisions',
         'RentalPropertyServicePricePublications', 'RentalPropertyServicePrices', 'RentalPropertyTypes',
         'RentalRequests', 'RoomAmenities', 'RoomPriceTiers', 'Rooms', 'SupportCaseStatusHistory', 'SupportCases', 'UserIdentities', '__EFMigrationsHistory'
@@ -44,7 +45,8 @@ BEGIN
             '20261225132213_CreateChatMessageAttachments',
             '20261225170549_CreateInvoices',
             '20261225215459_CreateSupportCases',
-            '20261225224613_AddContractAppendices'
+            '20261225224613_AddContractAppendices',
+            '20261227015548_CreatePayments'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -72,6 +74,24 @@ BEGIN
         ('ChatMessages', 'CK_ChatMessages_Content', 'c'),
         ('ChatMessages', 'CK_ChatMessages_Sender', 'c'),
         ('ChatMessages', 'FK_ChatMessages_SenderParticipant', 'f'),
+        ('BankAccounts', 'PK_BankAccounts', 'p'),
+        ('BankAccounts', 'CK_BankAccounts_Details', 'c'),
+        ('BankAccounts', 'FK_BankAccounts_AuthUsers_OwnerUserId', 'f'),
+        ('BankAccountConnections', 'PK_BankAccountConnections', 'p'),
+        ('BankAccountConnections', 'CK_BankAccountConnections_Details', 'c'),
+        ('BankAccountConnections', 'FK_BankAccountConnections_BankAccounts_BankAccountId', 'f'),
+        ('PaymentRequests', 'PK_PaymentRequests', 'p'),
+        ('PaymentRequests', 'AK_PaymentRequests_Id_ConnectionId', 'u'),
+        ('PaymentRequests', 'CK_PaymentRequests_Scope', 'c'),
+        ('PaymentRequests', 'CK_PaymentRequests_Values', 'c'),
+        ('PaymentRequests', 'FK_PaymentRequests_BankAccountConnections_ConnectionId', 'f'),
+        ('PaymentRequests', 'FK_PaymentRequests_InvoiceRevisions_InvoiceId_Revision', 'f'),
+        ('PaymentRequests', 'FK_PaymentRequests_RentalDeposits_RentalDepositId', 'f'),
+        ('BankTransactions', 'PK_BankTransactions', 'p'),
+        ('BankTransactions', 'CK_BankTransactions_Review', 'c'),
+        ('BankTransactions', 'CK_BankTransactions_Values', 'c'),
+        ('BankTransactions', 'FK_BankTransactions_BankAccountConnections_ConnectionId', 'f'),
+        ('BankTransactions', 'FK_BankTransactions_PaymentRequests_PaymentRequestId_Connectio~', 'f'),
         ('ContractAppendices', 'CK_ContractAppendices_SigningClosed', 'c'),
         ('ContractAppendices', 'CK_ContractAppendices_Status', 'c'),
         ('ContractAppendices', 'FK_ContractAppendices_AuthUsers_CreatedByUserId', 'f'),
@@ -170,6 +190,37 @@ BEGIN
     );
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'Missing validated constraints: %', missing;
+    END IF;
+
+    IF (SELECT count(*) FROM pg_constraint
+        WHERE conrelid IN ('public."BankAccounts"'::regclass, 'public."BankAccountConnections"'::regclass,
+                           'public."PaymentRequests"'::regclass, 'public."BankTransactions"'::regclass)
+          AND contype = 'f' AND confdeltype = 'r') <> 7 THEN
+        RAISE EXCEPTION 'Expected seven payment foreign keys with ON DELETE RESTRICT';
+    END IF;
+    SELECT string_agg(want.name, ', ') INTO missing
+    FROM (VALUES
+            ('BankAccountConnections', 'IX_BankAccountConnections_BankAccountId', false, '"BankAccountId"'),
+            ('BankAccountConnections', 'IX_BankAccountConnections_Provider_ExternalConnectionId', true, '"Provider", "ExternalConnectionId"'),
+            ('BankAccounts', 'IX_BankAccounts_OwnerUserId', false, '"OwnerUserId"'),
+            ('BankTransactions', 'IX_BankTransactions_ConnectionId_ExternalTransactionId', true, '"ConnectionId", "ExternalTransactionId"'),
+            ('BankTransactions', 'IX_BankTransactions_ConnectionId_ReferenceCode', false, '"ConnectionId", "ReferenceCode"'),
+            ('BankTransactions', 'IX_BankTransactions_PaymentRequestId_ConnectionId', false, '"PaymentRequestId", "ConnectionId"'),
+            ('BankTransactions', 'IX_BankTransactions_ReportedDepositId', false, '"ReportedDepositId"'),
+            ('BankTransactions', 'IX_BankTransactions_ReportedInvoiceId', false, '"ReportedInvoiceId"'),
+            ('PaymentRequests', 'IX_PaymentRequests_ConnectionId_ReferenceCode', true, '"ConnectionId", "ReferenceCode"'),
+            ('PaymentRequests', 'IX_PaymentRequests_InvoiceId', true, '"InvoiceId"'),
+            ('PaymentRequests', 'IX_PaymentRequests_InvoiceId_Revision', false, '"InvoiceId", "Revision"'),
+            ('PaymentRequests', 'IX_PaymentRequests_RentalDepositId', true, '"RentalDepositId"')
+    ) AS want(tab, name, unique_key, cols)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_indexes i WHERE i.schemaname = 'public'
+        AND i.tablename = want.tab AND i.indexname = want.name
+        AND (i.indexdef LIKE 'CREATE UNIQUE INDEX%') = want.unique_key
+        AND right(i.indexdef, length(want.cols) + 2) = '(' || want.cols || ')'
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'Missing payment indexes: %', missing;
     END IF;
 
     IF NOT EXISTS (
@@ -415,6 +466,15 @@ BEGIN
     PERFORM FROM "ContractAppendices", "ContractAppendixChanges", "ContractOccupants";
     RAISE NOTICE 'PASS runtime reads the contract tables';
     PERFORM FROM "Invoices", "InvoiceItems", "InvoiceRevisions";
+    IF EXISTS (
+        SELECT FROM (VALUES ('BankAccounts', false), ('BankAccountConnections', false),
+                            ('PaymentRequests', true), ('BankTransactions', true)) AS perms(tab, can_insert)
+        WHERE NOT has_table_privilege(format('public.%I', tab), 'SELECT')
+           OR has_table_privilege(format('public.%I', tab), 'INSERT') <> can_insert
+           OR has_table_privilege(format('public.%I', tab), 'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+    ) THEN
+        RAISE EXCEPTION 'Unexpected payment table access for runtime';
+    END IF;
     PERFORM FROM "SupportCases", "SupportCaseStatusHistory";
     RAISE NOTICE 'PASS runtime reads the invoice tables';
 END;
