@@ -389,7 +389,7 @@ python3 -B "$update" rehearse "$(ls -d /var/backups/tronee-dev/*-before-wave-4 |
 RUN
 ```
 
-4. Ngắt Tunnel rồi mới chạy migration. **Bước này bắt buộc:** migration `AddListingPublishedAt` khóa bảng phòng và tài sản. Nếu có người đang xem tin trên bản cũ, hai bên có thể khóa chéo và migration dừng giữa chừng.
+4. Ngắt Tunnel trước khi nâng cơ sở dữ liệu. Khi API cũ đang đọc bảng phòng và tài sản, PostgreSQL có thể hủy truy vấn vì khóa chéo. Người dùng có thể gặp HTTP 500 ngay cả khi lệnh `migrate` báo thành công.
 
 ```bash
 sudo bash <<'RUN'
@@ -397,6 +397,16 @@ set -euo pipefail
 . /var/lib/tronee-dev-release/next.env
 update="$source/infra/delivery/dev-update.py"
 python3 -B "$update" tunnel --stop
+RUN
+```
+
+Đợi `OK tunnel`. Tạm dừng cả lượt truy cập nội bộ, kiểm thử tự động và tác vụ liên quan. Chờ các yêu cầu đang xử lý kết thúc. Nếu chưa xác minh được lưu lượng đã ngừng, dừng tại đây và báo TL. Giữ Tunnel đóng trong suốt quá trình nâng và kiểm tra.
+
+```bash
+sudo bash <<'RUN'
+set -euo pipefail
+. /var/lib/tronee-dev-release/next.env
+update="$source/infra/delivery/dev-update.py"
 python3 -B "$update" migrate "$manifest" "$revision"
 python3 -B "$update" check-db
 python3 -B "$update" service-types "$manifest" "$revision"
@@ -405,7 +415,7 @@ python3 -B "$update" deploy "$manifest" "$revision"
 RUN
 ```
 
-Mong đợi `OK` ở cả sáu bước. Lỗi trước `deploy` thì DEV vẫn chạy bản cũ và Tunnel vẫn ngắt: báo TL. Lỗi ở `deploy` thì chạy mục 6.1.
+Đợi `OK` ở cả năm bước trong khối trên. Nếu gặp lỗi trước `deploy`, giữ Tunnel đóng và báo TL để kiểm tra phiên bản schema và quyền trước khi tiếp tục. Nếu `deploy` lỗi, thực hiện mục 6.1.
 
 5. Gọi thử trang tìm phòng cho tới khi ba lần liền trả lời được, rồi mới mở lại Tunnel bằng khối 3.8. Lần tìm đầu tiên sau khi API khởi động chậm và có thể lỗi 500.
 
@@ -516,7 +526,7 @@ Ngày 24/12/2026 đã chạy binary thật của cả hai bản với môi trư�
 - Không cần khôi phục chỉ vì cơ sở dữ liệu còn bảng MFA hay KYC.
 - Cần khôi phục khi dữ liệu đã bị sửa hoặc mất sai và không vá được, hoặc khi bản cũ báo lỗi vì schema mới (lượt chạy thử không gặp). PO quyết định, vì mọi dữ liệu phát sinh sau bản sao lưu sẽ mất.
 
-Thứ tự khi vừa về đợt 1 vừa khôi phục dữ liệu của đợt 1: **lùi image xong trước**, rồi chạy `restore-db` ở mục 6.2 với `after-wave-1` hoặc `before-wave-2`, rồi chạy lại khối 6.1 mà không đổi `next.env` để bật bản đợt 1. Nếu khôi phục trước khi lùi image, `rollback` chọn bản liền trước là đợt 2 và `STOP` khi bản đó cần migration mà bản sao lưu không có. Nếu `restore-db` dừng giữa chừng trước dòng `Database restored`, cũng chạy lại khối 6.1 để bật bản đợt 1; không dùng khối thứ hai của mục 6.2.
+Thứ tự khi vừa về đợt 1 vừa khôi phục dữ liệu của đợt 1: **lùi image xong trước**, rồi chạy `restore-db` ở mục 6.2 với `after-wave-1` hoặc `before-wave-2`, rồi chạy lại khối 6.1 mà không đổi `next.env` để bật bản đợt 1. Nếu khôi phục trước khi lùi image, `rollback` chọn bản liền trước là đợt 2 và `STOP` khi bản đó cần migration mà bản sao lưu không có. Nếu `restore-db` bị ngắt hoặc báo `STOP`, thực hiện quy trình đối soát ở mục 6.2 trước khi bật lại ứng dụng.
 
 ### 6.2. (b) Khôi phục cơ sở dữ liệu
 
@@ -544,7 +554,7 @@ RUN
 2. Script cấp cho role runtime đúng quyền đã ghi trong `grants.json` của bản sao lưu, rồi kiểm lại từng bảng. Chỉ khi khớp hoàn toàn mới đổi tên hai cơ sở dữ liệu trong một giao dịch.
 3. Dữ liệu bị thay được giữ ở `tronee_before_<giờ>`. Không tự xoá. Script sao lưu lần nữa (`after-restore`) để bước `migrate` dùng được.
 
-Mong đợi: `Database restored...`, `Backup: ...-after-restore`, `OK restore-db`. API và Web vẫn đang dừng. Chạy 6.1 để về đợt trước, hoặc khối dưới đây để giữ bản `revision` hiện tại. Khối này sao lưu trước, nên dùng được cả khi `restore-db` dừng giữa chừng.
+Chỉ tiếp tục khi thấy đủ `Database restored...`, `Backup: ...-after-restore` và `OK restore-db`. API và Web vẫn dừng. Nếu thiếu bất kỳ xác nhận nào, thực hiện đối soát bên dưới. Sau khi phục hồi thành công, dùng mục 6.1 để về đợt trước hoặc dùng khối dưới để giữ bản `revision` hiện tại.
 
 ```bash
 sudo bash <<'RUN'
@@ -562,7 +572,11 @@ RUN
 
 Bản sao lưu chụp trước đợt 4 chưa có danh mục dịch vụ và tiện ích, nên khối trên chạy lại `service-types` và `amenities`. Hai lệnh này không đổi mục đã có. Khối này chỉ dùng cho bản từ đợt 4 trở đi; `revision` cũ hơn thì bỏ hai dòng đó.
 
-Nếu `STOP` trước dòng `Database restored`, dữ liệu cũ còn nguyên nhưng API và Web có thể đã dừng. Chạy khối ngay trên để bật lại bản hiện tại. Nếu `STOP` sau dòng đó, cơ sở dữ liệu đã thay xong: báo TL trước khi làm tiếp.
+**Nếu `restore-db` bị ngắt, báo `STOP` hoặc thiếu xác nhận**
+
+1. Giữ Tunnel đóng, ngừng lưu lượng nội bộ và báo TL. Không tự chạy lại `restore-db`, `rollback`, `migrate` hoặc khởi động API và Web. Giữ nguyên các cơ sở dữ liệu và bản sao lưu.
+2. Quản trị viên kiểm tra chỉ đọc tên và định danh các cơ sở dữ liệu, bao gồm `tronee` và `tronee_before_<giờ>`, rồi so lịch sử migration, dữ liệu và quyền với bản sao lưu đã chọn và `before-restore`. Lệnh đổi tên có thể đã `COMMIT` trước khi công cụ kiểm tra lịch sử và in `Database restored`. Thiếu dòng này chưa cho biết cơ sở dữ liệu nào đang mang tên `tronee`.
+3. Chỉ bật lại ứng dụng khi TL đã xác nhận đúng dữ liệu, schema, quyền và image tương thích. Nếu kết quả chưa rõ, giữ trạng thái bảo trì. Mọi lần khôi phục lại đều cần PO duyệt.
 
 Key ring chỉ thêm khoá, không bỏ, nên thư mục hiện tại dùng được với mọi bản sao lưu cũ. Chỉ giải nén `keyring.tar` khi thư mục `/etc/tronee-apps/development/keyring` bị mất.
 
