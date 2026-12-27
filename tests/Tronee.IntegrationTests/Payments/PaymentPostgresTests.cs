@@ -11,6 +11,7 @@ using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Domain;
 using Tronee.Api.Features.Payments.Persistence;
+using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Infrastructure;
 using Tronee.IntegrationTests.Rentals;
@@ -351,6 +352,8 @@ public sealed partial class PaymentPostgresTests
             Fixture.ServiceAsync<IServiceProvider, BillingApi.InvoiceEditResult>(services =>
             {
                 Assert.IsType<InvoicePaymentSource>(services.GetRequiredService<BillingApi.IInvoicePaymentSource>());
+                var signals = Assert.IsType<DepositPaymentSignals>(services.GetRequiredService<IDepositPaymentSignals>());
+                Assert.Same(signals, services.GetRequiredService<IDepositPaymentSignals>());
                 return services.GetRequiredService<BillingApi.InvoiceIssuing>()
                     .EditAsync(Landlord, Invoice, new(BillingApi.InvoiceAction.Begin, revision), default);
             });
@@ -358,9 +361,11 @@ public sealed partial class PaymentPostgresTests
         public Task<PaymentRequestRow?> OpenAsync(PaymentScope scope, PaymentDestination destination,
             IDepositFund? fund = null, Guid? actor = null) => RunAsync(async db =>
         {
-            var rentals = new PostgresRentalRepository(db, new(db), new(new(new NotificationStore(db))), new(default, default), Fixture.Clock);
+            var store = new PaymentStore(db);
+            var rentals = new PostgresRentalRepository(db, new(db), new(new(new NotificationStore(db))), new(default, default), Fixture.Clock,
+                new DepositPaymentSignals(store));
             var target = await rentals.FindTargetAsync(Rental, default);
-            return await rentals.ForTargetAsync(target!, tx => new PaymentStore(db).OpenAsync(tx, actor ?? Tenant, scope,
+            return await rentals.ForTargetAsync(target!, tx => store.OpenAsync(tx, actor ?? Tenant, scope,
                 destination, fund, Fixture.Clock, default), default);
         });
 
