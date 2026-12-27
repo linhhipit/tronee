@@ -36,6 +36,8 @@ internal static class ContractEndpoints
             ListAsync(side, status, offset, user, queries, token));
         group.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
             await queries.FindAsync(side, PropertyEndpoints.ActorId(user), id, token) is { } contract ? Results.Ok(contract) : NotFound());
+        group.MapGet("/{id:guid}/signing", async (Guid id, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
+            await queries.FindSigningAsync(side, PropertyEndpoints.ActorId(user), id, token) is { } signing ? Results.Ok(signing) : NotFound());
         group.MapGet("/{id:guid}/documents/{documentId:guid}", (Guid id, Guid documentId, ClaimsPrincipal user, ContractQueries queries,
             StoredFiles files, HttpContext context, ILogger<ContractQueries> logger, CancellationToken token) =>
             DownloadAsync(side, id, documentId, user, queries, files, context.Response, logger, token));
