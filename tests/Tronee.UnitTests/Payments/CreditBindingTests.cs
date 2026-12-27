@@ -30,9 +30,90 @@ public sealed class CreditBindingTests
         var observation = new CreditObservation(transfer, account, Created, Deadline, occurred, Deadline.AddMinutes(1));
         var proof = new VerifiedCredit(key.EvidenceId, kind, account, transfer,
             Deadline.AddMinutes(2), CreditQuantization.Exact, 100);
+        var authenticated = new CreditSourceIdentity(kind, issuer, configuration, connection);
+        var history = new CreditSourceHistory(key.TransactionId, connection, "tx", key.Version, 1, 0,
+            [new(key.EvidenceId, authenticated)]);
         return (key, new(key.Version, key.TransactionId, key.RequestId, TransferReview.Candidate, 0,
             observation, proof, request, deposit, request.Amount, account,
-            new(kind, issuer, configuration, connection)));
+            authenticated, history));
+    }
+
+    [Theory]
+    [InlineData(nameof(CreditSourceIdentity.Kind))]
+    [InlineData(nameof(CreditSourceIdentity.IssuerId))]
+    [InlineData(nameof(CreditSourceIdentity.ConfigurationVersion))]
+    public void Pay07B_SourceHistoryRejectsEarlierDisagreementEvenAfterReplay(string field)
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var history = snapshot.SourceHistory!;
+        var original = history.Entries.Single()!;
+        var a = original.Source!;
+        var b = field switch
+        {
+            nameof(a.Kind) => a with { Kind = CreditSource.Provider },
+            nameof(a.IssuerId) => a with { IssuerId = Guid.NewGuid() },
+            _ => a with { ConfigurationVersion = Guid.NewGuid() }
+        };
+        var replay = history with { ReceiptCount = 3, Entries = [original, original with { Source = b }, original] };
+        var changed = snapshot with { SourceHistory = replay };
+        var source = new ChangingSource(changed, snapshot);
+
+        Assert.Null(CreditBinding.Match(key, source));
+        Assert.Equal(1, source.Reads);
+        Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(changed)));
+    }
+
+    [Fact]
+    public void Pay07B_SourceHistoryRequiresCompleteCurrentPartition()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var history = snapshot.SourceHistory!;
+        var original = history.Entries.Single()!;
+        var a = original.Source!;
+        foreach (var invalid in new CreditSourceHistory?[]
+        {
+            null,
+            history with { Version = Guid.Empty },
+            history with { Version = Guid.NewGuid() },
+            history with { TransactionId = Guid.NewGuid() },
+            history with { ConnectionId = Guid.NewGuid() },
+            history with { ExternalTransactionId = "TX" },
+            history with { ReceiptCount = null },
+            history with { ReceiptCount = 2 },
+            history with { PendingCount = null },
+            history with { PendingCount = 1 },
+            history with { Entries = default },
+            history with { Entries = [], ReceiptCount = 0 },
+            history with { Entries = [null] },
+            history with { Entries = [new(key.EvidenceId, null)] },
+            history with { Entries = [new(Guid.NewGuid(), a)] },
+            history with { Entries = [original, new(Guid.Empty, a)], ReceiptCount = 2 },
+            history with { Entries = [new(key.EvidenceId, a with { ConnectionId = Guid.NewGuid() })] },
+            history with { Entries = [new(key.EvidenceId, a with { ConfigurationVersion = Guid.Empty })] },
+            history with
+            {
+                ReceiptCount = 2,
+                Entries = [new(Guid.NewGuid(), a with { IssuerId = Guid.NewGuid() }), original]
+            }
+        })
+        {
+            var changed = snapshot with { SourceHistory = invalid };
+            Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(changed)));
+        }
+    }
+
+    [Fact]
+    public void Pay07B_IdenticalReplayPreservesDeadlineInterval()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var history = snapshot.SourceHistory!;
+        var original = history.Entries.Single();
+        var repeated = history with { Entries = [original, original], ReceiptCount = 2 };
+        var source = new ChangingSource(snapshot with { SourceHistory = repeated }, snapshot);
+        var expected = Assert.IsType<MatchedCredit>(CreditBinding.Match(key, new Source(snapshot)));
+
+        Assert.Equal(expected, CreditBinding.Match(key, source));
+        Assert.Equal(1, source.Reads);
     }
 
     [Fact]
