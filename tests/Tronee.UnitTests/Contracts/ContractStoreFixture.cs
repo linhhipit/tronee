@@ -7,6 +7,7 @@ namespace Tronee.UnitTests.Contracts;
 internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractStore
 {
     internal Dictionary<Guid, RentalContract> Contracts { get; } = [];
+    internal int Saves { get; private set; }
     internal List<ContractEvent> Events { get; } = [];
 
     public Task<IContractTransaction> LoadAsync(IRentalTransaction rental, Guid rentalRequestId,
@@ -27,6 +28,7 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
 
         public Task SaveAsync(CancellationToken cancellationToken)
         {
+            store.Saves++;
             if (Contract is { } contract)
                 rentals.Resolutions[id] = contract.SigningResolution;
             return Task.CompletedTask;

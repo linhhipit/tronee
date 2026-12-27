@@ -10,10 +10,10 @@ public sealed record FinalInvoiceFacts(IReadOnlyList<FinalInvoiceEvidence> Final
 
 public interface IFinalInvoiceSource
 {
-    // T07 returns authoritative evidence for every requested final slice and all earlier issued,
+    // T07 returns authoritative evidence for every final slice under the locked terms and all earlier issued,
     // effective invoices of this contract. Exclude drafts and cancelled invoices. An issued
     // zero-total final invoice is ValidZero. A missing replacement remains Missing.
-    FinalInvoiceFacts Get(Guid rentalRequestId, DateOnly lastBillingMonth, IReadOnlyList<BillingTermSlice> finalTerms);
+    Task<FinalInvoiceFacts> GetAsync(RentalContract contract, CancellationToken token);
 }
 
 public sealed record DepositHandoverFacts(decimal HeldAmount, IReadOnlyCollection<Guid> AffectedParties);
@@ -190,12 +190,13 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
 
     public ValueTask<HandoverView?> StartSimulatedPayoutAsync(Guid contractId, Guid proposalId,
         CancellationToken cancellationToken = default) =>
-        Change(contractId, (tx, contract, calculation) =>
+        ChangeAsync(contractId, async (tx, contract, calculation) =>
         {
             var proposal = contract.CurrentProposal;
             if (proposal?.Id != proposalId) return false;
             if (proposal.Processing) return true;
-            if (RefreshView(contract, calculation).Settlement != SettlementStage.Approved ||
+            var view = await RefreshViewAsync(contract, calculation, cancellationToken);
+            if (view.Settlement != SettlementStage.Approved ||
                 !ProposalMatchesCustody(contract, proposal, calculation))
             {
                 return false;
@@ -227,6 +228,12 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
     private ValueTask<HandoverView?> Change(Guid contractId,
         Func<IContractTransaction, RentalContract, HandoverCalculation, bool> action, CancellationToken cancellationToken,
         bool refresh = false) =>
+        ChangeAsync(contractId, (tx, contract, calculation) => Task.FromResult(action(tx, contract, calculation)),
+            cancellationToken, refresh);
+
+    private ValueTask<HandoverView?> ChangeAsync(Guid contractId,
+        Func<IContractTransaction, RentalContract, HandoverCalculation, Task<bool>> action,
+        CancellationToken cancellationToken, bool refresh = false) =>
         repository.TransactLockedAsync<HandoverView?>(contractId, async (tx, _) =>
         {
             if (tx.Contract is not { Session.Stage: SigningStage.Completed } contract)
@@ -240,17 +247,18 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             var month = new DateOnly(lastDay.Year, lastDay.Month, 1);
             var calculation = new HandoverCalculation(month, contract.BillingTerms(month, contract.Terms.EndDate),
                 new(() => deposits.Get(contractId, contract.Source.DepositId)));
-            return action(tx, contract, calculation) ? RefreshView(contract, calculation) : null;
+            return await action(tx, contract, calculation)
+                ? await RefreshViewAsync(contract, calculation, cancellationToken) : null;
         }, cancellationToken);
 
-    private HandoverView RefreshView(RentalContract contract, HandoverCalculation calculation)
+    private async Task<HandoverView> RefreshViewAsync(RentalContract contract, HandoverCalculation calculation,
+        CancellationToken cancellationToken)
     {
         var proposal = contract.CurrentProposal;
         var noPayout = proposal is null && contract.PhysicalReturn is not null &&
             (contract.Status == RentalContractStatus.Completed || IsZeroDepositConfirmed(contract, calculation));
         var billing = proposal is { Processing: false } || (noPayout && contract.Status != RentalContractStatus.Completed)
-            ? AssessBilling(invoices.Get(contract.RentalRequestId, calculation.FinalMonth, calculation.Terms),
-                calculation.Terms)
+            ? AssessBilling(await invoices.GetAsync(contract, cancellationToken), calculation.Terms)
             : default;
         contract.RefreshHandoverStatus(proposal is not null || noPayout, billing.FinalReady);
         if (noPayout && contract.Status == RentalContractStatus.AwaitingSettlement && billing.Blocker is null)

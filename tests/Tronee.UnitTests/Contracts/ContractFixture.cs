@@ -38,6 +38,7 @@ internal sealed class ContractFixture : ISigningDocumentFixture
     internal string? Template { get; set; } = "initial";
     internal int RenderCount { get; private set; }
     internal ContractTerms? RenderedTerms { get; private set; }
+    internal int Saves => store.Saves;
     internal List<ContractEvent> Events => store.Events;
     internal RentalContract? Contract => store.Contracts.GetValueOrDefault(Id);
 

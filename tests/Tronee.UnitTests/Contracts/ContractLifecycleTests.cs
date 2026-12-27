@@ -438,6 +438,77 @@ public sealed class ContractLifecycleTests
         Assert.Equal(effective, Assert.Single(await service.ListAsync(f.Id, f.Landlord)).MoveOutDate);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invoice_read_holds_payout_until_ready_and_rechecks_debt_after_failure(bool cancel)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var facts = new HandoverFacts(f.Tenant, f.Other) { OldInvoice = BillingState.Paid };
+        var service = new ContractHandoverService(f.Transactions, facts, facts, Appendices(f), f.Clock);
+        f.Clock.Now = new(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys");
+        Assert.Equal(SettlementStage.Preparing, (await service.EvaluateAsync(f.Id))!.Settlement);
+        Assert.Null(await service.ProposeAsync(f.Id, f.Tenant, [new(f.Tenant, 2_000_000m)], []));
+        Assert.Equal(0, facts.Reads);
+
+        var proposal = (await service.ProposeAsync(f.Id, f.Landlord,
+            [new(f.Tenant, 1_000_000m), new(f.Other, 1_000_000m)], []))!.ProposalId!.Value;
+        foreach (var actor in new[] { f.Tenant, f.Other, f.Landlord })
+            await service.ApproveAsync(f.Id, proposal, actor);
+        Assert.Equal(4, facts.Reads);
+        var saves = f.Saves;
+        var contract = f.Contract!;
+        using var source = new CancellationTokenSource();
+        facts.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = service.StartSimulatedPayoutAsync(f.Id, proposal, source.Token).AsTask();
+        Assert.False(pending.IsCompleted);
+        Assert.Same(contract, facts.ReadContract);
+        Assert.Equal(source.Token, facts.ReadToken);
+        Assert.Equal(saves, f.Saves);
+        Assert.False(contract.CurrentProposal!.Processing);
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, contract.Status);
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        if (cancel)
+        {
+            source.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        }
+        else
+        {
+            var failure = new InvalidOperationException("T07 unavailable");
+            facts.Gate.SetException(failure);
+            Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => pending));
+        }
+
+        Assert.Equal(saves, f.Saves);
+        Assert.False(contract.CurrentProposal.Processing);
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, contract.Status);
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        facts.Gate = null;
+        facts.OldInvoice = BillingState.Outstanding;
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, proposal));
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        Assert.Equal(6, facts.Reads);
+
+        facts.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending = service.StartSimulatedPayoutAsync(f.Id, proposal).AsTask();
+        Assert.False(pending.IsCompleted);
+        Assert.False(contract.CurrentProposal.Processing);
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+        var replay = service.StartSimulatedPayoutAsync(f.Id, proposal).AsTask();
+        Assert.False(replay.IsCompleted);
+        Assert.Equal(7, facts.Reads);
+        facts.OldInvoice = BillingState.Paid;
+        facts.Gate.SetResult();
+        Assert.Equal(SettlementStage.Processing, (await pending)!.Settlement);
+        Assert.Equal(RentalContractStatus.Completed, contract.Status);
+        Assert.Equal(SettlementStage.Processing, (await replay)!.Settlement);
+        Assert.Equal(7, facts.Reads);
+        Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>());
+    }
+
     [Fact]
     public async Task Handover_is_evidenced_independently_and_settlement_requires_every_approval_and_old_invoices()
     {
@@ -762,7 +833,15 @@ public sealed class ContractLifecycleTests
         facts.FinalInvoice = paidFinal;
         Assert.Equal(RentalContractStatus.AwaitingSettlement, (await service.EvaluateAsync(f.Id))!.ContractStatus);
         facts.OldInvoice = BillingState.Paid;
-        var completed = (await service.EvaluateAsync(f.Id))!;
+        facts.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saves = f.Saves;
+        var evaluation = service.EvaluateAsync(f.Id).AsTask();
+        Assert.False(evaluation.IsCompleted);
+        Assert.Equal(saves, f.Saves);
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, f.Contract!.Status);
+        facts.Gate.SetResult();
+        var completed = (await evaluation)!;
+        facts.FailBillingRead = true;
         Assert.Equal(RentalContractStatus.Completed, completed.ContractStatus);
         Assert.Equal(SettlementStage.Completed, completed.Settlement);
         Assert.Null(completed.ProposalId);
@@ -930,10 +1009,21 @@ public sealed class ContractLifecycleTests
         internal BillingState FinalInvoice { get; set; } = BillingState.ValidZero;
         internal string Evidence { get; set; } = "fixture/final";
 
-        public FinalInvoiceFacts Get(Guid rentalRequestId, DateOnly lastMonth, IReadOnlyList<BillingTermSlice> finalTerms)
+        internal int Reads { get; private set; }
+        internal TaskCompletionSource? Gate { get; set; }
+        internal RentalContract? ReadContract { get; private set; }
+        internal CancellationToken ReadToken { get; private set; }
+
+        public async Task<FinalInvoiceFacts> GetAsync(RentalContract contract, CancellationToken token)
         {
+            Reads++;
+            ReadContract = contract;
+            ReadToken = token;
             if (FailBillingRead) throw new InvalidOperationException("T07 unavailable");
-            LastMonth = lastMonth;
+            if (Gate is not null) await Gate.Task.WaitAsync(token);
+            var last = contract.Terms.EndDate.AddDays(-1);
+            LastMonth = new DateOnly(last.Year, last.Month, 1);
+            var finalTerms = contract.BillingTerms(LastMonth, contract.Terms.EndDate);
             return new(finalTerms.Select(x => new FinalInvoiceEvidence(x, FinalInvoice, Evidence))
                 .ToArray(), [OldInvoice]);
         }
