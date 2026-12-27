@@ -247,6 +247,99 @@ public sealed class PaymentPostgresTests
         Assert.Equal(request.Id, await test.RunAsync(db => db.Set<PaymentRequestRow>().Select(row => row.Id).SingleAsync()));
     }
 
+    [FixtureFact(OptIn)]
+    public async Task Pay20_ReferenceForAnotherInvoiceSerializesWithOpeningAndEditing()
+    {
+        foreach (var (observeFirst, edit) in new[] { (true, false), (true, true), (false, false), (false, true) })
+        {
+            await using var fixture = await RentalPostgresFixture.StartAsync();
+            var a = await SetupAsync(fixture);
+            var b = await SetupAsync(fixture);
+            var request = Assert.IsType<PaymentRequestRow>(await a.OpenAsync(new(a.Invoice, 1, null), a.Owner));
+            var scope = new PaymentScope(b.Invoice, 1, null);
+            var transfer = new Transfer(request.ConnectionId, "different", request.ReferenceCode, scope, 100,
+                "VND", TransferDirection.Incoming, fixture.Clock.Now);
+            Task<Observation> Observe() => a.SaveAsync(transfer);
+            async Task<bool> Write()
+            {
+                if (!edit)
+                    return await b.OpenAsync(scope, b.Owner) is not null;
+                var result = await b.EditAsync();
+                if (result.Opened is not null)
+                    return true;
+                Assert.Equal(BillingApi.InvoiceRefusal.Locked, result.Refused?.Reason);
+                return false;
+            }
+
+            Observation observation;
+            bool written;
+            if (observeFirst)
+                (observation, written) = await fixture.RaceAsync("INSERT INTO \"BankTransactions\"", Observe, Write);
+            else
+                (written, observation) = await fixture.RaceAsync("FROM \"BankTransactions\"", Write, Observe);
+
+            Assert.Equal(!observeFirst, written);
+            Assert.Equal(ObservationResult.Recorded, observation.Result);
+            Assert.Equal(TransferReview.Mismatch, observation.Review);
+            Assert.Equal(ObservationResult.Replay, (await Observe()).Result);
+            Assert.Equal(ObservationResult.Conflict, (await a.SaveAsync(transfer with { Amount = 101 })).Result);
+            Assert.Equal(InvoiceQrState.Reconciliation, await a.StateAsync());
+            Assert.Equal(InvoiceQrState.Reconciliation, await b.StateAsync());
+            Assert.Null(await b.OpenAsync(scope, b.Owner));
+            var row = await a.RunAsync(db => db.Set<BankTransactionRow>().SingleAsync());
+            Assert.Equal(request.Id, row.PaymentRequestId);
+            Assert.Equal(b.Invoice, row.ReportedInvoiceId);
+            var invoice = await b.RunAsync(db => db.Set<InvoiceRow>().SingleAsync(i => i.Id == b.Invoice));
+            Assert.Equal(written && edit, invoice.EditingStartedAt.HasValue);
+            Assert.Equal(InvoiceStatus.Unpaid, invoice.Status);
+            Assert.Null(invoice.PaidAt);
+            Assert.Equal(1, invoice.Revision);
+            Assert.Equal(written && !edit, await b.RunAsync(db => db.Set<PaymentRequestRow>().AnyAsync(i => i.InvoiceId == b.Invoice)));
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Pay20_CrossedReferencesAndStaleRevisionRemainMismatches()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var a = await SetupAsync(fixture);
+        var b = await SetupAsync(fixture);
+        var left = new PaymentScope(a.Invoice, 1, null);
+        var right = new PaymentScope(b.Invoice, 1, null);
+        Assert.NotNull(await a.OpenAsync(left, a.Owner));
+        Assert.NotNull(await b.OpenAsync(right, b.Owner));
+        var forward = new Transfer(a.Owner.ConnectionId, "forward", a.Owner.ReferenceCode, right,
+            100, "VND", TransferDirection.Incoming, fixture.Clock.Now);
+        var reverse = forward with { ConnectionId = b.Owner.ConnectionId, ReferenceCode = b.Owner.ReferenceCode, Scope = left };
+        var (first, second) = await fixture.RaceAsync("INSERT INTO \"BankTransactions\"",
+            () => a.SaveAsync(forward), () => b.SaveAsync(reverse));
+        Assert.Equal(TransferReview.Mismatch, first.Review);
+        Assert.Equal(TransferReview.Mismatch, second.Review);
+        var stale = forward with { ExternalTransactionId = "stale", Scope = left with { Revision = 2 } };
+        Assert.Equal(TransferReview.Mismatch, (await a.SaveAsync(stale)).Review);
+        Assert.Equal(3, await a.RunAsync(db => db.Set<BankTransactionRow>().CountAsync()));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Pay20_InvalidScopeStillSerializesWithReportedDeposit()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var test = await SetupAsync(fixture);
+        var invoice = new PaymentScope(test.Invoice, 1, null);
+        Assert.NotNull(await test.OpenAsync(invoice, test.Owner));
+        var invalid = invoice with { RentalDepositId = test.Rental };
+        Assert.False(invalid.IsValid);
+        var transfer = new Transfer(test.Owner.ConnectionId, "both", test.Owner.ReferenceCode, invalid,
+            100, "VND", TransferDirection.Incoming, fixture.Clock.Now);
+        var (observation, deposit) = await fixture.RaceAsync("INSERT INTO \"BankTransactions\"",
+            () => test.SaveAsync(transfer),
+            () => test.OpenAsync(new(null, null, test.Rental), test.Fund, new Fund(test.Fund.AccountId)));
+        Assert.Equal(TransferReview.Mismatch, observation.Review);
+        Assert.Null(deposit);
+        Assert.Null((await test.RunAsync(db => db.Set<PaymentRequestRow>().SingleAsync())).RentalDepositId);
+        Assert.Equal(invalid, (await test.RunAsync(db => db.Set<BankTransactionRow>().SingleAsync())).Observation().Scope);
+    }
+
     private sealed record Fund(Guid? AccountId) : IDepositFund;
 
     private sealed record Scenario(RentalPostgresFixture Fixture, Guid Rental, Guid Tenant, Guid Landlord,
@@ -345,7 +438,7 @@ public sealed class PaymentPostgresTests
             db.Add(new InvoiceRow
             {
                 Id = invoice,
-                InvoiceNumber = "test",
+                InvoiceNumber = invoice.ToString("N"),
                 RentalContractId = id,
                 BillToUserId = tenant.Id,
                 BillingMonth = start,
