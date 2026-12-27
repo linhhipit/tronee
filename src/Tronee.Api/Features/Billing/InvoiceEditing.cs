@@ -62,6 +62,12 @@ internal sealed partial class InvoiceIssuing
                 return new(Refused: new(InvoiceRefusal.EditConflict));
             }
 
+            // No channel is installed in this release. Once wired, an unknown result blocks changes
+            // and a failed read aborts the transaction. Discard only releases the verified edit.
+            if (edit.Action != InvoiceAction.Discard && payments is not null &&
+                !InvoicePaymentGate.AllowsChange(invoice.Status, await payments.ReadQrStateAsync(id, invoice.Revision, token)))
+                return new(Refused: new(InvoiceRefusal.Locked));
+
             if (edit.Action is InvoiceAction.Preview or InvoiceAction.Publish)
             {
                 if (invoice.EditingStartedAt is null)
