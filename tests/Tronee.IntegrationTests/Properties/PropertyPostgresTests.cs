@@ -58,7 +58,8 @@ public sealed partial class PropertyPostgresTests
         var appendices = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_AddContractAppendices", StringComparison.Ordinal));
         var payments = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreatePayments", StringComparison.Ordinal));
         var instants = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_PreservePaymentInstants", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants], db.Database.GetMigrations());
+        var conflicts = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RetainBankTransactionConflicts", StringComparison.Ordinal));
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts], db.Database.GetMigrations());
         var paymentSql = db.GetService<IMigrator>().GenerateScript(appendices, payments);
         Assert.Contains("CREATE TABLE \"BankAccounts\"", paymentSql, StringComparison.Ordinal);
         Assert.Contains("CREATE TABLE \"BankAccountConnections\"", paymentSql, StringComparison.Ordinal);
@@ -74,6 +75,10 @@ public sealed partial class PropertyPostgresTests
         Assert.DoesNotContain("DROP COLUMN", instantSql, StringComparison.Ordinal);
         Assert.DoesNotContain("RENAME COLUMN", instantSql, StringComparison.Ordinal);
         Assert.DoesNotContain("ALTER COLUMN", instantSql, StringComparison.Ordinal);
+        var conflictSql = db.GetService<IMigrator>().GenerateScript(instants, conflicts);
+        Assert.Contains("CREATE TABLE \"BankTransactionConflicts\"", conflictSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER TABLE", conflictSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("DROP TABLE", conflictSql, StringComparison.Ordinal);
         var sql = db.GetService<IMigrator>().GenerateScript(notifications, property);
         Assert.Contains("CREATE TABLE \"RentalProperties\"", sql, StringComparison.Ordinal);
         Assert.Contains("CREATE UNIQUE INDEX \"IX_Rooms_ActiveNumber\"", sql, StringComparison.Ordinal);
