@@ -46,7 +46,8 @@ BEGIN
             '20261225170549_CreateInvoices',
             '20261225215459_CreateSupportCases',
             '20261225224613_AddContractAppendices',
-            '20261227015548_CreatePayments'
+            '20261227015548_CreatePayments',
+            '20261227055358_PreservePaymentInstants'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -198,6 +199,30 @@ BEGIN
           AND contype = 'f' AND confdeltype = 'r') <> 7 THEN
         RAISE EXCEPTION 'Expected seven payment foreign keys with ON DELETE RESTRICT';
     END IF;
+
+-- Keep unmeasured legacy instants distinct from a measured zero remainder.
+    SELECT string_agg(want.tick, ', ') INTO missing
+    FROM (VALUES
+        ('PaymentRequests', 'CreatedAt', 'CreatedAtTickRemainder'),
+        ('BankTransactions', 'OccurredAt', 'OccurredAtTickRemainder'),
+        ('BankTransactions', 'ObservedAt', 'ObservedAtTickRemainder')
+    ) AS want(tbl, stamp, tick)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_attribute a
+        JOIN pg_attribute b ON b.attrelid = a.attrelid AND b.attname = want.stamp
+        JOIN pg_constraint c ON c.conrelid = a.attrelid
+        WHERE a.attrelid = to_regclass(format('public.%I', want.tbl))
+          AND a.attname = want.tick AND a.atttypid = 'smallint'::regtype
+          AND NOT a.attnotnull AND NOT a.atthasdef AND NOT a.attisdropped
+          AND b.atttypid = 'timestamptz'::regtype AND b.attnotnull AND NOT b.attisdropped
+          AND c.conname = format('CK_%s_%s', want.tbl, want.tick)
+          AND c.contype = 'c' AND c.convalidated
+          AND c.conkey @> ARRAY[a.attnum, b.attnum]
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'Unexpected payment timestamp columns or checks: %', missing;
+    END IF;
+
     SELECT string_agg(want.name, ', ') INTO missing
     FROM (VALUES
             ('BankAccountConnections', 'IX_BankAccountConnections_BankAccountId', false, '"BankAccountId"'),

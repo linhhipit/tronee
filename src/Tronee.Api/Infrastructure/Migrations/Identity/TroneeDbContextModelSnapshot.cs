@@ -1328,11 +1328,19 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<DateTimeOffset>("ObservedAt")
-                        .HasColumnType("timestamp with time zone");
+                    b.Property<DateTimeOffset>("ObservedAtMicrosecondUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ObservedAt");
 
-                    b.Property<DateTimeOffset>("OccurredAt")
-                        .HasColumnType("timestamp with time zone");
+                    b.Property<short?>("ObservedAtTickRemainder")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateTimeOffset>("OccurredAtMicrosecondUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("OccurredAt");
+
+                    b.Property<short?>("OccurredAtTickRemainder")
+                        .HasColumnType("smallint");
 
                     b.Property<Guid?>("PaymentRequestId")
                         .HasColumnType("uuid");
@@ -1368,6 +1376,10 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
 
                     b.ToTable("BankTransactions", null, t =>
                         {
+                            t.HasCheckConstraint("CK_BankTransactions_ObservedAtTickRemainder", "\"ObservedAtTickRemainder\" IS NULL OR (\"ObservedAtTickRemainder\" BETWEEN 0 AND 9 AND isfinite(\"ObservedAt\"))");
+
+                            t.HasCheckConstraint("CK_BankTransactions_OccurredAtTickRemainder", "\"OccurredAtTickRemainder\" IS NULL OR (\"OccurredAtTickRemainder\" BETWEEN 0 AND 9 AND isfinite(\"OccurredAt\"))");
+
                             t.HasCheckConstraint("CK_BankTransactions_Review", "(\"PaymentRequestId\" IS NULL AND \"Review\" = 'Unmatched')\nOR (\"PaymentRequestId\" IS NOT NULL AND \"Review\" IN ('Candidate','Mismatch','Additional','Unavailable'))");
 
                             t.HasCheckConstraint("CK_BankTransactions_Values", "btrim(\"ExternalTransactionId\") <> '' AND btrim(\"Currency\") <> ''\nAND \"Amount\" > 0 AND \"Amount\" < 'Infinity'::numeric AND \"Direction\" IN ('Incoming','Outgoing')");
@@ -1385,8 +1397,12 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.Property<Guid>("ConnectionId")
                         .HasColumnType("uuid");
 
-                    b.Property<DateTimeOffset>("CreatedAt")
-                        .HasColumnType("timestamp with time zone");
+                    b.Property<DateTimeOffset>("CreatedAtMicrosecondUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("CreatedAt");
+
+                    b.Property<short?>("CreatedAtTickRemainder")
+                        .HasColumnType("smallint");
 
                     b.Property<Guid?>("InvoiceId")
                         .HasColumnType("uuid");
@@ -1416,6 +1432,8 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
 
                     b.ToTable("PaymentRequests", null, t =>
                         {
+                            t.HasCheckConstraint("CK_PaymentRequests_CreatedAtTickRemainder", "\"CreatedAtTickRemainder\" IS NULL OR (\"CreatedAtTickRemainder\" BETWEEN 0 AND 9 AND isfinite(\"CreatedAt\"))");
+
                             t.HasCheckConstraint("CK_PaymentRequests_Scope", "(\"InvoiceId\" IS NOT NULL AND \"Revision\" IS NOT NULL AND \"RentalDepositId\" IS NULL)\nOR (\"InvoiceId\" IS NULL AND \"Revision\" IS NULL AND \"RentalDepositId\" IS NOT NULL)");
 
                             t.HasCheckConstraint("CK_PaymentRequests_Values", "\"Amount\" > 0 AND \"Amount\" < 'Infinity'::numeric AND btrim(\"ReferenceCode\") <> ''");

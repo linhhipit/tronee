@@ -21,16 +21,17 @@ internal sealed partial class PaymentStore
             !Enum.IsDefined(transfer.Direction))
             throw new ArgumentException("Incomplete bank transaction.", nameof(transfer));
 
-        // PostgreSQL stores microseconds. Compare replays in the same representation.
-        transfer = transfer with { OccurredAt = new DateTimeOffset(transfer.OccurredAt.UtcTicks / 10 * 10, TimeSpan.Zero) };
+        var occurred = PaymentInstant.Split(transfer.OccurredAt);
         await LockAsync($"payment-transfer:{transfer.ConnectionId:N}:{transfer.ExternalTransactionId}", token);
         var transactions = db.Set<BankTransactionRow>().AsNoTracking();
-        var prior = await transactions.SingleOrDefaultAsync(row => row.ConnectionId == transfer.ConnectionId &&
-            row.ExternalTransactionId == transfer.ExternalTransactionId, token);
+        var prior = await (
+            from row in transactions
+            where row.ConnectionId == transfer.ConnectionId && row.ExternalTransactionId == transfer.ExternalTransactionId
+            join linked in db.Set<PaymentRequestRow>().AsNoTracking() on row.PaymentRequestId equals linked.Id into requests
+            from linked in requests.DefaultIfEmpty()
+            select new { Row = row, Request = linked }).SingleOrDefaultAsync(token);
         if (prior is not null)
-            return prior.Observation() == transfer
-                ? new(prior.Id, ObservationResult.Replay, prior.Review)
-                : new(prior.Id, ObservationResult.Conflict, TransferReview.Mismatch);
+            return Replay(prior.Row, prior.Request, transfer, occurred.MicrosecondUtc);
 
         PaymentRequestRow? request = null;
         if (!string.IsNullOrWhiteSpace(transfer.ReferenceCode))
@@ -41,6 +42,7 @@ internal sealed partial class PaymentStore
         }
 
         var observedAt = clock.GetUtcNow();
+        var observed = PaymentInstant.Split(observedAt);
         var review = await ReviewAsync(request, transfer, observedAt, token);
         if (review == TransferReview.Candidate &&
             await transactions.AnyAsync(row => row.PaymentRequestId == request!.Id, token))
@@ -54,8 +56,10 @@ internal sealed partial class PaymentStore
             Direction = transfer.Direction,
             Amount = transfer.Amount,
             Currency = transfer.Currency,
-            OccurredAt = transfer.OccurredAt,
-            ObservedAt = observedAt,
+            OccurredAtMicrosecondUtc = occurred.MicrosecondUtc,
+            OccurredAtTickRemainder = occurred.TickRemainder,
+            ObservedAtMicrosecondUtc = observed.MicrosecondUtc,
+            ObservedAtTickRemainder = observed.TickRemainder,
             PaymentRequestId = request?.Id,
             ReferenceCode = transfer.ReferenceCode,
             ReportedInvoiceId = transfer.Scope.InvoiceId,
@@ -66,6 +70,27 @@ internal sealed partial class PaymentStore
         db.Add(entry);
         await db.SaveChangesAsync(token);
         return new(entry.Id, ObservationResult.Recorded, review);
+    }
+
+    private static Observation Replay(BankTransactionRow prior, PaymentRequestRow? request, Transfer transfer,
+        DateTimeOffset incomingBase)
+    {
+        // A legacy timestamp without a remainder can disprove equality, never establish it.
+        var occurredAt = PaymentInstant.Restore(prior.OccurredAtMicrosecondUtc, prior.OccurredAtTickRemainder);
+        var differentTime = occurredAt is { } exact
+            ? exact != transfer.OccurredAt
+            : prior.OccurredAtMicrosecondUtc != incomingBase;
+        if (differentTime || !prior.MatchesExceptTime(transfer))
+            return new(prior.Id, ObservationResult.Conflict, TransferReview.Mismatch);
+
+        if (occurredAt is null)
+            throw new InvalidOperationException("Unknown OccurredAt precision.");
+
+        _ = prior.ObservedAt;
+        if (request is not null && request.RestoreCreatedAt() is null && prior.Review != TransferReview.Unavailable)
+            throw new InvalidOperationException("Unknown CreatedAt precision.");
+
+        return new(prior.Id, ObservationResult.Replay, prior.Review);
     }
 
     private async Task<TransferReview> ReviewAsync(PaymentRequestRow? request, Transfer transfer,
@@ -94,6 +119,10 @@ internal sealed partial class PaymentStore
         if (request is null)
             return TransferReview.Unmatched;
 
+        // Keep the evidence and both reconciliation signals without inferring timeliness.
+        if (request.RestoreCreatedAt() is not { } createdAt)
+            return TransferReview.Unavailable;
+
         DateTimeOffset? deadline = null;
         if (request.InvoiceId is not null)
         {
@@ -107,7 +136,7 @@ internal sealed partial class PaymentStore
             deadline = deposit.PaymentDeadlineAt;
         }
         return transfer.OccurredAt > observedAt ? TransferReview.Mismatch :
-            transfer.Assess(request.ConnectionId, request.ReferenceCode, request.Scope(), request.Amount, request.CreatedAt, deadline);
+            transfer.Assess(request.ConnectionId, request.ReferenceCode, request.Scope(), request.Amount, createdAt, deadline);
     }
 
     private static IEnumerable<Guid> OrderedIds(Guid? requested, Guid? reported) =>

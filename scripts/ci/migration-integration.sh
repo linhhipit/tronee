@@ -29,8 +29,9 @@ chat_files_migration=20261225132213_CreateChatMessageAttachments
 invoices_migration=20261225170549_CreateInvoices
 support_migration=20261225215459_CreateSupportCases
 appendices_migration=20261225224613_AddContractAppendices
-migration=20261227015548_CreatePayments
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$appendices_migration" "$migration")
+payments_migration=20261227015548_CreatePayments
+migration=20261227055358_PreservePaymentInstants
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$appendices_migration" "$payments_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -241,7 +242,7 @@ groups = (
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 60),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
-    ("Payments", "Tronee.IntegrationTests.Payments.PaymentPostgresTests", 44),
+    ("Payments", "Tronee.IntegrationTests.Payments.PaymentPostgresTests", 51),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 91),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
     ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 3),
