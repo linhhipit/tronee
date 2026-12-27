@@ -237,7 +237,7 @@ groups = (
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 55),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
-    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 46),
+    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 91),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
     ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 2),
     ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 19),
