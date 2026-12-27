@@ -10,7 +10,8 @@ internal sealed record SubmitRentalRequest(RentalTarget Target, RentalTerms Term
 internal enum RentalOutcome
 {
     Submitted, Accepted, Rejected, Cancelled, Expired, AwaitingPayment, VerifyingPayment, Held, SigningFinalized,
-    ResourceUnavailable, InvalidTerms, TermsChanged, Unavailable, MissingContractData, InvalidState, WithdrawalBlocked, TransactionNotReconciled
+    ResourceUnavailable, InvalidTerms, TermsChanged, Unavailable, MissingContractData, InvalidState, WithdrawalBlocked,
+    TransactionNotReconciled, ReconciliationUnavailable
 }
 
 internal sealed record RentalResult(RentalOutcome Outcome, Guid? RentalRequestId = null);
@@ -123,9 +124,8 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                     return resolution == RentalOutcome.Expired ? resolution : RentalOutcome.WithdrawalBlocked;
                 }
 
-                var evidence = await tx.ReadDepositReconciliationAsync(id, token);
-                if (evidence.HasUnresolvedTransfer || evidence.Transactions.Any(receipt =>
-                    receipt.Id != Guid.Empty && receipt.RentalRequestId == id && receipt.ReconciledAt <= now &&
+                var evidence = await ReadEvidenceAsync(tx, request, deposit, now, token);
+                if (evidence is null || evidence.HasUnresolvedTransfer || evidence.Transactions.Any(receipt =>
                     IsEligible(receipt, request, deposit, evidence.WasUnresolvedAtPaymentDeadline)))
                     return RentalOutcome.WithdrawalBlocked;
 
@@ -200,14 +200,15 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         DateTimeOffset now, CancellationToken token)
     {
         var id = request.Id;
-        var reconciliation = await tx.ReadDepositReconciliationAsync(id, token);
-        var receipts = reconciliation.Transactions
-            .Where(r => r.Id != Guid.Empty && r.RentalRequestId == id && r.ReconciledAt <= now)
-            .OrderBy(r => r.ReconciledAt).ThenBy(r => r.Id).ToArray();
+        var reconciliation = await ReadEvidenceAsync(tx, request, deposit, now, token);
+        if (reconciliation is null)
+            return RentalOutcome.ReconciliationUnavailable;
+
+        var receipts = reconciliation.Transactions;
         if (transactionId is Guid transaction && !receipts.Any(receipt => receipt.Id == transaction))
             return RentalOutcome.TransactionNotReconciled;
 
-        var accepted = await tx.GetAcceptedTransactionAsync(id, token);
+        var accepted = reconciliation.AcceptedTransactionId;
         foreach (var receipt in receipts)
         {
             if (receipt.Id == accepted)
@@ -430,6 +431,38 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             _ => (RentalNotificationKind.DepositReconciled, request.ApplicantUserId, RentalWorkspace.Tenant)
         };
         return tx.StageNotificationOnceAsync(new(new(request.Id, source, transactionId), kind, recipient, workspace, now, deadline), token);
+    }
+
+    // Validate the entire snapshot before any effect. Filtering malformed rows could make a paid
+    // obligation look unpaid, or let one of two conflicting copies authorize a contract.
+    private static async Task<DepositReconciliation?> ReadEvidenceAsync(
+        IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, DateTimeOffset now, CancellationToken token)
+    {
+        if (deposit.RentalRequestId != request.Id || !IsValidMoney(request.Terms.DepositAmount))
+            return null;
+
+        var evidence = await tx.ReadDepositReconciliationAsync(request.Id, token);
+        if (evidence is null || evidence.RentalRequestId != request.Id)
+            return null;
+
+        var receipts = new Dictionary<Guid, ReconciledDepositTransaction>();
+        foreach (var receipt in evidence.Transactions)
+        {
+            if (receipt.Id == Guid.Empty || receipt.RentalRequestId != request.Id || receipt.ReceivedAt == default ||
+                receipt.ReconciledAt < receipt.ReceivedAt || receipt.ReconciledAt > now ||
+                (!receipts.TryAdd(receipt.Id, receipt) && receipts[receipt.Id] != receipt))
+                return null;
+        }
+
+        var paid = deposit.Status is RentalDepositStatus.Held or RentalDepositStatus.Settled;
+        if (paid != evidence.AcceptedTransactionId.HasValue)
+            return null;
+        if (evidence.AcceptedTransactionId is Guid accepted &&
+            (!receipts.TryGetValue(accepted, out var linked) ||
+             !IsEligible(linked, request, deposit, evidence.WasUnresolvedAtPaymentDeadline)))
+            return null;
+
+        return evidence with { Transactions = [.. receipts.Values.OrderBy(r => r.ReconciledAt).ThenBy(r => r.Id)] };
     }
 
     private static bool IsEligible(ReconciledDepositTransaction receipt, RentalRequest request, RentalDeposit deposit,

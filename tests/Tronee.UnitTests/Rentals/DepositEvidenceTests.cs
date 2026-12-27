@@ -1,0 +1,223 @@
+using Tronee.Api.Features.Rental.Application;
+using Tronee.Api.Features.Rental.Domain;
+
+namespace Tronee.UnitTests.Rentals;
+
+public sealed class DepositEvidenceTests
+{
+    private readonly RentalFixture fixture = new();
+
+    [Theory]
+    [InlineData("future")]
+    [InlineData("empty")]
+    [InlineData("missing-time")]
+    [InlineData("conflict")]
+    [InlineData("reversed")]
+    [InlineData("link")]
+    public async Task Rent05_InconsistentEvidenceCannotReleaseOrStartSigning(string fault)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        fixture.Clock.Now = deposit.PaymentDeadlineAt;
+        var receipt = new ReconciledDepositTransaction(Guid.NewGuid(), id, fixture.Requests[id].Terms.DepositAmount,
+            fixture.Clock.Now, fixture.Clock.Now);
+        switch (fault)
+        {
+            case "future":
+                fixture.Transactions.Add(receipt with { ReconciledAt = fixture.Clock.Now.AddTicks(1) });
+                break;
+            case "missing-time":
+                fixture.Transactions.Add(receipt with { ReceivedAt = default });
+                break;
+            case "empty":
+                fixture.Transactions.Add(receipt with { Id = Guid.Empty });
+                break;
+            case "conflict":
+                fixture.Transactions.Add(receipt);
+                fixture.Transactions.Add(receipt with { Amount = receipt.Amount + 1 });
+                break;
+            case "reversed":
+                fixture.Transactions.Add(receipt with { ReconciledAt = fixture.Clock.Now.AddTicks(-1) });
+                break;
+            case "link":
+                fixture.AcceptedTransactions.Add(id, receipt.Id);
+                break;
+        }
+
+        var notices = fixture.Notices.Count;
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Equal(RentalRequestStatus.Accepted, fixture.Requests[id].Status);
+        Assert.Equal(notices, fixture.Notices.Count);
+        Assert.Empty(fixture.Jobs);
+        Assert.Empty(fixture.Exceptions);
+    }
+
+    [Fact]
+    public async Task Rent12_UnreadableReceiptCannotAuthorizeWithdrawal()
+    {
+        var id = await fixture.AcceptNewAsync();
+        fixture.Pay(id, reconciledAt: fixture.Clock.Now.AddTicks(1));
+        Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+        Assert.Equal(RentalDepositStatus.PendingPayment, fixture.Deposits[id].Status);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Rent04_05_DeadlineIsInclusiveForReceiptAndVerification(int ticks)
+    {
+        var id = await fixture.AcceptNewAsync();
+        fixture.Clock.Now = fixture.Deposits[id].PaymentDeadlineAt.AddTicks(ticks);
+        var receipt = fixture.Pay(id);
+        var result = await fixture.Service.ApplyReconciledTransactionAsync(id, receipt);
+        Assert.Equal(ticks <= 0 ? RentalOutcome.Held : RentalOutcome.Expired, result.Outcome);
+        if (ticks <= 0)
+        {
+            Assert.Equal(receipt, fixture.AcceptedTransactions[id]);
+            Assert.Equal(id, Assert.Single(fixture.Jobs.Values).RentalRequestId);
+        }
+        else
+        {
+            Assert.Empty(fixture.Jobs);
+            Assert.Equal(DepositExceptionReason.OutsidePaymentWindow, fixture.Exceptions[receipt].Reason);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rent10_SweepAndCallbackShareOneAcceptanceUnderTheTargetLock(bool sweepFirst)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deadline = fixture.Deposits[id].PaymentDeadlineAt;
+        fixture.Clock.Now = deadline.AddMinutes(1);
+        fixture.UnresolvedAtDeadline.Add(id);
+        var receipt = fixture.Pay(id, receivedAt: deadline);
+        fixture.Transactions.Add(fixture.Transactions.Single());
+        var duplicate = fixture.Pay(id, receivedAt: deadline, reconciledAt: fixture.Clock.Now.AddTicks(1));
+        fixture.Clock.Now = fixture.Clock.Now.AddTicks(1);
+        fixture.LockOperations.Clear();
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.PauseNextTargetLock = () => resume.Task;
+        Task<RentalResult> Run(bool sweep) => sweep
+            ? fixture.Service.ReconcileDepositAsync(id)
+            : fixture.Service.ApplyReconciledTransactionAsync(id, receipt);
+
+        var first = Run(sweepFirst);
+        var second = Run(!sweepFirst);
+        try
+        {
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+        }
+        finally
+        {
+            resume.SetResult();
+        }
+        Assert.All(await Task.WhenAll(first, second), result => Assert.Equal(RentalOutcome.Held, result.Outcome));
+        Assert.Equal(new[] { ("target", fixture.Target.Id), ("request", id),
+            ("target", fixture.Target.Id), ("request", id) }, fixture.LockOperations);
+        Assert.Equal(receipt, fixture.AcceptedTransactions[id]);
+        Assert.Single(fixture.Jobs);
+        Assert.Equal(new DepositException(id, duplicate, DepositExceptionReason.DuplicatePayment),
+            Assert.Single(fixture.Exceptions.Values));
+        Assert.Single(fixture.Notices.Values, notice => notice.SourceKey.Event == RentalNotificationEvent.DepositHeld);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("wrong-request")]
+    [InlineData("foreign-row")]
+    public async Task Rent12_MissingOrMisroutedSnapshotBlocksEveryDecisionUntilRetry(string fault)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        var other = Guid.NewGuid();
+        var receipt = fixture.Pay(id);
+        fixture.ReadEvidence = _ => fault switch
+        {
+            "missing" => null,
+            "wrong-request" => new(other, null, false, false, []),
+            _ => new(id, null, false, false,
+                [fixture.Transactions.Single(), fixture.Transactions.Single() with { Id = Guid.NewGuid(), RentalRequestId = other }])
+        };
+        Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable,
+            (await fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant)).Outcome);
+        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable,
+            (await fixture.Service.ApplyReconciledTransactionAsync(id, receipt)).Outcome);
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Empty(fixture.PaymentOpenings);
+        Assert.Empty(fixture.Jobs);
+        Assert.Empty(fixture.AcceptedTransactions);
+        Assert.Empty(fixture.Exceptions);
+
+        fixture.ReadEvidence = null;
+        Assert.Equal(RentalOutcome.Held, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        Assert.Single(fixture.Jobs);
+    }
+
+    [Fact]
+    public async Task Rent11_ReadFailureDoesNotReleaseAtTheLimit()
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        fixture.ReadEvidence = _ => throw new IOException();
+        await Assert.ThrowsAsync<IOException>(() => fixture.Service.ReconcileDepositAsync(id));
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Equal(RentalRequestStatus.Accepted, fixture.Requests[id].Status);
+        fixture.ReadEvidence = null;
+        Assert.Equal(RentalOutcome.Expired, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+    }
+
+    [Fact]
+    public async Task Rent04_ReplayRequiresConsistentHeldLink()
+    {
+        var id = await fixture.AcceptNewAsync();
+        var receipt = fixture.Pay(id);
+        Assert.Equal(RentalOutcome.Held, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        fixture.AcceptedTransactions[id] = Guid.NewGuid();
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable,
+            (await fixture.Service.ApplyReconciledTransactionAsync(id, receipt)).Outcome);
+        Assert.Empty(fixture.Exceptions);
+        Assert.Single(fixture.Jobs);
+    }
+
+    [Fact]
+    public async Task Rent12_LateReceiptAfterWithdrawalIsReportedOnceAndCannotRestoreTheHold()
+    {
+        var id = await fixture.AcceptNewAsync();
+        Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+        var receipt = fixture.Pay(id);
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(RentalOutcome.Cancelled, (await fixture.Service.ApplyReconciledTransactionAsync(id, receipt)).Outcome);
+
+        Assert.Equal(new DepositException(id, receipt, DepositExceptionReason.AfterRelease), Assert.Single(fixture.Exceptions.Values));
+        Assert.Single(fixture.Notices.Values, notice => notice.SourceKey.Event == RentalNotificationEvent.DepositException);
+        Assert.Equal(RentalDepositStatus.Cancelled, fixture.Deposits[id].Status);
+        Assert.Empty(fixture.Jobs);
+    }
+
+    [Fact]
+    public async Task Rent04_SameTransferCannotFundAnotherRequest()
+    {
+        var id = await fixture.AcceptNewAsync();
+        var receipt = fixture.Pay(id);
+        Assert.Equal(RentalOutcome.Held, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        var other = await fixture.SubmitAsync(fixture.OtherRoom);
+        Assert.Equal(RentalOutcome.Accepted, (await fixture.Service.AcceptAsync(other, fixture.Owner)).Outcome);
+        fixture.Transactions.Add(fixture.Transactions.Single() with { RentalRequestId = other });
+        Assert.Equal(RentalOutcome.AwaitingPayment,
+            (await fixture.Service.ApplyReconciledTransactionAsync(other, receipt)).Outcome);
+        Assert.Equal(new DepositException(other, receipt, DepositExceptionReason.DuplicatePayment),
+            Assert.Single(fixture.Exceptions.Values));
+        Assert.Equal(id, Assert.Single(fixture.Jobs.Values).RentalRequestId);
+        Assert.Equal(id, Assert.Single(fixture.AcceptedTransactions).Key);
+        Assert.Equal(RentalDepositStatus.PendingPayment, fixture.Deposits[other].Status);
+    }
+}

@@ -103,6 +103,7 @@ internal sealed record ReconciledDepositTransaction(
     Guid Id, Guid RentalRequestId, decimal Amount, DateTimeOffset ReceivedAt, DateTimeOffset ReconciledAt);
 
 internal sealed record DepositReconciliation(
+    Guid RentalRequestId, Guid? AcceptedTransactionId,
     bool HasUnresolvedTransfer, bool WasUnresolvedAtPaymentDeadline,
     IReadOnlyList<ReconciledDepositTransaction> Transactions);
 
@@ -112,10 +113,10 @@ internal interface IDepositReconciliation
     // to the expected account and reference. The flag covers in-flight or indeterminate reconciliation.
     // WasUnresolvedAtPaymentDeadline comes from T08 evidence at the original deadline.
     // Serialize this snapshot and acceptance with T08 intake; no provider I/O in this transaction.
-    Task<DepositReconciliation> ReadDepositReconciliationAsync(
+    // Include the accepted receipt in the same snapshot. Null means evidence is unavailable;
+    // an empty list asserts that no verified receipts exist. Never translate read errors to empty.
+    Task<DepositReconciliation?> ReadDepositReconciliationAsync(
         Guid rentalRequestId, CancellationToken cancellationToken);
-
-    Task<Guid?> GetAcceptedTransactionAsync(Guid rentalRequestId, CancellationToken cancellationToken);
 
     // Unique on both the rental obligation and the source transaction; false means already linked.
     Task<bool> TryAcceptTransactionAsync(

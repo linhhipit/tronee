@@ -41,6 +41,8 @@ internal sealed class RentalExpiry(IServiceScopeFactory services, TimeProvider c
         {
             await using var scope = services.CreateAsyncScope();
             var result = await expire(scope.ServiceProvider.GetRequiredService<RentalRequestService>(), id);
+            if (result.Outcome == RentalOutcome.ReconciliationUnavailable)
+                logger.LogWarning("Deposit evidence unavailable for rental request {RentalRequestId}.", id);
             return result.Outcome == RentalOutcome.Expired ? 1 : 0;
         }
         catch (Exception error) when (!token.IsCancellationRequested)
