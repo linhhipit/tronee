@@ -7,6 +7,122 @@ public sealed class DepositEvidenceTests
 {
     private readonly RentalFixture fixture = new();
 
+    [Fact]
+    public async Task Rent11_ClosedSignalWithinLastHourOfCalendarStillWaits()
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deadline = new DateTimeOffset(9999, 12, 31, 23, 0, 0, TimeSpan.Zero);
+        var deposit = RentalDeposit.Open(id, deadline.AddHours(-24));
+        fixture.Deposits[id] = deposit;
+        fixture.Clock.Now = DateTimeOffset.MaxValue;
+        fixture.ReadEvidence = _ => new ClosedIntakePendingReview(id);
+
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Equal(RentalRequestStatus.Accepted, fixture.Requests[id].Status);
+        Assert.Empty(fixture.Jobs);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Rent11_ClosedSignalExpiresOnceAtOrAfterLimit(int ticks)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        fixture.ReadEvidence = _ => new ClosedIntakePendingReview(id);
+        foreach (var instant in new[] { deposit.PaymentDeadlineAt.AddTicks(-1), deposit.PaymentDeadlineAt,
+            deposit.ReconciliationEndsAt.AddTicks(-1) })
+        {
+            fixture.Clock.Now = instant;
+            Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
+            Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+            Assert.Equal(RentalOutcome.ReconciliationUnavailable,
+                (await fixture.Service.OpenDepositPaymentAsync(id, fixture.Applicant)).Outcome);
+            Assert.Equal(deposit, fixture.Deposits[id]);
+        }
+
+        fixture.Clock.Now = deposit.ReconciliationEndsAt.AddTicks(ticks);
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable,
+            (await fixture.Service.ApplyReconciledTransactionAsync(id, Guid.NewGuid())).Outcome);
+        Assert.Equal(RentalRequestStatus.Accepted, fixture.Requests[id].Status);
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Equal(RentalOutcome.Expired, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        var expired = fixture.Deposits[id];
+        Assert.Equal(RentalDepositStatus.Expired, expired.Status);
+        Assert.Equal(deposit.PaymentDeadlineAt, expired.PaymentDeadlineAt);
+        Assert.Equal(RentalRequestStatus.Expired, fixture.Requests[id].Status);
+        fixture.Clock.Now = fixture.Clock.Now.AddMinutes(1);
+        Assert.Equal(RentalOutcome.Expired, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        Assert.Equal(expired, fixture.Deposits[id]);
+        Assert.Single(fixture.Notices.Values, n => n.SourceKey.Event == RentalNotificationEvent.DepositExpired);
+        Assert.Single(fixture.Notices.Values, n => n.SourceKey.Event == RentalNotificationEvent.ReleasedUnpaid);
+        Assert.Empty(fixture.PaymentOpenings);
+        Assert.Empty(fixture.Jobs);
+        Assert.Empty(fixture.AcceptedTransactions);
+        Assert.Empty(fixture.Exceptions);
+    }
+
+    [Theory]
+    [InlineData("foreign-signal")]
+    [InlineData("foreign-deposit")]
+    [InlineData("invalid-deadline")]
+    [InlineData("held")]
+    [InlineData("settled")]
+    [InlineData("cancelled")]
+    [InlineData("missing-transactions")]
+    [InlineData("missing-receipt")]
+    [InlineData("missing-link")]
+    public async Task Rent11_ClosedLimitDoesNotOverrideInvalidStateOrEvidence(string fault)
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        fixture.Deposits[id] = fault switch
+        {
+            "foreign-deposit" => RentalDeposit.Open(Guid.NewGuid(), deposit.CreatedAt),
+            "invalid-deadline" => new(id, deposit.CreatedAt, deposit.PaymentDeadlineAt.AddHours(-1),
+                deposit.Status, deposit.UpdatedAt),
+            "held" => deposit.Transition(RentalDepositStatus.Held, fixture.Clock.Now),
+            "settled" => deposit.Transition(RentalDepositStatus.Settled, fixture.Clock.Now),
+            _ => deposit
+        };
+        if (fault == "cancelled")
+            fixture.Requests[id] = fixture.Requests[id].Transition(RentalRequestStatus.Cancelled, fixture.Clock.Now);
+        fixture.ReadEvidence = _ => fault switch
+        {
+            "foreign-signal" => new ClosedIntakePendingReview(Guid.NewGuid()),
+            "missing-transactions" => new DepositSnapshot(id, null, false, false, null!),
+            "missing-receipt" => new DepositSnapshot(id, null, false, false, [null!]),
+            "missing-link" => new DepositSnapshot(id, Guid.NewGuid(), false, false, []),
+            _ => new ClosedIntakePendingReview(id)
+        };
+        var before = (fixture.Requests[id], fixture.Deposits[id], fixture.Notices.Count);
+        Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await fixture.Service.ReconcileDepositAsync(id)).Outcome);
+        Assert.Equal(before, (fixture.Requests[id], fixture.Deposits[id], fixture.Notices.Count));
+        Assert.Empty(fixture.Jobs);
+    }
+
+    [Fact]
+    public async Task Rent11_ClosedSignalCancelledDuringReadDoesNotRelease()
+    {
+        var id = await fixture.AcceptNewAsync();
+        var deposit = fixture.Deposits[id];
+        fixture.Clock.Now = deposit.ReconciliationEndsAt;
+        using var cancellation = new CancellationTokenSource();
+        fixture.ReadEvidence = _ =>
+        {
+            cancellation.Cancel();
+            return new ClosedIntakePendingReview(id);
+        };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            fixture.Service.ReconcileDepositAsync(id, cancellation.Token));
+        Assert.Equal(deposit, fixture.Deposits[id]);
+        Assert.Equal(RentalRequestStatus.Accepted, fixture.Requests[id].Status);
+        Assert.Empty(fixture.Jobs);
+    }
+
     [Theory]
     [InlineData("future")]
     [InlineData("empty")]
@@ -139,8 +255,8 @@ public sealed class DepositEvidenceTests
         fixture.ReadEvidence = _ => fault switch
         {
             "missing" => null,
-            "wrong-request" => new(other, null, false, false, []),
-            _ => new(id, null, false, false,
+            "wrong-request" => new DepositSnapshot(other, null, false, false, []),
+            _ => new DepositSnapshot(id, null, false, false,
                 [fixture.Transactions.Single(), fixture.Transactions.Single() with { Id = Guid.NewGuid(), RentalRequestId = other }])
         };
         Assert.Equal(RentalOutcome.WithdrawalBlocked, (await fixture.Service.WithdrawAsync(id, fixture.Applicant)).Outcome);
