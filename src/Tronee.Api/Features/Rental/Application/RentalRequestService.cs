@@ -121,11 +121,16 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
 
             if (request.Status == RentalRequestStatus.Accepted)
             {
-                var deposit = await tx.GetDepositAsync(id, token);
+                var decision = await GetDepositDecisionAsync(tx, request, token);
+                if (decision is null || tx is IDepositDecisionLock && !await CanActAsTenantAsync(tx, request, applicantId, token))
+                    return RentalOutcome.ResourceUnavailable;
+                var deposit = decision.Deposit;
                 if (deposit?.Status != RentalDepositStatus.PendingPayment)
                     return RentalOutcome.WithdrawalBlocked;
                 // The deposit lock can delay a withdrawal past either deadline.
                 var read = await ReadEvidenceAsync(tx, request, deposit, token);
+                if (decision.Blocked)
+                    return RentalOutcome.WithdrawalBlocked;
                 now = clock.GetUtcNow();
                 read = ValidateEvidence(request, deposit, read, now);
                 if (now >= deposit.PaymentDeadlineAt)
@@ -155,15 +160,21 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
     public Task<RentalResult> OpenDepositPaymentAsync(Guid id, Guid actorId, CancellationToken token = default) =>
         OnRequestAsync(id, async (tx, request, now) =>
         {
-            if (!await CanAccessAsync(tx, request, actorId, RentalWorkspace.Tenant, token) &&
-                !await CanAccessAsync(tx, request, actorId, RentalWorkspace.Landlord, token))
+            async Task<bool> CanOpenAsync() =>
+                await CanAccessAsync(tx, request, actorId, RentalWorkspace.Tenant, token) ||
+                await CanAccessAsync(tx, request, actorId, RentalWorkspace.Landlord, token);
+
+            if (!await CanOpenAsync())
                 return RentalOutcome.ResourceUnavailable;
             if (request.Status == RentalRequestStatus.Expired)
                 return RentalOutcome.Expired;
             if (request.Status != RentalRequestStatus.Accepted)
                 return RentalOutcome.InvalidState;
 
-            var deposit = await tx.GetDepositAsync(id, token);
+            var decision = await GetDepositDecisionAsync(tx, request, token);
+            if (decision is null || tx is IDepositDecisionLock && !await CanOpenAsync())
+                return RentalOutcome.ResourceUnavailable;
+            var deposit = decision.Deposit;
             if (deposit is null)
                 return RentalOutcome.InvalidState;
             if (deposit.Status != RentalDepositStatus.PendingPayment)
@@ -171,7 +182,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             if (await tx.HasHandoverConflictAsync(request.Terms.Period, token))
                 return RentalOutcome.Unavailable;
 
-            var outcome = await ReconcileAsync(tx, request, deposit, null, now, token);
+            var outcome = await ReconcileAsync(tx, request, deposit, null, now, decision.Blocked, token);
             if (outcome != RentalOutcome.AwaitingPayment)
                 return outcome;
 
@@ -195,15 +206,12 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         OnRequestAsync(id, async (tx, request, now) =>
         {
             if (repository is not PostgresRentalRepository || tx is not IClosedDepositSweep { IsIntakeClosed: true } sweep)
-            {
-                var current = await tx.GetDepositAsync(id, token);
-                return current is null ? RentalOutcome.InvalidState : await ReconcileAsync(tx, request, current, null, now, token);
-            }
+                return await ReconcileCurrentAsync(tx, request, null, now, token);
 
-            var deposit = await sweep.LockDepositForSweepAsync(id, token);
+            var (deposit, hasContract) = await sweep.LockDepositAsync(id, token);
             var latest = await tx.GetRequestAsync(id, token);
             now = clock.GetUtcNow();
-            if (latest is null || latest.Id != id || latest.Target != request.Target || id == Guid.Empty ||
+            if (hasContract || latest is null || latest.Id != id || latest.Target != request.Target || id == Guid.Empty ||
                 latest.Status != RentalRequestStatus.Accepted || !IsValidMoney(latest.Terms.DepositAmount) ||
                 deposit is null || deposit.RentalRequestId != id || deposit.Status != RentalDepositStatus.PendingPayment ||
                 deposit.CreatedAt == default || deposit.PaymentDeadlineAt - deposit.CreatedAt != TimeSpan.FromHours(24) ||
@@ -211,7 +219,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 return RentalOutcome.ReconciliationUnavailable;
 
             if (!deposit.HasReconciliationWindowEnded(now))
-                return await ReconcileAsync(tx, latest, deposit, null, now, token);
+                return await ReconcileAsync(tx, latest, deposit, null, now, false, token);
 
             // A committed acceptance requires Held or Settled. Bank observations cannot
             // change this locked PendingPayment into an acceptance in closed mode.
@@ -224,21 +232,49 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         ReconcileAsync(id, transactionId, token);
 
     private Task<RentalResult> ReconcileAsync(Guid id, Guid? transactionId, CancellationToken token) =>
-        OnRequestAsync(id, async (tx, request, now) =>
-        {
-            var deposit = await tx.GetDepositAsync(id, token);
-            return deposit is null
-                ? RentalOutcome.InvalidState
-                : await ReconcileAsync(tx, request, deposit, transactionId, now, token);
-        }, token);
+        OnRequestAsync(id, (tx, request, now) => ReconcileCurrentAsync(tx, request, transactionId, now, token), token);
+
+    private sealed record DepositDecision(RentalDeposit? Deposit, bool Blocked);
+
+    private async Task<DepositDecision?> GetDepositDecisionAsync(
+        IRentalTransaction tx, RentalRequest request, CancellationToken token)
+    {
+        var initial = await tx.GetDepositAsync(request.Id, token);
+        if (request.Status != RentalRequestStatus.Accepted || tx is not IDepositDecisionLock locks)
+            return new(initial, false);
+
+        var (deposit, hasContract) = await locks.LockDepositAsync(request.Id, token);
+        // Never follow a changed target or act on an applicant authorized before the wait.
+        if (await tx.GetRequestAsync(request.Id, token) != request)
+            return null;
+
+        // A contract is expected for paid deposits. Preserve receipt and exception processing there.
+        var blocked = deposit is { Status: RentalDepositStatus.PendingPayment } &&
+            (hasContract || deposit.RentalRequestId != request.Id || initial != deposit ||
+             deposit.CreatedAt == default || deposit.PaymentDeadlineAt - deposit.CreatedAt != TimeSpan.FromHours(24) ||
+             deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > clock.GetUtcNow());
+        return new(deposit, blocked);
+    }
+
+    private async Task<RentalOutcome> ReconcileCurrentAsync(
+        IRentalTransaction tx, RentalRequest request, Guid? transactionId, DateTimeOffset now, CancellationToken token)
+    {
+        var decision = await GetDepositDecisionAsync(tx, request, token);
+        if (decision is null)
+            return RentalOutcome.ReconciliationUnavailable;
+        return decision.Deposit is null ? RentalOutcome.InvalidState :
+            await ReconcileAsync(tx, request, decision.Deposit, transactionId, now, decision.Blocked, token);
+    }
 
     private async Task<RentalOutcome> ReconcileAsync(
         IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, Guid? transactionId,
-        DateTimeOffset now, CancellationToken token)
+        DateTimeOffset now, bool blocked, CancellationToken token)
     {
         var read = await ReadEvidenceAsync(tx, request, deposit, token);
-        // Reading the signal may have waited on the deposit lock across the two-hour limit.
-        if (read is ClosedIntakePendingReview)
+        if (blocked)
+            return RentalOutcome.ReconciliationUnavailable;
+        // Even a clean read can have waited across either deadline.
+        if (read is ClosedIntakePendingReview || tx is IDepositDecisionLock && request.Status == RentalRequestStatus.Accepted)
             now = clock.GetUtcNow();
         return await ApplyEvidenceAsync(tx, request, deposit, ValidateEvidence(request, deposit, read, now), transactionId, now, token);
     }

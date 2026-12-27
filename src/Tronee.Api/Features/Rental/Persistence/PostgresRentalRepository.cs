@@ -39,10 +39,10 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         // Remove this capability before enabling either operation.
         public bool IsIntakeClosed => signals is DepositPaymentSignals adapter && adapter.IsClosedFor(db);
 
-        public async Task<RentalDeposit?> LockDepositForSweepAsync(Guid id, CancellationToken token)
+        public async Task<(RentalDeposit? Deposit, bool HasContract)> LockDepositAsync(Guid id, CancellationToken token)
         {
             if (db.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)
-                throw new InvalidOperationException("A closed deposit sweep requires a read committed transaction.");
+                throw new InvalidOperationException("A deposit decision requires a read committed transaction.");
 
             // After the target and request advisory lock, block concurrent contract FK inserts.
             await db.Database.ExecuteSqlInterpolatedAsync(
@@ -51,10 +51,8 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                 .FromSql($"""SELECT * FROM "RentalDeposits" WHERE "RentalRequestId" = {id} FOR UPDATE""")
                 .AsNoTracking().SingleOrDefaultAsync(token);
             // Pending signing resolution is ambiguous. Any existing contract vetoes release.
-            if (await db.Set<RentalContractRow>().AnyAsync(row => row.RentalRequestId == id, token))
-                return null;
-
-            return deposit?.ToDomain();
+            var hasContract = await db.Set<RentalContractRow>().AnyAsync(row => row.RentalRequestId == id, token);
+            return (deposit?.ToDomain(), hasContract);
         }
 
         // Landlord changes to publication, prices and policy lock the property row FOR UPDATE.

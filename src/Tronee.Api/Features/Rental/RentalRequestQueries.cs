@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
@@ -114,6 +115,11 @@ internal sealed class RentalRequestQueries(TroneeDbContext db, RentalPlaces plac
             .Select(record => record.Request.Id).ToHashSet();
         if (candidates.Count > 0)
             candidates.ExceptWith(await signals.FindSignaledDepositsAsync([.. candidates], token));
+
+        if (candidates.Count > 0)
+            candidates.ExceptWith(await db.Set<RentalContractRow>()
+                .Where(contract => candidates.Contains(contract.RentalRequestId))
+                .Select(contract => contract.RentalRequestId).ToListAsync(token));
 
         return [.. page.Select(record =>
         {
