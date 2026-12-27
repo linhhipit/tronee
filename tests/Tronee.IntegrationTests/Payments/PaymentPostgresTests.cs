@@ -257,9 +257,8 @@ public sealed class PaymentPostgresTests
         public Task<BillingApi.InvoiceEditResult> EditAsync(int revision = 1) =>
             Fixture.ServiceAsync<IServiceProvider, BillingApi.InvoiceEditResult>(services =>
             {
-                var db = services.GetRequiredService<TroneeDbContext>();
-                var source = new InvoicePaymentSource(new PaymentStore(db));
-                return ActivatorUtilities.CreateInstance<BillingApi.InvoiceIssuing>(services, source)
+                Assert.IsType<InvoicePaymentSource>(services.GetRequiredService<BillingApi.IInvoicePaymentSource>());
+                return services.GetRequiredService<BillingApi.InvoiceIssuing>()
                     .EditAsync(Landlord, Invoice, new(BillingApi.InvoiceAction.Begin, revision), default);
             });
 
