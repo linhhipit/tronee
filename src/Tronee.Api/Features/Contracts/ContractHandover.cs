@@ -275,7 +275,8 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             { Processing: true } => SettlementStage.Processing,
             { DisputedBy: not null } => SettlementStage.Disputed,
             _ when billing.Blocker is not null => SettlementStage.WaitingForInvoices,
-            _ when proposal.RequiredApprovers.All(proposal.Approvals.Contains) => SettlementStage.Approved,
+            _ when proposal.RequiredApprovers.All(proposal.Approvals.Contains) &&
+                ProposalMatchesCustody(contract, proposal, calculation) => SettlementStage.Approved,
             _ => SettlementStage.Confirming
         };
 
