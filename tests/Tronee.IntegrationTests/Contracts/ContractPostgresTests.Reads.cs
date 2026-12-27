@@ -130,6 +130,9 @@ public sealed partial class ContractPostgresTests
         var detail = await test.Rentals.ReadAsync($"{Tenants}/{test.Id}", test.Tenant.Token);
         Assert.Equal(("Completed", 2), (Text(detail.GetProperty("signing"), "stage"), detail.GetProperty("documents").GetArrayLength()));
         Assert.Contains(detail.GetProperty("documents").EnumerateArray(), document => document.GetProperty("id").GetGuid() == completed.FinalDocument!.Id);
+        var original = await SingleAsync(test, Tenants, test.Tenant.Token);
+        Assert.Equal(("Current", "Signed"), (Text(original, "relationship"), Text(original, "status")));
+        Assert.Equal(completed.Deadline, original.GetProperty("signingDeadlineAt").GetDateTimeOffset());
 
         // A transfer with a new rent, as a later appendix will store it.
         var incoming = await test.Rentals.AccountAsync(displayName: "Người nhận mẫu");
@@ -147,6 +150,20 @@ public sealed partial class ContractPostgresTests
             Assert.Equal((relationship, rent), (Text(listed, "relationship"), listed.GetProperty("monthlyRent").GetDecimal()));
             Assert.Equal((relationship, rent, documents), (Text(read, "relationship"),
                 read.GetProperty("terms").GetProperty("monthlyRent").GetDecimal(), read.GetProperty("documents").GetArrayLength()));
+            var signing = read.GetProperty("signing");
+            var deadline = listed.GetProperty("signingDeadlineAt");
+            if (token == incoming.Token)
+            {
+                Assert.Equal(JsonValueKind.Null, signing.ValueKind);
+                Assert.Equal(JsonValueKind.Null, deadline.ValueKind);
+                return;
+            }
+
+            Assert.Equal(completed.Deadline, deadline.GetDateTimeOffset());
+            Assert.Equal("Completed", Text(signing, "stage"));
+            Assert.Equal(completed.Deadline, signing.GetProperty("deadlineAt").GetDateTimeOffset());
+            foreach (var name in new[] { "tenantSignedAt", "landlordSignedAt" })
+                Assert.Equal(detail.GetProperty("signing").GetProperty(name).GetDateTimeOffset(), signing.GetProperty(name).GetDateTimeOffset());
         }
     }
 
