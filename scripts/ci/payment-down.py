@@ -1,0 +1,191 @@
+"""Exercise adjacent EF downgrades only on fresh copies of the empty CI database."""
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+CLIENT_ENV = {"PATH": os.environ["PATH"], "PGPASSFILE": "/dev/null", "PGCONNECT_TIMEOUT": "5"}
+PAYMENTS = "20261227015548_CreatePayments"
+INSTANTS = "20261227055358_PreservePaymentInstants"
+CONFLICTS = "20261227112315_RetainBankTransactionConflicts"
+SEED = '''INSERT INTO "AuthUsers" ("Id","Email","NormalizedEmail","DisplayName","CreatedAt")
+VALUES (md5('u')::uuid,'a@example.invalid','A@EXAMPLE.INVALID','Fixture',now()),(md5('t')::uuid,'t@example.invalid','T@EXAMPLE.INVALID','Fixture',now());
+INSERT INTO "AdministrativeProvinces" VALUES ('x','Fixture',true);
+INSERT INTO "AdministrativeWards" VALUES ('x','x','Fixture',true);
+INSERT INTO "RentalPropertyTypes" VALUES ('x','Fixture','WholeProperty',true);
+INSERT INTO "RentalProperties" ("Id","OwnerUserId","PropertyTypeCode","Name","Description","AddressLine","WardCode","Latitude","Longitude","CreatedAt","UpdatedAt")
+VALUES(md5('p')::uuid,md5('u')::uuid,'x','Fixture','Fixture','Fixture','x',0,0,now(),now());
+INSERT INTO "RentalRequests" ("Id","RentalPropertyId","ApplicantUserId","DesiredStartDate","ExpectedEndDate","ExpectedOccupantCount","MonthlyRentSnapshot","DepositAmountSnapshot","PaymentDaySnapshot","Status","CreatedAt","UpdatedAt")
+VALUES(md5('r')::uuid,md5('p')::uuid,md5('t')::uuid,'2027-01-01','2028-01-01',1,100,100,5,'Accepted',now(),now());
+INSERT INTO "RentalDeposits" VALUES(md5('r')::uuid,now()+interval '1 day','PendingPayment',now(),now());
+INSERT INTO "BankAccounts" ("Id","BankBin","AccountNumberEncrypted","AccountHolderName") VALUES(md5('a')::uuid,'fixture','fixture','fixture');
+INSERT INTO "BankAccountConnections" ("Id","BankAccountId","Provider","ExternalConnectionId","Status") VALUES(md5('c')::uuid,md5('a')::uuid,'fixture','first','Active');
+'''
+REQUEST = '''INSERT INTO "PaymentRequests"
+    ("Id","RentalDepositId","ConnectionId","ReferenceCode","Amount","CreatedAt","CreatedAtTickRemainder")
+    VALUES (md5('q')::uuid,md5('r')::uuid,md5('c')::uuid,'ref',100,'2026-01-01 00:00:00Z',{created});'''
+BANK = '''INSERT INTO "BankTransactions"
+    ("Id","ConnectionId","ExternalTransactionId","Direction","Amount","Currency","Review",
+     "OccurredAt","ObservedAt","OccurredAtTickRemainder","ObservedAtTickRemainder")
+    VALUES (md5('b')::uuid,md5('c')::uuid,'external','Incoming',100,'VND','Unmatched',
+            '2026-01-01 00:00:00Z','2026-01-02 00:00:00Z',{occurred},{observed});'''
+CONFLICT = '''INSERT INTO "BankTransactionConflicts"
+    ("Id","BankTransactionId","PaymentRequestId","Amount","Currency","Direction",
+     "OccurredAt","ObservedAt","OccurredAtTickRemainder","ObservedAtTickRemainder")
+    VALUES (md5('variant')::uuid,md5('b')::uuid,md5('q')::uuid,99,'VND','Incoming',
+            '2026-01-01 00:00:00Z','2026-01-02 00:00:00Z',0,9);'''
+LIMITS = "SET statement_timeout='15s'; SET idle_in_transaction_session_timeout='25s';\n"
+HISTORY = '''SELECT "MigrationId", "ProductVersion" FROM "__EFMigrationsHistory" ORDER BY 1;'''
+ACL = """SELECT relname, relowner, relacl FROM pg_class WHERE relnamespace='public'::regnamespace
+         ORDER BY relname;"""
+TICKS = """SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
+           AND table_name IN ('PaymentRequests','BankTransactions') AND column_name LIKE '%TickRemainder';"""
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def clients():
+    socket = os.getenv("TRONEE_CI_POSTGRES_SOCKET", "")
+    container = os.getenv("TRONEE_CI_POSTGRES_CONTAINER", "")
+    if not socket and re.fullmatch("[0-9a-f]{64}", container):
+        docker = ["docker", "exec", "-i"]
+        return (docker + ["--user", "postgres", container, "psql", "-U", "postgres"],
+                docker + ["--env", "PGPASSWORD", container, "psql", "-h", "127.0.0.1"])
+    if (not container and re.fullmatch("/tmp/tfpg[0-9]+-[a-z0-9_]+", socket)
+            and Path(socket, ".s.PGSQL.5432").is_socket()):
+        client = ["psql", "-h", socket]
+        return client + ["-U", "fixture_admin"], client
+    raise RuntimeError("Expected one isolated CI PostgreSQL fixture")
+
+
+def generate(start, end):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder, "down.sql")
+        # EF generates SQL offline. Do not inherit a caller's connection string or CI passwords.
+        env = {k: v for k, v in os.environ.items() if k not in ("migrator_password", "runtime_password")}
+        env.update(ConnectionStrings__Postgres=f"Host={folder};Database=tronee_test;Username=tronee_migrator",
+                   ConnectionStrings__Redis="!/tmp/tronee-ci-unused-redis.sock", Smtp__Host="mailpit-testing")
+        subprocess.run(["dotnet", "ef", "migrations", "script", start, end, "--project",
+                        "src/Tronee.Api", "--configuration", "Release", "--no-build",
+                        "--output", path], env=env, check=True, timeout=90, capture_output=True)
+        return path.read_text(encoding="utf-8-sig")
+
+
+class Fixture:
+    def __init__(self):
+        admin, client = clients()
+        self.name = "tronee_ci_down_" + secrets.token_hex(8)
+        self.client = client + ["-d", self.name]
+        self.options = ["-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose"]
+        # Never attach to a pre-existing target. The CI service owns teardown.
+        subprocess.run(admin + self.options + ["-d", "postgres"], check=True, timeout=30, env=CLIENT_ENV,
+                       input=LIMITS + f"CREATE DATABASE {self.name} TEMPLATE tronee_ci_migrations "
+                       "OWNER tronee_migrator;", text=True, capture_output=True)
+        require(self.query("SELECT current_database(), current_setting('server_version_num')::int / 10000")
+                == self.name + "|17", "Unexpected database or PostgreSQL version")
+        require(self.query('''SELECT NOT EXISTS (SELECT FROM "BankTransactions")
+            AND NOT EXISTS (SELECT FROM "PaymentRequests")
+            AND NOT EXISTS (SELECT FROM "BankTransactionConflicts");''') == "t", "Expected empty tables")
+
+    def command(self, role):
+        return dict(args=self.client + self.options + ["-U", "tronee_" + role],
+                    env=dict(CLIENT_ENV, PGPASSWORD=os.environ[role + "_password"]),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def query(self, sql, role="migrator"):
+        return subprocess.run(**self.command(role), input=LIMITS + sql, check=True,
+                              timeout=20).stdout.strip()
+
+    def empty_down(self, sql, start, end, ticks):
+        before = self.query(HISTORY).splitlines()
+        require([row.split("|")[0] for row in before[-2:]] == [end, start], "Unexpected history")
+        self.query(sql)
+        require(self.query(HISTORY).splitlines() == before[:-1], "Wrong history after Down")
+        require(self.query("""SELECT to_regclass('public."BankTransactionConflicts"') IS NULL;""") == "t"
+                and self.query(TICKS) == str(ticks), "Unexpected objects after Down")
+        print(f"PASS empty Down {start} -> {end}", flush=True)
+
+    def race(self, table, insert, sql, message):
+        history, acl = self.query(HISTORY), self.query(ACL)
+        tables = ["PaymentRequests", "BankTransactions"]
+        if table == "BankTransactionConflicts":
+            tables.append(table)
+        evidence = "".join(f'SELECT jsonb_agg(to_jsonb(t) ORDER BY "Id") FROM "{name}" t;\n'
+                           for name in tables)
+        for name in tables:
+            require(self.query(f"""SELECT string_agg(privilege_type, ',' ORDER BY privilege_type)
+                FROM information_schema.table_privileges WHERE table_schema='public'
+                AND table_name='{name}' AND grantee='tronee_runtime';""") == "INSERT,SELECT",
+                    f"Unexpected runtime grants on {name}")
+        expected = self.query("BEGIN; " + insert + evidence + "ROLLBACK;", "runtime")
+        require(expected, "Missing evidence in the rollback control")
+        with subprocess.Popen(**self.command("runtime"), stdin=subprocess.PIPE) as writer, \
+                subprocess.Popen(**self.command("migrator"), stdin=subprocess.PIPE) as down:
+            try:
+                writer.stdin.write(LIMITS + "BEGIN; " + insert + "SELECT pg_backend_pid();\n")
+                writer.stdin.flush()
+                require(select.select([writer.stdout], [], [], 8)[0], "Writer timeout")
+                pid = int(writer.stdout.readline())
+                down.stdin.write(LIMITS + sql + "\n")
+                down.stdin.flush()
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    blocked = self.query(f"""SELECT count(*) FROM pg_locks l
+                        JOIN pg_stat_activity a ON a.pid=l.pid AND a.datid=l.database
+                        WHERE a.datname=current_database() AND a.usename=current_user
+                        AND l.relation='public."{table}"'::regclass AND NOT l.granted
+                        AND l.mode='AccessExclusiveLock' AND {pid}=ANY(pg_blocking_pids(l.pid));""")
+                    if blocked == "1":
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise RuntimeError("No AccessExclusiveLock waiting for runtime writer")
+                writer.communicate("COMMIT;\n", timeout=8)
+                require(writer.returncode == 0, "Writer commit failed")
+                _, error = down.communicate(timeout=8)
+                require(down.returncode == 3 and re.search(
+                    r"^ERROR:\s+P0001:\s+" + re.escape(message) + "$", error, re.M),
+                    f"Unexpected Down result for {table}, exit={down.returncode}")
+            finally:
+                for process in (writer, down):
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+        require(self.query(evidence, "runtime") == expected, "Committed evidence changed")
+        require(self.query(HISTORY) == history and self.query(ACL) == acl, "History or ACL changed")
+        print(f"PASS {table} pg_blocking_pids COMMIT P0001 {message} evidence/history/ACL", flush=True)
+
+
+if __name__ == "__main__":
+    require(len(sys.argv) == 1, "This CI check takes no arguments")
+    clients()
+    conflict_down = generate(CONFLICTS, INSTANTS)
+    tick_down = generate(INSTANTS, PAYMENTS)
+    empty = Fixture()
+    empty.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
+    empty.empty_down(tick_down, INSTANTS, PAYMENTS, 0)
+
+    conflict = Fixture()
+    conflict.query(SEED + REQUEST.format(created="NULL") + BANK.format(occurred="NULL", observed="NULL"))
+    conflict.race("BankTransactionConflicts", CONFLICT, conflict_down,
+                  "Cannot downgrade while bank transaction conflict evidence exists.")
+    for value in (0, 9):
+        for field in ("created", "occurred", "observed"):
+            db = Fixture()
+            db.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
+            db.query(SEED)
+            ticks = dict(created="NULL", occurred="NULL", observed="NULL")
+            ticks[field] = value
+            request = field == "created"
+            print(f"Testing {field}={value}", flush=True)
+            db.race("PaymentRequests" if request else "BankTransactions",
+                    (REQUEST if request else BANK).format(**ticks), tick_down,
+                    "Cannot downgrade while payment tick remainders exist.")

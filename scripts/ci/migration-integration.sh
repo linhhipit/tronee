@@ -190,6 +190,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
 SQL
 }
 grant_runtime_tables "$database"
+
+payment_down() (
+    export migrator_password runtime_password
+    python3 -B scripts/ci/payment-down.py
+)
+step 'Verify payment Down guards against concurrent inserts' payment_down
+
 migration_runtime_sql | step 'Check runtime DML and DDL rejection' runtime_sql > "$output/runtime-role.log" 2>&1
 migration_constraints_sql | step 'Check Admin grant and outbox constraints' migrator_sql > "$output/constraints.log" 2>&1
 
