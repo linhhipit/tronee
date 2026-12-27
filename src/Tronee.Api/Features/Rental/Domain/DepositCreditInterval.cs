@@ -25,12 +25,13 @@ internal sealed record DepositCreditInterval(
             deposit.UpdatedAt > now || !Enum.IsDefined(deposit.Status) || copies is null)
             return new(CreditTiming.Invalid, false);
 
-        var ended = deposit.Status == RentalDepositStatus.PendingPayment && deposit.HasReconciliationWindowEnded(now);
+        var credit = copies.Count == 0 ? null : copies[0];
         if (copies.Count == 0)
-            return hasPendingReport ? new(CreditTiming.PendingReport, ended) : new(CreditTiming.Invalid, false);
-
-        var credit = copies[0];
-        if (credit is null || credit.TransactionId == Guid.Empty || credit.EvidenceVersion == Guid.Empty ||
+        {
+            if (!hasPendingReport)
+                return new(CreditTiming.Invalid, false);
+        }
+        else if (credit is null || credit.TransactionId == Guid.Empty || credit.EvidenceVersion == Guid.Empty ||
             credit.RentalRequestId != deposit.RentalRequestId || credit.Earliest == default ||
             credit.Earliest > credit.Latest ||
             credit.Latest > credit.VerifiedAt || credit.VerifiedAt > now ||
@@ -42,6 +43,10 @@ internal sealed record DepositCreditInterval(
             return new(CreditTiming.AfterRelease, false);
         if (deposit.Status != RentalDepositStatus.PendingPayment)
             return new(CreditTiming.AlreadyProcessed, false);
+
+        var ended = deposit.HasReconciliationWindowEnded(now);
+        if (credit is null)
+            return new(CreditTiming.PendingReport, ended);
 
         var deadline = deposit.PaymentDeadlineAt;
         if (credit.Latest < deposit.CreatedAt || credit.Earliest > deadline)
