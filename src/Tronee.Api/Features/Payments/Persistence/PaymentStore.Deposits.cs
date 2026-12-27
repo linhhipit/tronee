@@ -7,6 +7,18 @@ internal enum DepositPaymentState { NoEvidence, UnresolvedRequest, Reconciliatio
 
 internal sealed partial class PaymentStore
 {
+    // Read-only hints. A mismatched reference is covered by the original request and the reported ID.
+    public async Task<IReadOnlySet<Guid>> FindSignaledDepositsAsync(Guid[] rentalRequestIds, CancellationToken token)
+    {
+        var requested = db.Set<PaymentRequestRow>()
+            .Where(row => row.RentalDepositId.HasValue && rentalRequestIds.Contains(row.RentalDepositId.Value))
+            .Select(row => row.RentalDepositId!.Value);
+        var reported = db.Set<BankTransactionRow>()
+            .Where(row => row.ReportedDepositId.HasValue && rentalRequestIds.Contains(row.ReportedDepositId.Value))
+            .Select(row => row.ReportedDepositId!.Value);
+        return await requested.Union(reported).ToHashSetAsync(token);
+    }
+
     // These signals alone cannot confirm payment or authorize release of a reservation.
     public async Task<DepositPaymentState> ReadDepositStateAsync(Guid rentalRequestId, CancellationToken token)
     {
