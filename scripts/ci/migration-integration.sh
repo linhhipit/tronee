@@ -244,7 +244,7 @@ groups = (
     ("Payments", "Tronee.IntegrationTests.Payments.PaymentPostgresTests", 11),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 91),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
-    ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 2),
+    ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 3),
     ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 19),
 )
 try:

@@ -18,10 +18,49 @@ public sealed class RentalSweepPageTests
     [FixtureFact(OptIn)]
     public Task SweepPage_ContinuesAfterRemovedCursorWithEqualDeadlines() => CheckSweepAsync(true);
 
-    private static async Task CheckSweepAsync(bool removeCursor)
+    [FixtureFact(OptIn)]
+    public async Task SweepPage_DefersNewlyDueDepositUntilNextPass()
     {
         var evidence = new Evidence();
-        await using var fixture = await RentalPostgresFixture.StartAsync(configure: services =>
+        await using var fixture = await StartFixtureAsync(evidence);
+        var expiry = await fixture.ServiceAsync<RentalExpiry, RentalExpiry>(Task.FromResult);
+        var ids = await SeedAsync(fixture, evidence, equalDeadlines: false);
+
+        // The first 200 are due now. The last deposit is due one minute later.
+        fixture.Clock.Now = fixture.Clock.Now.AddHours(24);
+        Assert.Equal(0, await expiry.SweepAsync(default));
+        Assert.Equal(ids.Take(200), evidence.Reads);
+
+        evidence.Reads.Clear();
+        fixture.Clock.Now = fixture.Clock.Now.AddHours(3);
+        Assert.Equal(0, await expiry.SweepAsync(default));
+        Assert.Empty(evidence.Reads);
+        await AssertLastAsync(RentalRequestStatus.Accepted, RentalDepositStatus.PendingPayment);
+
+        // The next pass retries the original page before reaching the newly due deposit.
+        evidence.Missing.Remove(ids[0]);
+        Assert.Equal(1, await expiry.SweepAsync(default));
+        Assert.Equal(ids.Take(200), evidence.Reads);
+        evidence.Reads.Clear();
+        Assert.Equal(1, await expiry.SweepAsync(default));
+        Assert.Equal([ids[200]], evidence.Reads);
+        await AssertLastAsync(RentalRequestStatus.Expired, RentalDepositStatus.Expired);
+
+        evidence.Reads.Clear();
+        Assert.Equal(0, await expiry.SweepAsync(default));
+        Assert.Equal(ids.Skip(1).Take(199), evidence.Reads);
+
+        async Task AssertLastAsync(RentalRequestStatus request, RentalDepositStatus deposit)
+        {
+            Assert.Equal(request, await fixture.QueryAsync(db => db.Set<RentalRequestRow>()
+                .Where(row => row.Id == ids[200]).Select(row => row.Status).SingleAsync()));
+            Assert.Equal(deposit, await fixture.QueryAsync(db => db.Set<RentalDepositRow>()
+                .Where(row => row.RentalRequestId == ids[200]).Select(row => row.Status).SingleAsync()));
+        }
+    }
+
+    private static Task<RentalPostgresFixture> StartFixtureAsync(Evidence evidence) =>
+        RentalPostgresFixture.StartAsync(configure: services =>
         {
             // Run ticks manually, even if setup takes longer than the host interval.
             services.Remove(services.Single(service => service.ImplementationType == typeof(RentalExpiryHost)));
@@ -29,7 +68,9 @@ public sealed class RentalSweepPageTests
             services.AddScoped<IRentalRepository>(provider =>
                 new Repository(provider.GetRequiredService<PostgresRentalRepository>(), evidence));
         });
-        var expiry = await fixture.ServiceAsync<RentalExpiry, RentalExpiry>(Task.FromResult);
+
+    private static async Task<Guid[]> SeedAsync(RentalPostgresFixture fixture, Evidence evidence, bool equalDeadlines)
+    {
         var owner = await fixture.AccountAsync(AuthRoles.Landlord);
         var tenant = await fixture.AccountAsync();
         var place = await fixture.PlaceAsync(owner, whole: true);
@@ -40,7 +81,7 @@ public sealed class RentalSweepPageTests
             // Reverse insertion order so equal deadlines require a stable tie-breaker.
             for (var i = 200; i >= 0; i--)
             {
-                var created = fixture.Clock.Now.AddMinutes(i == 200 && !removeCursor ? 1 : 0);
+                var created = fixture.Clock.Now.AddMinutes(i == 200 && !equalDeadlines ? 1 : 0);
                 var start = fixture.Start.AddMonths(i);
                 var terms = new RentalTerms(new(start, start.AddMonths(1)), 2, 9_000_000, 18_000_000, 5, null);
                 db.Add(RentalRequestRow.From(new(ids[i], RentalTarget.WholeProperty(place.PropertyId), tenant.Id,
@@ -56,6 +97,15 @@ public sealed class RentalSweepPageTests
             }
             return db.SaveChangesAsync();
         });
+        return ids;
+    }
+
+    private static async Task CheckSweepAsync(bool removeCursor)
+    {
+        var evidence = new Evidence();
+        await using var fixture = await StartFixtureAsync(evidence);
+        var expiry = await fixture.ServiceAsync<RentalExpiry, RentalExpiry>(Task.FromResult);
+        var ids = await SeedAsync(fixture, evidence, equalDeadlines: removeCursor);
         fixture.Clock.Now = fixture.Clock.Now.AddHours(27);
         Assert.Equal(0, await expiry.SweepAsync(default));
         Assert.Equal(ids.Take(200), removeCursor ? evidence.Reads.AsEnumerable() : evidence.Reads.Order());
