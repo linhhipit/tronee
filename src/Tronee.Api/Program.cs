@@ -10,6 +10,7 @@ using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Kyc;
+using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Features.Rental;
@@ -118,6 +119,8 @@ public static class Program
         builder.AddPropertyApi();
         builder.AddRentalApi();
         builder.Services.AddContracts();
+        builder.Services.AddScoped<PaymentStore>();
+        builder.Services.AddScoped<IInvoicePaymentSource, InvoicePaymentSource>();
         builder.Services.AddInvoices();
         builder.Services.AddScoped<IWorkItemSource, InvoiceWorkItems>();
         builder.AddChatApi();
