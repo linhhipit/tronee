@@ -102,14 +102,20 @@ internal interface IRentalTransaction : IDepositReconciliation, IRentalTargetLoc
 internal sealed record ReconciledDepositTransaction(
     Guid Id, Guid RentalRequestId, decimal Amount, DateTimeOffset ReceivedAt, DateTimeOffset ReconciledAt);
 
-internal sealed record DepositReconciliation(
+internal abstract record DepositReconciliation(Guid RentalRequestId);
+
+// A positive local signal under the deposit lock while collection is disabled.
+// It carries neither verified receipts nor a claim about the state at the deadline.
+internal sealed record ClosedIntakePendingReview(Guid RentalRequestId) : DepositReconciliation(RentalRequestId);
+
+internal sealed record DepositSnapshot(
     Guid RentalRequestId, Guid? AcceptedTransactionId,
     bool HasUnresolvedTransfer, bool WasUnresolvedAtPaymentDeadline,
-    IReadOnlyList<ReconciledDepositTransaction> Transactions);
+    IReadOnlyList<ReconciledDepositTransaction> Transactions) : DepositReconciliation(RentalRequestId);
 
 internal interface IDepositReconciliation
 {
-    // T08's local, authoritative intake for this obligation. Receipts are verified inbound transfers
+    // DepositSnapshot describes the evidence for this obligation. Receipts are verified inbound transfers
     // to the expected account and reference. The flag covers in-flight or indeterminate reconciliation.
     // WasUnresolvedAtPaymentDeadline comes from T08 evidence at the original deadline.
     // Serialize this snapshot and acceptance with T08 intake; no provider I/O in this transaction.

@@ -12,7 +12,8 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.Api.Features.Rental.Persistence;
 
 internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces places,
-    BusinessNotificationPublisher notifications, KycOptions kyc, TimeProvider clock) : IRentalRepository
+    BusinessNotificationPublisher notifications, KycOptions kyc, TimeProvider clock,
+    IDepositPaymentSignals signals) : IRentalRepository
 {
     public async Task<RentalTarget?> FindTargetAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
         (await db.Set<RentalRequestRow>().AsNoTracking().SingleOrDefaultAsync(row => row.Id == rentalRequestId, cancellationToken))
@@ -22,14 +23,14 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         RentalTarget target, Func<IRentalTransaction, Task<TResult>> operation, CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var result = await operation(new Transaction(db, places, notifications, kyc, clock, target));
+        var result = await operation(new Transaction(db, places, notifications, kyc, clock, signals, target));
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
 
     // READ COMMITTED: each read after the locks sees what the previous lock holder committed.
     private sealed class Transaction(TroneeDbContext db, RentalPlaces places, BusinessNotificationPublisher notifications,
-        KycOptions kyc, TimeProvider clock, RentalTarget target) : IRentalTransaction
+        KycOptions kyc, TimeProvider clock, IDepositPaymentSignals signals, RentalTarget target) : IRentalTransaction
     {
         // Landlord changes to publication, prices and policy lock the property row FOR UPDATE.
         // A shared lock on it waits for them and still lets other rooms of the property proceed.
@@ -134,10 +135,16 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                 }, cancellationToken);
         }
 
-        // No opening is possible in this release. Unopened deposits can still expire or be withdrawn.
-        // Replace this implementation when enabling intake. Never use it as a fallback on read failure.
-        public Task<DepositReconciliation?> ReadDepositReconciliationAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
-            Task.FromResult<DepositReconciliation?>(new(rentalRequestId, null, false, false, []));
+        public async Task<DepositReconciliation?> ReadDepositReconciliationAsync(Guid rentalRequestId, CancellationToken cancellationToken)
+        {
+            // Keep the deposit locked through the rental decision. Signals can veto the empty snapshot,
+            // but cannot reconstruct the payment history at the deadline.
+            if (await signals.HasSignalAsync(rentalRequestId, cancellationToken))
+                return new ClosedIntakePendingReview(rentalRequestId);
+
+            // Closed intake only. Replace this stub before enabling collection. NoEvidence cannot prove nonpayment.
+            return new DepositSnapshot(rentalRequestId, null, false, false, []);
+        }
 
         public Task<SigningResolution> GetSigningResolutionAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
             ContractPersistence.ReadResolutionAsync(db, rentalRequestId, cancellationToken);

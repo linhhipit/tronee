@@ -124,8 +124,8 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                     return resolution == RentalOutcome.Expired ? resolution : RentalOutcome.WithdrawalBlocked;
                 }
 
-                var evidence = await ReadEvidenceAsync(tx, request, deposit, now, token);
-                if (evidence is null || evidence.HasUnresolvedTransfer || evidence.Transactions.Any(receipt =>
+                var read = await ReadEvidenceAsync(tx, request, deposit, now, token);
+                if (read is not DepositSnapshot evidence || evidence.HasUnresolvedTransfer || evidence.Transactions.Any(receipt =>
                     IsEligible(receipt, request, deposit, evidence.WasUnresolvedAtPaymentDeadline)))
                     return RentalOutcome.WithdrawalBlocked;
 
@@ -200,8 +200,22 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
         DateTimeOffset now, CancellationToken token)
     {
         var id = request.Id;
-        var reconciliation = await ReadEvidenceAsync(tx, request, deposit, now, token);
-        if (reconciliation is null)
+        var read = await ReadEvidenceAsync(tx, request, deposit, now, token);
+        if (read is ClosedIntakePendingReview)
+        {
+            if (transactionId is not null)
+                return RentalOutcome.ReconciliationUnavailable;
+            if (request.Status == RentalRequestStatus.Expired && deposit.Status == RentalDepositStatus.Expired)
+                return RentalOutcome.Expired;
+            if (request.Status != RentalRequestStatus.Accepted || deposit.Status != RentalDepositStatus.PendingPayment ||
+                deposit.CreatedAt == default || deposit.PaymentDeadlineAt - deposit.CreatedAt != TimeSpan.FromHours(24) ||
+                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > now || now - deposit.PaymentDeadlineAt < TimeSpan.FromHours(2))
+                return RentalOutcome.ReconciliationUnavailable;
+
+            await ExpireDepositAsync(tx, request, deposit, now, token);
+            return RentalOutcome.Expired;
+        }
+        if (read is not DepositSnapshot reconciliation)
             return RentalOutcome.ReconciliationUnavailable;
 
         var receipts = reconciliation.Transactions;
@@ -358,7 +372,7 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
             await tx.AcquireTargetAsync(target, token);
             await tx.LockRequestAsync(id, token);
             var request = await tx.GetRequestAsync(id, token);
-            return request is null || request.Target != target ? unavailable : await operation(tx, request);
+            return request is null || request.Id != id || request.Target != target ? unavailable : await operation(tx, request);
         }, token);
     }
 
@@ -438,17 +452,22 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
     private static async Task<DepositReconciliation?> ReadEvidenceAsync(
         IRentalTransaction tx, RentalRequest request, RentalDeposit deposit, DateTimeOffset now, CancellationToken token)
     {
-        if (deposit.RentalRequestId != request.Id || !IsValidMoney(request.Terms.DepositAmount))
+        if (request.Id == Guid.Empty || deposit.RentalRequestId != request.Id || !IsValidMoney(request.Terms.DepositAmount))
             return null;
 
-        var evidence = await tx.ReadDepositReconciliationAsync(request.Id, token);
-        if (evidence is null || evidence.RentalRequestId != request.Id)
+        var read = await tx.ReadDepositReconciliationAsync(request.Id, token);
+        token.ThrowIfCancellationRequested();
+        if (read is null || read.RentalRequestId != request.Id)
+            return null;
+        if (read is ClosedIntakePendingReview)
+            return read;
+        if (read is not DepositSnapshot evidence || evidence.Transactions is null)
             return null;
 
         var receipts = new Dictionary<Guid, ReconciledDepositTransaction>();
         foreach (var receipt in evidence.Transactions)
         {
-            if (receipt.Id == Guid.Empty || receipt.RentalRequestId != request.Id || receipt.ReceivedAt == default ||
+            if (receipt is null || receipt.Id == Guid.Empty || receipt.RentalRequestId != request.Id || receipt.ReceivedAt == default ||
                 receipt.ReconciledAt < receipt.ReceivedAt || receipt.ReconciledAt > now ||
                 (!receipts.TryAdd(receipt.Id, receipt) && receipts[receipt.Id] != receipt))
                 return null;

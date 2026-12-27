@@ -246,7 +246,7 @@ internal sealed class RentalFixture : IRentalRepository
             if (store.ReadEvidence is { } read)
                 return Task.FromResult(read(id));
 
-            return Task.FromResult<DepositReconciliation?>(new(id,
+            return Task.FromResult<DepositReconciliation?>(new DepositSnapshot(id,
                 store.AcceptedTransactions.TryGetValue(id, out var transaction) ? transaction : null,
                 store.Unresolved.Contains(id), store.UnresolvedAtDeadline.Contains(id),
                 [.. store.Transactions.Where(t => t.RentalRequestId == id)]));

@@ -14,6 +14,7 @@ using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Catalog;
 using Tronee.Api.Features.Rental;
+using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.WorkItems;
 using Tronee.Api.Infrastructure;
 using Tronee.Api.Infrastructure.Composition;
@@ -120,6 +121,7 @@ public static class Program
         builder.AddRentalApi();
         builder.Services.AddContracts();
         builder.Services.AddScoped<PaymentStore>();
+        builder.Services.AddScoped<IDepositPaymentSignals, DepositPaymentSignals>();
         builder.Services.AddScoped<IInvoicePaymentSource, InvoicePaymentSource>();
         builder.Services.AddInvoices();
         builder.Services.AddScoped<IWorkItemSource, InvoiceWorkItems>();
