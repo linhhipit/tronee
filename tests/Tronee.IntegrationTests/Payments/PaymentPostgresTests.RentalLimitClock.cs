@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Rental.Domain;
@@ -58,7 +59,19 @@ public sealed partial class PaymentPostgresTests
         {
             var status = await fixture.QueryAsync(db => db.Set<RentalRequestRow>().Select(r => r.Status).SingleAsync());
             if (status == RentalRequestStatus.Expired)
-                await RentalLimitRace_CheckAsync(rental, request, before);
+            {
+                var added = await RentalLimitRace_CheckAsync(rental, request, before);
+                if (advance)
+                {
+                    Assert.Equal(limit, await fixture.QueryAsync(db => db.Set<RentalRequestRow>()
+                        .Where(r => r.Id == rental.Rental).Select(r => r.UpdatedAt).SingleAsync()));
+                    Assert.Equal(limit, await fixture.QueryAsync(db => db.Set<RentalDepositRow>()
+                        .Where(d => d.RentalRequestId == rental.Rental).Select(d => d.UpdatedAt).SingleAsync()));
+                    var created = await fixture.QueryAsync(db => db.Set<NotificationRow>()
+                        .Where(n => added.Contains(n.Id)).Select(n => n.CreatedAt).ToArrayAsync());
+                    Assert.Equal(new[] { limit, limit }, created);
+                }
+            }
             else
                 await AssertRentalStateAsync(rental, RentalRequestStatus.Accepted, RentalDepositStatus.PendingPayment);
             Assert.Equal(payments, await PaymentVersionsAsync(fixture));
