@@ -120,7 +120,6 @@ public static class Program
         builder.AddPropertyApi();
         builder.AddRentalApi();
         builder.Services.AddContracts();
-        builder.Services.AddScoped<PaymentStore>();
         builder.Services.AddScoped<IDepositPaymentSignals, DepositPaymentSignals>();
         builder.Services.AddScoped<IInvoicePaymentSource, InvoicePaymentSource>();
         builder.Services.AddInvoices();
@@ -129,6 +128,7 @@ public static class Program
         builder.AddSupportApi();
         builder.AddWorkItemsApi();
 
+        builder.Services.AddPaymentStoreWithClosedIntake();
         var app = builder.Build();
 
         if (forwarding is not null)
