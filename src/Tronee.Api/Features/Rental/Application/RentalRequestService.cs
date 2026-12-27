@@ -68,10 +68,15 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
                 return RentalOutcome.ResourceUnavailable;
             if (request.Status == RentalRequestStatus.Accepted)
                 return RentalOutcome.Accepted;
-            if (request.Status == RentalRequestStatus.Expired || await ExpireIfPastStartAsync(tx, request, now, token))
+            if (request.Status == RentalRequestStatus.Expired)
                 return RentalOutcome.Expired;
             if (request.Status != RentalRequestStatus.Pending)
                 return RentalOutcome.InvalidState;
+
+            await tx.LockDepositCreationAsync(id, token);
+            now = clock.GetUtcNow();
+            if (await ExpireIfPastStartAsync(tx, request, now, token))
+                return RentalOutcome.Expired;
             if (listing is null || !listing.CanReceiveRentalRequests || request.Terms.Occupants > listing.MaxOccupants ||
                 await IsUnavailableAsync(tx, request.Terms.Period, token))
                 return RentalOutcome.Unavailable;

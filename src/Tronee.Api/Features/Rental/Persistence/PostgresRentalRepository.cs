@@ -58,6 +58,19 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({$"rental-request:{rentalRequestId:N}"}, 0))", cancellationToken);
 
+        private Guid? lockedDepositId;
+
+        public async Task LockDepositCreationAsync(Guid rentalRequestId, CancellationToken cancellationToken)
+        {
+            if (lockedDepositId == rentalRequestId)
+                return;
+
+            // Match PaymentStore.LockObligationsAsync even when the deposit row does not exist yet.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({$"payment-deposit:{rentalRequestId:N}"}, 0))", cancellationToken);
+            lockedDepositId = rentalRequestId;
+        }
+
         public Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken cancellationToken) =>
             db.Set<AuthUser>().AnyAsync(user => user.Id == actorId && user.VerifiedAt != null &&
                 (user.Role == AuthRoles.Landlord || workspace == RentalWorkspace.Tenant && user.Role == AuthRoles.Tenant),
@@ -126,9 +139,7 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                     .SetProperty(row => row.UpdatedAt, deposit.UpdatedAt), cancellationToken);
             if (updated == 0)
             {
-                // Match PaymentStore.LockObligationsAsync only on creation. An update already holds the row.
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT pg_advisory_xact_lock(hashtextextended({$"payment-deposit:{deposit.RentalRequestId:N}"}, 0))", cancellationToken);
+                await LockDepositCreationAsync(deposit.RentalRequestId, cancellationToken);
                 await InsertAsync(new RentalDepositRow
                 {
                     RentalRequestId = deposit.RentalRequestId,

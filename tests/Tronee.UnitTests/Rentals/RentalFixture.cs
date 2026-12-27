@@ -38,6 +38,7 @@ internal sealed class RentalFixture : IRentalRepository
     public Dictionary<Guid, SigningResolution> Resolutions { get; } = [];
     public List<(string Scope, Guid Id)> LockOperations { get; } = [];
     public Guid PriorHandoverRequestId { get; } = Guid.NewGuid();
+    public Action<Guid>? OnDepositCreationLock { get; set; }
     public Func<Task>? PauseNextTargetLock { get; set; }
     public HashSet<Guid> RevokedActors { get; } = [];
     public Dictionary<(RentalNotificationKey, Guid), RentalNotification> Notices { get; } = [];
@@ -156,6 +157,14 @@ internal sealed class RentalFixture : IRentalRepository
             await gate.WaitAsync(token);
             heldRequests.Add(id, gate);
             store.LockOperations.Add(("request", id));
+        }
+
+        public Task LockDepositCreationAsync(Guid id, CancellationToken token)
+        {
+            Assert.Contains(id, heldRequests.Keys);
+            Assert.Equal(RentalRequestStatus.Pending, store.Requests[id].Status);
+            store.OnDepositCreationLock?.Invoke(id);
+            return Task.CompletedTask;
         }
 
         public void RollBack() => rollback?.Invoke();

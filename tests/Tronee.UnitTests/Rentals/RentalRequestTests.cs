@@ -8,6 +8,33 @@ public sealed class RentalRequestTests
     private readonly RentalFixture fixture = new();
 
     [Fact]
+    public async Task Rent05_OnlyAuthorizedPendingAcceptanceLocksCreationBeforeDatingNotices()
+    {
+        var id = await fixture.SubmitAsync();
+        var decision = fixture.Clock.Now.AddMinutes(7);
+        var locks = new List<Guid>();
+        fixture.OnDepositCreationLock = locked =>
+        {
+            locks.Add(locked);
+            fixture.Clock.Now = decision;
+        };
+
+        fixture.RevokedActors.Add(fixture.Owner);
+        Assert.Equal(RentalOutcome.ResourceUnavailable, (await fixture.Service.AcceptAsync(id, fixture.Owner)).Outcome);
+        Assert.Empty(locks);
+        fixture.RevokedActors.Clear();
+        Assert.Equal(RentalOutcome.Accepted, (await fixture.Service.AcceptAsync(id, fixture.Owner)).Outcome);
+        Assert.Equal(id, Assert.Single(locks));
+        var accepted = Assert.Single(fixture.Notices.Values, n => n.SourceKey.Event == RentalNotificationEvent.Accepted);
+        var due = Assert.Single(fixture.Notices.Values, n => n.SourceKey.Event == RentalNotificationEvent.DepositDue);
+        Assert.Equal(decision, accepted.OccurredAt);
+        Assert.Equal(decision, due.OccurredAt);
+        Assert.Equal(decision.AddHours(24), due.PaymentDeadlineAt);
+        Assert.Equal(RentalOutcome.Accepted, (await fixture.Service.AcceptAsync(id, fixture.Owner)).Outcome);
+        Assert.Single(locks);
+    }
+
+    [Fact]
     public async Task Rent01_02_LaterApplicantCanWin_OverlappingAcceptsHaveOneWinner()
     {
         var earlier = await fixture.SubmitAsync();
