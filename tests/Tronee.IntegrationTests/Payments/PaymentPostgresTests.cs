@@ -1,7 +1,7 @@
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
+using BillingApi = Tronee.Api.Features.Billing;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing.Domain;
@@ -98,6 +98,8 @@ public sealed class PaymentPostgresTests
         await test.RunAsync(db => db.Set<InvoiceRow>().ExecuteUpdateAsync(set => set.SetProperty(row => row.Revision, 2)));
         await Assert.ThrowsAsync<InvalidOperationException>(() => test.StateAsync());
         Assert.Equal(InvoiceQrState.Unresolved, await test.StateAsync(2));
+        Assert.Equal(BillingApi.InvoiceRefusal.Locked, (await test.EditAsync(2)).Refused?.Reason);
+        Assert.Null(await test.OpenAsync(scope with { Revision = 2 }, test.Owner));
         var transfer = new Transfer(request.ConnectionId, "old", request.ReferenceCode, scope, request.Amount,
             "VND", TransferDirection.Incoming, fixture.Clock.Now);
         Assert.Equal(TransferReview.Unavailable, (await test.SaveAsync(transfer)).Review);
@@ -128,6 +130,7 @@ public sealed class PaymentPostgresTests
         Assert.Equal(TransferReview.Unmatched, (await test.SaveAsync(transfer)).Review);
         Assert.Equal(InvoiceQrState.Reconciliation, await test.StateAsync());
         Assert.Null(await test.OpenAsync(scope, test.Owner));
+        Assert.Equal(BillingApi.InvoiceRefusal.Locked, (await test.EditAsync()).Refused?.Reason);
     }
 
     [FixtureFact(OptIn)]
@@ -161,16 +164,104 @@ public sealed class PaymentPostgresTests
                 """)));
     }
 
+    [FixtureFact(OptIn)]
+    public async Task Pay22_EditAndReservationSerializeInBothOrders()
+    {
+        foreach (var editFirst in new[] { true, false })
+        {
+            await using var fixture = await RentalPostgresFixture.StartAsync();
+            var test = await SetupAsync(fixture);
+            var scope = new PaymentScope(test.Invoice, 1, null);
+            Task<PaymentRequestRow?> Reserve() => test.OpenAsync(scope, test.Owner);
+            Task<BillingApi.InvoiceEditResult> Edit() => test.EditAsync();
+            const string pause = "FROM \"BankTransactions\"";
+            if (editFirst)
+            {
+                var (edit, reservation) = await fixture.RaceAsync(pause, Edit, Reserve);
+                Assert.NotNull(edit.Opened?.EditToken);
+                Assert.Null(reservation);
+                Assert.Empty(await test.RunAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
+            }
+            else
+            {
+                var (reservation, edit) = await fixture.RaceAsync(pause, Reserve, Edit);
+                Assert.Equal(BillingApi.InvoiceRefusal.Locked, edit.Refused?.Reason);
+                Assert.NotNull(reservation);
+                Assert.Equal(reservation.Id, (await Reserve())?.Id);
+                var row = await test.RunAsync(db => db.Set<PaymentRequestRow>().SingleAsync());
+                Assert.Equal(reservation.Id, row.Id);
+                Assert.Equal(scope, row.Scope());
+                Assert.Equal(100, row.Amount);
+            }
+            var invoice = await test.RunAsync(db => db.Set<InvoiceRow>().SingleAsync());
+            Assert.Equal(editFirst, invoice.EditingStartedAt.HasValue);
+            Assert.Equal(1, invoice.Revision);
+            Assert.Equal(InvoiceStatus.Unpaid, invoice.Status);
+            Assert.Null(invoice.PaidAt);
+            Assert.Equal(100, await test.RunAsync(db => db.Set<InvoiceItemRow>().SumAsync(item => item.Amount)));
+            Assert.False(await test.RunAsync(db => db.Set<BankTransactionRow>().AnyAsync()));
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Pay20_ReadFailureAbortsBothWritersAndRetryReservesOnce()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var test = await SetupAsync(fixture);
+        var scope = new PaymentScope(test.Invoice, 1, null);
+        Task<PaymentRequestRow?> Reserve() => test.OpenAsync(scope, test.Owner);
+        await fixture.ExecuteTableAsync("BankTransactions", "RENAME TO unavailable");
+        Assert.Equal(PostgresErrorCodes.UndefinedTable, (await Assert.ThrowsAsync<PostgresException>(() => test.EditAsync())).SqlState);
+        Assert.Equal(PostgresErrorCodes.UndefinedTable, (await Assert.ThrowsAsync<PostgresException>(Reserve)).SqlState);
+        Assert.Null((await test.RunAsync(db => db.Set<InvoiceRow>().SingleAsync())).EditingStartedAt);
+        Assert.False(await test.RunAsync(db => db.Set<PaymentRequestRow>().AnyAsync()));
+        await fixture.ExecuteTableAsync("unavailable", "RENAME TO \"BankTransactions\"");
+        var request = Assert.IsType<PaymentRequestRow>(await Reserve());
+        Assert.Equal(request.Id, (await Reserve())?.Id);
+        Assert.Equal(1, await test.RunAsync(db => db.Set<PaymentRequestRow>().CountAsync()));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task Pay19_OnlyCurrentWholeVndAmountCanBeReservedOrReplayed()
+    {
+        await using var fixture = await RentalPostgresFixture.StartAsync();
+        var test = await SetupAsync(fixture);
+        var scope = new PaymentScope(test.Invoice, 1, null);
+        Task<int> SetAmount(decimal amount) => test.RunAsync(db => db.Set<InvoiceItemRow>()
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.Amount, amount)));
+        await SetAmount(100.50m);
+        Assert.Null(await test.OpenAsync(scope, test.Owner));
+        await SetAmount(101);
+        var request = Assert.IsType<PaymentRequestRow>(await test.OpenAsync(scope, test.Owner));
+        Assert.Equal(101, request.Amount);
+        Assert.Null(await test.OpenAsync(scope, test.Owner, actor: test.Landlord));
+        Assert.Null(await test.OpenAsync(scope with { Revision = 2 }, test.Owner));
+        await SetAmount(102);
+        Assert.Null(await test.OpenAsync(scope, test.Owner));
+        await SetAmount(101);
+        var transfer = new Transfer(request.ConnectionId, "linked", request.ReferenceCode,
+            new(null, null, test.Rental), 101, "VND", TransferDirection.Incoming, fixture.Clock.Now);
+        Assert.Equal(TransferReview.Mismatch, (await test.SaveAsync(transfer)).Review);
+        Assert.Null(await test.OpenAsync(scope, test.Owner));
+        Assert.Equal(BillingApi.InvoiceRefusal.Locked, (await test.EditAsync()).Refused?.Reason);
+        Assert.Equal(request.Id, await test.RunAsync(db => db.Set<PaymentRequestRow>().Select(row => row.Id).SingleAsync()));
+    }
+
     private sealed record Fund(Guid? AccountId) : IDepositFund;
 
     private sealed record Scenario(RentalPostgresFixture Fixture, Guid Rental, Guid Tenant, Guid Landlord,
         Guid Invoice, PaymentDestination Owner, PaymentDestination Fund)
     {
-        public Task<T> RunAsync<T>(Func<TroneeDbContext, Task<T>> run) => Fixture.QueryAsync(async source =>
-        {
-            await using var db = WithPayments(source);
-            return await run(db);
-        });
+        public Task<T> RunAsync<T>(Func<TroneeDbContext, Task<T>> run) => Fixture.QueryAsync(run);
+
+        public Task<BillingApi.InvoiceEditResult> EditAsync(int revision = 1) =>
+            Fixture.ServiceAsync<IServiceProvider, BillingApi.InvoiceEditResult>(services =>
+            {
+                var db = services.GetRequiredService<TroneeDbContext>();
+                var source = new InvoicePaymentSource(new PaymentStore(db));
+                return ActivatorUtilities.CreateInstance<BillingApi.InvoiceIssuing>(services, source)
+                    .EditAsync(Landlord, Invoice, new(BillingApi.InvoiceAction.Begin, revision), default);
+            });
 
         public Task<PaymentRequestRow?> OpenAsync(PaymentScope scope, PaymentDestination destination,
             IDepositFund? fund = null, Guid? actor = null) => RunAsync(async db =>
@@ -196,6 +287,20 @@ public sealed class PaymentPostgresTests
         });
     }
 
+    private static ContractFileRow DocumentRow(Guid contract, ContractFileKind kind, DateTimeOffset now)
+    {
+        var id = Guid.NewGuid();
+        return new()
+        {
+            Id = id,
+            RentalContractId = contract,
+            FileKind = kind,
+            ObjectKey = $"fixtures/contracts/{id:N}",
+            Sha256Hash = SHA256.HashData(id.ToByteArray()),
+            CreatedAt = now
+        };
+    }
+
     private static async Task<Scenario> SetupAsync(RentalPostgresFixture fixture)
     {
         var landlord = await fixture.AccountAsync(AuthRoles.Landlord);
@@ -205,16 +310,15 @@ public sealed class PaymentPostgresTests
         (await fixture.AcceptAsync(landlord, id)).EnsureSuccessStatusCode();
         var now = fixture.Clock.Now;
         var invoice = Guid.NewGuid();
-        return await fixture.QueryAsync(async source =>
+        return await fixture.QueryAsync(async db =>
         {
-            await using var db = WithPayments(source);
-            var model = db.GetService<IDesignTimeModel>().Model;
-            var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
-                source.GetService<IDesignTimeModel>().Model.GetRelationalModel(), model.GetRelationalModel());
-            foreach (var command in db.GetService<IMigrationsSqlGenerator>().Generate(changes, model))
-                await db.Database.ExecuteSqlRawAsync(command.CommandText);
-
             var start = new DateOnly(2027, 1, 1);
+            await db.Set<RentalRequestRow>().Where(row => row.Id == id).ExecuteUpdateAsync(update => update
+                .SetProperty(row => row.DesiredStartDate, start).SetProperty(row => row.ExpectedEndDate, start.AddYears(1))
+                .SetProperty(row => row.MonthlyRentSnapshot, 100));
+            var original = DocumentRow(id, ContractFileKind.SigningOriginal, now);
+            var final = DocumentRow(id, ContractFileKind.FullySigned, now);
+            var session = new SigningSession(original.ToDocument(), now);
             db.Add(new RentalContractRow
             {
                 RentalRequestId = id,
@@ -223,12 +327,22 @@ public sealed class PaymentPostgresTests
                 EndDate = start.AddYears(1),
                 MonthlyRent = 100,
                 PaymentDay = 5,
-                OccupantCount = 1,
+                OccupantCount = 2,
                 Status = RentalContractStatus.Active,
-                SigningDeadlineAt = now,
+                SigningDeadlineAt = session.Deadline,
                 CreatedAt = now,
                 UpdatedAt = now
             });
+            db.AddRange(original, final, new ContractSigningSessionRow
+            {
+                Id = session.Id,
+                SigningOriginalFileId = original.Id,
+                FullySignedFileId = final.Id,
+                Status = SigningStage.Completed,
+                CreatedAt = now
+            });
+            foreach (var (party, signer) in new[] { (SignerParty.Tenant, tenant.Id), (SignerParty.Landlord, landlord.Id) })
+                db.Add(new ContractSignatureRow { SigningSessionId = session.Id, SignerParty = party, SignerUserId = signer, SignedAt = now });
             db.Add(new InvoiceRow
             {
                 Id = invoice,
@@ -291,20 +405,5 @@ public sealed class PaymentPostgresTests
                 return new(account, connection, "ref");
             }
         });
-    }
-
-    // Only the isolated fixture sees the new mappings until the shared model and migration land.
-    private static TroneeDbContext WithPayments(TroneeDbContext source) =>
-        new(new DbContextOptionsBuilder<TroneeDbContext>().UseNpgsql(source.Database.GetDbConnection(),
-            options => options.SetPostgresVersion(17, 0)).ReplaceService<IModelCustomizer, PaymentModel>().Options);
-
-    private sealed class PaymentModel(ModelCustomizerDependencies dependencies) : RelationalModelCustomizer(dependencies)
-    {
-        public override void Customize(ModelBuilder modelBuilder, DbContext context)
-        {
-            base.Customize(modelBuilder, context);
-            BankPersistence.Configure(modelBuilder);
-            PaymentPersistence.Configure(modelBuilder);
-        }
     }
 }
