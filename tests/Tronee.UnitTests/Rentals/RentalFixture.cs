@@ -48,7 +48,8 @@ internal sealed class RentalFixture : IRentalRepository
     public bool FailContractEnqueue { get; set; }
     public HashSet<Guid> Unresolved { get; } = [];
     public HashSet<Guid> UnresolvedAtDeadline { get; } = [];
-    private List<ReconciledDepositTransaction> Transactions { get; } = [];
+    public Func<Guid, DepositReconciliation?>? ReadEvidence { get; set; }
+    public List<ReconciledDepositTransaction> Transactions { get; } = [];
 
     public Task<RentalResult> SendAsync(RentalTarget target, RentalPeriod period, Guid? applicant = null) =>
         Service.SubmitAsync(new(applicant ?? Applicant, true), new(target, Seen(period)));
@@ -239,12 +240,17 @@ internal sealed class RentalFixture : IRentalRepository
             return Task.CompletedTask;
         }
 
-        public Task<DepositReconciliation> ReadDepositReconciliationAsync(Guid id, CancellationToken cancellationToken) =>
-            Task.FromResult(new DepositReconciliation(store.Unresolved.Contains(id), store.UnresolvedAtDeadline.Contains(id),
-                [.. store.Transactions.Where(t => t.RentalRequestId == id)]));
+        public Task<DepositReconciliation?> ReadDepositReconciliationAsync(Guid id, CancellationToken cancellationToken)
+        {
+            Assert.Contains(id, heldRequests.Keys);
+            if (store.ReadEvidence is { } read)
+                return Task.FromResult(read(id));
 
-        public Task<Guid?> GetAcceptedTransactionAsync(Guid id, CancellationToken cancellationToken) =>
-            Task.FromResult(store.AcceptedTransactions.TryGetValue(id, out var transaction) ? (Guid?)transaction : null);
+            return Task.FromResult<DepositReconciliation?>(new(id,
+                store.AcceptedTransactions.TryGetValue(id, out var transaction) ? transaction : null,
+                store.Unresolved.Contains(id), store.UnresolvedAtDeadline.Contains(id),
+                [.. store.Transactions.Where(t => t.RentalRequestId == id)]));
+        }
 
         public Task<bool> TryAcceptTransactionAsync(Guid id, Guid transactionId, CancellationToken cancellationToken) =>
             Task.FromResult(!store.AcceptedTransactions.ContainsValue(transactionId) &&

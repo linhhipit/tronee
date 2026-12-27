@@ -134,13 +134,10 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                 }, cancellationToken);
         }
 
-        // Tronee takes no deposit payment yet. Reconciliation therefore always finds no transaction,
-        // and every operation that needs money or a contract fails instead of pretending to succeed.
-        public Task<DepositReconciliation> ReadDepositReconciliationAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
-            Task.FromResult(new DepositReconciliation(false, false, []));
-
-        public Task<Guid?> GetAcceptedTransactionAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
-            Task.FromResult<Guid?>(null);
+        // No opening is possible in this release. Unopened deposits can still expire or be withdrawn.
+        // Replace this implementation when enabling intake. Never use it as a fallback on read failure.
+        public Task<DepositReconciliation?> ReadDepositReconciliationAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
+            Task.FromResult<DepositReconciliation?>(new(rentalRequestId, null, false, false, []));
 
         public Task<SigningResolution> GetSigningResolutionAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
             ContractPersistence.ReadResolutionAsync(db, rentalRequestId, cancellationToken);
