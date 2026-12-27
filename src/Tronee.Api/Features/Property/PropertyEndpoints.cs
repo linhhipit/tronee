@@ -35,6 +35,7 @@ internal static class PropertyEndpoints
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapCatalogEndpoints();
+        endpoints.MapAdminBillingServiceTypes();
         endpoints.MapFavoriteEndpoints();
 
         var owners = endpoints.MapGroup("/api/properties").WithTags("Property").RequireAuthorization(IdentityPolicies.Tenant);
@@ -173,6 +174,7 @@ internal static class PropertyEndpoints
         path.StartsWithSegments("/api/files") ||
         path.StartsWithSegments("/api/admin/property-applications") ||
         path.StartsWithSegments(AdminAmenitiesPath) ||
+        path.StartsWithSegments(AdminBillingServiceTypes.Path) ||
         path.StartsWithSegments("/api/public/properties") ||
         path.StartsWithSegments(PublicListingsPath) ||
         path.StartsWithSegments(FavoriteEndpoints.Path);
