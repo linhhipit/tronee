@@ -129,9 +129,14 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
             (scope.InvoiceId != null && row.InvoiceId == scope.InvoiceId) ||
             (scope.RentalDepositId != null && row.RentalDepositId == scope.RentalDepositId), token);
         if (existing is not null)
-            return existing.Scope() == scope && existing.Amount == amount && existing.ConnectionId == destination.ConnectionId &&
-                !await db.Set<BankTransactionRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token)
-                ? existing : null;
+        {
+            if (existing.Scope() != scope || existing.Amount != amount || existing.ConnectionId != destination.ConnectionId ||
+                await db.Set<BankTransactionRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token))
+                return null;
+
+            _ = existing.CreatedAt;
+            return existing;
+        }
 
         if (replayOnly || await db.Set<PaymentRequestRow>().AnyAsync(row => row.ConnectionId == destination.ConnectionId &&
             row.ReferenceCode == destination.ReferenceCode, token) ||
@@ -139,6 +144,7 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
                 row.ReferenceCode == destination.ReferenceCode, token))
             return null;
 
+        var created = PaymentInstant.Split(now);
         var opening = new PaymentRequestRow
         {
             Id = Guid.NewGuid(),
@@ -148,7 +154,8 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
             Revision = scope.Revision,
             RentalDepositId = scope.RentalDepositId,
             Amount = amount,
-            CreatedAt = now
+            CreatedAtMicrosecondUtc = created.MicrosecondUtc,
+            CreatedAtTickRemainder = created.TickRemainder
         };
         db.Add(opening);
         await db.SaveChangesAsync(token);
