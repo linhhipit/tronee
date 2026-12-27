@@ -1,0 +1,112 @@
+using Tronee.Api.Features.Billing.Domain;
+using Tronee.Api.Features.Billing.Persistence;
+using Tronee.Api.Features.Contracts;
+
+namespace Tronee.UnitTests.Billing;
+
+public sealed class FinalInvoiceSourceTests
+{
+    private static readonly Guid Contract = Guid.NewGuid();
+    private static readonly DateOnly April = new(2027, 4, 1);
+    private static readonly BillingTermSlice Terms = new(Guid.NewGuid(), April, April.AddDays(14), 3_000_000, 2, 5);
+
+    [Fact]
+    public void Hand10_PaidFinalDoesNotHideAnEarlierUnpaidInvoiceBeingEdited()
+    {
+        var final = Invoice(April, InvoiceStatus.Paid);
+        var earlier = Invoice(April.AddMonths(-2), InvoiceStatus.Unpaid) with { BillToUserId = Guid.NewGuid() };
+        var zero = Invoice(April.AddMonths(-1), InvoiceStatus.NoPaymentRequired);
+        var result = Project([final, zero, earlier with { EditingStartedAt = earlier.IssuedAt }]);
+        Assert.Equal(BillingState.Paid, Assert.Single(result.Facts.FinalInvoices).State);
+        Assert.Equal([BillingState.Outstanding, BillingState.ValidZero], result.Facts.EarlierEffectiveInvoices);
+        Assert.Equal([earlier.Id, zero.Id, final.Id], result.Evidence.Select(x => x.InvoiceId));
+        Assert.Equal($"invoice/{final.Id:D}/revision/2", Assert.Single(result.Facts.FinalInvoices).EvidenceReference);
+    }
+
+    [Fact]
+    public void Hand02_OnlyCurrentMatchingEvidenceCounts()
+    {
+        var final = Invoice(April, InvoiceStatus.Paid);
+        var line = Line(final);
+        var cancelled = final with { Id = Guid.NewGuid(), Status = InvoiceStatus.Cancelled };
+        var other = final with { Id = Guid.NewGuid(), RentalContractId = Guid.NewGuid() };
+        var paid = Project([cancelled, other, final, cancelled with { BillingMonth = April.AddMonths(-1) }]);
+        Assert.Empty(paid.Facts.EarlierEffectiveInvoices);
+        Assert.Equal(final.Id, Assert.Single(paid.Evidence).InvoiceId);
+        Assert.Equal(BillingState.Paid, Assert.Single(paid.Facts.FinalInvoices).State);
+        Assert.Empty(Project([final], []).Facts.FinalInvoices);
+
+        foreach (var result in new[]
+        {
+            Project([]), Project([final, Invoice(April.AddMonths(1), InvoiceStatus.Unpaid)]),
+            Project([cancelled]), Project([other]), Project([final with { PaidAt = null }]),
+            Project([final with { BillToUserId = Guid.NewGuid() }]), Project([final with { BillingMonth = April.AddMonths(-1) }]),
+            Project([final], lines: []), Project([final], lines: [line with { Revision = 1 }]),
+            Project([final], lines: [line with { InvoiceId = other.Id }]),
+            Project([final], lines: [line with { IssuedAt = line.IssuedAt.AddDays(-1) }]),
+            Project([final], lines: [line with { Start = April.AddDays(1) }]),
+            Project([final], lines: [line with { End = Terms.EndExclusive.AddDays(1) }]),
+            Project([final], lines: [line with { Details = line.Details with { UnitPrice = "1.00" } }]),
+            Project([final], lines: [line, line]), Project([final, other with { RentalContractId = Contract }]),
+            Project([final with { Status = InvoiceStatus.NoPaymentRequired, PaidAt = null }], lines: [line])
+        })
+        {
+            var missing = Assert.Single(result.Facts.FinalInvoices);
+            Assert.Equal(BillingState.Missing, missing.State);
+            Assert.Empty(missing.EvidenceReference);
+        }
+    }
+
+    [Fact]
+    public void OneInvoiceCannotProveTwoSlicesOrAnUnrecordedTransfer()
+    {
+        var final = Invoice(April, InvoiceStatus.Paid);
+        var cut = April.AddDays(7);
+        foreach (var payer in new[] { Terms.BillToUserId, Guid.NewGuid() })
+        {
+            var result = Project([final], [Terms with { EndExclusive = cut }, Terms with { Start = cut, BillToUserId = payer }],
+                [Line(final) with { End = cut }]);
+            Assert.Equal(2, result.Facts.FinalInvoices.Count);
+            Assert.All(result.Facts.FinalInvoices, x => Assert.Equal(BillingState.Missing, x.State));
+        }
+    }
+
+    [Fact]
+    public void OnlySeparateInvoicesWithExactContractSlicesCanProveATransfer()
+    {
+        var first = Terms with { EndExclusive = April.AddDays(7) };
+        var second = Terms with { Start = first.EndExclusive, BillToUserId = Guid.NewGuid() };
+        var a = Invoice(April, InvoiceStatus.Paid);
+        var b = Invoice(April, InvoiceStatus.Unpaid) with { BillToUserId = second.BillToUserId, InvoiceNumber = "HD2704BCDEFGHJ" };
+        var left = Line(a) with { End = first.EndExclusive };
+        var right = Line(b) with { Start = second.Start };
+        var result = Project([b, a], [first, second], [right, left]);
+        Assert.Equal([BillingState.Paid, BillingState.Outstanding], result.Facts.FinalInvoices.Select(x => x.State));
+        Assert.Equal(2, result.Facts.FinalInvoices.Select(x => x.EvidenceReference).Distinct().Count());
+        var wrong = Project([a, b], [first, second], [left, right with { Start = April }]);
+        Assert.Equal(BillingState.Missing, wrong.Facts.FinalInvoices[1].State);
+    }
+
+    private static InvoiceRow Invoice(DateOnly month, InvoiceStatus status) => new()
+    {
+        Id = Guid.NewGuid(),
+        InvoiceNumber = $"HD{month:yyMM}ABCDEFGH",
+        RentalContractId = Contract,
+        BillToUserId = Terms.BillToUserId,
+        BillingMonth = month,
+        Status = status,
+        DueDate = status == InvoiceStatus.NoPaymentRequired ? null : new DateOnly(2027, 5, 5),
+        Revision = 2,
+        IssuedAt = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero),
+        PaidAt = status == InvoiceStatus.Paid ? new DateTimeOffset(2027, 5, 2, 0, 0, 0, TimeSpan.Zero) : null
+    };
+
+    private static InvoiceLineEvidence Line(InvoiceRow invoice) =>
+        new(invoice.Id, invoice.Revision, invoice.IssuedAt, invoice.DueDate, InvoiceItemType.Rent,
+            invoice.BillingMonth, invoice.BillingMonth == April ? Terms.EndExclusive : invoice.BillingMonth.AddMonths(1),
+            new("1", "month", "3000000.00", new(null, null)), invoice.Status == InvoiceStatus.NoPaymentRequired ? 0 : 1_400_000);
+
+    private static HandoverInvoices Project(InvoiceRow[] invoices, BillingTermSlice[]? terms = null,
+        InvoiceLineEvidence[]? lines = null) =>
+        FinalInvoiceSource.Project(Contract, April, terms ?? [Terms], invoices, lines ?? invoices.Select(Line).ToArray());
+}
