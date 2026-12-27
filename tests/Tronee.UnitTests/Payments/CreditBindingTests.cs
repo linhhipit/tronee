@@ -1,5 +1,6 @@
 using Tronee.Api.Features.Payments.Domain;
 using Tronee.Api.Features.Rental.Domain;
+using RentalTiming = Tronee.Api.Features.Rental.Domain.CreditTiming;
 
 namespace Tronee.UnitTests.Payments;
 
@@ -288,5 +289,105 @@ public sealed class CreditBindingTests
         var early = proof with { VerifiedAt = first.AddTicks(8) };
         Assert.Equal(CreditBindingResult.NeedsReview,
             CreditBinding.Assess(key, new Source(s with { Evidence = early })));
+    }
+
+    private sealed class ChangingSource(CreditBindingSnapshot first, CreditBindingSnapshot second) : ICreditBindingSource
+    {
+        internal int Reads { get; private set; }
+        public CreditBindingSnapshot Read(CreditBindingKey key) => ++Reads == 1 ? first : second;
+    }
+
+    [Fact]
+    public void Pay07A_SingleReadRetainsBothTicksAndEvidenceIdentity()
+    {
+        var first = Deadline.AddTicks(-17);
+        var (key, snapshot) = Fixture(first);
+        var verified = Deadline.AddTicks(3).ToOffset(TimeSpan.FromHours(7));
+        var proof = snapshot.Evidence! with
+        {
+            Quantization = CreditQuantization.FloorUtc,
+            ResolutionNanoseconds = 1000,
+            VerifiedAt = verified
+        };
+        var source = new ChangingSource(snapshot with { Evidence = proof },
+            snapshot with { Version = Guid.NewGuid(), ConflictCount = 1 });
+
+        var match = Assert.IsType<MatchedCredit>(CreditBinding.Match(key, source));
+        Assert.Equal(1, source.Reads);
+        Assert.Equal(key, match.Key);
+        Assert.Equal(new DepositCreditInterval(snapshot.TransactionId, snapshot.Deposit.RentalRequestId,
+            snapshot.Version, first, first.AddTicks(9), verified.ToUniversalTime()), match.Interval);
+        Assert.Equal(TimeSpan.Zero, match.Interval.VerifiedAt.Offset);
+    }
+
+    [Fact]
+    public void Pay07A_NoIntervalForUnmatchedEvidenceEvenIfNextReadWouldMatch()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var (lateKey, late) = Fixture(Deadline.AddTicks(1));
+        Assert.Null(CreditBinding.Match(lateKey, new Source(late)));
+        foreach (var invalid in new[]
+        {
+            snapshot with { AuthenticatedSource = snapshot.AuthenticatedSource! with { IssuerId = Guid.NewGuid() } },
+            snapshot with { Evidence = snapshot.Evidence! with { Source = CreditSource.Provider } },
+            snapshot with { Evidence = snapshot.Evidence! with { EvidenceId = Guid.NewGuid() } },
+            snapshot with { Version = Guid.NewGuid() },
+            snapshot with { ConflictCount = 1 },
+            snapshot with { ConflictCount = null },
+            snapshot with { Deposit = RentalDeposit.Open(Guid.NewGuid(), snapshot.Deposit.CreatedAt) }
+        })
+        {
+            var source = new ChangingSource(invalid, snapshot);
+            Assert.Null(CreditBinding.Match(key, source));
+            Assert.Equal(1, source.Reads);
+        }
+    }
+
+    [Theory]
+    [InlineData(-7, 9)]
+    [InlineData(-17, 8)]
+    public void Pay07A_NoIntervalWhenLastTickExceedsDeadlineOrVerification(int start, int verified)
+    {
+        var first = Deadline.AddTicks(start);
+        var (key, snapshot) = Fixture(first);
+        var proof = snapshot.Evidence! with
+        {
+            Quantization = CreditQuantization.FloorUtc,
+            ResolutionNanoseconds = 1000,
+            VerifiedAt = first.AddTicks(verified)
+        };
+        Assert.Null(CreditBinding.Match(key, new Source(snapshot with { Evidence = proof })));
+    }
+
+    [Fact]
+    public void Pay07A_RentalChecksHistoryVerificationAndReleaseOnMatchedDeadlineCredit()
+    {
+        var (key, snapshot) = Fixture(Deadline, CreditSource.Provider);
+        var end = Deadline.AddHours(2);
+        var now = end.AddHours(1);
+        var deposit = snapshot.Deposit;
+        DepositCreditInterval At(DateTimeOffset verified)
+        {
+            var proof = snapshot.Evidence! with { VerifiedAt = verified };
+            var source = new Source(snapshot with { Evidence = proof });
+            var interval = Assert.IsType<MatchedCredit>(CreditBinding.Match(key, source)).Interval;
+            Assert.Equal(Deadline, interval.Earliest);
+            Assert.Equal(Deadline, interval.Latest);
+            Assert.Equal(verified, interval.VerifiedAt);
+            return interval;
+        }
+
+        var before = At(end.AddTicks(-1));
+        Assert.Equal(RentalTiming.InWindow,
+            DepositCreditInterval.Assess(deposit, [before], true, now, false).Timing);
+        Assert.Equal(RentalTiming.Review,
+            DepositCreditInterval.Assess(deposit, [before], null, now, false).Timing);
+        Assert.Equal(RentalTiming.OutsideVerificationWindow,
+            DepositCreditInterval.Assess(deposit, [before], false, now, false).Timing);
+        Assert.Equal(RentalTiming.OutsideVerificationWindow,
+            DepositCreditInterval.Assess(deposit, [At(end)], true, now, false).Timing);
+        var released = deposit.Transition(RentalDepositStatus.Expired, end);
+        Assert.Equal(RentalTiming.AfterRelease,
+            DepositCreditInterval.Assess(released, [before], true, now, false).Timing);
     }
 }
