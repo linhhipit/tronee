@@ -87,6 +87,38 @@ public sealed partial class ContractPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task Q16_AWholePropertyExtensionMayEndOnTheNextCommitmentStartButNotADayLater()
+    {
+        foreach (var overlapDays in new[] { 0, 1 })
+        {
+            await using var test = await ContractTest.StartAsync(whole: true);
+            await test.CompleteAsync();
+            var end = (await test.ContractAsync())!.EndDate;
+            var newEnd = end.AddMonths(1);
+            var next = await test.AddPendingAsync(await test.Rentals.AccountAsync(),
+                newEnd.DayNumber - test.Rentals.Start.DayNumber - overlapDays);
+            using var accepted = await test.Rentals.AcceptAsync(test.Landlord, next);
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+
+            var id = Guid.NewGuid();
+            var result = await test.PostAsync(test.Drafts, Draft(id, end, new { EndDate = newEnd }));
+            var rows = await test.RowsAsync<ContractAppendixRow>();
+            if (overlapDays == 0)
+            {
+                Assert.Equal((HttpStatusCode.Created, null), result);
+                var row = Assert.Single(rows);
+                Assert.Equal((id, AppendixStatus.Draft, newEnd), (row.Id, row.Status, row.NewEndDate));
+            }
+            else
+            {
+                Assert.Equal((HttpStatusCode.Conflict, "appendix_period_unavailable"), result);
+                Assert.Empty(rows);
+            }
+            Assert.Equal(end, (await test.ContractAsync())!.EndDate);
+        }
+    }
+
+    [FixtureFact(OptIn)]
     public async Task ADraftIsRefusedWithAReasonAndStoresNothing()
     {
         await using var test = await ContractTest.StartWithAppendicesAsync(signingOpen: false);

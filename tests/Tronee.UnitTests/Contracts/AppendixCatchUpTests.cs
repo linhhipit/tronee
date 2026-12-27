@@ -111,6 +111,27 @@ public sealed class AppendixCatchUpTests
     }
 
     [Fact]
+    public async Task Q16_catch_up_extends_once_when_the_next_commitment_starts_at_the_new_end()
+    {
+        var service = await Activate();
+        var original = f.Input.Terms;
+        var extended = original with { EndDate = original.EndDate.AddMonths(1) };
+        var extension = await Sign(service, original.EndDate, new(EndDate: extended.EndDate));
+        policy.NextStart = extended.EndDate;
+
+        AtMidnight(original.EndDate.AddDays(1));
+        var applied = Assert.Single(await service.ApplyDueAsync(f.Id));
+        Assert.Equal((extension.Id, AppendixStatus.Applied, extension.FinalDocument),
+            (applied.Id, applied.Status, applied.FinalDocument));
+        Assert.Empty(await service.ApplyDueAsync(f.Id));
+        Assert.Equal(new CurrentContractTerms(f.Tenant, RentalContractStatus.Active, extended),
+            await service.GetCurrentAsync(f.Id, f.Tenant));
+        var change = Assert.Single(f.Events.OfType<ContractAppendixApplied>());
+        Assert.Equal((extension.Id, original.EndDate, original, extended),
+            (change.AppendixId, change.EffectiveDate, change.Before, change.After));
+    }
+
+    [Fact]
     public async Task Q16_catch_up_rechecks_the_next_commitment_before_extending()
     {
         var service = await Activate();
