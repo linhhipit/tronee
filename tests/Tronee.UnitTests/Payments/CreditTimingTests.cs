@@ -13,8 +13,57 @@ public sealed class CreditTimingTests
             TransferDirection.Incoming, reported), Account, C, D, reported, D.AddMinutes(1));
 
     private static VerifiedCredit Evidence(CreditObservation observation) =>
-        new(Guid.NewGuid(), CreditSource.Bank, Account, observation.Transfer, D.AddMinutes(2),
+        new(Guid.NewGuid(), CreditSource.Bank, Account, observation.Transfer,
+            observation.Transfer.OccurredAt, D.AddMinutes(2),
             CreditQuantization.Exact, 100);
+
+    [Fact]
+    public void Pay07A_CreditInstantDeterminesIntervalIndependentlyOfOccurrence()
+    {
+        var observation = Observation(D.AddTicks(-1));
+        var proof = Evidence(observation) with { CreditedAt = D };
+        var exact = observation.Assess(proof);
+        Assert.Equal(CreditTiming.WithinWindow, exact.Timing);
+        Assert.Equal(D, exact.Earliest);
+        Assert.Equal(D, exact.Latest);
+
+        var floor = proof with { Quantization = CreditQuantization.FloorUtc, ResolutionNanoseconds = 1000 };
+        var uncertain = observation.Assess(floor);
+        Assert.Equal(CreditTiming.NeedsReview, uncertain.Timing);
+        Assert.Equal(CreditIssue.StraddlesBoundary, uncertain.Issue);
+        Assert.Equal(D, uncertain.Earliest);
+        Assert.Equal(D.AddTicks(9), uncertain.Latest);
+
+        var late = Observation(D);
+        var result = late.Assess(Evidence(late) with { CreditedAt = D.AddTicks(1) });
+        Assert.Equal(CreditTiming.OutsideWindow, result.Timing);
+        Assert.Equal(D.AddTicks(1), result.Earliest);
+        Assert.Equal(result.Earliest, result.Latest);
+    }
+
+    [Fact]
+    public void Pay07A_CreditInstantCannotBeInferredOrRounded()
+    {
+        var observation = Observation(D);
+        var proof = Evidence(observation);
+        foreach (var invalid in new[]
+        {
+            proof with { CreditedAt = null },
+            proof with { CreditedAt = DateTimeOffset.MinValue.AddTicks(9) },
+            proof with
+            {
+                CreditedAt = D.AddTicks(-1),
+                Quantization = CreditQuantization.FloorUtc,
+                ResolutionNanoseconds = 1000
+            }
+        })
+        {
+            var result = observation.Assess(invalid);
+            Assert.Equal(CreditTiming.NeedsReview, result.Timing);
+            Assert.Null(result.Earliest);
+            Assert.Null(result.Latest);
+        }
+    }
 
     [Theory]
     [InlineData(0)]
@@ -180,9 +229,14 @@ public sealed class CreditTimingTests
         Assert.Equal(CreditTiming.NeedsReview, overflow.Assess(proof with
         {
             Transfer = overflow.Transfer,
+            CreditedAt = unsafeStart,
             ResolutionNanoseconds = 1100
         }).Timing);
         var misaligned = Observation(D.AddTicks(-11));
-        Assert.Equal(CreditTiming.NeedsReview, misaligned.Assess(proof with { Transfer = misaligned.Transfer }).Timing);
+        Assert.Equal(CreditTiming.NeedsReview, misaligned.Assess(proof with
+        {
+            Transfer = misaligned.Transfer,
+            CreditedAt = D.AddTicks(-11)
+        }).Timing);
     }
 }

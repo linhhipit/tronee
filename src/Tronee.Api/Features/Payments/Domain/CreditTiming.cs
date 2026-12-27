@@ -7,8 +7,10 @@ internal enum CreditIssue { None, Unverified, Unbound, IncompleteTimeline, Unsaf
 
 // Only the trusted verifier may supply this snapshot of a receiving-account credit.
 // EvidenceId refers to the source attestation. Never bind this type from a webhook.
+// Quantization and resolution describe CreditedAt independently of the original transfer.
 internal sealed record VerifiedCredit(Guid EvidenceId, CreditSource Source, Guid ReceivingAccountId,
-    Transfer Transfer, DateTimeOffset? VerifiedAt, CreditQuantization Quantization, long? ResolutionNanoseconds);
+    Transfer Transfer, DateTimeOffset? CreditedAt, DateTimeOffset? VerifiedAt,
+    CreditQuantization Quantization, long? ResolutionNanoseconds);
 
 // A time assessment cannot clear PAY-07B or authorize recognition, even on a replay.
 // T05 separately checks the state at the deadline and the verification window.
@@ -36,12 +38,13 @@ internal sealed record CreditObservation(Transfer Transfer, Guid ReceivingAccoun
 
         if (CreatedAt is not { } created || Deadline is not { } deadline ||
             OccurredAt is not { } occurred || ObservedAt is not { } observed ||
+            evidence.CreditedAt is not { } credited || !IsRepresentable(credited) ||
             !IsRepresentable(created) || !IsRepresentable(deadline) ||
             !IsRepresentable(occurred) || !IsRepresentable(observed) ||
             occurred != Transfer.OccurredAt || created > deadline)
             return Review(CreditIssue.IncompleteTimeline);
 
-        var first = occurred.ToUniversalTime();
+        var first = credited.ToUniversalTime();
         if (!TryLastInstant(first, evidence, out var last))
             return Review(CreditIssue.UnsafePrecision);
 
