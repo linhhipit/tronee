@@ -58,7 +58,7 @@ internal sealed partial class PaymentStore
 
         var observedAt = clock.GetUtcNow();
         var observed = PaymentInstant.Split(observedAt);
-        var (invoice, deposit) = await LockObligationsAsync(request, transfer, token);
+        var (invoice, deposit) = await LockObligationsAsync(request, [transfer.Scope], token);
         if (prior is not null)
         {
             db.Add(new BankTransactionConflictRow
@@ -133,12 +133,12 @@ internal sealed partial class PaymentStore
     }
 
     private async Task<(InvoiceRow?, RentalDepositRow?)> LockObligationsAsync(
-        PaymentRequestRow? request, Transfer transfer, CancellationToken token)
+        PaymentRequestRow? request, IReadOnlyCollection<PaymentScope> scopes, CancellationToken token)
     {
         // Readers block on every reported ID, even for malformed scopes or stale revisions.
         // Lock invoices before deposits and sort within each table so crossed references cannot invert the order.
         InvoiceRow? invoice = null;
-        foreach (var id in OrderedIds(request?.InvoiceId, transfer.Scope.InvoiceId))
+        foreach (var id in OrderedIds(request?.InvoiceId, scopes.Select(scope => scope.InvoiceId)))
         {
             await InvoiceStore.LockIssuanceAsync(db, id, token);
             var locked = await LockInvoiceAsync(id, token);
@@ -147,7 +147,7 @@ internal sealed partial class PaymentStore
         }
 
         RentalDepositRow? deposit = null;
-        foreach (var id in OrderedIds(request?.RentalDepositId, transfer.Scope.RentalDepositId))
+        foreach (var id in OrderedIds(request?.RentalDepositId, scopes.Select(scope => scope.RentalDepositId)))
         {
             // A missing row cannot be locked. Serialize with SaveDepositAsync before taking a fresh snapshot.
             await LockAsync($"payment-deposit:{id:N}", token);
@@ -187,6 +187,6 @@ internal sealed partial class PaymentStore
             transfer.Assess(request.ConnectionId, request.ReferenceCode, request.Scope(), request.Amount, createdAt, deadline);
     }
 
-    private static IEnumerable<Guid> OrderedIds(Guid? requested, Guid? reported) =>
-        new[] { requested, reported }.OfType<Guid>().Distinct().Order();
+    private static IEnumerable<Guid> OrderedIds(Guid? requested, IEnumerable<Guid?> reported) =>
+        reported.Prepend(requested).OfType<Guid>().Distinct().Order();
 }
