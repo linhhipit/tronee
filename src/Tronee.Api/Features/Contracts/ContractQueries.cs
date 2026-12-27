@@ -25,7 +25,7 @@ internal sealed record LandlordContractSummary(Guid Id, string Status, string? T
     RentalPlaceSummary Place, DateOnly StartDate, DateOnly EndDate, decimal MonthlyRent, DateTimeOffset? SigningDeadlineAt,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 internal sealed record TenantContract(Guid Id, string Status, string Relationship, string? LandlordDisplayName,
-    RentalPlaceSummary Place, ContractReadTerms Terms, decimal DepositAmount, ContractSigningState Signing,
+    RentalPlaceSummary Place, ContractReadTerms Terms, decimal DepositAmount, ContractSigningState? Signing,
     IReadOnlyList<ContractDocument> Documents, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 internal sealed record LandlordContract(Guid Id, string Status, string? TenantDisplayName,
     RentalPlaceSummary Place, ContractReadTerms Terms, decimal DepositAmount, ContractSigningState Signing,
@@ -57,27 +57,32 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
             return null;
 
         var contract = record.Contract;
-        var signing = await ReadSigningAsync(contract, record.Request.ApplicantUserId, record.LandlordId, token);
-        var documents = !SeesDocuments(side, actorId, record) ? [] :
-            await db.Set<ContractFileRow>().AsNoTracking().Where(file => file.RentalContractId == id)
-                .OrderBy(file => file.CreatedAt).ThenBy(file => file.Id)
-                .Select(file => new ContractDocument(file.Id, file.FileKind.ToString(), file.CreatedAt)).ToListAsync(token);
-
         var status = Status(record, RentalContract.LocalDate(clock.GetUtcNow()));
         var terms = new ContractReadTerms(record.StartDate, record.EndDate, record.MonthlyRent, record.PaymentDay, record.Occupants,
             record.Request.RulesTextSnapshot);
+        if (!SeesOriginal(side, actorId, record))
+            return TenantView(null, []);
+
+        var signing = await ReadSigningAsync(contract, record.Request.ApplicantUserId, record.LandlordId, token);
+        var documents = await db.Set<ContractFileRow>().AsNoTracking().Where(file => file.RentalContractId == id)
+            .OrderBy(file => file.CreatedAt).ThenBy(file => file.Id)
+            .Select(file => new ContractDocument(file.Id, file.FileKind.ToString(), file.CreatedAt)).ToListAsync(token);
+
         var state = new ContractSigningState(signing.Stage, signing.DeadlineAt, signing.TenantSignedAt, signing.LandlordSignedAt, signing.Message);
         return side == ContractSide.Tenant
-            ? new TenantContract(id, status, Relationship(record, actorId), Name(record.LandlordName), Place(record), terms,
-                record.Request.DepositAmountSnapshot, state, documents, contract.CreatedAt, contract.UpdatedAt)
+            ? TenantView(state, documents)
             : new LandlordContract(id, status, Name(record.TenantName), Place(record), terms,
                 record.Request.DepositAmountSnapshot, state, documents, contract.CreatedAt, contract.UpdatedAt);
+
+        TenantContract TenantView(ContractSigningState? progress, IReadOnlyList<ContractDocument> files) =>
+            new(id, status, Relationship(record, actorId), Name(record.LandlordName), Place(record), terms,
+                record.Request.DepositAmountSnapshot, progress, files, contract.CreatedAt, contract.UpdatedAt);
     }
 
     /// <summary>The record of a document this person may open, or null.</summary>
     public async Task<ContractFileRow?> FindDocumentAsync(ContractSide side, Guid actorId, Guid id, Guid documentId, CancellationToken token) =>
         await VisibleTo(side, actorId).SingleOrDefaultAsync(record => record.Contract.RentalRequestId == id, token) is { } record &&
-        SeesDocuments(side, actorId, record)
+        SeesOriginal(side, actorId, record)
             ? await db.Set<ContractFileRow>().AsNoTracking()
                 .SingleOrDefaultAsync(file => file.Id == documentId && file.RentalContractId == id, token)
             : null;
@@ -86,8 +91,8 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
     public Task<bool> CanSeeAsync(ContractSide side, Guid actorId, Guid id, CancellationToken token) =>
         VisibleTo(side, actorId).AnyAsync(record => record.Contract.RentalRequestId == id, token);
 
-    // The incoming tenant of a transfer never signed these documents, and they identify the earlier tenant.
-    private static bool SeesDocuments(ContractSide side, Guid actorId, Record record) =>
+    // A transfer grants access to current terms, but the original signing and files belong to the original parties.
+    private static bool SeesOriginal(ContractSide side, Guid actorId, Record record) =>
         side == ContractSide.Landlord || record.Request.ApplicantUserId == actorId;
 
     // A tenant keeps the contract they signed after a transfer, with the terms they signed and none of the later changes.
@@ -144,7 +149,8 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
         var (contract, status) = (record.Contract, Status(record, today));
         return side == ContractSide.Tenant
             ? new TenantContractSummary(contract.RentalRequestId, status, Relationship(record, actorId), Name(record.LandlordName),
-                Place(record), record.StartDate, record.EndDate, record.MonthlyRent, contract.SigningDeadlineAt, contract.CreatedAt, contract.UpdatedAt)
+                Place(record), record.StartDate, record.EndDate, record.MonthlyRent,
+                SeesOriginal(side, actorId, record) ? contract.SigningDeadlineAt : null, contract.CreatedAt, contract.UpdatedAt)
             : new LandlordContractSummary(contract.RentalRequestId, status, Name(record.TenantName),
                 Place(record), record.StartDate, record.EndDate, record.MonthlyRent, contract.SigningDeadlineAt, contract.CreatedAt, contract.UpdatedAt);
     }
