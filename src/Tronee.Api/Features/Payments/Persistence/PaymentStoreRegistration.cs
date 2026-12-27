@@ -25,7 +25,7 @@ internal static class PaymentStoreRegistration
                 throw ClosedIntakeConflict();
             }
 
-            return new PaymentStore(sp.GetRequiredService<TroneeDbContext>());
+            return PaymentStore.WithClosedIntake(sp.GetRequiredService<TroneeDbContext>());
         });
         return Register(services, store, null);
     }

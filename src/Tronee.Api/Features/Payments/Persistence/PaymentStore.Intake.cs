@@ -16,6 +16,14 @@ internal interface IPaymentIntakeBlocks
 
 internal sealed partial class PaymentStore
 {
+    // Only the validated closed registration opts in. Direct construction is unspecified.
+    private bool ExplicitlyClosed { get; init; }
+
+    internal static PaymentStore WithClosedIntake(TroneeDbContext context) =>
+        new(context) { ExplicitlyClosed = true };
+
+    internal bool IsClosedFor(TroneeDbContext context) => ExplicitlyClosed && ReferenceEquals(db, context);
+
     // The public constructor remains for the release without an intake channel.
     private readonly IPaymentIntakeBlocks? intake;
 
