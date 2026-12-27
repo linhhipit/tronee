@@ -41,7 +41,8 @@ public sealed partial class PaymentPostgresTests
             var started = gate.NextTransaction();
             observation = b.SaveAsync(ReportedOnly(b) with { ReferenceCode = "X" });
             var waiting = await WaitingForAsync(b, observation, started, blocker);
-            Assert.Equal(!waiting, await b.RunAsync(db => db.Set<BankTransactionRow>().AnyAsync()));
+            Assert.True(waiting);
+            Assert.False(await b.RunAsync(db => db.Set<BankTransactionRow>().AnyAsync()));
         }
         finally
         {
