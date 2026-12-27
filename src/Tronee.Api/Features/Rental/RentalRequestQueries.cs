@@ -30,7 +30,8 @@ internal sealed record LandlordRentalRequest(Guid Id, string Status, string? App
 
 internal sealed record RentalRequestPage<T>(IReadOnlyList<T> Items, int Total, int Offset, int Limit);
 
-internal sealed class RentalRequestQueries(TroneeDbContext db, RentalPlaces places, IPropertyVerification verification, TimeProvider clock)
+internal sealed class RentalRequestQueries(TroneeDbContext db, RentalPlaces places, IPropertyVerification verification,
+    TimeProvider clock, IDepositPaymentSignals signals)
 {
     private const int PageSize = 20;
 
@@ -55,22 +56,26 @@ internal sealed class RentalRequestQueries(TroneeDbContext db, RentalPlaces plac
 
     public Task<RentalRequestPage<TenantRentalRequest>> ListForTenantAsync(Guid applicantId, RentalRequestStatus? status,
         int offset, CancellationToken token) =>
-        PageAsync(Records().Where(record => record.Request.ApplicantUserId == applicantId), status, offset, ForTenant, token);
+        PageAsync(Records().Where(record => record.Request.ApplicantUserId == applicantId), status, offset, ForTenantAsync, token);
 
     public Task<RentalRequestPage<LandlordRentalRequest>> ListForLandlordAsync(Guid ownerId, RentalRequestStatus? status,
         int offset, CancellationToken token) =>
-        PageAsync(Records().Where(record => record.Property.OwnerUserId == ownerId), status, offset, ForLandlord, token);
+        PageAsync(Records().Where(record => record.Property.OwnerUserId == ownerId), status, offset,
+            (page, _) => Task.FromResult(page.Select(ForLandlord).ToArray()), token);
 
-    public async Task<TenantRentalRequest?> FindForTenantAsync(Guid applicantId, Guid id, CancellationToken token) =>
-        await Records().SingleOrDefaultAsync(record => record.Request.Id == id && record.Request.ApplicantUserId == applicantId, token)
-            is { } record ? ForTenant(record) : null;
+    public async Task<TenantRentalRequest?> FindForTenantAsync(Guid applicantId, Guid id, CancellationToken token)
+    {
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+        var record = await Records().SingleOrDefaultAsync(row => row.Request.Id == id && row.Request.ApplicantUserId == applicantId, token);
+        return record is null ? null : (await ForTenantAsync([record], token)).Single();
+    }
 
     public async Task<LandlordRentalRequest?> FindForLandlordAsync(Guid ownerId, Guid id, CancellationToken token) =>
         await Records().SingleOrDefaultAsync(record => record.Request.Id == id && record.Property.OwnerUserId == ownerId, token)
             is { } record ? ForLandlord(record) : null;
 
     private async Task<RentalRequestPage<T>> PageAsync<T>(IQueryable<Record> records, RentalRequestStatus? status, int offset,
-        Func<Record, T> project, CancellationToken token)
+        Func<List<Record>, CancellationToken, Task<T[]>> project, CancellationToken token)
     {
         if (status is { } selected)
             records = records.Where(record => record.Request.Status == selected);
@@ -79,7 +84,7 @@ internal sealed class RentalRequestQueries(TroneeDbContext db, RentalPlaces plac
         var total = await records.CountAsync(token);
         var page = await records.OrderByDescending(record => record.Request.CreatedAt).ThenByDescending(record => record.Request.Id)
             .Skip(offset).Take(PageSize).ToListAsync(token);
-        return new([.. page.Select(project)], total, offset, PageSize);
+        return new(await project(page, token), total, offset, PageSize);
     }
 
     private IQueryable<Record> Records() =>
@@ -101,14 +106,22 @@ internal sealed class RentalRequestQueries(TroneeDbContext db, RentalPlaces plac
             ApplicantDisplayName = applicant.DisplayName
         };
 
-    private TenantRentalRequest ForTenant(Record record)
+    private async Task<TenantRentalRequest[]> ForTenantAsync(List<Record> page, CancellationToken token)
     {
-        var request = record.Request;
-        var canWithdraw = request.Status == RentalRequestStatus.Accepted
-            ? record.Deposit is { Status: RentalDepositStatus.PendingPayment } deposit && deposit.PaymentDeadlineAt > clock.GetUtcNow()
-            : IsOpen(request);
-        return new(request.Id, request.Status.ToString(), Place(record), Terms(request), request.RejectedReason, Deposit(record),
-            request.CreatedAt, request.UpdatedAt, canWithdraw);
+        var now = clock.GetUtcNow();
+        var candidates = page.Where(record => record.Request.Status == RentalRequestStatus.Accepted &&
+            record.Deposit is { Status: RentalDepositStatus.PendingPayment } deposit && deposit.PaymentDeadlineAt > now)
+            .Select(record => record.Request.Id).ToHashSet();
+        if (candidates.Count > 0)
+            candidates.ExceptWith(await signals.FindSignaledDepositsAsync([.. candidates], token));
+
+        return [.. page.Select(record =>
+        {
+            var request = record.Request;
+            return new TenantRentalRequest(request.Id, request.Status.ToString(), Place(record), Terms(request),
+                request.RejectedReason, Deposit(record), request.CreatedAt, request.UpdatedAt,
+                IsOpen(request) || candidates.Contains(request.Id));
+        })];
     }
 
     private LandlordRentalRequest ForLandlord(Record record)
