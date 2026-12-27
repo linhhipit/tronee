@@ -92,6 +92,7 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
         var start = row.BillingMonth;
         if (row.Id == Guid.Empty || row.RentalContractId == Guid.Empty || row.BillToUserId == Guid.Empty ||
             row.Revision < 1 || string.IsNullOrWhiteSpace(row.InvoiceNumber) || start.Day != 1 || start > month ||
+            start is { Year: 9999, Month: 12 } ||
             lines.Any(x => x.IssuedAt != row.IssuedAt || x.DueDate != row.DueDate || x.Start < start ||
                 x.End <= x.Start || x.End > start.AddMonths(1)))
             return BillingState.Missing;

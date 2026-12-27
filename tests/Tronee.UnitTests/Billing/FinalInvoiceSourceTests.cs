@@ -87,6 +87,30 @@ public sealed class FinalInvoiceSourceTests
         Assert.Equal(BillingState.Missing, wrong.Facts.FinalInvoices[1].State);
     }
 
+    [Theory]
+    [InlineData(12, BillingState.Missing)]
+    [InlineData(11, BillingState.Paid)]
+    public void Hand02_RejectsTheUnissuableLastMonthWithoutOverflow(int month, BillingState expected)
+    {
+        var start = new DateOnly(9999, month, 1);
+        var end = new DateOnly(9999, month, 30);
+        var term = Terms with { Start = start, EndExclusive = end };
+        var row = Invoice(start, InvoiceStatus.Paid) with
+        {
+            IssuedAt = new DateTimeOffset(9999, month, 30, 0, 0, 0, TimeSpan.Zero),
+            PaidAt = new DateTimeOffset(9999, month, 30, 1, 0, 0, TimeSpan.Zero),
+            DueDate = new DateOnly(9999, 12, month == 11 ? 5 : 31)
+        };
+        var rent = new InvoiceLineEvidence(row.Id, row.Revision, row.IssuedAt, row.DueDate, InvoiceItemType.Rent,
+            start, end, new("1", "month", "3000000.00", new(null, null)), month == 11 ? 2_900_000 : 2_806_452);
+
+        var result = FinalInvoiceSource.Project(Contract, start, [term], [row], [rent]);
+
+        var final = Assert.Single(result.Facts.FinalInvoices);
+        Assert.Equal(expected, final.State);
+        Assert.Equal(expected == BillingState.Missing, string.IsNullOrEmpty(final.EvidenceReference));
+    }
+
     private static InvoiceRow Invoice(DateOnly month, InvoiceStatus status) => new()
     {
         Id = Guid.NewGuid(),
