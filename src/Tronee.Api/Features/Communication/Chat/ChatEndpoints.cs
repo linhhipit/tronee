@@ -17,6 +17,7 @@ internal static class ChatEndpoints
         builder.Services.TryAddSingleton(new ChatLimitSettings());
         builder.Services.AddSingleton<ChatLimits>();
         builder.Services.AddScoped<ChatConversations>();
+        builder.Services.AddScoped<ChatGroups>();
         builder.Services.AddScoped<ChatMessages>();
         builder.Services.AddScoped<ChatAccess>();
         builder.Services.AddScoped<ChatAttachments>();
@@ -26,6 +27,16 @@ internal static class ChatEndpoints
     {
         var chat = endpoints.MapGroup(Path).WithTags("Chat").RequireAuthorization(IdentityPolicies.Tenant)
             .WithMetadata(new RequestSizeLimitAttribute(ChatRules.MaximumRequestBytes));
+        chat.MapPost("/property-groups/{propertyId:guid}", (Guid propertyId, ClaimsPrincipal user, ChatGroups groups, CancellationToken token) =>
+            groups.OpenAsync(PropertyEndpoints.ActorId(user), propertyId, token))
+            .RequireAuthorization(IdentityPolicies.Landlord)
+            .Produces<ConversationView>().Produces<ConversationView>(201).ProducesProblem(404);
+        chat.MapPut("/{id:guid}/members/{userId:guid}", (Guid id, Guid userId, ClaimsPrincipal user, ChatGroups groups, CancellationToken token) =>
+            groups.ChangeAsync(PropertyEndpoints.ActorId(user), id, userId, true, token))
+            .Produces(204).ProducesProblem(404).ProducesProblem(503);
+        chat.MapDelete("/{id:guid}/members/{userId:guid}", (Guid id, Guid userId, ClaimsPrincipal user, ChatGroups groups, CancellationToken token) =>
+            groups.ChangeAsync(PropertyEndpoints.ActorId(user), id, userId, false, token))
+            .Produces(204).ProducesProblem(404).ProducesProblem(503);
         chat.MapGet("", (int? limit, string? cursor, ClaimsPrincipal user, ChatConversations conversations, CancellationToken token) =>
             ReadInboxAsync(limit, cursor, user, conversations, token)).Produces<ConversationPage>().ProducesProblem(400);
         chat.MapPost("", (OpenConversationRequest input, ClaimsPrincipal user, ChatConversations conversations, CancellationToken token) =>
