@@ -4,8 +4,12 @@ namespace Tronee.Api.Features.Payments.Domain;
 
 internal enum CreditBindingResult { NeedsReview, EvidenceMatched }
 
+internal sealed record CreditSourceIdentity(CreditSource Kind, Guid IssuerId, Guid ConfigurationVersion,
+    Guid ConnectionId);
+
 internal sealed record CreditBindingKey(Guid TransactionId, Guid RequestId, Guid DepositId,
-    Guid ConnectionId, string ExternalTransactionId, Guid EvidenceId, Guid Version);
+    Guid ConnectionId, string ExternalTransactionId, Guid EvidenceId, Guid Version,
+    CreditSourceIdentity? PinnedSource);
 
 internal sealed record CreditBindingRequest(Guid Id, Guid ConnectionId, string ReferenceCode,
     PaymentScope Scope, decimal Amount, DateTimeOffset? CreatedAt);
@@ -14,10 +18,12 @@ internal sealed record CreditBindingRequest(Guid Id, Guid ConnectionId, string R
 // ConflictCount covers the original and all related obligations. Unknown history stays null.
 internal sealed record CreditBindingSnapshot(Guid Version, Guid TransactionId, Guid? LinkedRequestId,
     TransferReview Review, int? ConflictCount, CreditObservation Observation, VerifiedCredit? Evidence,
-    CreditBindingRequest Request, RentalDeposit Deposit, decimal DepositAmount, Guid FundAccountId);
+    CreditBindingRequest Request, RentalDeposit Deposit, decimal DepositAmount, Guid FundAccountId,
+    CreditSourceIdentity? AuthenticatedSource);
 
 // Server-only, never bound from a callback. Read authenticated evidence and current stored
-// facts together. Change Version whenever any fact or the replay history changes.
+// facts together. Load AuthenticatedSource from the attestation independently of the
+// server's prior pin. Change Version whenever any fact or the replay history changes.
 internal interface ICreditBindingSource
 {
     CreditBindingSnapshot? Read(CreditBindingKey key);
@@ -29,7 +35,9 @@ internal static class CreditBinding
     internal static CreditBindingResult Assess(CreditBindingKey key, ICreditBindingSource source)
     {
         if (key.Version == Guid.Empty || key.TransactionId == Guid.Empty || key.RequestId == Guid.Empty ||
-            key.DepositId == Guid.Empty || source.Read(key) is not
+            key.DepositId == Guid.Empty || key.PinnedSource is not { } pinned ||
+            pinned.IssuerId == Guid.Empty || pinned.ConfigurationVersion == Guid.Empty ||
+            pinned.ConnectionId != key.ConnectionId || source.Read(key) is not
             {
                 ConflictCount: 0,
                 Review: TransferReview.Candidate,
@@ -40,7 +48,8 @@ internal static class CreditBinding
             } snapshot)
             return CreditBindingResult.NeedsReview;
 
-        if (snapshot.Version != key.Version || snapshot.TransactionId != key.TransactionId ||
+        if (snapshot.AuthenticatedSource != pinned || proof.Source != pinned.Kind ||
+            snapshot.Version != key.Version || snapshot.TransactionId != key.TransactionId ||
             snapshot.LinkedRequestId != request.Id || request.Id != key.RequestId ||
             proof.EvidenceId != key.EvidenceId || transfer.ConnectionId != key.ConnectionId ||
             transfer.ExternalTransactionId != key.ExternalTransactionId ||
