@@ -1,9 +1,12 @@
+using System.Data;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Kyc;
+using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
@@ -30,8 +33,30 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
 
     // READ COMMITTED: each read after the locks sees what the previous lock holder committed.
     private sealed class Transaction(TroneeDbContext db, RentalPlaces places, BusinessNotificationPublisher notifications,
-        KycOptions kyc, TimeProvider clock, IDepositPaymentSignals signals, RentalTarget target) : IRentalTransaction
+        KycOptions kyc, TimeProvider clock, IDepositPaymentSignals signals, RentalTarget target) : IRentalTransaction, IClosedDepositSweep
     {
+        // TryAcceptTransactionAsync and saving Held/Settled are disabled in this repository.
+        // Remove this capability before enabling either operation.
+        public bool IsIntakeClosed => signals is DepositPaymentSignals adapter && adapter.IsClosedFor(db);
+
+        public async Task<RentalDeposit?> LockDepositForSweepAsync(Guid id, CancellationToken token)
+        {
+            if (db.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)
+                throw new InvalidOperationException("A closed deposit sweep requires a read committed transaction.");
+
+            // After the target and request advisory lock, block concurrent contract FK inserts.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""SELECT 1 FROM "RentalRequests" WHERE "Id" = {id} FOR UPDATE""", token);
+            var deposit = await db.Set<RentalDepositRow>()
+                .FromSql($"""SELECT * FROM "RentalDeposits" WHERE "RentalRequestId" = {id} FOR UPDATE""")
+                .AsNoTracking().SingleOrDefaultAsync(token);
+            // Pending signing resolution is ambiguous. Any existing contract vetoes release.
+            if (await db.Set<RentalContractRow>().AnyAsync(row => row.RentalRequestId == id, token))
+                return null;
+
+            return deposit?.ToDomain();
+        }
+
         // Landlord changes to publication, prices and policy lock the property row FOR UPDATE.
         // A shared lock on it waits for them and still lets other rooms of the property proceed.
         public async Task AcquireTargetAsync(RentalTarget requested, CancellationToken cancellationToken)

@@ -1,4 +1,5 @@
 using Tronee.Api.Features.Rental.Domain;
+using Tronee.Api.Features.Rental.Persistence;
 
 namespace Tronee.Api.Features.Rental.Application;
 
@@ -189,6 +190,34 @@ internal sealed class RentalRequestService(IRentalRepository repository, TimePro
 
     public Task<RentalResult> ReconcileDepositAsync(Guid id, CancellationToken token = default) =>
         ReconcileAsync(id, null, token);
+
+    internal Task<RentalResult> SweepDepositAsync(Guid id, CancellationToken token) =>
+        OnRequestAsync(id, async (tx, request, now) =>
+        {
+            if (repository is not PostgresRentalRepository || tx is not IClosedDepositSweep { IsIntakeClosed: true } sweep)
+            {
+                var current = await tx.GetDepositAsync(id, token);
+                return current is null ? RentalOutcome.InvalidState : await ReconcileAsync(tx, request, current, null, now, token);
+            }
+
+            var deposit = await sweep.LockDepositForSweepAsync(id, token);
+            var latest = await tx.GetRequestAsync(id, token);
+            now = clock.GetUtcNow();
+            if (latest is null || latest.Id != id || latest.Target != request.Target || id == Guid.Empty ||
+                latest.Status != RentalRequestStatus.Accepted || !IsValidMoney(latest.Terms.DepositAmount) ||
+                deposit is null || deposit.RentalRequestId != id || deposit.Status != RentalDepositStatus.PendingPayment ||
+                deposit.CreatedAt == default || deposit.PaymentDeadlineAt - deposit.CreatedAt != TimeSpan.FromHours(24) ||
+                deposit.UpdatedAt < deposit.CreatedAt || deposit.UpdatedAt > now)
+                return RentalOutcome.ReconciliationUnavailable;
+
+            if (!deposit.HasReconciliationWindowEnded(now))
+                return await ReconcileAsync(tx, latest, deposit, null, now, token);
+
+            // A committed acceptance requires Held or Settled. Bank observations cannot
+            // change this locked PendingPayment into an acceptance in closed mode.
+            await ExpireDepositAsync(tx, latest, deposit, now, token);
+            return RentalOutcome.Expired;
+        }, token);
 
     // T08 calls after its reconciled evidence is available to the transaction.
     public Task<RentalResult> ApplyReconciledTransactionAsync(Guid id, Guid transactionId, CancellationToken token = default) =>

@@ -60,6 +60,14 @@ internal interface IRentalRepository
         RentalTarget target, Func<IRentalTransaction, Task<TResult>> operation, CancellationToken cancellationToken);
 }
 
+// Only for a repository that cannot commit a payment acceptance. Never infer this
+// capability from an empty snapshot, an absent provider or a failed evidence read.
+internal interface IClosedDepositSweep
+{
+    bool IsIntakeClosed { get; }
+    Task<RentalDeposit?> LockDepositForSweepAsync(Guid id, CancellationToken token);
+}
+
 internal interface IRentalTransaction : IDepositReconciliation, IRentalTargetLock
 {
     // Lock by request identity after the target lock, including a new ID before its first write.

@@ -85,13 +85,13 @@ public sealed partial class PaymentPostgresTests
         Assert.Equal(notices, await RentalLimitRace_CheckAsync(rental, request, before));
     }
 
-    // Both T05 paths read bank evidence after locking the deposit. RaceAsync waits for a blocked backend.
+    // Pause after the deposit lock. Only withdrawal still reads bank evidence at the limit.
     private const string RentalLimitRace_ReadEvidence = "FROM \"BankTransactions\"";
 
     private static async Task<T> RentalLimitRace_RunAsync<T>(RentalPostgresFixture fixture, bool sweepFirst,
         string pauseAt, Func<Task<T>> operation) =>
         sweepFirst
-            ? (await fixture.RaceAsync(RentalLimitRace_ReadEvidence, () => fixture.SweepAsync(), operation)).Second
+            ? (await fixture.RaceAsync("UPDATE \"RentalDeposits\"", () => fixture.SweepAsync(), operation)).Second
             : (await fixture.RaceAsync(pauseAt, operation, () => fixture.SweepAsync())).First;
 
     private static async Task<PaymentRequestRow> RentalLimitRace_PrepareAsync(Scenario rental)

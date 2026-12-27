@@ -45,7 +45,7 @@ internal sealed class RentalExpiry(IServiceScopeFactory services, TimeProvider c
         foreach (var id in pending)
             expired += await ExpireAsync(id, (rentals, request) => rentals.ExpirePendingAsync(request, token), token);
         foreach (var row in unpaid)
-            expired += await ExpireAsync(row.RentalRequestId, (rentals, request) => rentals.ReconcileDepositAsync(request, token), token);
+            expired += await ExpireAsync(row.RentalRequestId, (rentals, request) => rentals.SweepDepositAsync(request, token), token);
 
         // Advance even when evidence was unavailable. A short page ends this pass.
         token.ThrowIfCancellationRequested();
