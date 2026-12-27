@@ -2,9 +2,11 @@ using Tronee.Api.Infrastructure;
 
 namespace Tronee.Api.Features.Payments.Persistence;
 
-// Read pending receipts and unresolved source disagreements in the supplied transaction.
-// Include both reported and reference-linked obligations across revisions. Throw on incomplete
-// coverage. Writers must lock references then obligation rows and classify atomically.
+// Use nonlocking SELECTs in the supplied DbContext and transaction. Never reacquire writer locks.
+// Cover pending receipts and unresolved disagreements by reported ID and by stored (connection,
+// reference) across revisions, including X when a retry proposes Y. Throw on incomplete coverage.
+// Writers lock transfer, references, then obligation IDs (even if absent) and existing rows.
+// Replace pending evidence with classified evidence atomically, without a gap in coverage.
 internal interface IPaymentIntakeBlocks
 {
     Task<IReadOnlySet<Guid>> FindDepositsAsync(TroneeDbContext db, Guid[] ids, CancellationToken token);
