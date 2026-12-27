@@ -23,10 +23,21 @@ public sealed class ConflictReviewTests
         public ConflictReviewAccess? Grant { get; set; } = Access;
         public ConflictReviewBasis? Verified { get; set; } = Basis;
 
-        public ConflictReviewAccess? ForDetermination(Guid actor, Guid session, ConflictReviewEvidence current,
-            PaymentScope selected, DateTimeOffset now) => Grant;
+        public List<(Guid Actor, Guid Session, ConflictReviewEvidence Current, PaymentScope Selected, DateTimeOffset Now)> Calls { get; } = [];
+        public List<Guid> BasisIds { get; } = [];
 
-        public ConflictReviewBasis? VerifiedBasis(Guid id) => Verified;
+        public ConflictReviewAccess? ForDetermination(Guid actor, Guid session, ConflictReviewEvidence current,
+            PaymentScope selected, DateTimeOffset now)
+        {
+            Calls.Add((actor, session, current, selected, now));
+            return Grant;
+        }
+
+        public ConflictReviewBasis? VerifiedBasis(Guid id)
+        {
+            BasisIds.Add(id);
+            return Verified;
+        }
     }
 
     private static ConflictReviewResult Check(Source source, ConflictReviewBasis? basis = null,
@@ -154,6 +165,32 @@ public sealed class ConflictReviewTests
             Basis with { Selected = new(null, null, null) }
         })
             Reject(Check(new() { Verified = malformed }, malformed));
+    }
+
+    [Fact]
+    public void Pay07B_AnotherAuthorizedAdminCannotReplayTheSameBasis()
+    {
+        var prior = Assert.IsType<ConflictReviewProposal>(Check(new()).Proposal);
+        Reject(Check(new(), latest: prior), ConflictReviewStatus.Replay);
+
+        var other = Access with { Actor = Guid.NewGuid(), Session = Guid.NewGuid(), GrantId = Guid.NewGuid() };
+        var current = new ConflictReviewEvidence(Original, [Third, Second]);
+        var now = Now.AddMinutes(1);
+        ConflictReviewResult Review(Source source, ConflictReviewProposal? latest) =>
+            ConflictReview.Check(source, other.Actor, other.Session, now, current, Basis, latest);
+
+        Reject(Review(new() { Grant = null }, prior), ConflictReviewStatus.Denied);
+        Assert.Equal(ConflictReviewStatus.Proposed, Review(new() { Grant = other }, null).Status);
+
+        var source = new Source { Grant = other };
+        Reject(Review(source, prior), ConflictReviewStatus.Conflict);
+        var call = Assert.Single(source.Calls);
+        Assert.Equal(other.Actor, call.Actor);
+        Assert.Equal(other.Session, call.Session);
+        Assert.Same(current, call.Current);
+        Assert.Equal(Basis.Selected, call.Selected);
+        Assert.Equal(now, call.Now);
+        Assert.Equal(Basis.Id, Assert.Single(source.BasisIds));
     }
 
     [Fact]

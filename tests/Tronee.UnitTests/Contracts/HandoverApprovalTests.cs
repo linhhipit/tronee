@@ -91,6 +91,63 @@ public sealed class HandoverApprovalTests
         Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
     }
 
+    [Theory]
+    [InlineData(BillingState.Outstanding, RentalContractStatus.AwaitingSettlement)]
+    [InlineData(BillingState.Missing, RentalContractStatus.AwaitingHandover)]
+    public async Task Billing_blocks_before_custody_read_until_invoices_are_clear(
+        BillingState blocker, RentalContractStatus status)
+    {
+        var (f, service, facts, id) = await ApprovedAsync();
+        facts.OldDebt = blocker == BillingState.Outstanding;
+        facts.WrongPeriod = blocker == BillingState.Missing;
+        facts.FailCustody = true;
+        var reads = facts.CustodyReads;
+
+        var view = Assert.IsType<HandoverView>(await service.EvaluateAsync(f.Id));
+        Assert.Equal(id, view.ProposalId);
+        Assert.Equal(SettlementStage.WaitingForInvoices, view.Settlement);
+        Assert.Equal(blocker, view.BillingBlocker);
+        Assert.Equal(status, view.ContractStatus);
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, id));
+        Assert.Equal(reads, facts.CustodyReads);
+        Assert.Equal(status, f.Contract!.Status);
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+
+        facts.OldDebt = false;
+        facts.WrongPeriod = false;
+        await Assert.ThrowsAsync<IOException>(() => service.EvaluateAsync(f.Id).AsTask());
+        await Assert.ThrowsAsync<IOException>(() => service.StartSimulatedPayoutAsync(f.Id, id).AsTask());
+        Assert.NotEqual(RentalContractStatus.Completed, f.Contract.Status);
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+
+        facts.FailCustody = false;
+        var recovered = Assert.IsType<HandoverView>(await service.EvaluateAsync(f.Id));
+        Assert.Equal(id, recovered.ProposalId);
+        Assert.Equal(SettlementStage.Approved, recovered.Settlement);
+        Assert.Null(recovered.BillingBlocker);
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, recovered.ContractStatus);
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+    }
+
+    [Fact]
+    public async Task Dispute_blocks_before_custody_read_even_after_approval()
+    {
+        var (f, service, facts, id) = await ApprovedAsync();
+        Assert.NotNull(await service.DisputeAsync(f.Id, id, f.Tenant));
+        facts.FailCustody = true;
+        var reads = facts.CustodyReads;
+
+        var view = Assert.IsType<HandoverView>(await service.EvaluateAsync(f.Id));
+        Assert.Equal(id, view.ProposalId);
+        Assert.Equal(SettlementStage.Disputed, view.Settlement);
+        Assert.Null(view.BillingBlocker);
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, view.ContractStatus);
+        Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, id));
+        Assert.Equal(reads, facts.CustodyReads);
+        Assert.Equal(RentalContractStatus.AwaitingSettlement, f.Contract!.Status);
+        Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
+    }
+
     [Fact]
     public async Task Custody_error_aborts_before_processing_and_retries_do_not_repeat_payout()
     {
@@ -138,9 +195,13 @@ public sealed class HandoverApprovalTests
         internal bool FailCustody { get; set; }
         internal bool OldDebt { get; set; }
         internal bool WrongPeriod { get; set; }
+        internal int CustodyReads { get; private set; }
 
-        public DepositHandoverFacts? Get(Guid rentalRequestId, Guid depositId) =>
-            FailCustody ? throw new IOException() : Custody;
+        public DepositHandoverFacts? Get(Guid rentalRequestId, Guid depositId)
+        {
+            CustodyReads++;
+            return FailCustody ? throw new IOException() : Custody;
+        }
 
         public Task<FinalInvoiceFacts> GetAsync(RentalContract contract, CancellationToken token)
         {

@@ -30,6 +30,22 @@ public sealed class CreditBindingTests
             observation, proof, request, deposit, request.Amount, account));
     }
 
+    [Fact]
+    public void Pay07A_RequestCannotPredateDepositEvenWhenObservationAgrees()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        CreditBindingResult AssessAt(DateTimeOffset created) =>
+            CreditBinding.Assess(key, new Source(snapshot with
+            {
+                Request = snapshot.Request with { CreatedAt = created },
+                Observation = snapshot.Observation with { CreatedAt = created }
+            }));
+
+        var opened = snapshot.Deposit.CreatedAt;
+        Assert.Equal(CreditBindingResult.NeedsReview, AssessAt(opened.AddTicks(-1)));
+        Assert.Equal(CreditBindingResult.EvidenceMatched, AssessAt(opened));
+    }
+
     [Theory]
     [InlineData(-1, true)]
     [InlineData(0, true)]
