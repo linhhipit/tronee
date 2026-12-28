@@ -51,9 +51,10 @@ public sealed partial class InvoicePostgresTests
         {
             var db = services.GetRequiredService<TroneeDbContext>();
             var issuer = (NpgsqlConnection)db.Database.GetDbConnection();
-            await using var mover = new NpgsqlConnection(issuer.ConnectionString);
-            await using var gate = new NpgsqlConnection(issuer.ConnectionString);
-            await using var probe = new NpgsqlConnection(issuer.ConnectionString);
+            var source = services.GetRequiredService<NpgsqlDataSource>();
+            await using var mover = source.CreateConnection();
+            await using var gate = source.CreateConnection();
+            await using var probe = source.CreateConnection();
             await db.Database.OpenConnectionAsync();
             await mover.OpenAsync();
             await gate.OpenAsync();
