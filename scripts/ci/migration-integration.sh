@@ -252,7 +252,7 @@ groups = (
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
     ("Notifications", "Tronee.IntegrationTests.Communication.NotificationsPostgresTests", 5),
     ("Payments", "Tronee.IntegrationTests.Payments.PaymentPostgresTests", 140),
-    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 91),
+    ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 92),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
     ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 3),
     ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 19),

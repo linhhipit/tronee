@@ -468,6 +468,49 @@ public sealed partial class PropertyPostgresTests
     }
 
     [FixtureFact(OptIn)]
+    public async Task T03_SearchRequiresAllTwentyDistinctAmenitiesOnOnePlace()
+    {
+        await using var fixture = await PropertyFixture.StartAsync();
+        var seeds = await SearchSeeds.CreateAsync(fixture);
+        var first = await seeds.AddAsync(new());
+        var second = await seeds.AddAsync(new(), first.PropertyId);
+        var whole = await seeds.AddAsync(new() { Whole = true });
+
+        // All IDs have the same low five bits. Leave the last ID out of the catalog.
+        var ids = Enumerable.Range(0, 22).Select(i => 1_000_001 + 32 * i).ToArray();
+        await UseDbAsync(fixture, async db =>
+        {
+            db.AddRange(ids[..21].Select(id => new AmenityRow
+            {
+                Id = id,
+                Name = $"Tiện ích {id}",
+                Scope = AmenityScope.Both,
+                IconKey = "fixtures/test",
+                IsActive = true
+            }));
+            await db.SaveChangesAsync();
+        });
+        await AttachAsync(fixture, first, ids[..18], [ids[18], ids[19]]);
+        await AttachAsync(fixture, second, [], [ids[0], ids[18], ids[20]]);
+        await AttachAsync(fixture, whole, ids[..20], []);
+
+        await ExpectAsync(ids[..20], first, whole);
+        await ExpectAsync([.. ids[..19], ids[20]], second);
+        await ExpectAsync([.. ids[..19], ids[21]]);
+        // Only the two rooms together have both of their exclusive amenities.
+        await ExpectAsync([.. ids[..18], ids[19], ids[20]]);
+        await ExpectAsync([.. ids[..20].Reverse(), ids[0], ids[19]], first, whole);
+
+        async Task ExpectAsync(int[] requested, params Place[] expected)
+        {
+            var query = string.Join("&amenityIds=", requested);
+            var page = await fixture.ReadPublicAsync($"{SearchPath}?amenityIds={query}");
+            Assert.Equal(expected.Length, page.GetProperty("total").GetInt32());
+            Assert.Equal(expected.Select(place => place.ListedId).Order(), ListedIds(page).Order());
+        }
+    }
+
+    [FixtureFact(OptIn)]
     public async Task T03_SearchFindsEveryAmenityOnOneAndTheSamePlace()
     {
         await using var fixture = await PropertyFixture.StartAsync();
