@@ -31,6 +31,107 @@ public sealed class InvoiceBasisAllocationTests
     };
 
     [Fact]
+    public void AcceptsPaddedWriterValuesButRetainsOriginalText()
+    {
+        var rows = MeterRows("1275");
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        Assert.NotNull(issued);
+        rows[1] = rows[1] with { Details = rows[1].Details with { Quantity = "25.000" } };
+        Assert.Null(Verify(issued, Invoice, Revision, rows));
+        rows[0] = rows[0] with { Details = rows[0].Details with { Quantity = "1.0000" } };
+        var padded = IssueSnapshot.Capture(Invoice, Revision, rows);
+        Assert.NotNull(Verify(padded, Invoice, Revision, rows));
+    }
+
+    [Fact]
+    public void DoesNotAssumeHistoricalEvidenceForOverPrecisionReadings()
+    {
+        var rows = MeterRows("1250.1");
+        rows[1] = rows[1] with { Details = rows[1].Details with { Inputs = new("1250.0000001", "1250.1000001") } };
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, rows));
+    }
+
+    [Theory]
+    [InlineData("1250", "99")]
+    [InlineData("1250", "abc")]
+    [InlineData("1250", "-1")]
+    [InlineData("1250.1", "0")]
+    [InlineData("1250.1", "0.10000000000000000000000000000001")]
+    public void RejectsQuantityDifferentFromMeterUsage(string end, string quantity)
+    {
+        var rows = MeterRows(end);
+        RejectQuantity(rows, 1, quantity);
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("-1")]
+    [InlineData("5")]
+    [InlineData("1.00000000000000000000000000000001")]
+    public void RejectsWrongMonthQuantityForRentAndService(string quantity)
+    {
+        var rows = Calculate(10, 20);
+        rows[1] = rows[1] with
+        {
+            ItemType = Service,
+            ServiceTypeId = Guid.NewGuid(),
+            Details = new("1.0000", InvoiceUnits.Month, "20", new(null, null))
+        };
+        RejectQuantity(rows, 0, quantity);
+        RejectQuantity(rows, 1, quantity);
+    }
+
+    private static void RejectQuantity(InvoiceItemRow[] rows, int index, string quantity)
+    {
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        Assert.NotNull(issued);
+        var row = rows[index];
+        InvoiceItemRow[] changed = [.. rows];
+        changed[index] = row with { Details = row.Details with { Quantity = quantity } };
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, changed));
+        Assert.Null(Verify(issued, Invoice, Revision, changed));
+    }
+
+    [Theory]
+    [InlineData(30, "2.0000", 60)]
+    [InlineData(30, "100.0", 3000)]
+    [InlineData(1, "3.33333333330", 100)]
+    [InlineData(1, "0.0333333333", 1)]
+    public void RecoversPeopleBeforeCalculatingExactAmount(int days, string quantity, int amount)
+    {
+        var rows = Calculate(300, amount, days: days);
+        rows[1] = rows[1] with
+        {
+            ItemType = Service,
+            ServiceTypeId = Guid.NewGuid(),
+            Details = new(quantity, InvoiceUnits.PersonMonth, "30", new(null, null))
+        };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        var basis = Verify(issued, Invoice, Revision, rows);
+        Assert.NotNull(basis);
+        Assert.Equal(new ExactNumber(amount, 1), Assert.Single(basis.Lines, line => line.ItemType == Service).ExactAmount);
+        RejectQuantity(rows, 1, quantity + "00000000000000000000000000000001");
+        RejectQuantity(rows, 1, "0.05");
+        RejectQuantity(rows, 0, "0.0333333334");
+    }
+
+    [Theory]
+    [InlineData(1, "3.3666666667", 101)]
+    [InlineData(30, "101", 3030)]
+    public void RejectsMoreThanOneHundredPeopleEvenWithMatchingAmount(int days, string quantity, int amount)
+    {
+        var rows = Calculate(300, amount, days: days);
+        rows[1] = rows[1] with
+        {
+            ItemType = Service,
+            ServiceTypeId = Guid.NewGuid(),
+            Details = new(quantity, InvoiceUnits.PersonMonth, "30", new(null, null))
+        };
+        Assert.Equal(new ExactNumber(amount, 1), rows[1].ExactAmount());
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, rows));
+    }
+
+    [Fact]
     public void RejectsTwoDongAboveFloorCompensatedByOneBelowFloor()
     {
         var rows = Calculate(10.4m, 20.6m);
