@@ -24,6 +24,272 @@ public sealed class RentPaymentSimulatorTests
     private static readonly SimulatedCashConfirmation Cash = new(Id(5), InvoiceVersion, FinalVnd);
 
     [Fact]
+    public void Pay07BRetainsDistinctVerifiedVariantsAndLeavesOtherConnectionsIndependent()
+    {
+        SimulatedRentInvoice Other(int id, Guid connection) => Invoice with
+        {
+            Key = new(Id(id), 1),
+            Destination = Destination with { ConnectionId = connection, Reference = $"sim_rent_{id}" }
+        };
+        var b = Other(6, Destination.ConnectionId);
+        var c = Other(7, Destination.ConnectionId);
+        var independent = Other(8, Id(30));
+        var simulator = WithIssuedQr(Invoice, b, c, independent);
+        var original = simulator.ObserveTransfer(Observation);
+        var key = Observation.Transfer.Key;
+        var first = Observation with { Invoice = b.Key, HasVerifiedInvoiceAttribution = true };
+        var second = first with { Invoice = c.Key, EventId = "sim_c" };
+        var third = second with { Transfer = second.Transfer with { Amount = FinalVnd + 1 } };
+        AssertReview(simulator.ObserveTransfer(first), SimulatedPaymentReason.EventConflict, first);
+        simulator.ObserveTransfer(first with { EventId = "sim_again", VerifiedAt = VerifiedAt.AddDays(1) });
+        AssertReview(simulator.ObserveTransfer(second), SimulatedPaymentReason.TransactionInvoiceConflict, second);
+        AssertReview(simulator.ObserveTransfer(third), SimulatedPaymentReason.EventConflict, third);
+        simulator.ObserveTransfer(third);
+        var invalid = first with { Invoice = independent.Key };
+        AssertRejected(simulator.ObserveTransfer(invalid with { IsSourceVerified = false }),
+            SimulatedPaymentReason.UnverifiedSource);
+        AssertRejected(simulator.ObserveTransfer(invalid with { VerifiedAt = default }), SimulatedPaymentReason.InvalidInput);
+        var history = simulator.FindConflicts(key);
+        Assert.Equal(3, history.Length);
+        Assert.Contains(first, history);
+        Assert.Contains(second, history);
+        Assert.Contains(third, history);
+        foreach (var invoice in new[] { b, c })
+        {
+            Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+                simulator.RequestQr(invoice.Key, invoice.BillToUserId, VerifiedAt).Status);
+        }
+
+        var unrelated = invalid with { Transfer = Observation.Transfer with { Destination = independent.Destination! } };
+        AssertReview(simulator.ObserveTransfer(unrelated), SimulatedPaymentReason.EventConflict, unrelated);
+        Assert.Empty(simulator.FindConflicts(unrelated.Transfer.Key));
+        Assert.Equal(SimulatedCheckoutStatus.QrReady,
+            simulator.RequestQr(independent.Key, independent.BillToUserId, EffectiveAt).Status);
+        Assert.True(simulator.ObserveTransfer(unrelated with { EventId = "sim_independent" }).NewlyRecognized);
+        Assert.Equal(original with { IsReplay = true }, simulator.ObserveTransfer(Observation));
+    }
+
+    [Fact]
+    public void Pay07BFreezesTheCurrentVersionWhenAnOlderTransferIsDisputed()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        var original = Observation with { HasVerifiedInvoiceAttribution = true };
+        var editor = new SimulatedInvoiceEditor(Owner.Id, true);
+        var session = simulator.StartEdit(Invoice.Key, editor);
+        var revision = Invoice with { Key = Invoice.Key with { Version = 3 }, EffectiveAt = VerifiedAt };
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.FinishEdit(Invoice.Key, editor, session.SessionId!.Value, revision));
+        AssertReview(simulator.ObserveTransfer(original), SimulatedPaymentReason.InvoiceVersionMismatch, original);
+        var changed = original with { EventId = "sim_corrected", Invoice = revision.Key };
+        AssertReview(simulator.ObserveTransfer(changed), SimulatedPaymentReason.TransactionInvoiceConflict, changed);
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.RequestQr(revision.Key, revision.BillToUserId, VerifiedAt).Status);
+        Assert.Null(simulator.FindReceipt(revision.Key.Id));
+    }
+
+    [Fact]
+    public void Pay07BConflictSurvivesDismissalAndBlocksPendingAndFutureTransfers()
+    {
+        var other = Invoice with { Key = new(Id(6), 2), Destination = Destination with { Reference = "sim_b" } };
+        var simulator = WithIssuedQr(Invoice, other);
+        var outside = Unmatched(Id(20), "sim_outside");
+        AssertReview(simulator.ObserveTransfer(outside), SimulatedPaymentReason.TransferTargetMismatch, outside);
+        AssertReview(simulator.ObserveTransfer(Observation), SimulatedPaymentReason.PendingReconciliation, Observation);
+        var changed = outside with { Invoice = other.Key with { Version = 1 }, EventId = "sim_change" };
+        AssertReview(simulator.ObserveTransfer(changed), SimulatedPaymentReason.TransactionInvoiceConflict, changed);
+        var later = VerifiedAt.AddMinutes(1);
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.DismissUnmatchedTransfer(Invoice.Key, outside.Transfer.Key, later));
+        Assert.True(simulator.ObserveTransfer(outside).IsReplay);
+        AssertReview(simulator.ReconcilePendingQrTransfer(Invoice.Key, Observation.Transfer.Key, later),
+            SimulatedPaymentReason.PendingReconciliation, Observation);
+        foreach (var invoice in new[] { Invoice, other })
+        {
+            Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+                simulator.RequestQr(invoice.Key, invoice.BillToUserId, later).Status);
+            Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+                simulator.StartEdit(invoice.Key, new(Owner.Id, true)).Status);
+            Assert.Equal(SimulatedPaymentReason.PendingReconciliation, simulator.ConfirmCash(Owner,
+                new(invoice.Key.Id, invoice.Key, FinalVnd), later).Reason);
+            Assert.Null(simulator.FindReceipt(invoice.Key.Id));
+        }
+    }
+
+    [Fact]
+    public void Pay07BStopsPublishingAnEditEvenWhenOnlyTheAmountChangesOnTheSameEvent()
+    {
+        var simulator = new RentPaymentSimulator([Invoice]);
+        var editor = new SimulatedInvoiceEditor(Owner.Id, true);
+        var edit = simulator.StartEdit(Invoice.Key, editor);
+        Assert.Equal(SimulatedCheckoutStatus.Applied, edit.Status);
+        var outside = Unmatched(Id(20), "sim_original");
+        simulator.ObserveTransfer(outside);
+        var changed = outside with { Transfer = outside.Transfer with { Amount = FinalVnd + 1 } };
+        AssertReview(simulator.ObserveTransfer(changed), SimulatedPaymentReason.EventConflict, changed);
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.DismissUnmatchedTransfer(Invoice.Key, outside.Transfer.Key, VerifiedAt.AddMinutes(1)));
+        var revision = Invoice with { Key = Invoice.Key with { Version = 3 }, EffectiveAt = VerifiedAt };
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.FinishEdit(Invoice.Key, editor, edit.SessionId!.Value, revision));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.RequestQr(Invoice.Key, Invoice.BillToUserId, VerifiedAt).Status);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Pay07BPreservesWinnerAndFreezesBothInvoices(bool reverse, bool sameEvent)
+    {
+        var other = Invoice with { Key = new(Id(6), 2), Destination = Destination with { Reference = "sim_other" } };
+        var (first, second) = reverse ? (other, Invoice) : (Invoice, other);
+        var simulator = WithIssuedQr(first, second);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady,
+            simulator.RequestQr(second.Key, second.BillToUserId, EffectiveAt).Status);
+        var original = Observation with
+        {
+            Invoice = first.Key,
+            Transfer = Observation.Transfer with { Destination = first.Destination! },
+            HasVerifiedInvoiceAttribution = true
+        };
+        var winner = simulator.ObserveTransfer(original);
+        Assert.True(winner.NewlyRecognized);
+        var variant = original with { Invoice = second.Key, EventId = sameEvent ? original.EventId : "sim_variant" };
+        AssertReview(simulator.ObserveTransfer(variant), sameEvent
+            ? SimulatedPaymentReason.EventConflict : SimulatedPaymentReason.TransactionInvoiceConflict, variant);
+        Assert.Equal(winner with { IsReplay = true }, simulator.ObserveTransfer(original));
+        Assert.Same(winner.Receipt, simulator.FindReceipt(first.Key.Id));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.RequestQr(second.Key, second.BillToUserId, VerifiedAt).Status);
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation,
+            simulator.ConfirmCash(Owner, Cash with { Invoice = second.Key }, VerifiedAt).Reason);
+        var later = variant with
+        {
+            EventId = "sim_later",
+            Transfer = original.Transfer with { Id = "sim_second", Destination = second.Destination! }
+        };
+        AssertReview(simulator.ObserveTransfer(later), SimulatedPaymentReason.PendingReconciliation, later);
+        AssertReview(simulator.ReconcilePendingQrTransfer(second.Key, later.Transfer.Key, VerifiedAt),
+            SimulatedPaymentReason.PendingReconciliation, later);
+        Assert.Null(simulator.FindReceipt(second.Key.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pay01ScopesTransactionsByConnectionAndReplaysEitherOrder(bool reverse)
+    {
+        var destination = Destination with { ConnectionId = Id(20) };
+        var other = Invoice with { Key = new(Id(21), 1), Destination = destination };
+        var simulator = WithIssuedQr(Invoice, other);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady,
+            simulator.RequestQr(other.Key, other.BillToUserId, EffectiveAt).Status);
+        var second = Observation with
+        {
+            Invoice = other.Key,
+            EventId = "sim_other",
+            Transfer = Observation.Transfer with { Destination = destination }
+        };
+
+        var a = simulator.ObserveTransfer(Observation);
+        Assert.True(a.NewlyRecognized);
+        var reusedEvent = second with { EventId = Observation.EventId };
+        AssertReview(simulator.ObserveTransfer(reusedEvent), SimulatedPaymentReason.EventConflict, reusedEvent);
+        var b = simulator.ObserveTransfer(second);
+        Assert.Equal(SimulatedPaymentReason.None, b.Reason);
+        Assert.True(b.NewlyRecognized);
+        AssertRejected(simulator.ReconcilePendingQrTransfer(InvoiceVersion, second.Transfer.Key, VerifiedAt),
+            SimulatedPaymentReason.InvalidInput);
+        foreach (var result in reverse ? new[] { b, a } : new[] { a, b })
+        {
+            var input = result.Observation!;
+            Assert.Equal(input.Transfer.Destination.ConnectionId, result.Receipt!.ConnectionId);
+            Assert.Equal(input.Invoice, result.Receipt.Invoice);
+            Assert.Same(result.Receipt, simulator.FindReceipt(input.Invoice.Id));
+            Assert.Equal(result with { IsReplay = true }, simulator.ObserveTransfer(input));
+            Assert.Equal(result with { IsReplay = true },
+                simulator.ObserveTransfer(input with { EventId = input.EventId + "_retry" }));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pay20DismissesOnlyTheReportedConnectionEvenForOneInvoice(bool reverse)
+    {
+        var simulator = WithIssuedQr(Invoice);
+        var first = Unmatched(Id(31), "sim_first");
+        var second = Unmatched(Id(32), "sim_second");
+        var at = VerifiedAt.AddMinutes(1);
+        foreach (var input in new[] { first, second })
+            AssertReview(simulator.ObserveTransfer(input), SimulatedPaymentReason.TransferTargetMismatch, input);
+
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed,
+            simulator.DismissUnmatchedTransfer(InvoiceVersion, Observation.Transfer.Key, at));
+        var (one, two) = reverse ? (second, first) : (first, second);
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.DismissUnmatchedTransfer(InvoiceVersion, one.Transfer.Key, at));
+        Assert.True(simulator.ObserveTransfer(one with { EventId = "sim_retry" }).IsReplay);
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.RequestQr(InvoiceVersion, Invoice.BillToUserId, at).Status);
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.DismissUnmatchedTransfer(InvoiceVersion, two.Transfer.Key, at));
+        Assert.Equal(SimulatedCheckoutStatus.QrReady,
+            simulator.RequestQr(InvoiceVersion, Invoice.BillToUserId, at).Status);
+        Assert.Null(simulator.FindReceipt(InvoiceVersion.Id));
+    }
+
+    [Fact]
+    public void Pay21ReconcilesOnlyTheMatchingQrDespiteTheSameIdOnAnotherConnection()
+    {
+        var simulator = WithIssuedQr(Invoice);
+        var outside = Unmatched(Id(31), "sim_outside");
+        var at = VerifiedAt.AddMinutes(1);
+        AssertReview(simulator.ObserveTransfer(outside), SimulatedPaymentReason.TransferTargetMismatch, outside);
+        AssertReview(simulator.ObserveTransfer(Observation), SimulatedPaymentReason.PendingReconciliation, Observation);
+        AssertRejected(simulator.ReconcilePendingQrTransfer(InvoiceVersion, outside.Transfer.Key, at),
+            SimulatedPaymentReason.InvalidInput);
+        Assert.Null(simulator.FindReceipt(InvoiceVersion.Id));
+        Assert.Equal(SimulatedCheckoutStatus.Applied,
+            simulator.DismissUnmatchedTransfer(InvoiceVersion, outside.Transfer.Key, at));
+        Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+            simulator.RequestQr(InvoiceVersion, Invoice.BillToUserId, at).Status);
+
+        var accepted = simulator.ReconcilePendingQrTransfer(InvoiceVersion, Observation.Transfer.Key, at);
+        Assert.True(accepted.NewlyRecognized);
+        Assert.Equal(Destination.ConnectionId, accepted.Receipt!.ConnectionId);
+        Assert.Equal(accepted with { IsReplay = true }, simulator.ObserveTransfer(Observation));
+        Assert.Equal(accepted with { IsReplay = true },
+            simulator.ReconcilePendingQrTransfer(InvoiceVersion, Observation.Transfer.Key, at));
+        Assert.Equal(SimulatedPaymentReason.TransferTargetMismatch, simulator.ObserveTransfer(outside).Reason);
+        Assert.Same(accepted.Receipt, simulator.FindReceipt(InvoiceVersion.Id));
+    }
+
+    private static SimulatedTransferObservation Unmatched(Guid connectionId, string eventId) => Observation with
+    {
+        EventId = eventId,
+        HasVerifiedInvoiceAttribution = true,
+        Transfer = Observation.Transfer with { Destination = Destination with { ConnectionId = connectionId } }
+    };
+
+    [Fact]
+    public void Pay01KeepsTransactionIdsCaseSensitiveWithinAConnection()
+    {
+        var simulator = WithIssuedQr(Invoice);
+        var first = simulator.ObserveTransfer(Observation);
+        var additional = Observation with
+        {
+            EventId = "sim_second",
+            Transfer = Observation.Transfer with { Id = "sim_Transaction_one" }
+        };
+
+        Assert.True(first.NewlyRecognized);
+        AssertReview(simulator.ObserveTransfer(additional), SimulatedPaymentReason.AdditionalTransfer, additional);
+        Assert.Same(first.Receipt, simulator.FindReceipt(InvoiceVersion.Id));
+    }
+
+    [Fact]
     public void Pay01RecognizesOnlyOnceAcrossEventsAndPreservesBothTimes()
     {
         var simulator = WithIssuedQr(Invoice);
@@ -113,6 +379,7 @@ public sealed class RentPaymentSimulatorTests
             Observation with { Transfer = Observation.Transfer with { Destination = Destination with { Reference = "sim_april\n" } } },
             Observation with { Transfer = Observation.Transfer with { OccurredAt = default } },
             Observation with { Transfer = Observation.Transfer with { Destination = Destination with { AccountId = Guid.Empty } } },
+            Observation with { Transfer = Observation.Transfer with { Destination = Destination with { ConnectionId = Guid.Empty } } },
             Observation with { VerifiedAt = default }
         };
 

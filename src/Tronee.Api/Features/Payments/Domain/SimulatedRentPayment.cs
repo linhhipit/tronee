@@ -30,6 +30,8 @@ internal enum SimulatedTransferDirection
     Outgoing
 }
 
+internal readonly record struct SimulatedTransferKey(Guid ConnectionId, string TransactionId);
+
 // OccurredAt represents the bank-attested transaction instant in this fixture.
 internal sealed record SimulatedTransfer(
     string Id,
@@ -37,7 +39,10 @@ internal sealed record SimulatedTransfer(
     long Amount,
     string Currency,
     SimulatedTransferDirection Direction,
-    DateTimeOffset OccurredAt);
+    DateTimeOffset OccurredAt)
+{
+    public SimulatedTransferKey Key => new(Destination.ConnectionId, Id);
+}
 
 // Invoice attribution is a trusted synthetic reconciliation fact supplied separately from source verification.
 internal sealed record SimulatedTransferObservation(
@@ -101,8 +106,13 @@ internal sealed record SimulatedRentReceipt(
     DateTimeOffset PaidAt,
     DateTimeOffset VerifiedAt,
     string? TransactionId,
-    Guid? CashConfirmedBy)
+    Guid? CashConfirmedBy,
+    Guid? ConnectionId = null,
+    Guid? CashRequestId = null,
+    Guid ProofId = default)
 {
+    public override string ToString() => nameof(SimulatedRentReceipt);
+
     public string Currency => "VND";
     public string Mode => RentPaymentSimulator.Mode;
     public string SimulationLabel => RentPaymentSimulator.SimulationLabel;
