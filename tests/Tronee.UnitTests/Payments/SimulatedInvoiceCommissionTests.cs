@@ -352,6 +352,44 @@ public sealed class SimulatedInvoiceCommissionTests
         Assert.Equal(CommissionRecognitionStatus.Review, Record(expectedWon ? other : Expected).Status);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Q12LineProofRejectsEquivalentPersonPriceSwapBeforeRecordingAndReplay(bool replay)
+    {
+        var rent = Line(Rent, 100);
+        var service = Line(Service, 20) with
+        {
+            PeriodEnd = Month.AddDays(1),
+            Details = new("0.064516129", InvoiceUnits.PersonMonth, "310.00", new(null, null))
+        };
+        var changed = service with { Details = service.Details with { Quantity = "0.0322580645", UnitPrice = "620.00" } };
+        Assert.Equal(new ExactNumber(20, 1), service.ExactAmount());
+        Assert.Equal(service.ExactAmount(), changed.ExactAmount());
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, service]);
+        var payments = Collect(Published(120, 2));
+        var ledger = new CommissionSimulator();
+        CommissionRecognitionResult Record(InvoiceItemRow row) =>
+            SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, Expected,
+                Verify(issued, PaidInvoice, Revision, [row, rent]), History, Target, Paid);
+
+        if (replay)
+            Assert.Equal(CommissionRecognitionStatus.Recorded, Record(service).Status);
+        Assert.Equal(new CommissionRecognitionResult(CommissionRecognitionStatus.Review), Record(changed));
+        var statement = ledger.Close(new(Owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+        if (!replay)
+        {
+            Assert.Empty(statement.Lines);
+            Assert.Equal(0, statement.AmountVnd);
+            return;
+        }
+
+        var valid = Record(service);
+        Assert.Equal(CommissionRecognitionStatus.Replay, valid.Status);
+        Assert.Equal(5, statement.AmountVnd);
+        Assert.Same(valid.Contribution, Assert.Single(statement.Lines).Source);
+    }
+
     [Fact]
     public void Q12OnlyTheIssuedSetCanClaimTheSource()
     {

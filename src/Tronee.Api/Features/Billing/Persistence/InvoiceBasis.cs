@@ -10,7 +10,25 @@ internal sealed class InvoiceBasis
     internal sealed record Header(Guid InvoiceId, string InvoiceNumber, Guid RentalContractId, Guid BillToUserId,
         DateOnly BillingMonth, DateTimeOffset CreatedAt, int Revision, Guid IssuedByUserId, DateTimeOffset IssuedAt, DateOnly DueDate);
 
-    internal sealed record Line(Guid Id, InvoiceItemType ItemType, ExactNumber ExactAmount, decimal Amount);
+    internal sealed record Line
+    {
+        // Record equality includes the full stored row. Equal products need not have equal inputs.
+        private readonly InvoiceItemRow stored;
+
+        internal Line(InvoiceItemRow item, ExactNumber exactAmount)
+        {
+            stored = item with
+            {
+                Details = item.Details with { Inputs = item.Details.Inputs with { } }
+            };
+            ExactAmount = exactAmount;
+        }
+
+        public Guid Id => stored.Id;
+        public InvoiceItemType ItemType => stored.ItemType;
+        public ExactNumber ExactAmount { get; }
+        public decimal Amount => stored.Amount;
+    }
 
     public Header Invoice { get; }
     public ImmutableArray<Line> Lines { get; }
@@ -74,7 +92,7 @@ internal sealed class InvoiceBasis
                 item.ServiceTypeId == Guid.Empty || string.IsNullOrWhiteSpace(item.DescriptionSnapshot) ||
                 item.Amount != decimal.Truncate(item.Amount) || ReadAmount(item) is not { } amount ||
                 !HasValidSign(item.ItemType, amount) ||
-                !lines.TryAdd(item.Id, new(item.Id, item.ItemType, amount, item.Amount)))
+                !lines.TryAdd(item.Id, new(item, amount)))
                 return null;
 
             var share = (BigInteger)item.Amount;
