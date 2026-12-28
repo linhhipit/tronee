@@ -32,10 +32,121 @@ public sealed class CreditBindingTests
             occurred, Deadline.AddMinutes(2), CreditQuantization.Exact, 100);
         var authenticated = new CreditSourceIdentity(kind, issuer, configuration, connection);
         var history = new CreditSourceHistory(key.TransactionId, connection, "tx", key.Version, 1, 0,
-            [new(key.EvidenceId, authenticated)]);
+            [new(key.EvidenceId, authenticated, proof)]);
         return (key, new(key.Version, key.TransactionId, key.RequestId, TransferReview.Candidate, 0,
             observation, proof, request, deposit, request.Amount, account,
             authenticated, history));
+    }
+
+    private static CreditBindingSnapshot WithProof(CreditBindingSnapshot snapshot, VerifiedCredit proof)
+    {
+        var history = snapshot.SourceHistory!;
+        var entry = history.Entries.Single()!;
+        return snapshot with
+        {
+            Evidence = proof,
+            SourceHistory = history with { Entries = [entry with { Evidence = proof }] }
+        };
+    }
+
+    [Fact]
+    public void Pay07B_AnyChangedOrMissingAttestationBlocksReplay()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var history = snapshot.SourceHistory!;
+        var original = history.Entries.Single()!;
+        var proof = snapshot.Evidence!;
+        var transfer = proof.Transfer;
+        foreach (var changed in new VerifiedCredit?[]
+        {
+            null,
+            proof with { EvidenceId = Guid.NewGuid() },
+            proof with { Source = CreditSource.Provider },
+            proof with { ReceivingAccountId = Guid.NewGuid() },
+            proof with { CreditedAt = null },
+            proof with { CreditedAt = Deadline.AddTicks(-1) },
+            proof with { VerifiedAt = null },
+            proof with { VerifiedAt = proof.VerifiedAt!.Value.AddTicks(1) },
+            proof with { Quantization = CreditQuantization.FloorUtc },
+            proof with { ResolutionNanoseconds = 1000 },
+            proof with { Transfer = transfer with { ConnectionId = Guid.NewGuid() } },
+            proof with { Transfer = transfer with { ExternalTransactionId = "TX" } },
+            proof with { Transfer = transfer with { ReferenceCode = "REF" } },
+            proof with { Transfer = transfer with { Scope = transfer.Scope with { Revision = 1 } } },
+            proof with { Transfer = transfer with { Amount = transfer.Amount + 1 } },
+            proof with { Transfer = transfer with { Currency = "USD" } },
+            proof with { Transfer = transfer with { Direction = TransferDirection.Outgoing } },
+            proof with { Transfer = transfer with { OccurredAt = Deadline.AddTicks(-1) } }
+        })
+        {
+            var replay = history with
+            {
+                ReceiptCount = 3,
+                Entries = [original, original with { Evidence = changed }, original]
+            };
+            var source = new ChangingSource(snapshot with { SourceHistory = replay }, snapshot);
+            Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, source));
+            Assert.Equal(1, source.Reads);
+        }
+    }
+
+    [Fact]
+    public void Pay07B_DifferentEvidenceIdsDoNotEstablishEquivalence()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var history = snapshot.SourceHistory!;
+        var original = history.Entries.Single()!;
+        var other = snapshot.Evidence! with { EvidenceId = Guid.NewGuid() };
+        var second = new CreditSourceEntry(other.EvidenceId, original.Source, other);
+        var pair = history with { ReceiptCount = 2, Entries = [original, second] };
+        var read = snapshot with { SourceHistory = pair };
+        Assert.Null(CreditBinding.Match(key, new Source(read)));
+        Assert.Null(CreditBinding.Match(key with { EvidenceId = other.EvidenceId },
+            new Source(read with { Evidence = other })));
+    }
+
+    [Fact]
+    public void Pay07B_ReverificationCannotReplaceOriginalInstant()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var history = snapshot.SourceHistory!;
+        var original = history.Entries.Single()!;
+        var proof = snapshot.Evidence!;
+        var offset = TimeSpan.FromHours(7);
+        var verified = proof.VerifiedAt!.Value;
+        var replay = proof with
+        {
+            Transfer = proof.Transfer with { OccurredAt = Deadline.ToOffset(offset) },
+            CreditedAt = Deadline.ToOffset(offset),
+            VerifiedAt = verified.ToOffset(offset)
+        };
+        var repeated = history with { ReceiptCount = 2, Entries = [original, original with { Evidence = replay }] };
+        var read = snapshot with { SourceHistory = repeated };
+        var source = new ChangingSource(read, snapshot);
+        var match = Assert.IsType<MatchedCredit>(CreditBinding.Match(key, source));
+        Assert.Equal(1, source.Reads);
+        Assert.Equal(verified, match.Interval.VerifiedAt);
+        Assert.Equal(Deadline, match.Interval.Earliest);
+        Assert.Equal(Deadline, match.Interval.Latest);
+
+        var later = proof with { VerifiedAt = verified.AddTicks(1) };
+        Assert.Null(CreditBinding.Match(key, new Source(read with { Evidence = later })));
+    }
+
+    [Fact]
+    public void Pay07B_EachReceiptMustAgreeEvenWhenBothCreditsAreOnTime()
+    {
+        var (key, snapshot) = Fixture(Deadline);
+        var a = snapshot.Evidence!;
+        var b = a with { CreditedAt = Deadline.AddTicks(-1) };
+        CreditSourceEntry Entry(VerifiedCredit credit) => new(credit.EvidenceId, snapshot.AuthenticatedSource, credit);
+        var pair = snapshot.SourceHistory! with { ReceiptCount = 2, Entries = [Entry(a), Entry(b)] };
+
+        Assert.NotNull(CreditBinding.Match(key, new Source(snapshot)));
+        Assert.NotNull(CreditBinding.Match(key, new Source(WithProof(snapshot, b))));
+        Assert.Equal(CreditBindingResult.NeedsReview,
+            CreditBinding.Assess(key, new Source(snapshot with { SourceHistory = pair })));
+        Assert.Null(CreditBinding.Match(key, new Source(snapshot with { SourceHistory = pair, Evidence = b })));
     }
 
     [Fact]
@@ -49,7 +160,7 @@ public sealed class CreditBindingTests
             Quantization = CreditQuantization.FloorUtc,
             ResolutionNanoseconds = 1000
         };
-        var source = new Source(snapshot with { Evidence = proof });
+        var source = new Source(WithProof(snapshot, proof));
         var interval = Assert.IsType<MatchedCredit>(CreditBinding.Match(key, source)).Interval;
         Assert.Equal(first, interval.Earliest);
         Assert.Equal(first.AddTicks(9), interval.Latest);
@@ -63,24 +174,23 @@ public sealed class CreditBindingTests
         var (key, snapshot) = Fixture(Created);
         var proof = snapshot.Evidence! with { CreditedAt = Deadline };
         Assert.Equal(CreditBindingResult.EvidenceMatched,
-            CreditBinding.Assess(key, new Source(snapshot with { Evidence = proof })));
+            CreditBinding.Assess(key, new Source(WithProof(snapshot, proof))));
         foreach (var invalid in new[]
         {
-            snapshot with { Evidence = proof with { CreditedAt = null } },
-            snapshot with { Evidence = proof with { CreditedAt = Created.AddTicks(-1) } },
-            snapshot with { Evidence = proof with { VerifiedAt = Deadline.AddTicks(-1) } },
-            snapshot with
+            WithProof(snapshot, proof with { CreditedAt = null }),
+            WithProof(snapshot, proof with { CreditedAt = Created.AddTicks(-1) }),
+            WithProof(snapshot, proof with { VerifiedAt = Deadline.AddTicks(-1) }),
+            WithProof(snapshot, proof) with
             {
-                Evidence = proof,
                 Observation = snapshot.Observation with { ObservedAt = Deadline.AddTicks(-1) }
             },
-            snapshot with { Evidence = proof, Review = TransferReview.Mismatch }
+            WithProof(snapshot, proof) with { Review = TransferReview.Mismatch }
         })
             Assert.Null(CreditBinding.Match(key, new Source(invalid)));
 
         var (lateKey, late) = Fixture(Deadline.AddTicks(1));
         var onTime = late.Evidence! with { CreditedAt = Deadline };
-        Assert.Null(CreditBinding.Match(lateKey, new Source(late with { Evidence = onTime })));
+        Assert.Null(CreditBinding.Match(lateKey, new Source(WithProof(late, onTime))));
     }
 
     [Fact]
@@ -149,15 +259,15 @@ public sealed class CreditBindingTests
             history with { Entries = default },
             history with { Entries = [], ReceiptCount = 0 },
             history with { Entries = [null] },
-            history with { Entries = [new(key.EvidenceId, null)] },
-            history with { Entries = [new(Guid.NewGuid(), a)] },
-            history with { Entries = [original, new(Guid.Empty, a)], ReceiptCount = 2 },
-            history with { Entries = [new(key.EvidenceId, a with { ConnectionId = Guid.NewGuid() })] },
-            history with { Entries = [new(key.EvidenceId, a with { ConfigurationVersion = Guid.Empty })] },
+            history with { Entries = [original with { Source = null }] },
+            history with { Entries = [original with { EvidenceId = Guid.NewGuid() }] },
+            history with { Entries = [original, original with { EvidenceId = Guid.Empty }], ReceiptCount = 2 },
+            history with { Entries = [original with { Source = a with { ConnectionId = Guid.NewGuid() } }] },
+            history with { Entries = [original with { Source = a with { ConfigurationVersion = Guid.Empty } }] },
             history with
             {
                 ReceiptCount = 2,
-                Entries = [new(Guid.NewGuid(), a with { IssuerId = Guid.NewGuid() }), original]
+                Entries = [new(Guid.NewGuid(), a with { IssuerId = Guid.NewGuid() }, snapshot.Evidence), original]
             }
         })
         {
@@ -352,10 +462,9 @@ public sealed class CreditBindingTests
             transfer with { Scope = transfer.Scope with { Revision = 1 } }
         })
         {
-            var changed = s with
+            var changed = WithProof(s, s.Evidence! with { Transfer = other }) with
             {
-                Observation = s.Observation with { Transfer = other },
-                Evidence = s.Evidence! with { Transfer = other }
+                Observation = s.Observation with { Transfer = other }
             };
             Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(changed)));
         }
@@ -370,12 +479,12 @@ public sealed class CreditBindingTests
         {
             var invalid = proof with { VerifiedAt = DateTimeOffset.MinValue.AddTicks(tick) };
             Assert.Equal(CreditBindingResult.NeedsReview,
-                CreditBinding.Assess(key, new Source(s with { Evidence = invalid })));
+                CreditBinding.Assess(key, new Source(WithProof(s, invalid))));
         }
 
         var floor = proof with { Quantization = CreditQuantization.FloorUtc, ResolutionNanoseconds = 1000 };
         Assert.Equal(CreditBindingResult.NeedsReview,
-            CreditBinding.Assess(key, new Source(s with { Evidence = floor })));
+            CreditBinding.Assess(key, new Source(WithProof(s, floor))));
     }
 
     [Fact]
@@ -384,7 +493,7 @@ public sealed class CreditBindingTests
         var (key, s) = Fixture(Created, CreditSource.Provider);
         var proof = s.Evidence! with { VerifiedAt = Deadline.AddHours(2) };
         Assert.Equal(CreditBindingResult.EvidenceMatched,
-            CreditBinding.Assess(key, new Source(s with { Evidence = proof })));
+            CreditBinding.Assess(key, new Source(WithProof(s, proof))));
     }
 
     [Fact]
@@ -394,11 +503,10 @@ public sealed class CreditBindingTests
         var invoice = new PaymentScope(Guid.NewGuid(), 1, null);
         var request = s.Request with { Scope = invoice };
         var transfer = s.Observation.Transfer with { Scope = invoice };
-        var changed = s with
+        var changed = WithProof(s, s.Evidence! with { Transfer = transfer }) with
         {
             Request = request,
-            Observation = s.Observation with { Transfer = transfer },
-            Evidence = s.Evidence! with { Transfer = transfer }
+            Observation = s.Observation with { Transfer = transfer }
         };
         Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(changed)));
         Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key with { Version = Guid.Empty },
@@ -430,10 +538,10 @@ public sealed class CreditBindingTests
             VerifiedAt = first.AddTicks(9)
         };
         Assert.Equal(CreditBindingResult.EvidenceMatched,
-            CreditBinding.Assess(key, new Source(s with { Evidence = proof })));
+            CreditBinding.Assess(key, new Source(WithProof(s, proof))));
         var early = proof with { VerifiedAt = first.AddTicks(8) };
         Assert.Equal(CreditBindingResult.NeedsReview,
-            CreditBinding.Assess(key, new Source(s with { Evidence = early })));
+            CreditBinding.Assess(key, new Source(WithProof(s, early))));
     }
 
     private sealed class ChangingSource(CreditBindingSnapshot first, CreditBindingSnapshot second) : ICreditBindingSource
@@ -454,7 +562,7 @@ public sealed class CreditBindingTests
             ResolutionNanoseconds = 1000,
             VerifiedAt = verified
         };
-        var source = new ChangingSource(snapshot with { Evidence = proof },
+        var source = new ChangingSource(WithProof(snapshot, proof),
             snapshot with { Version = Guid.NewGuid(), ConflictCount = 1 });
 
         var match = Assert.IsType<MatchedCredit>(CreditBinding.Match(key, source));
@@ -501,7 +609,7 @@ public sealed class CreditBindingTests
             ResolutionNanoseconds = 1000,
             VerifiedAt = first.AddTicks(verified)
         };
-        Assert.Null(CreditBinding.Match(key, new Source(snapshot with { Evidence = proof })));
+        Assert.Null(CreditBinding.Match(key, new Source(WithProof(snapshot, proof))));
     }
 
     [Fact]
@@ -514,7 +622,7 @@ public sealed class CreditBindingTests
         DepositCreditInterval At(DateTimeOffset verified)
         {
             var proof = snapshot.Evidence! with { VerifiedAt = verified };
-            var source = new Source(snapshot with { Evidence = proof });
+            var source = new Source(WithProof(snapshot, proof));
             var interval = Assert.IsType<MatchedCredit>(CreditBinding.Match(key, source)).Interval;
             Assert.Equal(Deadline, interval.Earliest);
             Assert.Equal(Deadline, interval.Latest);
