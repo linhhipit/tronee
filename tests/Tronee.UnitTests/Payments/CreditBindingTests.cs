@@ -294,7 +294,7 @@ public sealed class CreditBindingTests
     public void Pay07A_SourceSwapCannotReuseEvidenceAndVersion()
     {
         var (key, snapshot) = Fixture(Deadline);
-        var changed = snapshot with { Evidence = snapshot.Evidence! with { Source = CreditSource.Provider } };
+        var changed = WithProof(snapshot, snapshot.Evidence! with { Source = CreditSource.Provider });
         Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(changed)));
     }
 
@@ -308,7 +308,7 @@ public sealed class CreditBindingTests
         var (key, snapshot) = Fixture(Deadline, kind);
         var pinned = key.PinnedSource!;
         var proof = snapshot.Evidence!;
-        var swapped = snapshot with { Evidence = proof with { Source = other } };
+        var swapped = WithProof(snapshot, proof with { Source = other });
         Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(swapped)));
         Assert.Equal(CreditBindingResult.EvidenceMatched, CreditBinding.Assess(key, new Source(snapshot)));
 
@@ -324,7 +324,7 @@ public sealed class CreditBindingTests
             Assert.Equal(CreditBindingResult.NeedsReview,
                 CreditBinding.Assess(key with { PinnedSource = changed }, new Source(snapshot)));
             Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(read)));
-            var rewritten = read with { Evidence = proof with { Source = changed.Kind } };
+            var rewritten = WithProof(read, proof with { Source = changed.Kind });
             Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(key, new Source(rewritten)));
         }
 
@@ -356,7 +356,7 @@ public sealed class CreditBindingTests
             Assert.Equal(CreditBindingResult.NeedsReview, CreditBinding.Assess(missing, new Source(read)));
             var proof = snapshot.Evidence! with { Source = invalid?.Kind ?? CreditSource.Unknown };
             Assert.Equal(CreditBindingResult.NeedsReview,
-                CreditBinding.Assess(missing, new Source(read with { Evidence = proof })));
+                CreditBinding.Assess(missing, new Source(WithProof(read, proof))));
         }
     }
 
@@ -422,12 +422,12 @@ public sealed class CreditBindingTests
             s with { DepositAmount = s.DepositAmount + 1 },
             s with { Deposit = RentalDeposit.Open(Guid.NewGuid(), s.Deposit.CreatedAt) },
             s with { Evidence = null },
-            s with { Evidence = proof with { Source = CreditSource.Unknown } },
-            s with { Evidence = proof with { ReceivingAccountId = Guid.NewGuid() } },
-            s with { Evidence = proof with { Transfer = o.Transfer with { ConnectionId = Guid.NewGuid() } } },
-            s with { Evidence = proof with { VerifiedAt = null } },
-            s with { Evidence = proof with { VerifiedAt = Deadline.AddTicks(-1) } },
-            s with { Evidence = proof with { Quantization = CreditQuantization.PrecisionLost } },
+            WithProof(s, proof with { Source = CreditSource.Unknown }),
+            WithProof(s, proof with { ReceivingAccountId = Guid.NewGuid() }),
+            WithProof(s, proof with { Transfer = o.Transfer with { ConnectionId = Guid.NewGuid() } }),
+            WithProof(s, proof with { VerifiedAt = null }),
+            WithProof(s, proof with { VerifiedAt = Deadline.AddTicks(-1) }),
+            WithProof(s, proof with { Quantization = CreditQuantization.PrecisionLost }),
             s with { Request = s.Request with { ConnectionId = Guid.NewGuid() } },
             s with { Request = s.Request with { Id = Guid.NewGuid() } },
             s with { Request = s.Request with { ReferenceCode = " " } },
@@ -582,8 +582,8 @@ public sealed class CreditBindingTests
         foreach (var invalid in new[]
         {
             snapshot with { AuthenticatedSource = snapshot.AuthenticatedSource! with { IssuerId = Guid.NewGuid() } },
-            snapshot with { Evidence = snapshot.Evidence! with { Source = CreditSource.Provider } },
-            snapshot with { Evidence = snapshot.Evidence! with { EvidenceId = Guid.NewGuid() } },
+            WithProof(snapshot, snapshot.Evidence! with { Source = CreditSource.Provider }),
+            WithProof(snapshot, snapshot.Evidence! with { EvidenceId = Guid.NewGuid() }),
             snapshot with { Version = Guid.NewGuid() },
             snapshot with { ConflictCount = 1 },
             snapshot with { ConflictCount = null },
