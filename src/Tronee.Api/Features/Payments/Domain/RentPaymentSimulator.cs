@@ -37,7 +37,7 @@ internal sealed partial class RentPaymentSimulator
 
     // Only the snapshot and exact lines are trusted fixture inputs. Read the winner here, never from a caller.
     internal CommissionRecognitionResult RecognizeCommission(CommissionSimulator ledger, CommissionInvoice invoice,
-        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines)
+        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, Guid? expectedBillToUserId = null)
     {
         CommissionRentEvidence evidence;
         lock (gate)
@@ -45,6 +45,7 @@ internal sealed partial class RentPaymentSimulator
             var key = new SimulatedInvoiceVersion(invoice.InvoiceId, invoice.Version);
             if (!receipts.TryGetValue(key.Id, out var receipt) || receipt.Invoice != key ||
                 !invoices.TryGetValue(key.Id, out var published) || published.Key != key ||
+                (expectedBillToUserId.HasValue && published.BillToUserId != expectedBillToUserId) ||
                 published.LandlordId != invoice.LandlordId || published.EffectiveAt != invoice.IssuedAt ||
                 published.FinalVnd != receipt.AmountVnd || lines.IsDefault || published.ValidLineCount != lines.Length)
             {
