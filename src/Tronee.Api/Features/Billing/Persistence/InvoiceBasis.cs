@@ -177,7 +177,8 @@ internal sealed class InvoiceBasis
         var quantity = InvoiceItemRow.Decimal(details.Quantity);
         if (details.Inputs is { StartReading: { } start, EndReading: { } end })
         {
-            if (!ExactNumber.TryParseReading(new(start), out var first) ||
+            if (string.IsNullOrWhiteSpace(details.Unit) ||
+                !ExactNumber.TryParseReading(new(start), out var first) ||
                 !ExactNumber.TryParseReading(new(end), out var last))
                 return null;
 

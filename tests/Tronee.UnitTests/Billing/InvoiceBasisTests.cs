@@ -48,6 +48,43 @@ public sealed class InvoiceBasisTests
     };
 
     [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("\t\u00a0")]
+    public void Q12MeterUnitCannotBeBlankEvenWhenUsageMatches(string unit)
+    {
+        var rent = Line(Rent, 100);
+        var meter = Line(Service, 20) with { Details = new("2", "kWh", "10.00", new("7", "9")) };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, meter]);
+        Assert.NotNull(issued);
+        var changed = meter with { Details = meter.Details with { Unit = unit } };
+
+        Assert.Equal(meter.ExactAmount(), changed.ExactAmount());
+        Assert.Null(Verify(issued, Invoice, Revision, [rent, changed]));
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, [rent, changed]));
+    }
+
+    [Theory]
+    [InlineData("kWh")]
+    [InlineData("m3")]
+    [InlineData("litre")]
+    [InlineData("month")]
+    [InlineData("person-month")]
+    public void Q12MeterUnitMustMatchTheOriginalText(string unit)
+    {
+        var rent = Line(Rent, 100);
+        var meter = Line(Service, 20) with { Details = new("2", unit, "10.00", new("7", "9")) };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, meter]);
+        var basis = Verify(issued, Invoice, Revision, [rent, meter]);
+        Assert.NotNull(basis);
+        Assert.Equal(new ExactNumber(20, 1), Assert.Single(basis.Lines, line => line.ItemType == Service).ExactAmount);
+
+        var changed = meter with { Details = meter.Details with { Unit = unit + " " } };
+        Assert.NotNull(IssueSnapshot.Capture(Invoice, Revision, [rent, changed]));
+        Assert.Null(Verify(issued, Invoice, Revision, [rent, changed]));
+    }
+
+    [Theory]
     [InlineData("quantity")]
     [InlineData("price")]
     [InlineData("unit")]
