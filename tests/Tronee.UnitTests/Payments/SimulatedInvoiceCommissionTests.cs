@@ -50,6 +50,7 @@ public sealed class SimulatedInvoiceCommissionTests
 
     private static readonly Guid Owner = Guid.NewGuid();
     private static readonly DateTimeOffset Paid = Issued.AddDays(1);
+    private static readonly InvoiceRow PaidInvoice = Invoice with { Status = InvoiceStatus.Paid, PaidAt = Paid };
     private static readonly Header Expected = new(Invoice.Id, Invoice.InvoiceNumber, Invoice.RentalContractId,
         Invoice.BillToUserId, Month, Invoice.CreatedAt, 2, Revision.IssuedByUserId, Issued, new(2026, 2, 7));
     private static readonly Guid Property = Guid.NewGuid();
@@ -79,10 +80,89 @@ public sealed class SimulatedInvoiceCommissionTests
             CreatedAt = header.CreatedAt
         };
         var revision = Revision with { IssuedByUserId = header.IssuedByUserId };
-        var basis = Verify(IssueSnapshot.Capture(invoice, revision, items), invoice, revision, items);
+        var basis = Verify(IssueSnapshot.Capture(invoice, revision, items),
+            invoice with { Status = InvoiceStatus.Paid, PaidAt = Paid }, revision, items);
         Assert.NotNull(basis);
         Assert.Equal(header, basis.Invoice);
         return basis;
+    }
+
+    [Fact]
+    public async Task Q12CurrentPaymentCannotLeakAcrossCompetingReadsOfOneIssue()
+    {
+        InvoiceItemRow[] items = [Line(Rent, 100)];
+        var issued = IssueSnapshot.Capture(Invoice, Revision, items);
+        var payments = Collect(Published(100, 1));
+        var ledger = new CommissionSimulator();
+        var changed = PaidInvoice with { PaidAt = Paid.AddTicks(-1) };
+        CommissionRecognitionResult Record(InvoiceRow row) =>
+            SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, Expected,
+                Verify(issued, row, Revision, items), History, Target, Paid);
+
+        var results = await Race(Record, PaidInvoice, changed);
+        Assert.Equal(CommissionRecognitionStatus.Recorded, results[0].Status);
+        Assert.Equal(CommissionRecognitionStatus.Review, results[1].Status);
+        Assert.Equal(CommissionRecognitionStatus.Review, Record(changed).Status);
+        Assert.Equal(results[0] with { Status = CommissionRecognitionStatus.Replay }, Record(PaidInvoice));
+        var statement = ledger.Close(new(Owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+        Assert.Equal(5, statement.AmountVnd);
+        Assert.Same(results[0].Contribution, Assert.Single(statement.Lines).Source);
+    }
+
+    [Theory]
+    [InlineData(false, "unpaid")]
+    [InlineData(false, "unpaidWithTime")]
+    [InlineData(false, "missing")]
+    [InlineData(false, "tick")]
+    [InlineData(true, "unpaid")]
+    [InlineData(true, "missing")]
+    [InlineData(true, "tick")]
+    [InlineData(true, "verification")]
+    public void Q12CurrentPaymentMustMatchBeforeRecordingAndReplay(bool bank, string mismatch)
+    {
+        InvoiceItemRow[] items = [Line(Rent, 100)];
+        var issued = IssueSnapshot.Capture(Invoice, Revision, items);
+        var published = Published(100, 1);
+        var verified = Paid.AddHours(2);
+        var payments = bank ? new RentPaymentSimulator([published]) : Collect(published);
+        if (bank)
+        {
+            Assert.Equal(SimulatedCheckoutStatus.QrReady, payments.RequestQr(published.Key, Invoice.BillToUserId, Issued).Status);
+            Assert.True(payments.ObserveTransfer(new("sim_event", published.Key,
+                new("sim_tx", published.Destination!, 100, "VND", SimulatedTransferDirection.Incoming, Paid),
+                verified, true)).NewlyRecognized);
+        }
+
+        var ledger = new CommissionSimulator();
+        var current = PaidInvoice with { PaidAt = Paid.ToOffset(TimeSpan.FromHours(7)) };
+        var wrong = mismatch switch
+        {
+            "unpaid" => Invoice,
+            "unpaidWithTime" => Invoice with { PaidAt = Paid },
+            "missing" => current with { PaidAt = null },
+            "tick" => current with { PaidAt = Paid.AddTicks(1) },
+            "verification" => current with { PaidAt = verified },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+        };
+        var valid = Verify(issued, current, Revision, items);
+        var invalid = Verify(issued, wrong, Revision, items);
+        if (mismatch is "missing" or "unpaidWithTime")
+            Assert.Null(invalid);
+        else
+            Assert.NotNull(invalid);
+        CommissionRecognitionResult Record(InvoiceBasis? basis) =>
+            SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, Expected, basis, History, Target, verified);
+
+        var review = new CommissionRecognitionResult(CommissionRecognitionStatus.Review);
+        Assert.Equal(review, Record(invalid));
+        var first = Record(valid);
+        Assert.Equal(CommissionRecognitionStatus.Recorded, first.Status);
+        Assert.Equal(Paid, first.Contribution!.Evidence.TransactionAt);
+        Assert.Equal(review, Record(Verify(issued, wrong, Revision, items)));
+        Assert.Equal(first with { Status = CommissionRecognitionStatus.Replay }, Record(valid));
+        var statement = ledger.Close(new(Owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+        Assert.Equal(5, statement.AmountVnd);
+        Assert.Same(first.Contribution, Assert.Single(statement.Lines).Source);
     }
 
     [Theory]
@@ -237,17 +317,17 @@ public sealed class SimulatedInvoiceCommissionTests
         Assert.Same(first.Contribution, Assert.Single(statement.Lines).Source);
     }
 
-    private static async Task<CommissionRecognitionResult[]> Race(
-        Func<Header, CommissionRecognitionResult> record, Header other)
+    private static async Task<CommissionRecognitionResult[]> Race<T>(
+        Func<T, CommissionRecognitionResult> record, T first, T other)
     {
         using var start = new Barrier(2);
-        Task<CommissionRecognitionResult> Compete(Header header) => Task.Factory.StartNew(() =>
+        Task<CommissionRecognitionResult> Compete(T value) => Task.Factory.StartNew(() =>
         {
             Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(10)));
-            return record(header);
+            return record(value);
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-        return await Task.WhenAll(Compete(Expected), Compete(other));
+        return await Task.WhenAll(Compete(first), Compete(other));
     }
 
     [Fact]
@@ -262,7 +342,7 @@ public sealed class SimulatedInvoiceCommissionTests
             SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, header, VerifiedBasis(header, rent),
                 header == Expected ? History : alternate, Target, Paid);
 
-        var results = await Race(Record, other);
+        var results = await Race(Record, Expected, other);
         var winner = Assert.Single(results, result => result.Status == CommissionRecognitionStatus.Recorded);
         Assert.Single(results, result => result.Status == CommissionRecognitionStatus.Review);
         var expectedWon = results[0] == winner;
@@ -283,7 +363,7 @@ public sealed class SimulatedInvoiceCommissionTests
         var ledger = new CommissionSimulator();
         CommissionRecognitionStatus Record(IssueSnapshot? snapshot, InvoiceItemRow[] rows) =>
             SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, Expected,
-                Verify(snapshot, Invoice, Revision, rows), History, Target, Paid).Status;
+                Verify(snapshot, PaidInvoice, Revision, rows), History, Target, Paid).Status;
 
         Assert.Equal(CommissionRecognitionStatus.Review, Record(null, items));
         Assert.Equal(CommissionRecognitionStatus.Review,
@@ -307,7 +387,7 @@ public sealed class SimulatedInvoiceCommissionTests
         var payments = new RentPaymentSimulator([published]);
         var ledger = new CommissionSimulator();
         CommissionRecognitionResult Record() => SimulatedInvoiceCommission.Recognize(payments, ledger, Facts,
-            Expected, Verify(issued, Invoice, Revision, items), History, Target, Paid);
+            Expected, Verify(issued, PaidInvoice, Revision, items), History, Target, Paid);
 
         var qr = payments.RequestQr(published.Key, Invoice.BillToUserId, Issued);
         Assert.Equal(SimulatedCheckoutStatus.QrReady, qr.Status);
@@ -346,7 +426,7 @@ public sealed class SimulatedInvoiceCommissionTests
         var rent = InvoiceItemRow.From(draft, Guid.NewGuid(), Invoice.Id, Invoice.Revision);
         InvoiceItemRow[] items = [rent, Line(Surcharge, 20)];
         var issued = IssueSnapshot.Capture(Invoice, Revision, items);
-        var basis = Verify(issued, Invoice, Revision, items);
+        var basis = Verify(issued, PaidInvoice, Revision, items);
         var result = SimulatedInvoiceCommission.Recognize(Collect(Published(30, 2)), new(), Facts, Expected,
             basis, History, Target, Paid);
         Assert.Equal(CommissionRecognitionStatus.Recorded, result.Status);
@@ -360,7 +440,7 @@ public sealed class SimulatedInvoiceCommissionTests
     {
         InvoiceItemRow[] items = [Line(Rent, 100)];
         var issued = IssueSnapshot.Capture(Invoice, Revision, items);
-        var basis = Verify(issued, Invoice, Revision, items);
+        var basis = Verify(issued, PaidInvoice, Revision, items);
         var published = Published(100, 1);
         var payments = Collect(published);
         var ledger = new CommissionSimulator();
@@ -390,7 +470,7 @@ public sealed class SimulatedInvoiceCommissionTests
     {
         InvoiceItemRow[] items = [Line(Rent, 100)];
         var issued = IssueSnapshot.Capture(Invoice, Revision, items);
-        var basis = Verify(issued, Invoice, Revision, items);
+        var basis = Verify(issued, PaidInvoice, Revision, items);
         var published = Published(100, 1);
         var ledger = new CommissionSimulator();
         CommissionRecognitionStatus Record(SimulatedRentInvoice rent) =>
@@ -409,7 +489,7 @@ public sealed class SimulatedInvoiceCommissionTests
     {
         InvoiceItemRow[] items = [Line(Rent, 100)];
         var issued = IssueSnapshot.Capture(Invoice, Revision, items);
-        var basis = Verify(issued, Invoice, Revision, items);
+        var basis = Verify(issued, PaidInvoice, Revision, items);
         var rent = Published(100, 1);
         var payments = new RentPaymentSimulator([rent]);
         Assert.Equal(SimulatedCheckoutStatus.QrReady, payments.RequestQr(rent.Key, Invoice.BillToUserId, Issued).Status);
@@ -430,12 +510,15 @@ public sealed class SimulatedInvoiceCommissionTests
         var changed = bank with { EventId = "sim_variant", Transfer = bank.Transfer with { Amount = 101 } };
         payments.ObserveTransfer(changed);
         Assert.Single(payments.FindConflicts(bank.Transfer.Key));
+        var changedTime = Verify(issued, PaidInvoice with { PaidAt = Paid.AddTicks(1) }, Revision, items);
+        Assert.Equal(CommissionRecognitionStatus.Review, SimulatedInvoiceCommission.Recognize(
+            payments, existing, Facts, Expected, changedTime, History, Target, Paid).Status);
         Assert.Equal(CommissionRecognitionStatus.Review, Record(new()).Status);
         var other = Expected with { IssuedByUserId = Guid.NewGuid() };
         var alternate = History with { Header = other };
         var results = await Race(header => SimulatedInvoiceCommission.Recognize(
             payments, existing, Facts, header, VerifiedBasis(header, items),
-                header == Expected ? History : alternate, Target, Paid), other);
+                header == Expected ? History : alternate, Target, Paid), Expected, other);
         Assert.Equal(prior with { Status = CommissionRecognitionStatus.Replay }, results[0]);
         Assert.Equal(CommissionRecognitionStatus.Review, results[1].Status);
         Assert.Equal(CommissionRecognitionStatus.Review, Record(new()).Status);

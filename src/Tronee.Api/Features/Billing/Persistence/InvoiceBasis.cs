@@ -4,7 +4,7 @@ using Tronee.Api.Features.Billing.Domain;
 
 namespace Tronee.Api.Features.Billing.Persistence;
 
-/// <summary>Agreement with the issued lines only. Payment, ownership and the winning receipt need separate evidence.</summary>
+/// <summary>Verified issue and lines with the current payment timestamp. Ownership and receipt still need separate evidence.</summary>
 internal sealed class InvoiceBasis
 {
     internal sealed record Header(Guid InvoiceId, string InvoiceNumber, Guid RentalContractId, Guid BillToUserId,
@@ -14,11 +14,13 @@ internal sealed class InvoiceBasis
 
     public Header Invoice { get; }
     public ImmutableArray<Line> Lines { get; }
+    public DateTimeOffset? PaidAt { get; }
 
-    private InvoiceBasis(Header invoice, ImmutableArray<Line> lines)
+    private InvoiceBasis(Header invoice, ImmutableArray<Line> lines, DateTimeOffset? paidAt)
     {
         Invoice = invoice;
         Lines = lines;
+        PaidAt = paidAt;
     }
 
     // The trusted issuer must retain this independently at issue. Two reads of today's rows cannot establish history.
@@ -26,25 +28,25 @@ internal sealed class InvoiceBasis
     {
         private readonly InvoiceBasis basis;
 
-        private IssueSnapshot(Header invoice, ImmutableArray<Line> lines) => basis = new(invoice, lines);
+        private IssueSnapshot(InvoiceBasis issued) => basis = issued;
 
         internal InvoiceBasis? Match(InvoiceRow? invoice, InvoiceRevisionRow? revision, IReadOnlyList<InvoiceItemRow>? items) =>
             Project(invoice, revision, items) is { } current && current.Invoice == basis.Invoice &&
-            current.Lines.SequenceEqual(basis.Lines) ? basis : null;
+            current.Lines.SequenceEqual(basis.Lines) ? current : null;
 
         public static IssueSnapshot? Capture(InvoiceRow? invoice, InvoiceRevisionRow? revision, IReadOnlyList<InvoiceItemRow>? items)
         {
             if (invoice?.Status != InvoiceStatus.Unpaid || invoice.EditingStartedAt is not null)
                 return null;
 
-            return Project(invoice, revision, items) is { } data ? new(data.Invoice, data.Lines) : null;
+            return Project(invoice, revision, items) is { } data ? new(data) : null;
         }
     }
 
     public static InvoiceBasis? Verify(IssueSnapshot? issued, InvoiceRow? invoice, InvoiceRevisionRow? revision,
         IReadOnlyList<InvoiceItemRow>? items) => issued?.Match(invoice, revision, items);
 
-    private static (Header Invoice, ImmutableArray<Line> Lines)? Project(InvoiceRow? invoice,
+    private static InvoiceBasis? Project(InvoiceRow? invoice,
         InvoiceRevisionRow? revision, IReadOnlyList<InvoiceItemRow>? items)
     {
         // Compare the actual stored instants. Never guess a missing timestamp or tolerate a precision mismatch.
@@ -101,7 +103,7 @@ internal sealed class InvoiceBasis
 
         var header = new Header(invoice.Id, invoice.InvoiceNumber, invoice.RentalContractId, invoice.BillToUserId,
             invoice.BillingMonth, invoice.CreatedAt, invoice.Revision, revision.IssuedByUserId, revision.IssuedAt, due);
-        return (header, [.. lines.Values]);
+        return new(header, [.. lines.Values], invoice.PaidAt);
     }
 
     private static bool HasValidSign(InvoiceItemType type, ExactNumber amount) => type switch

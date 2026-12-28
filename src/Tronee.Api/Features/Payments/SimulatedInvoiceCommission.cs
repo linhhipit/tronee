@@ -51,6 +51,6 @@ internal static class SimulatedInvoiceCommission
         var issue = new CommissionIssueIdentity(expected.InvoiceId, expected.InvoiceNumber, expected.RentalContractId,
             expected.BillToUserId, expected.BillingMonth, expected.CreatedAt, expected.Revision, expected.IssuedByUserId,
             expected.IssuedAt, expected.DueDate, history.Target.RoomId);
-        return payments.RecognizeCommission(ledger, invoice, recordedAt, lines.MoveToImmutable(), issue);
+        return payments.RecognizeCommission(ledger, invoice, recordedAt, lines.MoveToImmutable(), (issue, basis.PaidAt));
     }
 }
