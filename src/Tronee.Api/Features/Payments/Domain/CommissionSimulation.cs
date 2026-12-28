@@ -38,7 +38,11 @@ internal sealed record CommissionInvoice(
     CommissionInvoiceState State,
     bool IsEffective);
 
-internal sealed record CommissionInvoiceLine(string Key, CommissionLineKind Kind, ExactNumber ExactAmount);
+internal sealed record CommissionInvoiceLine(string Key, CommissionLineKind Kind, ExactNumber ExactAmount)
+{
+    // The ledger compares ordered lines by value. Direct simulations have no issued rent terms.
+    internal (DateOnly Start, DateOnly EndExclusive, decimal MonthlyRent)? RentTerms { get; init; }
+}
 
 internal enum CommissionRentEvidenceKind
 {

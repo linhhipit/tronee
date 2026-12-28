@@ -46,7 +46,12 @@ internal static class SimulatedInvoiceCommission
             if (kind is null)
                 return new(CommissionRecognitionStatus.Review);
 
-            lines.Add(new(line.Id.ToString("D"), kind.Value, line.ExactAmount));
+            lines.Add(new(line.Id.ToString("D"), kind.Value, line.ExactAmount)
+            {
+                RentTerms = kind == CommissionLineKind.Rent
+                    ? (line.PeriodStart, line.PeriodEnd, line.UnitPrice)
+                    : null
+            });
         }
 
         var issue = new CommissionIssueIdentity(expected.InvoiceId, expected.InvoiceNumber, expected.RentalContractId,
