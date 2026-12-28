@@ -12,7 +12,7 @@ internal sealed partial class RentPaymentSimulator
     private readonly Dictionary<Guid, SimulatedRentInvoice> invoices = [];
     private readonly Dictionary<Guid, SimulatedRentReceipt> receipts = [];
     private readonly Dictionary<string, RecordedTransfer> events = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, RecordedTransfer> transactions = new(StringComparer.Ordinal);
+    private readonly Dictionary<SimulatedTransferKey, RecordedTransfer> transactions = [];
     private readonly Dictionary<(Guid ActorId, Guid RequestId), RecordedCash> cashRequests = [];
 
     public RentPaymentSimulator(IEnumerable<SimulatedRentInvoice> invoices)
@@ -69,7 +69,7 @@ internal sealed partial class RentPaymentSimulator
                 return replay;
             }
 
-            if (transactions.TryGetValue(transfer.Id, out var previousTransaction))
+            if (transactions.TryGetValue(transfer.Key, out var previousTransaction))
             {
                 var replay = CheckTransactionReplay(previousTransaction, observation);
                 events.Add(observation.EventId, replay.IsReplay ? previousTransaction : new(observation, replay));
@@ -79,7 +79,7 @@ internal sealed partial class RentPaymentSimulator
 
             var result = problem is { } reason ? ReviewInvoiceMismatch(reason, observation) : AssessTransfer(invoice!, observation);
             var entry = new RecordedTransfer(observation, result);
-            transactions.Add(transfer.Id, entry);
+            transactions.Add(transfer.Key, entry);
             events.Add(observation.EventId, entry);
             TrackUnmatchedTransfer(invoice, problem, observation, result);
             return result;
@@ -87,12 +87,12 @@ internal sealed partial class RentPaymentSimulator
     }
 
     // This entry point receives the conclusion of a trusted synthetic lookup for one transfer.
-    public SimulatedPaymentResult ReconcilePendingQrTransfer(SimulatedInvoiceVersion key, string transactionId,
+    public SimulatedPaymentResult ReconcilePendingQrTransfer(SimulatedInvoiceVersion key, SimulatedTransferKey transferKey,
         DateTimeOffset reconciledAt)
     {
         lock (gate)
         {
-            if (!IsSimulatedReference(transactionId) || !transactions.TryGetValue(transactionId, out var record) ||
+            if (!transactions.TryGetValue(transferKey, out var record) ||
                 record.Input.Invoice != key || reconciledAt < record.Input.VerifiedAt)
             {
                 return Reject(SimulatedPaymentReason.InvalidInput);
@@ -100,13 +100,13 @@ internal sealed partial class RentPaymentSimulator
 
             if (record.Result.Status is SimulatedPaymentStatus.Recognized or SimulatedPaymentStatus.Rejected ||
                 record.Result.Reason == SimulatedPaymentReason.AdditionalTransfer ||
-                transferReviews.TryGetValue(transactionId, out var review) && review.QrTransfer == record)
+                transferReviews.TryGetValue(transferKey, out var review) && review.QrTransfer == record)
             {
                 return record.Result with { IsReplay = true };
             }
 
             var qr = FindQr(key, record.Input.Transfer.Destination);
-            if (qr is null || !qr.PendingTransfers.Contains(transactionId))
+            if (qr is null || !qr.PendingTransfers.Contains(transferKey))
                 return Reject(SimulatedPaymentReason.InvalidInput);
 
             if (CheckQrTransfer(qr, record.Input) is { } transferProblem)
@@ -116,7 +116,7 @@ internal sealed partial class RentPaymentSimulator
             else if (CheckInvoice(invoices.GetValueOrDefault(key.Id), key) is { } invoiceProblem)
             {
                 // The historical QR identifies the funds even when its invoice can no longer accept payment.
-                transferReviews.Add(transactionId, new(key, reconciledAt, QrTransfer: record));
+                transferReviews.Add(transferKey, new(key, reconciledAt, QrTransfer: record));
                 record.Result = Review(invoiceProblem, record.Input);
             }
             else
@@ -124,7 +124,7 @@ internal sealed partial class RentPaymentSimulator
                 record.Result = RecognizeQrTransfer(record.Input);
             }
 
-            qr.PendingTransfers.Remove(transactionId);
+            qr.PendingTransfers.Remove(transferKey);
             return record.Result;
         }
     }
@@ -206,7 +206,8 @@ internal sealed partial class RentPaymentSimulator
 
         var transfer = observation.Transfer;
         return Recognize(new(observation.Invoice, SimulatedPaymentMethod.Transfer, transfer.Amount,
-            transfer.OccurredAt, observation.VerifiedAt, transfer.Id, CashConfirmedBy: null), observation);
+            transfer.OccurredAt, observation.VerifiedAt, transfer.Id, CashConfirmedBy: null,
+            ConnectionId: transfer.Destination.ConnectionId), observation);
     }
 
     private void TrackUnmatchedTransfer(SimulatedRentInvoice? invoice, SimulatedPaymentReason? invoiceProblem,
@@ -222,7 +223,7 @@ internal sealed partial class RentPaymentSimulator
             return;
         }
 
-        transferReviews.TryAdd(transfer.Id, new(invoice.Key, observation.VerifiedAt));
+        transferReviews.TryAdd(transfer.Key, new(invoice.Key, observation.VerifiedAt));
     }
 
     private SimulatedPaymentResult AssessCash(SimulatedCashActor actor, SimulatedCashConfirmation confirmation,
@@ -245,7 +246,7 @@ internal sealed partial class RentPaymentSimulator
             return Review(SimulatedPaymentReason.PendingReconciliation);
 
         return Recognize(new(invoice.Key, SimulatedPaymentMethod.Cash, confirmation.ReceivedVnd,
-            confirmedAt, confirmedAt, TransactionId: null, CashConfirmedBy: actor.Id));
+            confirmedAt, confirmedAt, TransactionId: null, CashConfirmedBy: actor.Id, ConnectionId: null));
     }
 
     private SimulatedPaymentResult Recognize(SimulatedRentReceipt receipt, SimulatedTransferObservation? observation = null)
@@ -265,7 +266,7 @@ internal sealed partial class RentPaymentSimulator
     private static SimulatedPaymentResult AwaitReconciliation(IssuedQr qr, SimulatedPaymentReason reason,
         SimulatedTransferObservation observation)
     {
-        qr.PendingTransfers.Add(observation.Transfer.Id);
+        qr.PendingTransfers.Add(observation.Transfer.Key);
         return Review(reason, observation);
     }
 

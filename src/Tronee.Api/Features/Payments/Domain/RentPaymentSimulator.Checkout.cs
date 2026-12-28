@@ -4,7 +4,7 @@ internal sealed partial class RentPaymentSimulator
 {
     private readonly Dictionary<Guid, List<IssuedQr>> issuedQrs = [];
     private readonly Dictionary<Guid, long> editing = [];
-    private readonly Dictionary<string, TransferReview> transferReviews = new(StringComparer.Ordinal);
+    private readonly Dictionary<SimulatedTransferKey, TransferReview> transferReviews = [];
     private int nextReference;
     private long nextEditSession;
 
@@ -112,12 +112,12 @@ internal sealed partial class RentPaymentSimulator
 
     // Trusted reconciliation evidence excludes this transfer from the obligation without crediting it.
     // If it matched a historical QR, the caller must confirm how the funds were resolved.
-    public SimulatedCheckoutStatus DismissUnmatchedTransfer(SimulatedInvoiceVersion key, string transactionId,
+    public SimulatedCheckoutStatus DismissUnmatchedTransfer(SimulatedInvoiceVersion key, SimulatedTransferKey transferKey,
         DateTimeOffset reconciledAt, SimulatedTransferExclusionReason? exclusionReason = null)
     {
         lock (gate)
         {
-            if (!IsSimulatedReference(transactionId) || !transferReviews.TryGetValue(transactionId, out var review) ||
+            if (!transferReviews.TryGetValue(transferKey, out var review) ||
                 review.Invoice != key || reconciledAt <= review.EvidenceAt)
             {
                 return SimulatedCheckoutStatus.NotAllowed;
@@ -140,7 +140,7 @@ internal sealed partial class RentPaymentSimulator
                 return SimulatedCheckoutStatus.NotAllowed;
             }
 
-            transferReviews[transactionId] = review with { IsDismissed = true };
+            transferReviews[transferKey] = review with { IsDismissed = true };
             return SimulatedCheckoutStatus.Applied;
         }
     }
@@ -245,7 +245,7 @@ internal sealed partial class RentPaymentSimulator
         public DateTimeOffset? ClosedAt { get; set; }
         public DateTimeOffset? PendingSince { get; set; }
         public DateTimeOffset? LastReconciledAt { get; private set; }
-        public HashSet<string> PendingTransfers { get; } = new(StringComparer.Ordinal);
+        public HashSet<SimulatedTransferKey> PendingTransfers { get; } = [];
         public bool Pending => PendingSince.HasValue || PendingTransfers.Count > 0;
 
         public void MarkPending(DateTimeOffset observedAt)
