@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Numerics;
+using System.Text;
 using Tronee.Api.Features.Billing.Domain;
 
 namespace Tronee.Api.Features.Billing.Persistence;
@@ -150,6 +152,23 @@ internal sealed class InvoiceBasis
         return InvoiceMoney.ValidateInput(price, type is InvoiceItemType.Surcharge or InvoiceItemType.Deduction) is null;
     }
 
+    private static bool IsValidMeterUnit(string unit)
+    {
+        // BillingServiceTypes.MeterUnit is varchar(30). Count Unicode scalars, including padding.
+        var remaining = unit.AsSpan();
+        var count = 0;
+        while (!remaining.IsEmpty)
+        {
+            if (++count > 30 || Rune.DecodeFromUtf16(remaining, out var rune, out var consumed) != OperationStatus.Done ||
+                rune.Value == 0)
+                return false;
+
+            remaining = remaining[consumed..];
+        }
+
+        return !string.IsNullOrWhiteSpace(unit);
+    }
+
     private static ExactNumber? ReadQuantity(InvoiceItemRow item)
     {
         var details = item.Details;
@@ -177,7 +196,7 @@ internal sealed class InvoiceBasis
         var quantity = InvoiceItemRow.Decimal(details.Quantity);
         if (details.Inputs is { StartReading: { } start, EndReading: { } end })
         {
-            if (string.IsNullOrWhiteSpace(details.Unit) ||
+            if (!IsValidMeterUnit(details.Unit) ||
                 !ExactNumber.TryParseReading(new(start), out var first) ||
                 !ExactNumber.TryParseReading(new(end), out var last))
                 return null;

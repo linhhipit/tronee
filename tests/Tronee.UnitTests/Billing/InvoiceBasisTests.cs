@@ -85,6 +85,48 @@ public sealed class InvoiceBasisTests
     }
 
     [Theory]
+    [InlineData("\U0001F4A1", 30, "\U0001F4A1")]
+    [InlineData("e\u0301", 15, "x")]
+    [InlineData(" x ", 10, " ")]
+    public void Q12MeterUnitCountsUnicodeScalarsIncludingPadding(string segment, int repetitions, string extra)
+    {
+        var unit = string.Concat(Enumerable.Repeat(segment, repetitions));
+        var rent = Line(Rent, 100);
+        var meter = Line(Service, 20) with { Details = new("2", unit, "10.00", new("7", "9")) };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, meter]);
+        Assert.NotNull(Verify(issued, Invoice, Revision, [rent, meter]));
+
+        var longer = meter with { Details = meter.Details with { Unit = unit + extra } };
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, [rent, longer]));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0xD800)]
+    [InlineData(0xDC00)]
+    public void Q12MeterUnitRejectsNullCharacterAndUnpairedSurrogates(int codeUnit)
+    {
+        var rent = Line(Rent, 100);
+        var meter = Line(Service, 20) with { Details = new("2", $"k{(char)codeUnit}Wh", "10.00", new("7", "9")) };
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, [rent, meter]));
+    }
+
+    [Theory]
+    [InlineData(" kWh ", "kWh")]
+    [InlineData("e\u0301", "\u00E9")]
+    public void Q12MeterUnitPreservesPaddingAndComposition(string original, string alternative)
+    {
+        var rent = Line(Rent, 100);
+        var meter = Line(Service, 20) with { Details = new("2", original, "10.00", new("7", "9")) };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, meter]);
+        Assert.NotNull(Verify(issued, Invoice, Revision, [rent, meter]));
+
+        var changed = meter with { Details = meter.Details with { Unit = alternative } };
+        Assert.NotNull(IssueSnapshot.Capture(Invoice, Revision, [rent, changed]));
+        Assert.Null(Verify(issued, Invoice, Revision, [rent, changed]));
+    }
+
+    [Theory]
     [InlineData("quantity")]
     [InlineData("price")]
     [InlineData("unit")]
