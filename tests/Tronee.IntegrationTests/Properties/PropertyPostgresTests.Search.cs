@@ -98,6 +98,12 @@ public sealed partial class PropertyPostgresTests
             Assert.True((detail.StatusCode == HttpStatusCode.OK) == expected, $"{name}: detail returned {detail.StatusCode}");
             Assert.True(listed.Contains(place.ListedId) == expected, $"{name}: expected listed={expected}");
         }
+
+        // Only the fixed-price room, the tiered room and the whole property are public and available.
+        var beyond = await fixture.ReadPublicAsync($"{SearchPath}?availableOnly=true&offset=10000&limit=2");
+        Assert.Empty(ListedIds(beyond));
+        Assert.Equal(3, beyond.GetProperty("total").GetInt32());
+        Assert.Equal((10_000, 2), (beyond.GetProperty("offset").GetInt32(), beyond.GetProperty("limit").GetInt32()));
     }
 
     [FixtureFact(OptIn)]
@@ -272,15 +278,13 @@ public sealed partial class PropertyPostgresTests
         Assert.Equal((0, 24), (all.GetProperty("offset").GetInt32(), all.GetProperty("limit").GetInt32()));
         Assert.Equal(SearchEpoch.AddDays(2), all.GetProperty("items")[1].GetProperty("publishedAt").GetDateTimeOffset());
 
-        var paged = new List<Guid>();
         for (var offset = 0; offset < expected.Length; offset += 3)
         {
             var page = await fixture.ReadPublicAsync($"{SearchPath}?offset={offset}&limit=3");
             Assert.Equal((expected.Length, offset, 3), (page.GetProperty("total").GetInt32(),
                 page.GetProperty("offset").GetInt32(), page.GetProperty("limit").GetInt32()));
-            paged.AddRange(ListedIds(page));
+            Assert.Equal(expected.Skip(offset).Take(3), ListedIds(page));
         }
-        Assert.Equal(expected, paged);
 
         var beyond = await fixture.ReadPublicAsync($"{SearchPath}?offset={expected.Length}");
         Assert.Equal((0, expected.Length), (beyond.GetProperty("items").GetArrayLength(), beyond.GetProperty("total").GetInt32()));
@@ -356,22 +360,29 @@ public sealed partial class PropertyPostgresTests
         await fixture.ReadPublicAsync($"{SearchPath}?limit=6");
         Assert.Equal(small, commands);
 
-        // Hide a room after the properties and the total were read, before the page.
+        // ReadPlacesAsync establishes the snapshot. Hide a room before the first matches query,
+        // whether it reads just the count or both the count and the page.
+        var hidden = places[1];
         commands = 0;
         fixture.Interceptor.OnCommandExecuting = async (_, token) =>
         {
-            if (++commands != 3)
+            if (++commands != 2)
                 return;
+            fixture.Interceptor.OnCommandExecuting = null;
             await using var scope = fixture.App.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
-            fixture.Interceptor.OnCommandExecuting = null;
-            await db.Set<RoomRow>().Where(row => row.Id == places[1].RoomId)
+            var updated = await db.Set<RoomRow>().Where(row => row.Id == hidden.RoomId)
                 .ExecuteUpdateAsync(update => update.SetProperty(row => row.IsPublished, false), token);
+            Assert.Equal(1, updated);
         };
         var during = await fixture.ReadPublicAsync(SearchPath);
         Assert.Null(fixture.Interceptor.OnCommandExecuting);
-        Assert.Equal((6, 6), (during.GetProperty("total").GetInt32(), during.GetProperty("items").GetArrayLength()));
-        Assert.Equal(5, (await fixture.ReadPublicAsync(SearchPath)).GetProperty("total").GetInt32());
+        Assert.Equal(6, during.GetProperty("total").GetInt32());
+        Assert.Equal(places.Select(place => place.ListedId).Order(), ListedIds(during).Order());
+
+        var after = await fixture.ReadPublicAsync(SearchPath);
+        Assert.Equal(5, after.GetProperty("total").GetInt32());
+        Assert.Equal(places.Where(place => place != hidden).Select(place => place.ListedId).Order(), ListedIds(after).Order());
     }
 
     // PostgreSQL once paired every cover with every property and read 494,000 pages for 1,000 rooms. Pages do not depend on the load.
