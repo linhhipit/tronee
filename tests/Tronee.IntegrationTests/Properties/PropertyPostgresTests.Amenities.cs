@@ -544,20 +544,29 @@ public sealed partial class PropertyPostgresTests
             Assert.Equal(unfiltered, commands);
         }
 
-        // Remove an amenity after the properties and the total were read, before the page.
+        // ReadPlacesAsync establishes the snapshot. Remove the link before matches are read,
+        // even when one query returns both the total and the page.
+        var changed = places[0];
         commands = 0;
-        fixture.Interceptor.OnCommandExecuting = async (_, _) =>
+        fixture.Interceptor.OnCommandExecuting = async (_, token) =>
         {
-            if (++commands != 3)
+            if (++commands != 2)
                 return;
             fixture.Interceptor.OnCommandExecuting = null;
-            await UseDbAsync(fixture, db => db.Set<RoomAmenityRow>().Where(row => row.RoomId == places[0].RoomId).ExecuteDeleteAsync());
+            var deleted = await UseDbAsync(fixture, db => db.Set<RoomAmenityRow>()
+                .Where(row => row.RoomId == changed.RoomId && row.AmenityId == AirConditioner)
+                .ExecuteDeleteAsync(token));
+            Assert.Equal(1, deleted);
         };
         var path = $"{SearchPath}?amenityIds={WiFi},{AirConditioner}";
         var during = await fixture.ReadPublicAsync(path);
         Assert.Null(fixture.Interceptor.OnCommandExecuting);
-        Assert.Equal((6, 6), (during.GetProperty("total").GetInt32(), during.GetProperty("items").GetArrayLength()));
-        Assert.Equal(5, (await fixture.ReadPublicAsync(path)).GetProperty("total").GetInt32());
+        Assert.Equal(6, during.GetProperty("total").GetInt32());
+        Assert.Equal(places.Select(place => place.ListedId).Order(), ListedIds(during).Order());
+
+        var after = await fixture.ReadPublicAsync(path);
+        Assert.Equal(5, after.GetProperty("total").GetInt32());
+        Assert.Equal(places.Where(place => place != changed).Select(place => place.ListedId).Order(), ListedIds(after).Order());
     }
 
     // Stops the first request just before the given command, inside its transaction, until PostgreSQL reports that the second waits for it.
