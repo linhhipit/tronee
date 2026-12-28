@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
+using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.WorkItems;
@@ -81,6 +82,67 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal(invoice, Assert.Single(await test.RowsAsync<InvoiceRow>()));
         Assert.Equal(contract, Assert.Single(await test.RowsAsync<RentalContractRow>()));
         await AssertBlockedAsync();
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task AppliedRentIncreaseWithSamePayerLetsOnlyOwnerResumeAndDiscardExistingEdit()
+    {
+        await using var test = await StartAsync(BeforeAppendix);
+        var other = await test.Rentals.AccountAsync(AuthRoles.Landlord);
+        var issued = await PostAsync(test, "", Form(test), HttpStatusCode.Created);
+        var id = issued.GetProperty("id").GetGuid();
+        var path = "/" + id;
+        var appendices = $"/api/landlord/contracts/{test.Contract}/appendices";
+        using var draft = await test.Rentals.SendAsync(appendices, test.Landlord.Token,
+            new { id = Guid.NewGuid(), effectiveDate = "2027-05-10", changes = new { monthlyRent = 4500000 } });
+        Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
+        await test.Rentals.ExecuteTableAsync("ContractAppendices", "DROP CONSTRAINT \"CK_ContractAppendices_SigningClosed\"");
+        await SetAppendixAsync(test, AppendixStatus.AwaitingDocument);
+
+        var invoice = Assert.Single(await test.RowsAsync<InvoiceRow>());
+        Assert.Null(invoice.EditingStartedAt);
+        Assert.Equal(test.Tenant.Id, invoice.BillToUserId);
+        var items = await test.ItemsAsync();
+        Assert.NotEmpty(items);
+        var revision = Assert.Single(await test.RowsAsync<InvoiceRevisionRow>());
+        var notices = await test.RowsAsync<NotificationRow>();
+        Assert.Single(notices, row => row.Type == NotificationKind.InvoiceIssued && row.TargetId == id);
+
+        async Task AssertStateAsync(InvoiceRow expected)
+        {
+            Assert.Equal(expected, Assert.Single(await test.RowsAsync<InvoiceRow>()));
+            Assert.Equal(items, await test.ItemsAsync());
+            Assert.Equal(revision, Assert.Single(await test.RowsAsync<InvoiceRevisionRow>()));
+            Assert.Equivalent(notices, await test.RowsAsync<NotificationRow>(), strict: true);
+        }
+
+        var token = await BeginEditAsync(test, path);
+        var editing = Assert.Single(await test.RowsAsync<InvoiceRow>());
+        Assert.NotNull(editing.EditingStartedAt);
+        Assert.Equal(invoice with { EditingStartedAt = editing.EditingStartedAt }, editing);
+        test.Rentals.Clock.Now = test.Rentals.Clock.Now.AddSeconds(1);
+        await SetAppendixAsync(test, AppendixStatus.Applied);
+        await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 4500000 """);
+        await test.Rentals.ReadAsync(appendices, test.Landlord.Token);
+        var contract = Assert.Single(await test.RowsAsync<RentalContractRow>());
+        Assert.Equal(4500000m, contract.MonthlyRent);
+        Assert.Equal(invoice.BillToUserId, contract.PrimaryTenantUserId);
+
+        Assert.Equal(token, await BeginEditAsync(test, path));
+        await AssertStateAsync(editing);
+        var wrong = (token[0] == 'A' ? "B" : "A") + token[1..];
+        var invalid = await WriteAsync(test, DiscardPath(path, wrong), null, HttpStatusCode.Conflict);
+        Assert.Equal("invoice_edit_conflict", Text(invalid, "code"));
+        await AssertStateAsync(editing);
+        var discard = DiscardPath(path, token);
+        var hidden = await WriteAsync(test, discard, null, HttpStatusCode.NotFound, other.Token);
+        Assert.Equal("invoice_not_found", Text(hidden, "code"));
+        await AssertStateAsync(editing);
+        await WriteAsync(test, discard, null, HttpStatusCode.OK);
+        await AssertStateAsync(invoice);
+        var blocked = await PostAsync(test, path + "/edit", new { revision = 1 }, HttpStatusCode.Conflict);
+        Assert.Equal("invoice_terms_changed", Text(blocked, "code"));
+        await AssertStateAsync(invoice);
     }
 
     private static async Task<RentalContractRow> SeedAppendixAsync(InvoiceTest test)
