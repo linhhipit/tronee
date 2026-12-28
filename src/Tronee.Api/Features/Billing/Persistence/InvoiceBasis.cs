@@ -63,27 +63,54 @@ internal sealed class InvoiceBasis
         var lines = new SortedDictionary<Guid, Line>();
         var exact = default(ExactNumber);
         var displayed = BigInteger.Zero;
+        var largestUnchanged = default(ExactNumber);
+        var smallestIncremented = new ExactNumber(1, 1);
         foreach (var item in items)
         {
             if (item is null || item.Id == Guid.Empty || item.InvoiceId != invoice.Id || item.Revision != invoice.Revision ||
-                item.ItemType is not (InvoiceItemType.Rent or InvoiceItemType.Service or InvoiceItemType.Surcharge or InvoiceItemType.Deduction) ||
                 (item.ItemType == InvoiceItemType.Service) != item.ServiceTypeId.HasValue ||
                 item.ServiceTypeId == Guid.Empty || string.IsNullOrWhiteSpace(item.DescriptionSnapshot) ||
                 item.Amount != decimal.Truncate(item.Amount) || ReadAmount(item) is not { } amount ||
+                !HasValidSign(item.ItemType, amount) ||
                 !lines.TryAdd(item.Id, new(item.Id, item.ItemType, amount, item.Amount)))
                 return null;
 
+            var share = (BigInteger)item.Amount;
+            var floor = amount.Floor(out var fraction);
+            if (share == floor)
+            {
+                if (fraction.CompareTo(largestUnchanged) > 0)
+                    largestUnchanged = fraction;
+            }
+            else
+            {
+                if (share != floor + 1 || fraction.Numerator.IsZero)
+                    return null;
+                if (fraction.CompareTo(smallestIncremented) < 0)
+                    smallestIncremented = fraction;
+            }
+
             exact += amount;
-            displayed += (BigInteger)item.Amount;
+            displayed += share;
         }
 
-        if (displayed <= 0 || exact.RoundToWholeVnd() != displayed)
+        // The rounded total fixes the number of increments. Only tied fractions may straddle
+        // the cutoff: the original LineKey used by InvoiceCalculation.Finish is not stored.
+        if (displayed <= 0 || exact.RoundToWholeVnd() != displayed || largestUnchanged.CompareTo(smallestIncremented) > 0)
             return null;
 
         var header = new Header(invoice.Id, invoice.InvoiceNumber, invoice.RentalContractId, invoice.BillToUserId,
             invoice.BillingMonth, invoice.CreatedAt, invoice.Revision, revision.IssuedByUserId, revision.IssuedAt, due);
         return (header, [.. lines.Values]);
     }
+
+    private static bool HasValidSign(InvoiceItemType type, ExactNumber amount) => type switch
+    {
+        InvoiceItemType.Rent or InvoiceItemType.Surcharge => amount.Numerator.Sign > 0,
+        InvoiceItemType.Service => amount.Numerator.Sign >= 0, // A meter can be unchanged.
+        InvoiceItemType.Deduction => amount.Numerator.Sign < 0,
+        _ => false
+    };
 
     private static ExactNumber? ReadAmount(InvoiceItemRow item)
     {
