@@ -14,7 +14,7 @@ internal sealed partial class RentPaymentSimulator
     private readonly Dictionary<Guid, SimulatedRentReceipt> receipts = [];
     private readonly Dictionary<string, RecordedTransfer> events = new(StringComparer.Ordinal);
     private readonly Dictionary<SimulatedTransferKey, RecordedTransfer> transactions = [];
-    private readonly Dictionary<SimulatedTransferKey, SimulatedTransferObservation> zeroInvoiceOrigins = [];
+    private readonly Dictionary<SimulatedTransferKey, SimulatedTransferObservation> unregisteredOrigins = [];
     private readonly Dictionary<SimulatedTransferKey,
         Dictionary<(SimulatedInvoiceVersion Invoice, SimulatedTransfer Transfer), SimulatedTransferObservation>> conflicts = [];
     private readonly RentInvoiceBlocks blockedInvoices = new();
@@ -116,23 +116,27 @@ internal sealed partial class RentPaymentSimulator
             var invoice = invoices.GetValueOrDefault(observation.Invoice.Id);
             var problem = CheckInvoice(invoice, observation.Invoice);
             transactions.TryGetValue(transfer.Key, out var previousTransaction);
-            // A zero invoice can supply the first evidence without owning a transaction or delivery ID.
+            // A zero invoice or a reused event ID can leave evidence without registering a transaction.
             // Keep comparing against it even after a payable invoice enters reconciliation.
-            var original = zeroInvoiceOrigins.GetValueOrDefault(transfer.Key) ?? previousTransaction?.Input;
+            var original = unregisteredOrigins.GetValueOrDefault(transfer.Key) ?? previousTransaction?.Input;
             if (original is not null && (original.Transfer != transfer || original.Invoice != observation.Invoice))
                 RecordConflict(original, observation);
 
             if (problem == SimulatedPaymentReason.NoPaymentRequired)
             {
                 if (original is null)
-                    zeroInvoiceOrigins.Add(transfer.Key, observation);
+                    unregisteredOrigins.Add(transfer.Key, observation);
                 return Reject(SimulatedPaymentReason.NoPaymentRequired);
             }
 
             if (events.TryGetValue(observation.EventId, out var previousEvent))
             {
                 if (previousEvent.Input.Invoice != observation.Invoice || previousEvent.Input.Transfer != transfer)
+                {
+                    if (original is null)
+                        unregisteredOrigins.Add(transfer.Key, observation);
                     return Review(SimulatedPaymentReason.EventConflict, observation);
+                }
 
                 var replay = previousEvent.Result with { IsReplay = true };
                 TrackUnmatchedTransfer(invoice, problem, observation, replay);

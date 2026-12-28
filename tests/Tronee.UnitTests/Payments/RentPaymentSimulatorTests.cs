@@ -23,6 +23,81 @@ public sealed class RentPaymentSimulatorTests
         VerifiedAt, IsSourceVerified: true);
     private static readonly SimulatedCashConfirmation Cash = new(Id(5), InvoiceVersion, FinalVnd);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Pay07BEventCollisionKeepsFirstEvidenceBeforeAnotherInvoiceCanCollect(bool changeDestination)
+    {
+        var a = Invoice with { Key = new(Id(6), 1), Destination = Destination with { Reference = "sim_a" } };
+        var b = Invoice with { Key = new(Id(7), 1), Destination = Destination with { Reference = "sim_b" } };
+        var simulator = WithIssuedQr(Invoice, a, b);
+        var winner = simulator.ObserveTransfer(Observation);
+        Assert.True(winner.NewlyRecognized);
+        var first = Observation with
+        {
+            Invoice = a.Key,
+            Transfer = Observation.Transfer with { Id = "sim_x", Destination = changeDestination ? a.Destination! : b.Destination! }
+        };
+        AssertReview(simulator.ObserveTransfer(first), SimulatedPaymentReason.EventConflict, first);
+        Assert.Null(simulator.FindReceipt(a.Key.Id));
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, simulator.RequestQr(b.Key, b.BillToUserId, EffectiveAt).Status);
+
+        var variant = first with { EventId = "sim_b", Invoice = b.Key, Transfer = first.Transfer with { Destination = b.Destination! } };
+        var result = simulator.ObserveTransfer(variant);
+        AssertReview(result, SimulatedPaymentReason.PendingReconciliation, variant);
+        Assert.Equal(result with { IsReplay = true }, simulator.ObserveTransfer(variant));
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation,
+            simulator.ReconcilePendingQrTransfer(b.Key, variant.Transfer.Key, VerifiedAt).Reason);
+        foreach (var invoice in new[] { a, b })
+        {
+            Assert.Null(simulator.FindReceipt(invoice.Key.Id));
+            Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+                simulator.RequestQr(invoice.Key, invoice.BillToUserId, VerifiedAt).Status);
+            AssertReview(simulator.ConfirmCash(Owner, Cash with { Invoice = invoice.Key, RequestId = invoice.Key.Id }, VerifiedAt),
+                SimulatedPaymentReason.PendingReconciliation, null);
+        }
+
+        simulator.ObserveTransfer(first with { EventId = "sim_retry" });
+        var changed = variant with { Transfer = variant.Transfer with { Amount = FinalVnd + 1 } };
+        AssertReview(simulator.ObserveTransfer(changed), SimulatedPaymentReason.EventConflict, changed);
+        var history = simulator.FindConflicts(first.Transfer.Key);
+        Assert.Equal(2, history.Length);
+        Assert.Contains(variant, history);
+        Assert.Contains(changed, history);
+        Assert.Empty(simulator.FindConflicts(Observation.Transfer.Key));
+        Assert.Equal(winner with { IsReplay = true }, simulator.ObserveTransfer(Observation));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Pay07BEventCollisionAllowsOnlyMatchingAmountOnFreshDelivery(bool sameAmount)
+    {
+        var a = Invoice with { Key = new(Id(6), 1), Destination = Destination with { Reference = "sim_a" } };
+        var simulator = WithIssuedQr(Invoice, a);
+        simulator.ObserveTransfer(Observation);
+        var transfer = Observation.Transfer with { Id = "sim_x", Destination = a.Destination! };
+        var first = Observation with
+        {
+            Invoice = a.Key,
+            Transfer = transfer with { Amount = sameAmount ? FinalVnd : FinalVnd + 1 }
+        };
+        AssertReview(simulator.ObserveTransfer(first), SimulatedPaymentReason.EventConflict, first);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, simulator.RequestQr(a.Key, a.BillToUserId, EffectiveAt).Status);
+        var retry = first with { EventId = "sim_fresh", Transfer = transfer, VerifiedAt = VerifiedAt.AddMinutes(1) };
+        var result = simulator.ObserveTransfer(retry);
+        if (sameAmount)
+        {
+            Assert.True(result.NewlyRecognized);
+            Assert.Empty(simulator.FindConflicts(transfer.Key));
+        }
+        else
+        {
+            AssertReview(result, SimulatedPaymentReason.PendingReconciliation, retry);
+            Assert.Equal(retry, Assert.Single(simulator.FindConflicts(transfer.Key)));
+        }
+    }
+
     [Fact]
     public void Pay07BRetainsDistinctVerifiedVariantsAndLeavesOtherConnectionsIndependent()
     {

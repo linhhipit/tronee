@@ -201,9 +201,24 @@ public sealed partial class InvoicePostgresTests
             bool whole = false, string? at = null)
         {
             var test = new InvoiceTest(await RentalPostgresFixture.StartAsync());
-            if (at is not null)
-                await test.UseTimeAsync(DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture));
-            return await CreateAsync(test, start, end, rent, wasteFirst, whole);
+            try
+            {
+                if (at is not null)
+                    await test.UseTimeAsync(DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture));
+                return await CreateAsync(test, start, end, rent, wasteFirst, whole);
+            }
+            catch (Exception setupError)
+            {
+                try
+                {
+                    await test.DisposeAsync();
+                }
+                catch (Exception cleanupError)
+                {
+                    setupError.Data["CleanupError"] = cleanupError;
+                }
+                throw;
+            }
         }
 
         public Task<InvoiceTest> OtherOwnerAsync() =>
