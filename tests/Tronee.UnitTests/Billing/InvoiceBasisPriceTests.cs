@@ -171,6 +171,39 @@ public sealed class InvoiceBasisPriceTests
     }
 
     [Theory]
+    [InlineData("Surcharge", true)]
+    [InlineData("Surcharge", false)]
+    [InlineData("Deduction", true)]
+    [InlineData("Deduction", false)]
+    [InlineData("Service", true)]
+    [InlineData("Service", false)]
+    [InlineData("Rent", true)]
+    [InlineData("Rent", false)]
+    public void RejectsLineOutsideLeapFebruaryWithUnchangedAmounts(string kind, bool before)
+    {
+        var invoice = Invoice with { BillingMonth = new(2024, 2, 1) };
+        var rows = new[]
+        {
+            Row(Rent, "2900", 2900),
+            Row(Service, "1", 29) with { Details = new("29", "kWh", "1", new("0", "29")) },
+            Row(Surcharge, "10.45", 11),
+            Row(Deduction, "-2.60", -3)
+        }.Select(row => row with { PeriodStart = invoice.BillingMonth, PeriodEnd = new(2024, 3, 1) }).ToArray();
+        var issued = IssueSnapshot.Capture(invoice, Revision, rows);
+        Assert.NotNull(Verify(issued, invoice, Revision, rows));
+
+        var index = Array.FindIndex(rows, row => row.ItemType.ToString() == kind);
+        var line = rows[index];
+        // Move rent by a whole leap cycle so the monthly quantity remains exactly one.
+        rows[index] = line.ItemType == Rent
+            ? line with { PeriodStart = line.PeriodStart.AddYears(before ? -4 : 4), PeriodEnd = line.PeriodEnd.AddYears(before ? -4 : 4) }
+            : before ? line with { PeriodStart = new(2024, 1, 31) } : line with { PeriodEnd = new(2024, 3, 2) };
+        Assert.Equal(line.ExactAmount(), rows[index].ExactAmount());
+        Assert.Null(Verify(issued, invoice, Revision, rows));
+        Assert.Null(IssueSnapshot.Capture(invoice, Revision, rows));
+    }
+
+    [Theory]
     [InlineData(-1, 30)]
     [InlineData(0, 31)]
     public void RejectsServiceBeyondBillingMonthEvenWithUnchangedUsage(int start, int end)

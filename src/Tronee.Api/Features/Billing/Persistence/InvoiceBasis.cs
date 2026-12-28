@@ -95,7 +95,7 @@ internal sealed class InvoiceBasis
         {
             if (item is null || item.Id == Guid.Empty || item.InvoiceId != invoice.Id || item.Revision != invoice.Revision ||
                 (item.ItemType == InvoiceItemType.Service) != item.ServiceTypeId.HasValue ||
-                (item.ItemType == InvoiceItemType.Service && (item.PeriodStart < month || item.PeriodEnd.DayNumber > monthEnd)) ||
+                item.PeriodStart < month || item.PeriodEnd.DayNumber > monthEnd ||
                 item.ServiceTypeId == Guid.Empty || string.IsNullOrWhiteSpace(item.DescriptionSnapshot) ||
                 item.Amount != decimal.Truncate(item.Amount) || ReadAmount(item) is not { } amount ||
                 !HasValidSign(item.ItemType, amount) ||
