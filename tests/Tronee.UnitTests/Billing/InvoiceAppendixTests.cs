@@ -1,3 +1,4 @@
+using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Rental.Application;
@@ -83,6 +84,43 @@ public sealed class InvoiceAppendixTests
         Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
         Assert.Equal(4_000_000m, f.Contract!.Terms.MonthlyRent);
         Assert.True(InvoiceStore.HasChangedTerms(f.Contract, today));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_an_open_unpaid_edit_with_the_original_payer_can_be_recovered_after_an_applied_change(bool transfer)
+    {
+        var (f, service) = await SignedContract();
+        AppendixChanges changes = transfer
+            ? new(Transfer: new(f.Other, Effective, new(2_000_000m, 0, 0), []))
+            : new(MonthlyRent: 4_000_000m);
+        var appendix = (await service.CreateAsync(f.Id, f.Landlord, Effective, changes))!;
+        await service.SignAsync(f.Id, appendix.Id, f.Landlord);
+        await service.SignAsync(f.Id, appendix.Id, f.Tenant);
+        if (transfer)
+            await service.SignAsync(f.Id, appendix.Id, f.Other);
+        f.Clock.Now = Midnight;
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
+        var contract = f.Contract!;
+        Assert.Equal(transfer ? f.Other : f.Tenant, contract.PrimaryTenantUserId);
+        var invoice = new InvoiceRow
+        {
+            InvoiceNumber = "HD1",
+            BillToUserId = contract.PrimaryTenantUserId,
+            Status = InvoiceStatus.Unpaid,
+            EditingStartedAt = Midnight.AddSeconds(-1)
+        };
+
+        foreach (var action in new[] { InvoiceAction.Begin, InvoiceAction.Discard })
+        {
+            Assert.Equal(!transfer, InvoiceIssuing.TermsAllowEdit(contract, invoice, action));
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice with { EditingStartedAt = null }, action));
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice with { BillToUserId = transfer ? f.Tenant : f.Other }, action));
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice with { Status = InvoiceStatus.Paid }, action));
+        }
+        foreach (var action in new[] { InvoiceAction.Preview, InvoiceAction.Publish, InvoiceAction.Cancel })
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice, action));
     }
 
     private static async Task<(ContractFixture, ContractAppendixService, Guid)> AwaitingDocument()

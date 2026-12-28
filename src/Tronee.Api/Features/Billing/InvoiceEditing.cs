@@ -32,7 +32,7 @@ internal sealed partial class InvoiceIssuing
                 .SingleOrDefaultAsync(token);
             if (invoice is null)
                 return missing;
-            if (InvoiceStore.CurrentTermsDiffer(contract) || invoice.BillToUserId != contract.PrimaryTenantUserId)
+            if (!TermsAllowEdit(contract, invoice, edit.Action))
                 return new(Refused: new(InvoiceRefusal.TermsChanged));
 
             var now = clock.GetUtcNow();
@@ -132,6 +132,19 @@ internal sealed partial class InvoiceIssuing
             FROM "Invoices" WHERE "Id" = {id}
             """).SingleAsync(token);
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(version)));
+    }
+
+    internal static bool TermsAllowEdit(RentalContract contract, InvoiceRow invoice, InvoiceAction action)
+    {
+        if (invoice.BillToUserId != contract.PrimaryTenantUserId || contract.PrimaryTenantUserId != contract.Source.TenantUserId)
+            return false;
+        if (!InvoiceStore.CurrentTermsDiffer(contract))
+            return true;
+
+        // Contract restoration already replayed the applied history. Only resume or release an existing edit.
+        return action is InvoiceAction.Begin or InvoiceAction.Discard &&
+            invoice.Status == InvoiceStatus.Unpaid && invoice.EditingStartedAt is not null &&
+            contract.Appendices.Any(a => a.Status == AppendixStatus.Applied);
     }
 
     internal static bool CanChange(InvoiceStatus status) => status == InvoiceStatus.Unpaid;
