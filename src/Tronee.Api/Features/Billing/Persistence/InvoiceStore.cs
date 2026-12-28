@@ -31,9 +31,9 @@ internal sealed class InvoiceStore(TroneeDbContext db)
         RequireTransaction();
         if (!IsBillable(contract))
             throw new InvalidOperationException("Only a contract that both parties have signed and that is not completed can be billed.");
-        // Changes of terms have no history in the database yet. Billing a changed contract by the signed terms would be wrong.
+        // The caller checks due signatures at the decision time. Only applied changes affect BillingTerms.
         if (HasChangedTerms(contract))
-            throw new NotSupportedException("The contract terms changed after signing and their history is not stored yet.");
+            throw new NotSupportedException("Billing from appendix history is not supported yet.");
 
         var terms = contract.BillingTerms(billingMonth, billingMonth.AddMonths(1));
         if (terms.Count == 0)
@@ -60,7 +60,15 @@ internal sealed class InvoiceStore(TroneeDbContext db)
     public static bool HasEnded(InvoiceSource source, DateTimeOffset now) =>
         RentalContract.LocalDate(now) >= source.Terms[^1].EndExclusive;
 
-    public static bool HasChangedTerms(RentalContract contract) =>
+    // A transfer or rent change can be reversed, leaving the current snapshot unchanged.
+    public static bool HasChangedTerms(RentalContract contract, DateOnly today) =>
+        HasChangedTerms(contract) || contract.Appendices.Any(a =>
+            (a.Status is AppendixStatus.Signed or AppendixStatus.AwaitingDocument) && a.EffectiveDate <= today);
+
+    private static bool HasChangedTerms(RentalContract contract) =>
+        CurrentTermsDiffer(contract) || contract.Appendices.Any(a => a.Status == AppendixStatus.Applied);
+
+    public static bool CurrentTermsDiffer(RentalContract contract) =>
         contract.Terms != contract.Source.Terms || contract.PrimaryTenantUserId != contract.Source.TenantUserId;
 
     /// <summary>The landlord of an invoice is the present owner of the place, the same rule as for reading it.</summary>

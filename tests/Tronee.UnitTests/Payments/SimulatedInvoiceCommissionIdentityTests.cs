@@ -104,7 +104,10 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
         foreach (var line in basis.Lines)
         {
             var kind = line.ItemType == InvoiceItemType.Rent ? CommissionLineKind.Rent : CommissionLineKind.Service;
-            Assert.Contains(new CommissionInvoiceLine(line.Id.ToString("D"), kind, line.ExactAmount), source.InvoiceLines);
+            Assert.Contains(new CommissionInvoiceLine(line.Id.ToString("D"), kind, line.ExactAmount)
+            {
+                RentTerms = kind == CommissionLineKind.Rent ? (Month, Month.AddMonths(1), rent) : null
+            }, source.InvoiceLines);
         }
         var replay = Record();
         Assert.Equal(CommissionRecognitionStatus.Replay, replay.Status);

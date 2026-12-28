@@ -108,6 +108,79 @@ public sealed class SimulatedInvoiceCommissionRentTests
     private SimulatedRentTerms? Pin(params BillingTermSlice[] slices) => SimulatedRentTerms.Capture(issue, slices);
 
     [Fact]
+    public void Q12RentReplayBindsEqualAmountsToLineIdsRegardlessOfOrder()
+    {
+        var payments = Collect(2);
+        var early = Rent(0, 15, 10, 5);
+        var late = Rent(15, 30, 10, 5);
+        var first = Record(payments, Basis(early, late), Pin(Slice(0, 15, 10), Slice(15, 30, 10)));
+        Assert.Equal(CommissionRecognitionStatus.Recorded, first.Status);
+
+        var swapped = Basis(early with { Id = late.Id }, late with { Id = early.Id });
+        Assert.Equal(CommissionRecognitionStatus.Review,
+            Record(payments, swapped, Pin(Slice(0, 15, 10), Slice(15, 30, 10))).Status);
+        var replay = Record(payments, Basis(late with { }, early with { }), Pin(Slice(15, 30, 10), Slice(0, 15, 10)));
+        Assert.Equal(CommissionRecognitionStatus.Replay, replay.Status);
+        Assert.Same(first.Contribution, replay.Contribution);
+    }
+
+    [Fact]
+    public async Task Q12CompetingRentPeriodsKeepOnlyTheFirstSource()
+    {
+        var payments = Collect(1);
+        var full = Rent(0, 30, 10, 10);
+        var half = Rent(0, 15, 20, 10) with { Id = full.Id };
+        CommissionRecognitionResult Submit(bool whole) => whole
+            ? Record(payments, Basis(full), Pin(Slice(0, 30, 10)))
+            : Record(payments, Basis(half), Pin(Slice(0, 15, 20)));
+
+        using var start = new Barrier(2);
+        Task<CommissionRecognitionResult> Compete(bool whole) => Task.Factory.StartNew(() =>
+        {
+            Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(10)));
+            return Submit(whole);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        var results = await Task.WhenAll(Compete(true), Compete(false));
+        var winner = Assert.Single(results, result => result.Status == CommissionRecognitionStatus.Recorded);
+        Assert.Single(results, result => result.Status == CommissionRecognitionStatus.Review);
+        var fullWon = results[0] == winner;
+        Assert.Equal(CommissionRecognitionStatus.Review, Submit(!fullWon).Status);
+        Assert.Equal(winner with { Status = CommissionRecognitionStatus.Replay }, Submit(fullWon));
+        var statement = ledger.Close(new(owner, April.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+        Assert.Same(winner.Contribution, Assert.Single(statement.Lines).Source);
+        Assert.Equal(new ExactNumber(1, 2), winner.Contribution!.ExactFee);
+    }
+
+    [Fact]
+    public void Q12ChangedRentWithSameExactAmountRequiresReviewEvenAfterClose()
+    {
+        var payments = Collect(1);
+        var original = Rent(0, 30, 10, 10);
+        var changed = Rent(0, 15, 20, 10) with { Id = original.Id };
+        var first = Record(payments, Basis(original), Pin(Slice(0, 30, 10)));
+        Assert.Equal(CommissionRecognitionStatus.Recorded, first.Status);
+        Assert.Equal(new ExactNumber(1, 2), first.Contribution!.ExactFee);
+
+        void CheckReplay()
+        {
+            var conflict = Record(payments, Basis(changed), Pin(Slice(0, 15, 20)));
+            Assert.Equal(CommissionRecognitionStatus.Review, conflict.Status);
+            Assert.Null(conflict.Contribution);
+            var replay = Record(payments, Basis(original with { }), Pin(Slice(0, 30, 10)));
+            Assert.Equal(CommissionRecognitionStatus.Replay, replay.Status);
+            Assert.Same(first.Contribution, replay.Contribution);
+        }
+
+        CheckReplay();
+        var period = new CommissionPeriod(owner, April.AddMonths(1));
+        var statement = ledger.Close(period, Issued.AddMonths(1)).Statement!;
+        Assert.Same(first.Contribution, Assert.Single(statement.Lines).Source);
+        CheckReplay();
+        Assert.Same(statement, ledger.Close(period, Issued.AddMonths(1)).Statement);
+    }
+
+    [Fact]
     public void Q12RequiresTermsForThisExactIssueEvenOnReplay()
     {
         var basis = Basis(Rent(0, 30, 10, 10));

@@ -118,7 +118,7 @@ internal sealed partial class InvoiceIssuing(TroneeDbContext db, InvoiceStore st
         var today = RentalContract.LocalDate(now);
         if (!InvoiceStore.IsBillable(contract))
             return (null, new(InvoiceRefusal.ContractNotBillable));
-        if (InvoiceStore.HasChangedTerms(contract))
+        if (InvoiceStore.HasChangedTerms(contract, today))
             return (null, new(InvoiceRefusal.TermsChanged));
         if (await store.ReadSourceAsync(contract, input.BillingMonth, token) is not { } source)
             return (null, new(InvoiceRefusal.PeriodUnavailable));
