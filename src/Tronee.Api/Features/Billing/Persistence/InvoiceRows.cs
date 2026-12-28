@@ -40,7 +40,7 @@ internal sealed record InvoiceRevisionRow
 // Written once.
 internal sealed record InvoiceItemRow
 {
-    private const int QuantityFractionDigits = 10;
+    internal const int QuantityFractionDigits = 10;
 
     public Guid Id { get; init; }
     public Guid InvoiceId { get; init; }
