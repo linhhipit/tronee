@@ -138,6 +138,10 @@ internal sealed partial class InvoiceIssuing
     {
         if (invoice.BillToUserId != contract.PrimaryTenantUserId || contract.PrimaryTenantUserId != contract.Source.TenantUserId)
             return false;
+        // Returning to the original tenant does not necessarily transfer this invoice back.
+        if (action is InvoiceAction.Begin or InvoiceAction.Discard && invoice.EditingStartedAt is not null &&
+            contract.InvoiceResponsibleUser(invoice.Id, invoice.BillToUserId) != invoice.BillToUserId)
+            return false;
         if (!InvoiceStore.CurrentTermsDiffer(contract))
             return true;
 
