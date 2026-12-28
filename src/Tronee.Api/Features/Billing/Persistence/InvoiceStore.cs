@@ -62,7 +62,8 @@ internal sealed class InvoiceStore(TroneeDbContext db)
 
     // A transfer or rent change can be reversed, leaving the current snapshot unchanged.
     public static bool HasChangedTerms(RentalContract contract, DateOnly today) =>
-        HasChangedTerms(contract) || contract.Appendices.Any(a => a.Status == AppendixStatus.Signed && a.EffectiveDate <= today);
+        HasChangedTerms(contract) || contract.Appendices.Any(a =>
+            (a.Status is AppendixStatus.Signed or AppendixStatus.AwaitingDocument) && a.EffectiveDate <= today);
 
     private static bool HasChangedTerms(RentalContract contract) =>
         CurrentTermsDiffer(contract) || contract.Appendices.Any(a => a.Status == AppendixStatus.Applied);

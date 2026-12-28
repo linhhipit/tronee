@@ -58,6 +58,46 @@ public sealed class InvoiceAppendixTests
     }
 
     [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    public async Task Awaiting_document_blocks_from_Vietnam_midnight(int ticks, bool blocked)
+    {
+        var (f, service, _) = await AwaitingDocument();
+        f.Clock.Now = Midnight.AddTicks(ticks);
+        Assert.Empty(await service.ApplyDueAsync(f.Id));
+        Assert.Equal(AppendixStatus.AwaitingDocument, Assert.Single(f.Contract!.Appendices).Status);
+        Assert.Equal(blocked, InvoiceStore.HasChangedTerms(f.Contract, RentalContract.LocalDate(f.Clock.GetUtcNow())));
+    }
+
+    [Fact]
+    public async Task Late_document_allows_the_due_rent_change_to_apply()
+    {
+        var (f, service, id) = await AwaitingDocument();
+        f.Clock.Now = Midnight.AddDays(2);
+        var today = RentalContract.LocalDate(f.Clock.GetUtcNow());
+        var signed = (await service.RetryDocumentAsync(f.Id, id))!;
+        Assert.Equal(AppendixStatus.Signed, signed.Status);
+        Assert.NotNull(signed.FinalDocument);
+        Assert.True(InvoiceStore.HasChangedTerms(f.Contract!, today));
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
+        Assert.Equal(4_000_000m, f.Contract!.Terms.MonthlyRent);
+        Assert.True(InvoiceStore.HasChangedTerms(f.Contract, today));
+    }
+
+    private static async Task<(ContractFixture, ContractAppendixService, Guid)> AwaitingDocument()
+    {
+        var (f, service) = await SignedContract(new AppendixPolicy { DelayOnce = true });
+        var appendix = (await service.CreateAsync(f.Id, f.Landlord, Effective, new(MonthlyRent: 4_000_000m)))!;
+        await service.SignAsync(f.Id, appendix.Id, f.Tenant);
+        var waiting = (await service.SignAsync(f.Id, appendix.Id, f.Landlord))!;
+        Assert.Equal(AppendixStatus.AwaitingDocument, waiting.Status);
+        Assert.Equal(2, waiting.Signatures.Count);
+        Assert.Null(waiting.FinalDocument);
+        return (f, service, appendix.Id);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Draft_or_cancelled_does_not_block(bool cancel)
@@ -71,7 +111,7 @@ public sealed class InvoiceAppendixTests
         Assert.False(InvoiceStore.HasChangedTerms(f.Contract!, RentalContract.LocalDate(f.Clock.GetUtcNow())));
     }
 
-    private static async Task<(ContractFixture, ContractAppendixService)> SignedContract()
+    private static async Task<(ContractFixture, ContractAppendixService)> SignedContract(AppendixPolicy? policy = null)
     {
         var f = new ContractFixture();
         var started = (await f.Generate())!;
@@ -79,7 +119,7 @@ public sealed class InvoiceAppendixTests
         await f.Sign(started, f.Landlord);
         await f.Reconcile(started, [], new(Guid.NewGuid(), "fixture/final"));
         f.Clock.Now = new(2027, 1, 3, 0, 0, 0, TimeSpan.Zero);
-        var policy = new AppendixPolicy();
+        policy ??= new AppendixPolicy();
         return (f, new(f.Transactions, policy, policy, f.Clock));
     }
 
@@ -87,8 +127,18 @@ public sealed class InvoiceAppendixTests
     {
         public SigningDocument Issue(AppendixDocumentBasis basis) => new(Guid.NewGuid(), $"fixture/{basis.AppendixId}/original");
 
-        public SigningDocument Finalize(Guid appendixId, SigningDocument original, IReadOnlyList<ContractSignature> signatures) =>
-            new(Guid.NewGuid(), $"fixture/{appendixId}/signed");
+        public bool DelayOnce { get; set; }
+
+        public SigningDocument? Finalize(Guid appendixId, SigningDocument original, IReadOnlyList<ContractSignature> signatures)
+        {
+            if (DelayOnce)
+            {
+                DelayOnce = false;
+                return null;
+            }
+
+            return new(Guid.NewGuid(), $"fixture/{appendixId}/signed");
+        }
 
         public bool IsEligibleIncomingTenant(Guid userId) => true;
 

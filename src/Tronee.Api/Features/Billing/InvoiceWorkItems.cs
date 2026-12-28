@@ -43,7 +43,7 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
                   SELECT 1 FROM "ContractAppendices" a
                   LEFT JOIN "ContractAppendixChanges" d ON d."ContractAppendixId" = a."Id" AND d."ChangeKey" = 'EndDate'
                   WHERE a."RentalContractId" = c."RentalRequestId"
-                    AND (a."Status" = 'Applied' OR (a."Status" = 'Signed' AND a."EffectiveDate" <= {today})
+                    AND (a."Status" = 'Applied' OR (a."Status" IN ('Signed', 'AwaitingDocument') AND a."EffectiveDate" <= {today})
                          OR d."NewValue" IS DISTINCT FROM to_jsonb(a."NewEndDate")
                          OR (d."Id" IS NOT NULL AND (d."OldValue" IS NULL OR d."NewValue" IS NULL))))
               AND NOT EXISTS (SELECT 1 FROM "Invoices" i
