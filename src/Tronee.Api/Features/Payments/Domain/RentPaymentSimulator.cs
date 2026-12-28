@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Tronee.Api.Features.Billing.Domain;
 
 namespace Tronee.Api.Features.Payments.Domain;
@@ -29,6 +30,34 @@ internal sealed partial class RentPaymentSimulator
                 throw new ArgumentException("A simulated transfer destination must identify only one invoice.", nameof(invoices));
             }
         }
+    }
+
+    // Only the snapshot and exact lines are trusted fixture inputs. Read the winner here, never from a caller.
+    internal CommissionRecognitionResult RecognizeCommission(CommissionSimulator ledger, CommissionInvoice invoice,
+        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines)
+    {
+        CommissionRentEvidence evidence;
+        lock (gate)
+        {
+            var key = new SimulatedInvoiceVersion(invoice.InvoiceId, invoice.Version);
+            if (!receipts.TryGetValue(key.Id, out var receipt) || receipt.Invoice != key ||
+                !invoices.TryGetValue(key.Id, out var published) || published.Key != key ||
+                published.LandlordId != invoice.LandlordId || published.EffectiveAt != invoice.IssuedAt ||
+                published.FinalVnd != receipt.AmountVnd || lines.IsDefault || published.ValidLineCount != lines.Length)
+            {
+                return new(CommissionRecognitionStatus.Review);
+            }
+
+            var kind = receipt.Method switch
+            {
+                SimulatedPaymentMethod.Cash => CommissionRentEvidenceKind.ConfirmedCash,
+                SimulatedPaymentMethod.Transfer => CommissionRentEvidenceKind.VerifiedBankTransfer,
+                _ => CommissionRentEvidenceKind.Unverified
+            };
+            evidence = new(receipt.ProofId, key.Id, key.Version, kind, receipt.PaidAt, receipt.VerifiedAt, receipt.AmountVnd);
+        }
+
+        return ledger.Recognize(invoice, evidence, recordedAt, lines);
     }
 
     public SimulatedRentReceipt? FindReceipt(Guid invoiceId)
@@ -246,11 +275,12 @@ internal sealed partial class RentPaymentSimulator
             return Review(SimulatedPaymentReason.PendingReconciliation);
 
         return Recognize(new(invoice.Key, SimulatedPaymentMethod.Cash, confirmation.ReceivedVnd,
-            confirmedAt, confirmedAt, TransactionId: null, CashConfirmedBy: actor.Id, ConnectionId: null));
+            confirmedAt, confirmedAt, TransactionId: null, CashConfirmedBy: actor.Id, CashRequestId: confirmation.RequestId));
     }
 
     private SimulatedPaymentResult Recognize(SimulatedRentReceipt receipt, SimulatedTransferObservation? observation = null)
     {
+        receipt = receipt with { ProofId = Guid.NewGuid() };
         receipts.Add(receipt.Invoice.Id, receipt);
         editing.Remove(receipt.Invoice.Id);
         return new(SimulatedPaymentStatus.Recognized, SimulatedPaymentReason.None, receipt, observation);

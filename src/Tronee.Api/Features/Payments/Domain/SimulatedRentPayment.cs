@@ -107,8 +107,12 @@ internal sealed record SimulatedRentReceipt(
     DateTimeOffset VerifiedAt,
     string? TransactionId,
     Guid? CashConfirmedBy,
-    Guid? ConnectionId = null)
+    Guid? ConnectionId = null,
+    Guid? CashRequestId = null,
+    Guid ProofId = default)
 {
+    public override string ToString() => nameof(SimulatedRentReceipt);
+
     public string Currency => "VND";
     public string Mode => RentPaymentSimulator.Mode;
     public string SimulationLabel => RentPaymentSimulator.SimulationLabel;
