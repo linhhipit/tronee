@@ -34,7 +34,11 @@ internal sealed class CommissionSimulator
 
     // The snapshot, verification evidence and clock come from trusted synthetic callers.
     public CommissionRecognitionResult Recognize(CommissionInvoice invoice, CommissionRentEvidence evidence,
-        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines)
+        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines) =>
+        Recognize(invoice, evidence, recordedAt, lines, replayOnly: false);
+
+    internal CommissionRecognitionResult Recognize(CommissionInvoice invoice, CommissionRentEvidence evidence,
+        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, bool replayOnly)
     {
         if (!IsValidTime(recordedAt) || !TryOrderLines(lines, out var orderedLines))
         {
@@ -49,6 +53,9 @@ internal sealed class CommissionSimulator
                     ? new(CommissionRecognitionStatus.Replay, prior)
                     : new(CommissionRecognitionStatus.Review);
             }
+
+            if (replayOnly)
+                return new(CommissionRecognitionStatus.Review);
 
             if (!invoice.IsEffective || invoice.State != CommissionInvoiceState.Paid
                 || invoice.Origin is not (CommissionContractOrigin.Marketplace or CommissionContractOrigin.LandlordNative))

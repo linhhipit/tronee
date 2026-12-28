@@ -44,6 +44,66 @@ public sealed class CommissionReceiptTests
     }
 
     [Fact]
+    public void Pay07BZeroInvoiceCannotClaimIdentityButDisputesAnExistingTransfer()
+    {
+        var zero = NewInvoice() with { Status = SimulatedInvoiceStatus.NoPaymentRequired, FinalVnd = 0, Destination = null };
+        var independent = NewInvoice();
+        var payments = new RentPaymentSimulator([Rent, zero, independent]);
+        var ledger = new CommissionSimulator();
+        var original = Bank(Rent);
+        var variant = original with { Invoice = zero.Key, EventId = "sim_zero", HasVerifiedInvoiceAttribution = true };
+        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(variant).Reason);
+        Assert.Empty(payments.FindConflicts(original.Transfer.Key));
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, payments.RequestQr(Rent.Key, Rent.BillToUserId, Issued).Status);
+        var winner = payments.ObserveTransfer(original);
+        Assert.True(winner.NewlyRecognized);
+        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(variant).Reason);
+        Assert.Equal(variant, Assert.Single(payments.FindConflicts(original.Transfer.Key)));
+        Assert.Null(payments.FindReceipt(zero.Key.Id));
+        Assert.Equal(winner with { IsReplay = true }, payments.ObserveTransfer(original));
+        Assert.Equal(CommissionRecognitionStatus.Review,
+            payments.RecognizeCommission(ledger, Invoice, Verified, Lines).Status);
+
+        Assert.Equal(SimulatedCheckoutStatus.QrReady,
+            payments.RequestQr(independent.Key, independent.BillToUserId, Issued).Status);
+        Assert.True(payments.ObserveTransfer(Bank(independent, variant.EventId)).NewlyRecognized);
+        Assert.Equal(CommissionRecognitionStatus.Recorded,
+            payments.RecognizeCommission(ledger, Snapshot(independent), Verified, Lines).Status);
+        Assert.Single(ledger.Close(new(Owner, January), Close).Statement!.Lines);
+    }
+
+    [Fact]
+    public void Pay07BPreservesBothPaidReceiptsAndOnlyReplaysExistingCommission()
+    {
+        var other = NewInvoice();
+        var payments = Checkout(Rent, other);
+        var existing = new CommissionSimulator();
+        var fresh = new CommissionSimulator();
+        var bank = Bank(Rent);
+        var winner = payments.ObserveTransfer(bank);
+        var request = new SimulatedCashConfirmation(Guid.NewGuid(), other.Key, 3_000_000);
+        var cash = payments.ConfirmCash(new(Owner, true), request, Paid);
+        Assert.True(winner.NewlyRecognized && cash.NewlyRecognized);
+        var prior = payments.RecognizeCommission(existing, Invoice, Verified, Lines);
+        Assert.Equal(CommissionRecognitionStatus.Recorded, prior.Status);
+
+        var changed = bank with { Invoice = other.Key, HasVerifiedInvoiceAttribution = true };
+        Assert.Equal(SimulatedPaymentReason.EventConflict, payments.ObserveTransfer(changed).Reason);
+        Assert.Equal(cash with { IsReplay = true }, payments.ConfirmCash(new(Owner, true), request, Verified));
+        Assert.Same(winner.Receipt, payments.FindReceipt(Rent.Key.Id));
+        Assert.Same(cash.Receipt, payments.FindReceipt(other.Key.Id));
+        Assert.Equal(prior with { Status = CommissionRecognitionStatus.Replay },
+            payments.RecognizeCommission(existing, Invoice, Verified, Lines));
+        foreach (var invoice in new[] { Invoice, Snapshot(other) })
+        {
+            Assert.Equal(CommissionRecognitionStatus.Review,
+                payments.RecognizeCommission(fresh, invoice, Verified, Lines).Status);
+        }
+        Assert.Empty(fresh.Close(new(Owner, January), Close).Statement!.Lines);
+        Assert.Single(existing.Close(new(Owner, January), Close).Statement!.Lines);
+    }
+
+    [Fact]
     public void Pay01RequiresWinnerAndMatchingPublishedSnapshot()
     {
         var payments = Checkout(Rent);

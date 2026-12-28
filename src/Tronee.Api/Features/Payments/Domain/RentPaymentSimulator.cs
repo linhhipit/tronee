@@ -14,6 +14,9 @@ internal sealed partial class RentPaymentSimulator
     private readonly Dictionary<Guid, SimulatedRentReceipt> receipts = [];
     private readonly Dictionary<string, RecordedTransfer> events = new(StringComparer.Ordinal);
     private readonly Dictionary<SimulatedTransferKey, RecordedTransfer> transactions = [];
+    private readonly Dictionary<SimulatedTransferKey,
+        Dictionary<(SimulatedInvoiceVersion Invoice, SimulatedTransfer Transfer), SimulatedTransferObservation>> conflicts = [];
+    private readonly HashSet<Guid> blockedInvoices = [];
     private readonly Dictionary<(Guid ActorId, Guid RequestId), RecordedCash> cashRequests = [];
 
     public RentPaymentSimulator(IEnumerable<SimulatedRentInvoice> invoices)
@@ -37,6 +40,7 @@ internal sealed partial class RentPaymentSimulator
         DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines)
     {
         CommissionRentEvidence evidence;
+        bool replayOnly;
         lock (gate)
         {
             var key = new SimulatedInvoiceVersion(invoice.InvoiceId, invoice.Version);
@@ -48,6 +52,7 @@ internal sealed partial class RentPaymentSimulator
                 return new(CommissionRecognitionStatus.Review);
             }
 
+            replayOnly = blockedInvoices.Contains(key.Id);
             var kind = receipt.Method switch
             {
                 SimulatedPaymentMethod.Cash => CommissionRentEvidenceKind.ConfirmedCash,
@@ -57,13 +62,37 @@ internal sealed partial class RentPaymentSimulator
             evidence = new(receipt.ProofId, key.Id, key.Version, kind, receipt.PaidAt, receipt.VerifiedAt, receipt.AmountVnd);
         }
 
-        return ledger.Recognize(invoice, evidence, recordedAt, lines);
+        // Admission is decided at the rent snapshot. Never hold both simulators' locks.
+        return ledger.Recognize(invoice, evidence, recordedAt, lines, replayOnly);
     }
 
     public SimulatedRentReceipt? FindReceipt(Guid invoiceId)
     {
         lock (gate)
             return receipts.GetValueOrDefault(invoiceId);
+    }
+
+    internal ImmutableArray<SimulatedTransferObservation> FindConflicts(SimulatedTransferKey key)
+    {
+        lock (gate)
+            return conflicts.TryGetValue(key, out var variants) ? [.. variants.Values] : [];
+    }
+
+    private void RecordConflict(RecordedTransfer original, SimulatedTransferObservation observation)
+    {
+        var key = observation.Transfer.Key;
+        if (!conflicts.TryGetValue(key, out var variants))
+        {
+            variants = [];
+            conflicts.Add(key, variants);
+        }
+
+        // Keep the first evidence for each distinct report, independent of delivery ID and lookup time.
+        if (variants.TryAdd((observation.Invoice, observation.Transfer), observation))
+        {
+            blockedInvoices.Add(original.Input.Invoice.Id);
+            blockedInvoices.Add(observation.Invoice.Id);
+        }
     }
 
     public SimulatedPaymentResult ObserveTransfer(SimulatedTransferObservation observation)
@@ -85,6 +114,14 @@ internal sealed partial class RentPaymentSimulator
         {
             var invoice = invoices.GetValueOrDefault(observation.Invoice.Id);
             var problem = CheckInvoice(invoice, observation.Invoice);
+            // Event collisions still use the global event rule. Only the scoped transaction can freeze funds.
+            transactions.TryGetValue(transfer.Key, out var previousTransaction);
+            if (previousTransaction is not null &&
+                (previousTransaction.Input.Transfer != transfer || previousTransaction.Input.Invoice != observation.Invoice))
+            {
+                RecordConflict(previousTransaction, observation);
+            }
+
             if (problem == SimulatedPaymentReason.NoPaymentRequired)
                 return Reject(SimulatedPaymentReason.NoPaymentRequired);
 
@@ -98,7 +135,7 @@ internal sealed partial class RentPaymentSimulator
                 return replay;
             }
 
-            if (transactions.TryGetValue(transfer.Key, out var previousTransaction))
+            if (previousTransaction is not null)
             {
                 var replay = CheckTransactionReplay(previousTransaction, observation);
                 events.Add(observation.EventId, replay.IsReplay ? previousTransaction : new(observation, replay));
@@ -137,6 +174,9 @@ internal sealed partial class RentPaymentSimulator
             var qr = FindQr(key, record.Input.Transfer.Destination);
             if (qr is null || !qr.PendingTransfers.Contains(transferKey))
                 return Reject(SimulatedPaymentReason.InvalidInput);
+
+            if (blockedInvoices.Contains(key.Id))
+                return Review(SimulatedPaymentReason.PendingReconciliation, record.Input);
 
             if (CheckQrTransfer(qr, record.Input) is { } transferProblem)
             {

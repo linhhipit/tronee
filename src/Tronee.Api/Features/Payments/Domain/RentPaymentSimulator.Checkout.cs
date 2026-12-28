@@ -225,6 +225,7 @@ internal sealed partial class RentPaymentSimulator
         issuedQrs.GetValueOrDefault(invoiceId)?.Any(qr => qr.PendingTransfers.Count > 0) == true;
 
     private bool HasTransferAwaitingDisposition(Guid invoiceId) =>
+        blockedInvoices.Contains(invoiceId) ||
         transferReviews.Values.Any(review => review.Invoice.Id == invoiceId && !review.IsDismissed);
 
     private sealed record TransferReview(SimulatedInvoiceVersion Invoice, DateTimeOffset EvidenceAt,
