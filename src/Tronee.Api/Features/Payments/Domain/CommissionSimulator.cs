@@ -5,7 +5,7 @@ namespace Tronee.Api.Features.Payments.Domain;
 
 internal sealed record CommissionIssueIdentity(Guid InvoiceId, string InvoiceNumber, Guid RentalContractId,
     Guid BillToUserId, DateOnly BillingMonth, DateTimeOffset CreatedAt, int Revision, Guid IssuedByUserId,
-    DateTimeOffset IssuedAt, DateOnly DueDate);
+    DateTimeOffset IssuedAt, DateOnly DueDate, Guid? RoomId);
 
 internal sealed class CommissionSimulator
 {
