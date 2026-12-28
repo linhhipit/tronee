@@ -91,8 +91,8 @@ public sealed partial class InvoicePostgresTests
 
                 await WaitForBlockerAsync(probe, issuer.ProcessID, gate.ProcessID, issue, timeout.Token);
                 protectedPrice = await PropertyLockedAsync(probe, commit ? destination : original);
-                if (!commit)
-                    Assert.False(await PropertyLockedAsync(probe, destination));
+                Assert.False(await PropertyLockedAsync(probe, commit ? original : destination),
+                    "The property not supplying the electricity price was locked at the rental request lock.");
                 await hold.RollbackAsync();
             }
             catch
