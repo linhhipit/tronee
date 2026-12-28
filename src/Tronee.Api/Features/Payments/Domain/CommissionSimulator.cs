@@ -35,10 +35,10 @@ internal sealed class CommissionSimulator
     // The snapshot, verification evidence and clock come from trusted synthetic callers.
     public CommissionRecognitionResult Recognize(CommissionInvoice invoice, CommissionRentEvidence evidence,
         DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines) =>
-        Recognize(invoice, evidence, recordedAt, lines, replayOnly: false);
+        Recognize(invoice, evidence, recordedAt, lines, blocks: null);
 
     internal CommissionRecognitionResult Recognize(CommissionInvoice invoice, CommissionRentEvidence evidence,
-        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, bool replayOnly)
+        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, RentInvoiceBlocks? blocks)
     {
         if (!IsValidTime(recordedAt) || !TryOrderLines(lines, out var orderedLines))
         {
@@ -54,7 +54,7 @@ internal sealed class CommissionSimulator
                     : new(CommissionRecognitionStatus.Review);
             }
 
-            if (replayOnly)
+            if (blocks?.Contains(invoice.InvoiceId) == true)
                 return new(CommissionRecognitionStatus.Review);
 
             if (!invoice.IsEffective || invoice.State != CommissionInvoiceState.Paid
@@ -108,6 +108,10 @@ internal sealed class CommissionSimulator
             var source = new CommissionContribution(invoice, orderedLines, evidence, policy, destination,
                 original.BillingMonth, recordedAt, reason,
                 transactionDate > invoice.DueDate, exactRent, exactRent * (policy.RateBasisPoints / 10_000m));
+
+            // Recheck after calculation, immediately before the first ledger mutation.
+            if (blocks?.Contains(invoice.InvoiceId) == true)
+                return new(CommissionRecognitionStatus.Review);
 
             if (!openPeriods.TryGetValue(destination, out var contributions))
             {

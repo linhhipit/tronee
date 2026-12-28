@@ -16,7 +16,7 @@ internal sealed partial class RentPaymentSimulator
     private readonly Dictionary<SimulatedTransferKey, RecordedTransfer> transactions = [];
     private readonly Dictionary<SimulatedTransferKey,
         Dictionary<(SimulatedInvoiceVersion Invoice, SimulatedTransfer Transfer), SimulatedTransferObservation>> conflicts = [];
-    private readonly HashSet<Guid> blockedInvoices = [];
+    private readonly RentInvoiceBlocks blockedInvoices = new();
     private readonly Dictionary<(Guid ActorId, Guid RequestId), RecordedCash> cashRequests = [];
 
     public RentPaymentSimulator(IEnumerable<SimulatedRentInvoice> invoices)
@@ -40,7 +40,6 @@ internal sealed partial class RentPaymentSimulator
         DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines)
     {
         CommissionRentEvidence evidence;
-        bool replayOnly;
         lock (gate)
         {
             var key = new SimulatedInvoiceVersion(invoice.InvoiceId, invoice.Version);
@@ -52,7 +51,6 @@ internal sealed partial class RentPaymentSimulator
                 return new(CommissionRecognitionStatus.Review);
             }
 
-            replayOnly = blockedInvoices.Contains(key.Id);
             var kind = receipt.Method switch
             {
                 SimulatedPaymentMethod.Cash => CommissionRentEvidenceKind.ConfirmedCash,
@@ -62,8 +60,8 @@ internal sealed partial class RentPaymentSimulator
             evidence = new(receipt.ProofId, key.Id, key.Version, kind, receipt.PaidAt, receipt.VerifiedAt, receipt.AmountVnd);
         }
 
-        // Admission is decided at the rent snapshot. Never hold both simulators' locks.
-        return ledger.Recognize(invoice, evidence, recordedAt, lines, replayOnly);
+        // Pass the live block state without holding the rent lock while waiting for the ledger.
+        return ledger.Recognize(invoice, evidence, recordedAt, lines, blockedInvoices);
     }
 
     public SimulatedRentReceipt? FindReceipt(Guid invoiceId)
@@ -90,8 +88,7 @@ internal sealed partial class RentPaymentSimulator
         // Keep the first evidence for each distinct report, independent of delivery ID and lookup time.
         if (variants.TryAdd((observation.Invoice, observation.Transfer), observation))
         {
-            blockedInvoices.Add(original.Input.Invoice.Id);
-            blockedInvoices.Add(observation.Invoice.Id);
+            blockedInvoices.Block(original.Input.Invoice.Id, observation.Invoice.Id);
         }
     }
 
@@ -406,4 +403,14 @@ internal sealed partial class RentPaymentSimulator
     }
 
     private sealed record RecordedCash(SimulatedCashConfirmation Input, SimulatedPaymentResult Result);
+}
+
+// Rent serializes writers under its lock. Publish both IDs together for lock-free ledger reads.
+internal sealed class RentInvoiceBlocks
+{
+    private volatile ImmutableHashSet<Guid> blocked = ImmutableHashSet<Guid>.Empty;
+
+    public bool Contains(Guid invoiceId) => blocked.Contains(invoiceId);
+
+    public void Block(Guid original, Guid reported) => blocked = blocked.Add(original).Add(reported);
 }

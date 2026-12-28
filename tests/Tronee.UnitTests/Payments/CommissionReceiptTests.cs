@@ -43,6 +43,55 @@ public sealed class CommissionReceiptTests
         return payments;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pay07BRechecksConflictAfterWaitingForLedger(bool useCashReceipt)
+    {
+        var other = NewInvoice();
+        var payments = Checkout(Rent, other);
+        var ledger = new CommissionSimulator();
+        var bank = Bank(Rent);
+        Assert.True(payments.ObserveTransfer(bank).NewlyRecognized);
+        Assert.True(payments.ConfirmCash(new(Owner, true), new(Guid.NewGuid(), other.Key, 3_000_000), Paid).NewlyRecognized);
+        var invoice = useCashReceipt ? Snapshot(other) : Invoice;
+        CommissionRecognitionResult Record() => payments.RecognizeCommission(ledger, invoice, Verified, Lines);
+
+        // Hold only the ledger to put the conflict between receipt lookup and admission.
+        var gate = (Lock)typeof(CommissionSimulator).GetField("gate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(ledger)!;
+        CommissionRecognitionResult? result = null;
+        Exception? failure = null;
+        var worker = new Thread(() => failure = Xunit.Record.Exception(() => { result = Record(); }))
+        {
+            IsBackground = true
+        };
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            lock (gate)
+            {
+                worker.Start();
+                Assert.True(SpinWait.SpinUntil(() => worker.ThreadState.HasFlag(ThreadState.WaitSleepJoin), timeout));
+                var conflict = bank with { Invoice = other.Key, HasVerifiedInvoiceAttribution = true };
+                Assert.Equal(SimulatedPaymentReason.EventConflict, payments.ObserveTransfer(conflict).Reason);
+                Assert.Equal(CommissionRecognitionStatus.Review, Record().Status);
+            }
+        }
+        finally
+        {
+            Assert.True(worker.Join(timeout));
+        }
+
+        Assert.Null(failure);
+        Assert.Equal(CommissionRecognitionStatus.Review, result!.Status);
+        Assert.Null(result.Contribution);
+        Assert.Equal(CommissionRecognitionStatus.Review, Record().Status);
+        var statement = ledger.Close(new(Owner, January), Close).Statement!;
+        Assert.Empty(statement.Lines);
+        Assert.Equal(0, statement.AmountVnd);
+    }
+
     [Fact]
     public void Pay07BZeroInvoiceCannotClaimIdentityButDisputesAnExistingTransfer()
     {
