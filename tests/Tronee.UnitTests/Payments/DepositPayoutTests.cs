@@ -171,6 +171,48 @@ public sealed class DepositPayoutTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pay11LateSuccessAfterFailureFreezesAllocationWithoutDoubleCounting(bool retrySucceeded)
+    {
+        var ledger = Split();
+        var first = Attempt(tenant);
+        var retry = Attempt(tenant);
+        var other = Attempt(landlord);
+        var retryStatus = retrySucceeded ? Succeeded : Pending;
+        Assert.Equal(Applied, ledger.RecordAttempt(first, false));
+        Assert.Equal(Applied, ledger.Observe(first, Failed, 300, false));
+        Assert.Equal(Applied, ledger.RecordAttempt(retry, false));
+        Assert.Equal(Applied, ledger.Observe(retry, retryStatus, 700, false));
+        Assert.Equal(Applied, ledger.RecordAttempt(other, false));
+        Assert.Equal(Applied, ledger.Observe(other, Succeeded, null, false));
+        Assert.Equal(retrySucceeded, ledger.AllocationComplete);
+        Assert.False(ledger.RequiresReview);
+
+        Assert.Equal(Conflict, ledger.Observe(first, Succeeded, 300, false));
+        Assert.True(ledger.RequiresReview);
+        Assert.False(ledger.AllocationComplete);
+        Assert.Equal(Blocked, ledger.RecordAttempt(Attempt(landlord), false));
+        Assert.Equal(Blocked, ledger.Observe(other, Succeeded, 100, false));
+        Assert.Equal(Blocked, ledger.Observe(retry, Succeeded, 700, false));
+        Assert.Equal(retrySucceeded ? 5_000_000 : 500_000, ledger.Paid);
+        Assert.Equal(3, ledger.Attempts.Count);
+        Assert.Contains(new PayoutObservation(first, Failed, 300), ledger.Attempts);
+        Assert.Contains(new PayoutObservation(retry, retryStatus, 700), ledger.Attempts);
+        Assert.Contains(new PayoutObservation(other, Succeeded, null), ledger.Attempts);
+    }
+
+    [Fact]
+    public void PayoutStringsExposeOnlyTypeNames()
+    {
+        var attempt = Attempt(tenant);
+        var observation = new PayoutObservation(attempt, Succeeded, 700);
+        Assert.Equal(nameof(ApprovedPayout), tenant.ToString());
+        Assert.Equal(nameof(PayoutAttempt), attempt.ToString());
+        Assert.Equal(nameof(PayoutObservation), observation.ToString());
+    }
+
     [Fact]
     public void Pay07BStopsEvenReplayOrLateFeeWhileBlocked()
     {

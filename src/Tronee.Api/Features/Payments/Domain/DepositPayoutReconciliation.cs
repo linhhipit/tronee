@@ -1,11 +1,21 @@
 namespace Tronee.Api.Features.Payments.Domain;
 
-internal readonly record struct ApprovedPayout(Guid PartId, Guid RecipientId, decimal Amount);
-internal readonly record struct PayoutAttempt(Guid DepositId, Guid ProposalId, ApprovedPayout Part, Guid AttemptId);
+internal readonly record struct ApprovedPayout(Guid PartId, Guid RecipientId, decimal Amount)
+{
+    public override string ToString() => nameof(ApprovedPayout);
+}
+
+internal readonly record struct PayoutAttempt(Guid DepositId, Guid ProposalId, ApprovedPayout Part, Guid AttemptId)
+{
+    public override string ToString() => nameof(PayoutAttempt);
+}
 
 internal enum PayoutStatus { Pending, Unknown, Failed, Succeeded }
 internal enum PayoutChange { Invalid, Blocked, Conflict, Replay, Applied }
-internal readonly record struct PayoutObservation(PayoutAttempt Attempt, PayoutStatus Status, decimal? Fee);
+internal readonly record struct PayoutObservation(PayoutAttempt Attempt, PayoutStatus Status, decimal? Fee)
+{
+    public override string ToString() => nameof(PayoutObservation);
+}
 
 // One approved, reserved allocation. A trusted caller serializes reports, supplies current
 // PAY-07B holds and owns durable uniqueness across allocations. No payment is issued here.
