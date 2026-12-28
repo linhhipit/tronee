@@ -83,6 +83,9 @@ internal sealed class InvoiceBasis
             invoice.CancelledAt is not null || invoice.CancellationReason is not null)
             return null;
 
+        // PeriodEnd is exclusive. The boundary after December 9999 has no DateOnly value.
+        var month = invoice.BillingMonth;
+        var monthEnd = month.DayNumber + DateTime.DaysInMonth(month.Year, month.Month);
         var lines = new SortedDictionary<Guid, Line>();
         var exact = default(ExactNumber);
         var displayed = BigInteger.Zero;
@@ -92,6 +95,7 @@ internal sealed class InvoiceBasis
         {
             if (item is null || item.Id == Guid.Empty || item.InvoiceId != invoice.Id || item.Revision != invoice.Revision ||
                 (item.ItemType == InvoiceItemType.Service) != item.ServiceTypeId.HasValue ||
+                item.PeriodStart < month || item.PeriodEnd.DayNumber > monthEnd ||
                 item.ServiceTypeId == Guid.Empty || string.IsNullOrWhiteSpace(item.DescriptionSnapshot) ||
                 item.Amount != decimal.Truncate(item.Amount) || ReadAmount(item) is not { } amount ||
                 !HasValidSign(item.ItemType, amount) ||
@@ -148,7 +152,6 @@ internal sealed class InvoiceBasis
 
     private static ExactNumber? ReadQuantity(InvoiceItemRow item)
     {
-        const int fractionDigits = 10; // InvoiceItemRow.From
         var details = item.Details;
         var text = details.Quantity.AsSpan();
         if (text.StartsWith("+"))
@@ -164,8 +167,12 @@ internal sealed class InvoiceBasis
             return null;
 
         fraction = fraction.TrimEnd('0');
-        if (fraction.Length > fractionDigits)
+        if (fraction.Length > InvoiceItemRow.QuantityFractionDigits)
             return null;
+
+        if (item.ItemType is InvoiceItemType.Surcharge or InvoiceItemType.Deduction)
+            return details.Unit.Length == 0 && details.Inputs.StartReading is null &&
+                whole.TrimStart('0').SequenceEqual("1") && fraction.IsEmpty ? new ExactNumber(1, 1) : null;
 
         var quantity = InvoiceItemRow.Decimal(details.Quantity);
         if (details.Inputs is { StartReading: { } start, EndReading: { } end })
@@ -185,7 +192,7 @@ internal sealed class InvoiceBasis
         {
             // Recover a candidate count, then check the writer's rounded representation below.
             var people = (new ExactNumber(months.Denominator, months.Numerator) * quantity).RoundToWholeVnd();
-            if (people < 1 || people > 100)
+            if (people < 1 || people > InvoiceCalculation.MaxOccupants)
                 return null;
 
             exact = new(months.Numerator * people, months.Denominator);
@@ -193,7 +200,7 @@ internal sealed class InvoiceBasis
         else if (details.Unit != InvoiceUnits.Month)
             return null;
 
-        return InvoiceItemRow.Decimal(exact.ToDecimalText(fractionDigits)) == quantity ? exact : null;
+        return InvoiceItemRow.Decimal(exact.ToDecimalText(InvoiceItemRow.QuantityFractionDigits)) == quantity ? exact : null;
     }
 
     private static ExactNumber? ReadAmount(InvoiceItemRow item)
@@ -212,10 +219,7 @@ internal sealed class InvoiceBasis
             if (!HasValidPrice(details.UnitPrice, item.ItemType))
                 return null;
 
-            if (item.ItemType is InvoiceItemType.Rent or InvoiceItemType.Service)
-                return ReadQuantity(item) * InvoiceItemRow.Decimal(details.UnitPrice);
-
-            return item.ExactAmount();
+            return ReadQuantity(item) * InvoiceItemRow.Decimal(details.UnitPrice);
         }
         catch (Exception error) when (error is InvalidOperationException or FormatException or OverflowException or ArgumentOutOfRangeException)
         {

@@ -4,7 +4,7 @@ namespace Tronee.Api.Features.Billing.Domain;
 
 internal static class InvoiceCalculation
 {
-    private const int MaxOccupants = 100;
+    internal const int MaxOccupants = 100;
 
     // The caller supplies verified obligations for this property. Usage and included-service
     // keys are the service type IDs in Guid "D" format.

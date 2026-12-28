@@ -135,4 +135,111 @@ public sealed class InvoiceBasisPriceTests
             Row(Deduction, "-10.9900", -11), Row(Service, "30", 30));
         Assert.Equal(new ExactNumber(1, 3000), Assert.Single(basis.Lines, line => line.ItemType == Rent).ExactAmount);
     }
+
+    [Theory]
+    [InlineData("abc", "", null, null)]
+    [InlineData("2", "", null, null)]
+    [InlineData("1.00000000000000000000000000000001", "", null, null)]
+    [InlineData("0.99999999999999999999999999999999", "", null, null)]
+    [InlineData("1", " ", null, null)]
+    [InlineData("1", "", "0", "1")]
+    public void RejectsInvalidAdjustmentShape(string quantity, string unit, string? start, string? end)
+    {
+        var rent = Row(Rent, "30", 30);
+        foreach (var row in new[] { Row(Surcharge, "10.25", 10), Row(Deduction, "-10.25", -10) })
+        {
+            var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, row]);
+            Assert.NotNull(issued);
+            var changed = row with { Details = new(quantity, unit, row.Details.UnitPrice, new(start, end)) };
+            Assert.Null(Verify(issued, Invoice, Revision, [rent, changed]));
+            Assert.Null(IssueSnapshot.Capture(Invoice, Revision, [rent, changed]));
+        }
+    }
+
+    [Theory]
+    [InlineData("1.0000")]
+    [InlineData("+0001.00000000000000000000000000000000")]
+    public void AcceptsEquivalentAdjustmentQuantityButKeepsOriginalEvidence(string quantity)
+    {
+        var rent = Row(Rent, "30", 30);
+        var row = Row(Deduction, "-.25", 0);
+        var changed = row with { Details = row.Details with { Quantity = quantity } };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, row]);
+        Assert.NotNull(issued);
+        Assert.Null(Verify(issued, Invoice, Revision, [rent, changed]));
+        Accept(rent, changed);
+    }
+
+    [Theory]
+    [InlineData("Surcharge", true)]
+    [InlineData("Surcharge", false)]
+    [InlineData("Deduction", true)]
+    [InlineData("Deduction", false)]
+    [InlineData("Service", true)]
+    [InlineData("Service", false)]
+    [InlineData("Rent", true)]
+    [InlineData("Rent", false)]
+    public void RejectsLineOutsideLeapFebruaryWithUnchangedAmounts(string kind, bool before)
+    {
+        var invoice = Invoice with { BillingMonth = new(2024, 2, 1) };
+        var rows = new[]
+        {
+            Row(Rent, "2900", 2900),
+            Row(Service, "1", 29) with { Details = new("29", "kWh", "1", new("0", "29")) },
+            Row(Surcharge, "10.45", 11),
+            Row(Deduction, "-2.60", -3)
+        }.Select(row => row with { PeriodStart = invoice.BillingMonth, PeriodEnd = new(2024, 3, 1) }).ToArray();
+        var issued = IssueSnapshot.Capture(invoice, Revision, rows);
+        Assert.NotNull(Verify(issued, invoice, Revision, rows));
+
+        var index = Array.FindIndex(rows, row => row.ItemType.ToString() == kind);
+        var line = rows[index];
+        // Move rent by a whole leap cycle so the monthly quantity remains exactly one.
+        rows[index] = line.ItemType == Rent
+            ? line with { PeriodStart = line.PeriodStart.AddYears(before ? -4 : 4), PeriodEnd = line.PeriodEnd.AddYears(before ? -4 : 4) }
+            : before ? line with { PeriodStart = new(2024, 1, 31) } : line with { PeriodEnd = new(2024, 3, 2) };
+        Assert.Equal(line.ExactAmount(), rows[index].ExactAmount());
+        Assert.Null(Verify(issued, invoice, Revision, rows));
+        Assert.Null(IssueSnapshot.Capture(invoice, Revision, rows));
+    }
+
+    [Theory]
+    [InlineData(-1, 30)]
+    [InlineData(0, 31)]
+    public void RejectsServiceBeyondBillingMonthEvenWithUnchangedUsage(int start, int end)
+    {
+        var row = Row(Service, "10", 10) with { Details = new("1", "kWh", "10", new("0", "1")) };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [row]);
+        Assert.NotNull(issued);
+        var changed = row with { PeriodStart = Month.AddDays(start), PeriodEnd = Month.AddDays(end) };
+        Assert.Null(Verify(issued, Invoice, Revision, [changed]));
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, [changed]));
+    }
+
+    [Theory]
+    [InlineData(InvoiceUnits.Month)]
+    [InlineData(InvoiceUnits.PersonMonth)]
+    public void RejectsFullServiceMonthFromAnotherPeriod(string unit)
+    {
+        var row = Row(Service, "10", 10) with { Details = new("1", unit, "10", new(null, null)) };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [row]);
+        Assert.NotNull(issued);
+        var changed = row with { PeriodStart = Month.AddMonths(1), PeriodEnd = Month.AddMonths(2) };
+        Assert.Null(Verify(issued, Invoice, Revision, [changed]));
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, [changed]));
+    }
+
+    [Fact]
+    public void AcceptsPartialServiceInLastRepresentableMonth()
+    {
+        var invoice = Invoice with { BillingMonth = new(9999, 12, 1) };
+        var row = Row(Service, "31", 30) with
+        {
+            PeriodStart = invoice.BillingMonth,
+            PeriodEnd = DateOnly.MaxValue,
+            Details = new("0.9677419355", InvoiceUnits.Month, "31", new(null, null))
+        };
+        var issued = IssueSnapshot.Capture(invoice, Revision, [row]);
+        Assert.NotNull(Verify(issued, invoice, Revision, [row]));
+    }
 }
