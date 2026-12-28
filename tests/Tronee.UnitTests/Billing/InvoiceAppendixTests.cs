@@ -1,3 +1,4 @@
+using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Rental.Application;
@@ -85,6 +86,99 @@ public sealed class InvoiceAppendixTests
         Assert.True(InvoiceStore.HasChangedTerms(f.Contract, today));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_an_open_unpaid_edit_with_the_original_payer_can_be_recovered_after_an_applied_change(bool transfer)
+    {
+        var (f, service) = await SignedContract();
+        AppendixChanges changes = transfer
+            ? new(Transfer: new(f.Other, Effective, new(2_000_000m, 0, 0), []))
+            : new(MonthlyRent: 4_000_000m);
+        var appendix = (await service.CreateAsync(f.Id, f.Landlord, Effective, changes))!;
+        await service.SignAsync(f.Id, appendix.Id, f.Landlord);
+        await service.SignAsync(f.Id, appendix.Id, f.Tenant);
+        if (transfer)
+            await service.SignAsync(f.Id, appendix.Id, f.Other);
+        f.Clock.Now = Midnight;
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
+        var contract = f.Contract!;
+        Assert.Equal(transfer ? f.Other : f.Tenant, contract.PrimaryTenantUserId);
+        var invoice = new InvoiceRow
+        {
+            InvoiceNumber = "HD1",
+            BillToUserId = contract.PrimaryTenantUserId,
+            Status = InvoiceStatus.Unpaid,
+            EditingStartedAt = Midnight.AddSeconds(-1)
+        };
+
+        foreach (var action in new[] { InvoiceAction.Begin, InvoiceAction.Discard })
+        {
+            Assert.Equal(!transfer, InvoiceIssuing.TermsAllowEdit(contract, invoice, action));
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice with { EditingStartedAt = null }, action));
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice with { BillToUserId = transfer ? f.Tenant : f.Other }, action));
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice with { Status = InvoiceStatus.Paid }, action));
+        }
+        foreach (var action in new[] { InvoiceAction.Preview, InvoiceAction.Publish, InvoiceAction.Cancel })
+            Assert.False(InvoiceIssuing.TermsAllowEdit(contract, invoice, action));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task Recovering_an_edit_follows_the_last_transfer_of_that_invoice(bool restoreRent, bool returnInvoice, bool discard)
+    {
+        var policy = new AppendixPolicy();
+        var (f, service) = await SignedContract(policy);
+        f.Clock.Now = Midnight.AddDays(-2);
+        var x = new InvoiceRow
+        {
+            Id = Guid.NewGuid(),
+            InvoiceNumber = "X",
+            RentalContractId = f.Id,
+            BillingMonth = new(2027, 3, 1),
+            BillToUserId = f.Tenant,
+            Status = InvoiceStatus.Unpaid,
+            EditingStartedAt = f.Clock.Now.AddHours(-1)
+        };
+        var y = x with { Id = Guid.NewGuid(), InvoiceNumber = "Y", BillingMonth = new(2027, 2, 1) };
+        policy.Invoices = [new(x.Id, f.Id, f.Tenant, true, x.BillingMonth, 3_000_000m)];
+
+        async Task Transfer(int days, Guid incoming, decimal? rent, Guid[] invoices)
+        {
+            var day = Effective.AddDays(days);
+            var changes = new AppendixChanges(MonthlyRent: rent, Transfer: new(incoming, day, new(2_000_000m, 0, 0), invoices));
+            var appendix = (await service.CreateAsync(f.Id, f.Landlord, day, changes))!;
+            await service.SignAsync(f.Id, appendix.Id, f.Landlord);
+            await service.SignAsync(f.Id, appendix.Id, f.Contract!.PrimaryTenantUserId);
+            await service.SignAsync(f.Id, appendix.Id, incoming);
+            f.Clock.Now = Midnight.AddDays(days);
+            Assert.Equal(AppendixStatus.Applied, Assert.Single(await service.ApplyDueAsync(f.Id)).Status);
+        }
+
+        await Transfer(0, f.Other, 4_000_000m, [x.Id]);
+        Assert.Equal(f.Other, f.Contract!.InvoiceResponsibleUser(x.Id, x.BillToUserId));
+        await Transfer(7, f.Tenant, restoreRent ? 3_000_000m : null, returnInvoice ? [x.Id] : []);
+
+        var contract = f.Contract!;
+        Assert.Equal(x.BillToUserId, contract.PrimaryTenantUserId);
+        Assert.Equal(restoreRent, contract.Terms == contract.Source.Terms);
+        Assert.Equal(returnInvoice ? f.Tenant : f.Other, contract.InvoiceResponsibleUser(x.Id, x.BillToUserId));
+        Assert.Equal(f.Tenant, contract.InvoiceResponsibleUser(y.Id, y.BillToUserId));
+        var action = discard ? InvoiceAction.Discard : InvoiceAction.Begin;
+        Assert.Equal(restoreRent, InvoiceIssuing.TermsAllowEdit(contract, x with { EditingStartedAt = null }, action));
+        Assert.True(InvoiceIssuing.TermsAllowEdit(contract, y, action));
+        foreach (var other in new[] { InvoiceAction.Cancel, InvoiceAction.Preview, InvoiceAction.Publish })
+            Assert.Equal(restoreRent, InvoiceIssuing.TermsAllowEdit(contract, x, other));
+        Assert.Equal(returnInvoice, InvoiceIssuing.TermsAllowEdit(contract, x, action));
+    }
+
     private static async Task<(ContractFixture, ContractAppendixService, Guid)> AwaitingDocument()
     {
         var (f, service) = await SignedContract(new AppendixPolicy { DelayOnce = true });
@@ -145,7 +239,9 @@ public sealed class InvoiceAppendixTests
         public Task<bool> CanCommitEndDateAsync(Guid rentalRequestId, RentalTarget target, DateOnly start, DateOnly endExclusive,
             CancellationToken cancellationToken) => Task.FromResult(true);
 
+        public TransferInvoice[] Invoices { get; set; } = [];
+
         public TenantTransferFacts GetTransferFacts(IRentalTransaction rental, Guid rentalRequestId, Guid depositId,
-            IReadOnlyList<Guid> invoiceIds) => new(2_000_000m, []);
+            IReadOnlyList<Guid> invoiceIds) => new(2_000_000m, Invoices.Where(i => invoiceIds.Contains(i.InvoiceId)).ToArray());
     }
 }
