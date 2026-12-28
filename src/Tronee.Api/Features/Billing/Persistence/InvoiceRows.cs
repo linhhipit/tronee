@@ -106,7 +106,7 @@ internal sealed record InvoiceItemRow
     private ExactNumber Reading(string text) =>
         ExactNumber.TryParseReading(new(text), out var value) ? value : throw Corrupt();
 
-    private static decimal Decimal(string text) =>
+    internal static decimal Decimal(string text) =>
         decimal.Parse(text, NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
 
     private InvalidOperationException Corrupt() => new($"Invoice item {Id} does not hold the values of a calculated line.");

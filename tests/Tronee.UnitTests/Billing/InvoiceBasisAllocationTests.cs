@@ -31,6 +31,115 @@ public sealed class InvoiceBasisAllocationTests
     };
 
     [Fact]
+    public void RejectsTwoDongAboveFloorCompensatedByOneBelowFloor()
+    {
+        var rows = Calculate(10.4m, 20.6m);
+        Assert.Equal([10m, 21m], rows.Select(row => row.Amount));
+        Assert.NotNull(IssueSnapshot.Capture(Invoice, Revision, rows));
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision,
+            [rows[0] with { Amount = 12 }, rows[1] with { Amount = 19 }]));
+    }
+
+    [Theory]
+    [InlineData("1250", 0)]
+    [InlineData("1250.1", 1)]
+    public void KeepsUnchangedMeterAndSmallConsumptionDisplayingZero(string end, int tenths)
+    {
+        var rows = MeterRows(end);
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        var basis = Verify(issued, Invoice, Revision, rows);
+        Assert.NotNull(basis);
+        var service = Assert.Single(basis.Lines, line => line.ItemType == Service);
+        Assert.Equal(0, service.Amount);
+        Assert.Equal(new ExactNumber(tenths, 10), service.ExactAmount);
+    }
+
+    [Theory]
+    [InlineData("0.00")]
+    [InlineData("-1.00")]
+    [InlineData("0.001")]
+    [InlineData("1000000000000.00")]
+    [InlineData("1,00")]
+    public void RejectsInvalidMeterPriceEvenWhenExactAmountStaysZero(string price)
+    {
+        var rows = MeterRows("1250");
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        Assert.NotNull(issued);
+        rows[1] = rows[1] with { Details = rows[1].Details with { UnitPrice = price } };
+        Assert.Null(Verify(issued, Invoice, Revision, rows));
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, rows));
+    }
+
+    [Theory]
+    [InlineData(InvoiceUnits.Month, "1", "0")]
+    [InlineData(InvoiceUnits.Month, "0", "0.10")]
+    [InlineData(InvoiceUnits.Month, "-1", "0.10")]
+    [InlineData(InvoiceUnits.Month, "0,1", "0.10")]
+    [InlineData(InvoiceUnits.PersonMonth, "0", "0.10")]
+    [InlineData(InvoiceUnits.PersonMonth, "-1", "-0.10")]
+    public void RejectsInvalidNonMeterInputsEvenWithBalancedShares(string unit, string quantity, string price)
+    {
+        var rows = Calculate(10, 0.1m);
+        rows[1] = rows[1] with
+        {
+            ItemType = Service,
+            ServiceTypeId = Guid.NewGuid(),
+            Details = new("1", unit, "0.10", new(null, null))
+        };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        Assert.NotNull(issued);
+        rows[1] = rows[1] with { Details = rows[1].Details with { Quantity = quantity, UnitPrice = price } };
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, rows));
+        Assert.Null(Verify(issued, Invoice, Revision, rows));
+    }
+
+    [Theory]
+    [InlineData(InvoiceUnits.Month)]
+    [InlineData(InvoiceUnits.PersonMonth)]
+    public void KeepsExactServiceForOneDayDespiteShortenedQuantity(string unit)
+    {
+        var rows = Calculate(300, 0.1m, days: 1);
+        rows[1] = rows[1] with
+        {
+            ItemType = Service,
+            ServiceTypeId = Guid.NewGuid(),
+            Details = new("0.0333333333", unit, "3.00", new(null, null))
+        };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        var basis = Verify(issued, Invoice, Revision, rows);
+        Assert.NotNull(basis);
+        Assert.Equal(new ExactNumber(1, 10), Assert.Single(basis.Lines, line => line.ItemType == Service).ExactAmount);
+    }
+
+    [Fact]
+    public void RejectsFallingMeterWithNegativePriceEvenWhenProductMatches()
+    {
+        var rows = MeterRows("1250.1");
+        var issued = IssueSnapshot.Capture(Invoice, Revision, rows);
+        Assert.NotNull(issued);
+        var details = rows[1].Details;
+        rows[1] = rows[1] with { Details = details with { UnitPrice = "-1.00", Inputs = new("1250.1", "1250") } };
+        Assert.Equal(new ExactNumber(1, 10), rows[1].ExactAmount());
+        Assert.Null(Verify(issued, Invoice, Revision, rows));
+        Assert.Null(IssueSnapshot.Capture(Invoice, Revision, rows));
+    }
+
+    private static InvoiceItemRow[] MeterRows(string end)
+    {
+        var property = Guid.NewGuid();
+        var meter = Guid.NewGuid();
+        var source = new InvoiceSource(property, Month,
+            [new(Invoice.BillToUserId, Month, Month.AddMonths(1), 10, 1, 5)], 5,
+            [new(property, meter, 1, Month, null, Issued.AddMonths(-2), ServicePricing.MeterReading)],
+            new Dictionary<Guid, BilledServiceType> { [meter] = new("Power", "kWh") });
+        var draft = InvoiceDraft.Create(source, [new(meter, "1250", end)], []);
+        Assert.Equal(InvoiceCalculationState.Ready, draft.Calculation.State);
+        var rows = draft.Lines.Select(line => InvoiceItemRow.From(line, Guid.NewGuid(), Invoice.Id, Invoice.Revision)).ToArray();
+        Assert.Equal(Service, rows[1].ItemType);
+        return rows;
+    }
+
+    [Fact]
     public void RejectsCompensatingChangesToWholeAmountsAtCapture()
     {
         var rows = Calculate(2_500_000, 500_000);

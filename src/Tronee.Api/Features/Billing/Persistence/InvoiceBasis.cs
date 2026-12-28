@@ -122,6 +122,15 @@ internal sealed class InvoiceBasis
 
         try
         {
+            if (item.ItemType == InvoiceItemType.Service)
+            {
+                if (InvoiceMoney.ValidateInput(InvoiceItemRow.Decimal(details.UnitPrice)) is not null)
+                    return null;
+                // Only a meter can have zero usage. The shortened quantity checks sign, never the amount.
+                if (inputs.StartReading is null && InvoiceItemRow.Decimal(details.Quantity) <= 0)
+                    return null;
+            }
+
             return item.ExactAmount();
         }
         catch (Exception error) when (error is InvalidOperationException or FormatException or OverflowException or ArgumentOutOfRangeException)
