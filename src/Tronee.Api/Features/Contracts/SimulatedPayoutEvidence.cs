@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Tronee.Api.Features.Rental.Application;
 
 namespace Tronee.Api.Features.Contracts;
@@ -25,19 +26,20 @@ internal sealed record SimulatedPayoutEvidence(Guid ContractId, Guid DepositId, 
     string AggregateReference, bool FullSettlement, bool FinanciallyBlocked, bool RequiresReview,
     IReadOnlyList<SimulatedPayoutPart> Parts)
 {
-    internal bool Matches(Guid contractId, Guid depositId, DepositProposal proposal)
+    internal ImmutableHashSet<SimulatedCredit>? ValidateCredits(Guid contractId, Guid depositId, DepositProposal proposal)
     {
         if (ContractId != contractId || DepositId != depositId || ProposalId != proposal.Id ||
             !FullSettlement || FinanciallyBlocked || RequiresReview || string.IsNullOrWhiteSpace(AggregateReference) ||
-            Parts is not { Count: > 0 } || Parts.Count != proposal.Allocations.Count)
+            Parts is not { Count: var count } || count <= 0 || count != proposal.Allocations.Count)
         {
-            return false;
+            return null;
         }
 
         var remaining = proposal.Allocations.ToHashSet();
         var parts = new HashSet<Guid>();
         var attempts = new HashSet<Guid>();
         var receipts = new HashSet<string>(StringComparer.Ordinal) { AggregateReference };
+        var credits = ImmutableHashSet.CreateBuilder<SimulatedCredit>();
         foreach (var part in Parts)
         {
             if (part?.Credit is not { Status: SimulatedCreditStatus.Succeeded } credit ||
@@ -47,10 +49,12 @@ internal sealed record SimulatedPayoutEvidence(Guid ContractId, Guid DepositId, 
                 !remaining.Remove(part.Approved) || credit.RecipientUserId != part.Approved.RecipientUserId ||
                 credit.AmountReceived != part.Approved.Amount)
             {
-                return false;
+                return null;
             }
+
+            credits.Add(credit with { });
         }
 
-        return remaining.Count == 0;
+        return remaining.Count == 0 ? credits.ToImmutable() : null;
     }
 }

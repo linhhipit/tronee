@@ -295,6 +295,79 @@ public sealed class HandoverApprovalTests
         Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>());
     }
 
+    [Theory]
+    [InlineData("swap receipts")]
+    [InlineData("receipt")]
+    [InlineData("attempt")]
+    [InlineData("part")]
+    [InlineData("swap recipients")]
+    public async Task Replay_requires_the_original_credit_links_even_if_the_source_mutates_its_array(string change)
+    {
+        var (f, service, _, id) = await ApprovedAsync(split: true);
+        await service.StartSimulatedPayoutAsync(f.Id, id);
+        var source = SplitEvidence(f, id);
+        var full = source.Evidence!;
+        var parts = Assert.IsType<SimulatedPayoutPart[]>(full.Parts);
+        var tenant = parts[0];
+        var owner = parts[1];
+        var credit = tenant.Credit!;
+        var other = owner.Credit!;
+        source.Evidence = full with { Parts = new SinglePassParts(parts) };
+        var events = f.Events.ToArray();
+        var proposal = f.Contract!.CurrentProposal!;
+        var description = proposal.ToString();
+        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);
+        Assert.Equal(description, proposal.ToString());
+
+        source.Evidence = full;
+        var attempt = Guid.NewGuid();
+        var part = Guid.NewGuid();
+        (parts[0], parts[1]) = change switch
+        {
+            "swap receipts" => (tenant with { Credit = credit with { ReceiptReference = other.ReceiptReference } },
+                owner with { Credit = other with { ReceiptReference = credit.ReceiptReference } }),
+            "receipt" => (tenant with { Credit = credit with { ReceiptReference = "fixture/replaced" } }, owner),
+            "attempt" => (tenant with { AttemptId = attempt, Credit = credit with { AttemptId = attempt } }, owner),
+            "part" => (tenant with { PartId = part, Credit = credit with { PartId = part } }, owner),
+            "swap recipients" => (Redirect(tenant, owner.Approved), Redirect(owner, tenant.Approved)),
+            _ => throw new ArgumentOutOfRangeException(nameof(change))
+        };
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
+        Assert.Same(full.AggregateReference, proposal.ReconciledReference);
+        Assert.Equal(SettlementStage.Completed, (await service.EvaluateAsync(f.Id))!.Settlement);
+
+        source.Evidence = full with
+        {
+            Parts = [owner with { Credit = other with { } }, tenant with { Credit = credit with { } }]
+        };
+        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);
+        Assert.Equal(3, source.Reads);
+        Assert.Equal(events, f.Events.ToArray());
+
+        static SimulatedPayoutPart Redirect(SimulatedPayoutPart original, DepositAllocation allocation) =>
+            original with
+            {
+                Approved = allocation,
+                Credit = original.Credit! with { RecipientUserId = allocation.RecipientUserId, AmountReceived = allocation.Amount }
+            };
+    }
+
+    private sealed class SinglePassParts(SimulatedPayoutPart[] parts) : IReadOnlyList<SimulatedPayoutPart>
+    {
+        private bool enumerated;
+        public int Count => parts.Length;
+        public SimulatedPayoutPart this[int index] => parts[index];
+
+        public IEnumerator<SimulatedPayoutPart> GetEnumerator()
+        {
+            Assert.False(enumerated);
+            enumerated = true;
+            return parts.AsEnumerable().GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private static SimulatedPayoutFixture SplitEvidence(ContractFixture f, Guid id) =>
         new(f, id, new(f.Tenant, 4_500_000m), new(f.Landlord, 500_000m));
 
