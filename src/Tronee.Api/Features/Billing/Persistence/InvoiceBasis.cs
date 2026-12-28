@@ -132,6 +132,17 @@ internal sealed class InvoiceBasis
         _ => false
     };
 
+    private static bool HasValidPrice(string text, InvoiceItemType type)
+    {
+        // Decimal.Parse can round a long fraction to a valid cent value.
+        var point = text.IndexOf('.');
+        if (point >= 0 && text.AsSpan(point + 1).TrimEnd('0').Length > 2)
+            return false;
+
+        var price = InvoiceItemRow.Decimal(text);
+        return InvoiceMoney.ValidateInput(price, type is InvoiceItemType.Surcharge or InvoiceItemType.Deduction) is null;
+    }
+
     private static ExactNumber? ReadAmount(InvoiceItemRow item)
     {
         if (item.Details is not { Inputs: { } inputs } details || string.IsNullOrWhiteSpace(details.UnitPrice) ||
@@ -140,16 +151,17 @@ internal sealed class InvoiceBasis
             item.PeriodStart == default || item.PeriodEnd <= item.PeriodStart)
             return null;
 
+        if (item.ItemType == InvoiceItemType.Rent && (details.Unit != InvoiceUnits.Month || inputs.StartReading is not null))
+            return null;
+
         try
         {
-            if (item.ItemType == InvoiceItemType.Service)
-            {
-                if (InvoiceMoney.ValidateInput(InvoiceItemRow.Decimal(details.UnitPrice)) is not null)
-                    return null;
-                // Only a meter can have zero usage. The shortened quantity checks sign, never the amount.
-                if (inputs.StartReading is null && InvoiceItemRow.Decimal(details.Quantity) <= 0)
-                    return null;
-            }
+            if (!HasValidPrice(details.UnitPrice, item.ItemType))
+                return null;
+
+            // Only a meter can have zero usage. The shortened quantity checks sign, never the amount.
+            if (item.ItemType == InvoiceItemType.Service && inputs.StartReading is null && InvoiceItemRow.Decimal(details.Quantity) <= 0)
+                return null;
 
             return item.ExactAmount();
         }
