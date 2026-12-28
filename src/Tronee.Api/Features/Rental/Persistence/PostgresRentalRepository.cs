@@ -55,6 +55,8 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             return (deposit?.ToDomain(), hasContract);
         }
 
+        private bool? targetLocked;
+
         // Landlord changes to publication, prices and policy lock the property row FOR UPDATE.
         // A shared lock on it waits for them and still lets other rooms of the property proceed.
         public async Task AcquireTargetAsync(RentalTarget requested, CancellationToken cancellationToken)
@@ -62,23 +64,47 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             if (requested != target)
                 throw new ArgumentException("The transaction is scoped to another rental target.", nameof(requested));
 
-            if (target.RoomId is { } roomId)
+            cancellationToken.ThrowIfCancellationRequested();
+            // Re-entrant callers must not start a new lock sequence after taking the request lock.
+            targetLocked ??= target.RoomId is { } roomId
+                ? await LockRoomAsync(roomId, cancellationToken)
+                : await db.Database.SqlQuery<Guid?>($"""
+                    SELECT "Id" AS "Value" FROM "RentalProperties" WHERE "Id" = {target.Id} FOR NO KEY UPDATE
+                    """).SingleOrDefaultAsync(cancellationToken) is not null;
+        }
+
+        private async Task<bool> LockRoomAsync(Guid roomId, CancellationToken token)
+        {
+            const string savepoint = "rental_target";
+            const int maxAttempts = 3;
+            var transaction = db.Database.CurrentTransaction!;
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    SELECT 1 FROM "RentalProperties"
+                await transaction.CreateSavepointAsync(savepoint, token);
+                var propertyId = await db.Database.SqlQuery<Guid?>($"""
+                    SELECT "Id" AS "Value" FROM "RentalProperties"
                     WHERE "Id" = (SELECT "RentalPropertyId" FROM "Rooms" WHERE "Id" = {roomId}) FOR SHARE
-                    """, cancellationToken);
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"""SELECT 1 FROM "Rooms" WHERE "Id" = {roomId} FOR NO KEY UPDATE""", cancellationToken);
-                return;
+                    """).SingleOrDefaultAsync(token);
+                var currentId = await db.Database.SqlQuery<Guid?>($"""
+                    SELECT "RentalPropertyId" AS "Value" FROM "Rooms" WHERE "Id" = {roomId} FOR NO KEY UPDATE
+                    """).SingleOrDefaultAsync(token);
+
+                // A move may have committed while we waited for the room. Never wait for
+                // the new property with the room locked. Retry only the lock sequence.
+                var matched = currentId is not null && currentId == propertyId;
+                if (!matched)
+                    await transaction.RollbackToSavepointAsync(savepoint, token);
+                await transaction.ReleaseSavepointAsync(savepoint, token);
+                if (matched || currentId is null)
+                    return matched;
             }
 
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"""SELECT 1 FROM "RentalProperties" WHERE "Id" = {target.Id} FOR NO KEY UPDATE""", cancellationToken);
+            // Persistent churn follows the same unavailable path as a missing target.
+            return false;
         }
 
         public Task LockRequestAsync(Guid rentalRequestId, CancellationToken cancellationToken) =>
-            db.Database.ExecuteSqlInterpolatedAsync(
+            targetLocked == false ? Task.CompletedTask : db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({$"rental-request:{rentalRequestId:N}"}, 0))", cancellationToken);
 
         private Guid? lockedDepositId;
@@ -112,7 +138,7 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         public async Task<RentalListing?> GetListingAsync(
             Guid applicantId, RentalPeriod period, int occupants, CancellationToken cancellationToken)
         {
-            if (await places.FindAsync(target, cancellationToken) is not { } place)
+            if (targetLocked == false || await places.FindAsync(target, cancellationToken) is not { } place)
                 return null;
 
             // The other required contract fields are NOT NULL on the request. A name stays usable after the
@@ -211,6 +237,9 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         private async Task<IReadOnlyList<RentalRequest>> ReadAsync(
             Expression<Func<RentalRequestRow, bool>> filter, CancellationToken cancellationToken)
         {
+            if (targetLocked == false)
+                return [];
+
             var (roomId, propertyId) = (target.RoomId, target.RentalPropertyId);
             var rows = await db.Set<RentalRequestRow>().AsNoTracking()
                 .Where(row => row.RoomId == roomId && row.RentalPropertyId == propertyId).Where(filter)
