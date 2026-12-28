@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Billing.Domain;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts;
 
 namespace Tronee.Api.Features.Billing;
 
@@ -31,7 +32,7 @@ internal sealed partial class InvoiceIssuing
                 .SingleOrDefaultAsync(token);
             if (invoice is null)
                 return missing;
-            if (InvoiceStore.HasChangedTerms(contract) || invoice.BillToUserId != contract.PrimaryTenantUserId)
+            if (InvoiceStore.CurrentTermsDiffer(contract) || invoice.BillToUserId != contract.PrimaryTenantUserId)
                 return new(Refused: new(InvoiceRefusal.TermsChanged));
 
             var now = clock.GetUtcNow();
@@ -86,6 +87,11 @@ internal sealed partial class InvoiceIssuing
                     NotificationWorkspace.Tenant, now, null, token, ("Hóa đơn đã được cập nhật", "Mở Tronee để xem bản sửa hóa đơn."));
                 return new();
             }
+
+            // Reopening an existing edit must still return its token so the owner can discard it.
+            if (edit.Action == InvoiceAction.Begin && invoice.EditingStartedAt is null &&
+                InvoiceStore.HasChangedTerms(contract, RentalContract.LocalDate(now)))
+                return new(Refused: new(InvoiceRefusal.TermsChanged));
 
             var updated = edit.Action switch
             {
