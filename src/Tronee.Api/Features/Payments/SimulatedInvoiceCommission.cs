@@ -8,7 +8,7 @@ namespace Tronee.Api.Features.Payments;
 // Retained independently by the trusted fixture at issue, never reconstructed from the facts under review.
 // For a room, PropertyId is the verified parent property at that time. The issuer need not be its owner.
 internal sealed record SimulatedCommissionIssue(InvoiceBasis.Header Header, Guid LandlordId, Guid PropertyId,
-    CommissionContractOrigin? Origin, (Guid? RoomId, Guid? RentalPropertyId) Target)
+    CommissionContractOrigin? Origin, (Guid? RoomId, Guid? RentalPropertyId) Target, SimulatedRentTerms? RentTerms)
 {
     internal bool Matches(CommissionInvoice invoice, (Guid? RoomId, Guid? RentalPropertyId) current) =>
         LandlordId != Guid.Empty && LandlordId == invoice.LandlordId &&
@@ -26,6 +26,7 @@ internal static class SimulatedInvoiceCommission
         SimulatedCommissionIssue? history, (Guid? RoomId, Guid? RentalPropertyId) currentTarget, DateTimeOffset recordedAt)
     {
         if (basis is null || basis.Invoice != expected || history is null || history.Header != expected ||
+            history.RentTerms?.Matches(basis) != true ||
             !history.Matches(invoice, currentTarget) || invoice.InvoiceId != expected.InvoiceId ||
             invoice.Version != expected.Revision || invoice.InvoiceMonth != expected.BillingMonth ||
             invoice.IssuedAt != expected.IssuedAt || invoice.DueDate != expected.DueDate)

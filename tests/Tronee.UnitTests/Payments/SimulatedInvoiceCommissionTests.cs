@@ -56,7 +56,11 @@ public sealed class SimulatedInvoiceCommissionTests
     private static readonly Guid Property = Guid.NewGuid();
     private static readonly (Guid? RoomId, Guid? RentalPropertyId) Target = (Guid.NewGuid(), null);
     private static readonly SimulatedCommissionIssue History = new(Expected, Owner, Property,
-        CommissionContractOrigin.Marketplace, Target);
+        CommissionContractOrigin.Marketplace, Target, Terms(Expected, 100));
+
+    private static SimulatedRentTerms? Terms(Header header, decimal price, int days = 31) =>
+        SimulatedRentTerms.Capture(header, [new(Invoice.BillToUserId, Month, Month.AddDays(days), price, 1, 7)]);
+
     private static readonly CommissionInvoice Facts = new(Invoice.Id, 2, Owner, Property, Month,
         Expected.DueDate, Issued, CommissionContractOrigin.Marketplace, CommissionInvoiceState.Paid, true);
 
@@ -273,7 +277,7 @@ public sealed class SimulatedInvoiceCommissionTests
             nameof(Header.CreatedAt) => Expected with { CreatedAt = Expected.CreatedAt.AddTicks(1) },
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
-        var alternate = History with { Header = changed };
+        var alternate = History with { Header = changed, RentTerms = Terms(changed, 100) };
         var rent = Line(Rent, 100);
         var service = Line(Service, 20);
         var payments = Collect(Published(120, 2));
@@ -337,7 +341,7 @@ public sealed class SimulatedInvoiceCommissionTests
         var payments = Collect(Published(100, 1));
         var ledger = new CommissionSimulator();
         var other = Expected with { RentalContractId = Guid.NewGuid() };
-        var alternate = History with { Header = other };
+        var alternate = History with { Header = other, RentTerms = Terms(other, 100) };
         CommissionRecognitionResult Record(Header header) =>
             SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, header, VerifiedBasis(header, rent),
                 header == Expected ? History : alternate, Target, Paid);
@@ -401,7 +405,8 @@ public sealed class SimulatedInvoiceCommissionTests
         var ledger = new CommissionSimulator();
         CommissionRecognitionStatus Record(IssueSnapshot? snapshot, InvoiceItemRow[] rows) =>
             SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, Expected,
-                Verify(snapshot, PaidInvoice, Revision, rows), History, Target, Paid).Status;
+                Verify(snapshot, PaidInvoice, Revision, rows), History with { RentTerms = Terms(Expected, 2_500_000) },
+                Target, Paid).Status;
 
         Assert.Equal(CommissionRecognitionStatus.Review, Record(null, items));
         Assert.Equal(CommissionRecognitionStatus.Review,
@@ -425,7 +430,8 @@ public sealed class SimulatedInvoiceCommissionTests
         var payments = new RentPaymentSimulator([published]);
         var ledger = new CommissionSimulator();
         CommissionRecognitionResult Record() => SimulatedInvoiceCommission.Recognize(payments, ledger, Facts,
-            Expected, Verify(issued, PaidInvoice, Revision, items), History, Target, Paid);
+            Expected, Verify(issued, PaidInvoice, Revision, items), History with { RentTerms = Terms(Expected, price) },
+            Target, Paid);
 
         var qr = payments.RequestQr(published.Key, Invoice.BillToUserId, Issued);
         Assert.Equal(SimulatedCheckoutStatus.QrReady, qr.Status);
@@ -466,7 +472,7 @@ public sealed class SimulatedInvoiceCommissionTests
         var issued = IssueSnapshot.Capture(Invoice, Revision, items);
         var basis = Verify(issued, PaidInvoice, Revision, items);
         var result = SimulatedInvoiceCommission.Recognize(Collect(Published(30, 2)), new(), Facts, Expected,
-            basis, History, Target, Paid);
+            basis, History with { RentTerms = Terms(Expected, 309, 1) }, Target, Paid);
         Assert.Equal(CommissionRecognitionStatus.Recorded, result.Status);
         Assert.Equal(new ExactNumber(309, 31), result.Contribution!.ExactRent);
         Assert.Equal(new ExactNumber(309, 620), result.Contribution.ExactFee);
@@ -553,7 +559,7 @@ public sealed class SimulatedInvoiceCommissionTests
             payments, existing, Facts, Expected, changedTime, History, Target, Paid).Status);
         Assert.Equal(CommissionRecognitionStatus.Review, Record(new()).Status);
         var other = Expected with { IssuedByUserId = Guid.NewGuid() };
-        var alternate = History with { Header = other };
+        var alternate = History with { Header = other, RentTerms = Terms(other, 100) };
         var results = await Race(header => SimulatedInvoiceCommission.Recognize(
             payments, existing, Facts, header, VerifiedBasis(header, items),
                 header == Expected ? History : alternate, Target, Paid), Expected, other);

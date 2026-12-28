@@ -67,7 +67,7 @@ public sealed class InvoiceBasisTests
         Assert.NotNull(issued);
         var changed = field switch
         {
-            "quantity" => meter with { Details = details with { Quantity = "99" } },
+            "quantity" => meter with { Details = details with { Quantity = "0.000" } },
             "price" => meter with { Details = details with { UnitPrice = "1.00" } },
             "unit" => meter with { Details = details with { Unit = "m3" } },
             "startReading" => meter with { Details = details with { Inputs = new("1250.0", "1250") } },

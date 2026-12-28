@@ -25,6 +25,9 @@ internal sealed class InvoiceBasis
         }
 
         public Guid Id => stored.Id;
+        internal DateOnly PeriodStart => stored.PeriodStart;
+        internal DateOnly PeriodEnd => stored.PeriodEnd;
+        internal decimal UnitPrice => InvoiceItemRow.Decimal(stored.Details.UnitPrice);
         public InvoiceItemType ItemType => stored.ItemType;
         public ExactNumber ExactAmount { get; }
         public decimal Amount => stored.Amount;
@@ -143,6 +146,56 @@ internal sealed class InvoiceBasis
         return InvoiceMoney.ValidateInput(price, type is InvoiceItemType.Surcharge or InvoiceItemType.Deduction) is null;
     }
 
+    private static ExactNumber? ReadQuantity(InvoiceItemRow item)
+    {
+        const int fractionDigits = 10; // InvoiceItemRow.From
+        var details = item.Details;
+        var text = details.Quantity.AsSpan();
+        if (text.StartsWith("+"))
+            text = text[1..];
+
+        // Normalize only for comparison. Keep the original text in the line proof and
+        // reject nonzero tails before decimal parsing can round them away.
+        var point = text.IndexOf('.');
+        var whole = point < 0 ? text : text[..point];
+        var fraction = point < 0 ? ReadOnlySpan<char>.Empty : text[(point + 1)..];
+        if (whole.IsEmpty || whole.ContainsAnyExceptInRange('0', '9') ||
+            (point >= 0 && fraction.IsEmpty) || fraction.ContainsAnyExceptInRange('0', '9'))
+            return null;
+
+        fraction = fraction.TrimEnd('0');
+        if (fraction.Length > fractionDigits)
+            return null;
+
+        var quantity = InvoiceItemRow.Decimal(details.Quantity);
+        if (details.Inputs is { StartReading: { } start, EndReading: { } end })
+        {
+            if (!ExactNumber.TryParseReading(new(start), out var first) ||
+                !ExactNumber.TryParseReading(new(end), out var last))
+                return null;
+
+            var usage = last - first;
+            return usage == new ExactNumber(1, 1) * quantity ? usage : null;
+        }
+
+        var months = new ExactNumber(item.PeriodEnd.DayNumber - item.PeriodStart.DayNumber,
+            DateTime.DaysInMonth(item.PeriodStart.Year, item.PeriodStart.Month));
+        var exact = months;
+        if (details.Unit == InvoiceUnits.PersonMonth)
+        {
+            // Recover a candidate count, then check the writer's rounded representation below.
+            var people = (new ExactNumber(months.Denominator, months.Numerator) * quantity).RoundToWholeVnd();
+            if (people < 1 || people > 100)
+                return null;
+
+            exact = new(months.Numerator * people, months.Denominator);
+        }
+        else if (details.Unit != InvoiceUnits.Month)
+            return null;
+
+        return InvoiceItemRow.Decimal(exact.ToDecimalText(fractionDigits)) == quantity ? exact : null;
+    }
+
     private static ExactNumber? ReadAmount(InvoiceItemRow item)
     {
         if (item.Details is not { Inputs: { } inputs } details || string.IsNullOrWhiteSpace(details.UnitPrice) ||
@@ -159,9 +212,8 @@ internal sealed class InvoiceBasis
             if (!HasValidPrice(details.UnitPrice, item.ItemType))
                 return null;
 
-            // Only a meter can have zero usage. The shortened quantity checks sign, never the amount.
-            if (item.ItemType == InvoiceItemType.Service && inputs.StartReading is null && InvoiceItemRow.Decimal(details.Quantity) <= 0)
-                return null;
+            if (item.ItemType is InvoiceItemType.Rent or InvoiceItemType.Service)
+                return ReadQuantity(item) * InvoiceItemRow.Decimal(details.UnitPrice);
 
             return item.ExactAmount();
         }
