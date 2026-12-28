@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Tronee.Api.Features.Rental.Domain;
 
 namespace Tronee.Api.Features.Contracts;
@@ -62,7 +63,22 @@ internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation>
     internal HashSet<Guid> Approvals { get; } = [];
     internal Guid? DisputedBy { get; set; }
     internal bool Processing { get; set; }
-    internal string? ReconciledReference { get; set; }
+    // Replay protection lasts only for the lifetime of this simulated proposal.
+    private ImmutableHashSet<SimulatedCredit>? reconciledCredits;
+    internal string? ReconciledReference { get; private set; }
+
+    internal bool Reconcile(Guid contractId, Guid depositId, SimulatedPayoutEvidence evidence)
+    {
+        if (evidence.ValidateCredits(contractId, depositId, this) is not { } credits) return false;
+        if (reconciledCredits is not null)
+        {
+            return ReconciledReference == evidence.AggregateReference && reconciledCredits.SetEquals(credits);
+        }
+
+        reconciledCredits = credits;
+        ReconciledReference = evidence.AggregateReference;
+        return true;
+    }
 }
 
 public sealed partial class RentalContract
@@ -209,20 +225,18 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             return true;
         }, cancellationToken);
 
-    // Trusted T08 simulated reconciliation after its payout processing confirms success.
-    public ValueTask<HandoverView?> ConfirmSimulatedPayoutAsync(Guid contractId, Guid proposalId, string evidenceReference,
-        CancellationToken cancellationToken = default) =>
-        Change(contractId, (_, contract, _) =>
+    public ValueTask<HandoverView?> ConfirmSimulatedPayoutAsync(Guid contractId, Guid proposalId,
+        ISimulatedPayoutSource source, CancellationToken cancellationToken = default) =>
+        ChangeAsync(contractId, async (tx, contract, _) =>
         {
-            if (contract.CurrentProposal is not { Processing: true } proposal || proposal.Id != proposalId ||
-                string.IsNullOrWhiteSpace(evidenceReference) ||
-                (proposal.ReconciledReference is { } previous && previous != evidenceReference))
+            if (contract.CurrentProposal is not { Processing: true } proposal || proposal.Id != proposalId)
             {
                 return false;
             }
 
-            proposal.ReconciledReference = evidenceReference;
-            return true;
+            var depositId = contract.Source.DepositId;
+            var evidence = await source.ReadAsync(tx.Rental, contractId, depositId, proposalId, cancellationToken);
+            return evidence is not null && proposal.Reconcile(contractId, depositId, evidence);
         }, cancellationToken);
 
     private ValueTask<HandoverView?> Change(Guid contractId,

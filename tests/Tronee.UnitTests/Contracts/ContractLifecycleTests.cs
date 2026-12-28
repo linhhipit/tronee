@@ -546,9 +546,10 @@ public sealed class ContractLifecycleTests
         Assert.Equal(SettlementStage.Processing, processing.Settlement);
         await service.StartSimulatedPayoutAsync(f.Id, revision);
         Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>());
-        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, Guid.NewGuid(), "fixture/reconciled"));
+        var source = new SimulatedPayoutFixture(f, revision, new(f.Tenant, 1_000_000m), new(f.Other, 1_000_000m));
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, Guid.NewGuid(), source));
         Assert.Equal(SettlementStage.Completed,
-            (await service.ConfirmSimulatedPayoutAsync(f.Id, revision, "fixture/reconciled"))!.Settlement);
+            (await service.ConfirmSimulatedPayoutAsync(f.Id, revision, source))!.Settlement);
     }
 
     [Fact]
@@ -848,7 +849,7 @@ public sealed class ContractLifecycleTests
         Assert.Empty(completed.ApprovedBy);
         Assert.Equal(AvailabilityState.Available, AvailabilityAfterHandover(today, completed, []));
         Assert.Equal(RentalContractStatus.Completed, (await service.EvaluateAsync(f.Id))!.ContractStatus);
-        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, Guid.Empty, "fixture/reconciled"));
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, Guid.Empty, new SimulatedPayoutFixture(f, Guid.Empty)));
         Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
     }
 

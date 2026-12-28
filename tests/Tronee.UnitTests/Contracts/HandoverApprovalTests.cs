@@ -87,6 +87,10 @@ public sealed class HandoverApprovalTests
         Assert.Equal(SettlementStage.WaitingForInvoices, view.Settlement);
         Assert.Equal(debt ? BillingState.Outstanding : BillingState.Missing, view.BillingBlocker);
         Assert.Null(await service.StartSimulatedPayoutAsync(f.Id, id));
+        var source = new SimulatedPayoutFixture(f, id, new DepositAllocation(f.Tenant, f.Input.DepositAmount));
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
+        Assert.Equal(0, source.Reads);
+        Assert.Equal(view.BillingBlocker, (await service.EvaluateAsync(f.Id))!.BillingBlocker);
         Assert.Equal(debt ? RentalContractStatus.AwaitingSettlement : RentalContractStatus.AwaitingHandover, f.Contract!.Status);
         Assert.Empty(f.Events.OfType<SimulatedDepositPayoutRequested>());
     }
@@ -164,14 +168,213 @@ public sealed class HandoverApprovalTests
         Assert.Equal(SettlementStage.Processing, (await service.EvaluateAsync(f.Id))!.Settlement);
         Assert.Null(await service.DisputeAsync(f.Id, id, f.Tenant));
         Assert.Equal(SettlementStage.Processing, (await service.StartSimulatedPayoutAsync(f.Id, id))!.Settlement);
-        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, "fixture/confirmed"))!.Settlement);
+        var source = new SimulatedPayoutFixture(f, id, new DepositAllocation(f.Tenant, f.Input.DepositAmount));
+        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);
         Assert.Equal(SettlementStage.Completed, (await service.StartSimulatedPayoutAsync(f.Id, id))!.Settlement);
         Assert.Equal(id, Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>()).ProposalId);
     }
 
-    private static async Task<(ContractFixture, ContractHandoverService, Facts, Guid)> ApprovedAsync()
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("pending")]
+    [InlineData("failed")]
+    [InlineData("missing")]
+    [InlineData("contract")]
+    [InlineData("deposit")]
+    [InlineData("revision")]
+    [InlineData("partial")]
+    [InlineData("hold")]
+    [InlineData("conflict")]
+    [InlineData("blank")]
+    [InlineData("single receipt")]
+    [InlineData("missing part")]
+    [InlineData("extra part")]
+    [InlineData("duplicate recipient")]
+    [InlineData("recipient")]
+    [InlineData("same total")]
+    [InlineData("fee deducted")]
+    [InlineData("wrong beneficiary")]
+    [InlineData("missing credit")]
+    [InlineData("wrong part")]
+    [InlineData("wrong attempt")]
+    [InlineData("empty part")]
+    [InlineData("empty attempt")]
+    [InlineData("empty receipt")]
+    [InlineData("duplicate part")]
+    [InlineData("duplicate attempt")]
+    [InlineData("duplicate receipt")]
+    public async Task Partial_receipt_or_invalid_evidence_cannot_close_the_deposit(string change)
+    {
+        var (f, service, _, id) = await ApprovedAsync(split: true);
+        var started = (await service.StartSimulatedPayoutAsync(f.Id, id))!;
+        var source = SplitEvidence(f, id);
+        var full = source.Evidence!;
+        var tenant = full.Parts[0];
+        var owner = full.Parts[1];
+        var credit = tenant.Credit!;
+        SimulatedPayoutEvidence Replace(SimulatedPayoutPart part) => full with { Parts = [part, owner] };
+        SimulatedPayoutEvidence Credit(SimulatedCredit value) => Replace(tenant with { Credit = value });
+        SimulatedPayoutPart Redirect(SimulatedPayoutPart part, Guid recipient, decimal amount) =>
+            part with
+            {
+                Approved = new(recipient, amount),
+                Credit = part.Credit! with { RecipientUserId = recipient, AmountReceived = amount }
+            };
+        source.Evidence = change switch
+        {
+            "unknown" => Credit(credit with { Status = SimulatedCreditStatus.Unknown }),
+            "pending" => Credit(credit with { Status = SimulatedCreditStatus.Pending }),
+            "failed" => Credit(credit with { Status = SimulatedCreditStatus.Failed }),
+            "missing" => null,
+            "contract" => full with { ContractId = Guid.NewGuid() },
+            "deposit" => full with { DepositId = Guid.NewGuid() },
+            "revision" => full with { ProposalId = Guid.NewGuid() },
+            "partial" => full with { FullSettlement = false },
+            "hold" => full with { FinanciallyBlocked = true },
+            "conflict" => full with { RequiresReview = true },
+            "blank" => full with { AggregateReference = " " },
+            "single receipt" => full with { AggregateReference = owner.Credit!.ReceiptReference },
+            "missing part" => full with { Parts = [owner] },
+            "extra part" => full with { Parts = [tenant, owner, owner] },
+            "duplicate recipient" => Replace(Redirect(tenant, f.Landlord, 500_000m)),
+            "recipient" => Replace(Redirect(tenant, f.Other, 4_500_000m)),
+            "same total" => full with
+            {
+                Parts = [Redirect(tenant, f.Tenant, 4_499_999m), Redirect(owner, f.Landlord, 500_001m)]
+            },
+            "fee deducted" => Credit(credit with { AmountReceived = 4_497_000m }),
+            "wrong beneficiary" => Credit(credit with { RecipientUserId = f.Other }),
+            "missing credit" => Replace(tenant with { Credit = null }),
+            "wrong part" => Credit(credit with { PartId = Guid.NewGuid() }),
+            "wrong attempt" => Credit(credit with { AttemptId = Guid.NewGuid() }),
+            "empty part" => Replace(tenant with { PartId = Guid.Empty, Credit = credit with { PartId = Guid.Empty } }),
+            "empty attempt" => Replace(tenant with { AttemptId = Guid.Empty, Credit = credit with { AttemptId = Guid.Empty } }),
+            "empty receipt" => Credit(credit with { ReceiptReference = " " }),
+            "duplicate part" => Replace(tenant with { PartId = owner.PartId, Credit = credit with { PartId = owner.PartId } }),
+            "duplicate attempt" => Replace(tenant with
+            {
+                AttemptId = owner.AttemptId,
+                Credit = credit with { AttemptId = owner.AttemptId }
+            }),
+            "duplicate receipt" => Credit(credit with { ReceiptReference = owner.Credit!.ReceiptReference }),
+            _ => throw new ArgumentOutOfRangeException(nameof(change))
+        };
+
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
+        Assert.Equal(1, source.Reads);
+        Assert.Null(f.Contract!.CurrentProposal!.ReconciledReference);
+        var view = (await service.EvaluateAsync(f.Id))!;
+        Assert.Equal(SettlementStage.Processing, view.Settlement);
+        Assert.Equal(RentalContractStatus.Completed, view.ContractStatus);
+        Assert.Equal(started.ReturnedAt, view.ReturnedAt);
+        Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>());
+    }
+
+    [Fact]
+    public async Task Full_credit_in_reverse_order_replays_without_replacing_the_original_reference()
+    {
+        var (f, service, _, id) = await ApprovedAsync(split: true);
+        var source = SplitEvidence(f, id);
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
+        await service.StartSimulatedPayoutAsync(f.Id, id);
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, Guid.NewGuid(), source));
+        Assert.Equal(0, source.Reads);
+
+        var proposal = f.Contract!.CurrentProposal!;
+        var full = source.Evidence!;
+        source.Evidence = full with { Parts = full.Parts.OrderByDescending(x => x.Approved.RecipientUserId).ToArray() };
+        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);
+        source.Evidence = full with { AggregateReference = new string(full.AggregateReference.ToCharArray()) };
+        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);
+        source.Evidence = full with { AggregateReference = "fixture/different" };
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
+        source.Evidence = full with { FinanciallyBlocked = true };
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
+        Assert.Equal(4, source.Reads);
+        Assert.Same(full.AggregateReference, proposal.ReconciledReference);
+        Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>());
+    }
+
+    [Theory]
+    [InlineData("swap receipts")]
+    [InlineData("receipt")]
+    [InlineData("attempt")]
+    [InlineData("part")]
+    [InlineData("swap recipients")]
+    public async Task Replay_requires_the_original_credit_links_even_if_the_source_mutates_its_array(string change)
+    {
+        var (f, service, _, id) = await ApprovedAsync(split: true);
+        await service.StartSimulatedPayoutAsync(f.Id, id);
+        var source = SplitEvidence(f, id);
+        var full = source.Evidence!;
+        var parts = Assert.IsType<SimulatedPayoutPart[]>(full.Parts);
+        var tenant = parts[0];
+        var owner = parts[1];
+        var credit = tenant.Credit!;
+        var other = owner.Credit!;
+        source.Evidence = full with { Parts = new SinglePassParts(parts) };
+        var events = f.Events.ToArray();
+        var proposal = f.Contract!.CurrentProposal!;
+        var description = proposal.ToString();
+        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);
+        Assert.Equal(description, proposal.ToString());
+
+        source.Evidence = full;
+        var attempt = Guid.NewGuid();
+        var part = Guid.NewGuid();
+        (parts[0], parts[1]) = change switch
+        {
+            "swap receipts" => (tenant with { Credit = credit with { ReceiptReference = other.ReceiptReference } },
+                owner with { Credit = other with { ReceiptReference = credit.ReceiptReference } }),
+            "receipt" => (tenant with { Credit = credit with { ReceiptReference = "fixture/replaced" } }, owner),
+            "attempt" => (tenant with { AttemptId = attempt, Credit = credit with { AttemptId = attempt } }, owner),
+            "part" => (tenant with { PartId = part, Credit = credit with { PartId = part } }, owner),
+            "swap recipients" => (Redirect(tenant, owner.Approved), Redirect(owner, tenant.Approved)),
+            _ => throw new ArgumentOutOfRangeException(nameof(change))
+        };
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
+        Assert.Same(full.AggregateReference, proposal.ReconciledReference);
+        Assert.Equal(SettlementStage.Completed, (await service.EvaluateAsync(f.Id))!.Settlement);
+
+        source.Evidence = full with
+        {
+            Parts = [owner with { Credit = other with { } }, tenant with { Credit = credit with { } }]
+        };
+        Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);
+        Assert.Equal(3, source.Reads);
+        Assert.Equal(events, f.Events.ToArray());
+
+        static SimulatedPayoutPart Redirect(SimulatedPayoutPart original, DepositAllocation allocation) =>
+            original with
+            {
+                Approved = allocation,
+                Credit = original.Credit! with { RecipientUserId = allocation.RecipientUserId, AmountReceived = allocation.Amount }
+            };
+    }
+
+    private sealed class SinglePassParts(SimulatedPayoutPart[] parts) : IReadOnlyList<SimulatedPayoutPart>
+    {
+        private bool enumerated;
+        public int Count => parts.Length;
+        public SimulatedPayoutPart this[int index] => parts[index];
+
+        public IEnumerator<SimulatedPayoutPart> GetEnumerator()
+        {
+            Assert.False(enumerated);
+            enumerated = true;
+            return parts.AsEnumerable().GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static SimulatedPayoutFixture SplitEvidence(ContractFixture f, Guid id) =>
+        new(f, id, new(f.Tenant, 4_500_000m), new(f.Landlord, 500_000m));
+
+    private static async Task<(ContractFixture, ContractHandoverService, Facts, Guid)> ApprovedAsync(bool split = false)
     {
         var f = new ContractFixture();
+        if (split) f.Input = f.Input with { DepositAmount = 5_000_000m };
         var started = (await f.Generate())!;
         await f.Sign(started, f.Tenant);
         await f.Sign(started, f.Landlord);
@@ -181,7 +384,10 @@ public sealed class HandoverApprovalTests
         var appendices = new ContractAppendixService(f.Transactions, facts, facts, f.Clock);
         var service = new ContractHandoverService(f.Transactions, facts, facts, appendices, f.Clock);
         Assert.NotNull(await service.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys"));
-        var proposal = await service.ProposeAsync(f.Id, f.Landlord, [new(f.Tenant, f.Input.DepositAmount)], []);
+        var proposal = split
+            ? await service.ProposeAsync(f.Id, f.Landlord, [new(f.Tenant, 4_500_000m), new(f.Landlord, 500_000m)],
+                [new(500_000m, "fixture/damage")])
+            : await service.ProposeAsync(f.Id, f.Landlord, [new(f.Tenant, f.Input.DepositAmount)], []);
         var id = proposal!.ProposalId!.Value;
         await service.ApproveAsync(f.Id, id, f.Tenant);
         await service.ApproveAsync(f.Id, id, f.Landlord);
