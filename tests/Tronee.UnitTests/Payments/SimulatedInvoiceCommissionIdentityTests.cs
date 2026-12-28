@@ -21,8 +21,9 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
     private Header Issue(string number) => new(Guid.NewGuid(), number, Guid.NewGuid(), payer, Month,
         Issued.AddHours(-1), 2, owner, Issued, new(2026, 2, 7));
 
-    private SimulatedCommissionIssue History(Header header) =>
-        new(header, owner, property, CommissionContractOrigin.Marketplace, (null, property));
+    private SimulatedCommissionIssue History(Header header, decimal monthlyRent) =>
+        new(header, owner, property, CommissionContractOrigin.Marketplace, (null, property),
+            SimulatedRentTerms.Capture(header, [new(payer, Month, Month.AddMonths(1), monthlyRent, 1, 7)]));
 
     private SimulatedRentInvoice Publish(Header header) =>
         new(new(header.InvoiceId, header.Revision), owner, SimulatedInvoiceStatus.Unpaid,
@@ -116,8 +117,8 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
     {
         var a = Issue("HD2601ABCDEFGH");
         var b = Issue("HD2601ABCDEFGJ");
-        var historyA = History(a);
-        var historyB = History(b);
+        var historyA = History(a, 2_500_000);
+        var historyB = History(b, 2_000_000);
         var first = Publish(a);
         var second = Publish(b);
         var payments = new RentPaymentSimulator([first, second]);
@@ -152,8 +153,8 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
         var other = field == nameof(Header.Revision)
             ? header with { Revision = 1 }
             : header with { IssuedAt = Issued.AddTicks(-1) };
-        var history = History(header);
-        var otherHistory = History(other);
+        var history = History(header, 2_500_000);
+        var otherHistory = History(other, 2_500_000);
         var published = Publish(header);
         var payments = new RentPaymentSimulator([published]);
         var proof = Collect(payments, published);

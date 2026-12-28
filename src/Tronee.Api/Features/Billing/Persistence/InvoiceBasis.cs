@@ -25,6 +25,9 @@ internal sealed class InvoiceBasis
         }
 
         public Guid Id => stored.Id;
+        internal DateOnly PeriodStart => stored.PeriodStart;
+        internal DateOnly PeriodEnd => stored.PeriodEnd;
+        internal decimal UnitPrice => InvoiceItemRow.Decimal(stored.Details.UnitPrice);
         public InvoiceItemType ItemType => stored.ItemType;
         public ExactNumber ExactAmount { get; }
         public decimal Amount => stored.Amount;
