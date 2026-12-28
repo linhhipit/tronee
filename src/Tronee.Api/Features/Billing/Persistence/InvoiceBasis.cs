@@ -4,21 +4,41 @@ using Tronee.Api.Features.Billing.Domain;
 
 namespace Tronee.Api.Features.Billing.Persistence;
 
-/// <summary>Agreement with the issued lines only. Payment, ownership and the winning receipt need separate evidence.</summary>
+/// <summary>Verified issue and lines with the current payment timestamp. Ownership and receipt still need separate evidence.</summary>
 internal sealed class InvoiceBasis
 {
     internal sealed record Header(Guid InvoiceId, string InvoiceNumber, Guid RentalContractId, Guid BillToUserId,
         DateOnly BillingMonth, DateTimeOffset CreatedAt, int Revision, Guid IssuedByUserId, DateTimeOffset IssuedAt, DateOnly DueDate);
 
-    internal sealed record Line(Guid Id, InvoiceItemType ItemType, ExactNumber ExactAmount, decimal Amount);
+    internal sealed record Line
+    {
+        // Record equality includes the full stored row. Equal products need not have equal inputs.
+        private readonly InvoiceItemRow stored;
+
+        internal Line(InvoiceItemRow item, ExactNumber exactAmount)
+        {
+            stored = item with
+            {
+                Details = item.Details with { Inputs = item.Details.Inputs with { } }
+            };
+            ExactAmount = exactAmount;
+        }
+
+        public Guid Id => stored.Id;
+        public InvoiceItemType ItemType => stored.ItemType;
+        public ExactNumber ExactAmount { get; }
+        public decimal Amount => stored.Amount;
+    }
 
     public Header Invoice { get; }
     public ImmutableArray<Line> Lines { get; }
+    public DateTimeOffset? PaidAt { get; }
 
-    private InvoiceBasis(Header invoice, ImmutableArray<Line> lines)
+    private InvoiceBasis(Header invoice, ImmutableArray<Line> lines, DateTimeOffset? paidAt)
     {
         Invoice = invoice;
         Lines = lines;
+        PaidAt = paidAt;
     }
 
     // The trusted issuer must retain this independently at issue. Two reads of today's rows cannot establish history.
@@ -26,25 +46,25 @@ internal sealed class InvoiceBasis
     {
         private readonly InvoiceBasis basis;
 
-        private IssueSnapshot(Header invoice, ImmutableArray<Line> lines) => basis = new(invoice, lines);
+        private IssueSnapshot(InvoiceBasis issued) => basis = issued;
 
         internal InvoiceBasis? Match(InvoiceRow? invoice, InvoiceRevisionRow? revision, IReadOnlyList<InvoiceItemRow>? items) =>
             Project(invoice, revision, items) is { } current && current.Invoice == basis.Invoice &&
-            current.Lines.SequenceEqual(basis.Lines) ? basis : null;
+            current.Lines.SequenceEqual(basis.Lines) ? current : null;
 
         public static IssueSnapshot? Capture(InvoiceRow? invoice, InvoiceRevisionRow? revision, IReadOnlyList<InvoiceItemRow>? items)
         {
             if (invoice?.Status != InvoiceStatus.Unpaid || invoice.EditingStartedAt is not null)
                 return null;
 
-            return Project(invoice, revision, items) is { } data ? new(data.Invoice, data.Lines) : null;
+            return Project(invoice, revision, items) is { } data ? new(data) : null;
         }
     }
 
     public static InvoiceBasis? Verify(IssueSnapshot? issued, InvoiceRow? invoice, InvoiceRevisionRow? revision,
         IReadOnlyList<InvoiceItemRow>? items) => issued?.Match(invoice, revision, items);
 
-    private static (Header Invoice, ImmutableArray<Line> Lines)? Project(InvoiceRow? invoice,
+    private static InvoiceBasis? Project(InvoiceRow? invoice,
         InvoiceRevisionRow? revision, IReadOnlyList<InvoiceItemRow>? items)
     {
         // Compare the actual stored instants. Never guess a missing timestamp or tolerate a precision mismatch.
@@ -72,7 +92,7 @@ internal sealed class InvoiceBasis
                 item.ServiceTypeId == Guid.Empty || string.IsNullOrWhiteSpace(item.DescriptionSnapshot) ||
                 item.Amount != decimal.Truncate(item.Amount) || ReadAmount(item) is not { } amount ||
                 !HasValidSign(item.ItemType, amount) ||
-                !lines.TryAdd(item.Id, new(item.Id, item.ItemType, amount, item.Amount)))
+                !lines.TryAdd(item.Id, new(item, amount)))
                 return null;
 
             var share = (BigInteger)item.Amount;
@@ -101,7 +121,7 @@ internal sealed class InvoiceBasis
 
         var header = new Header(invoice.Id, invoice.InvoiceNumber, invoice.RentalContractId, invoice.BillToUserId,
             invoice.BillingMonth, invoice.CreatedAt, invoice.Revision, revision.IssuedByUserId, revision.IssuedAt, due);
-        return (header, [.. lines.Values]);
+        return new(header, [.. lines.Values], invoice.PaidAt);
     }
 
     private static bool HasValidSign(InvoiceItemType type, ExactNumber amount) => type switch
@@ -112,6 +132,17 @@ internal sealed class InvoiceBasis
         _ => false
     };
 
+    private static bool HasValidPrice(string text, InvoiceItemType type)
+    {
+        // Decimal.Parse can round a long fraction to a valid cent value.
+        var point = text.IndexOf('.');
+        if (point >= 0 && text.AsSpan(point + 1).TrimEnd('0').Length > 2)
+            return false;
+
+        var price = InvoiceItemRow.Decimal(text);
+        return InvoiceMoney.ValidateInput(price, type is InvoiceItemType.Surcharge or InvoiceItemType.Deduction) is null;
+    }
+
     private static ExactNumber? ReadAmount(InvoiceItemRow item)
     {
         if (item.Details is not { Inputs: { } inputs } details || string.IsNullOrWhiteSpace(details.UnitPrice) ||
@@ -120,8 +151,18 @@ internal sealed class InvoiceBasis
             item.PeriodStart == default || item.PeriodEnd <= item.PeriodStart)
             return null;
 
+        if (item.ItemType == InvoiceItemType.Rent && (details.Unit != InvoiceUnits.Month || inputs.StartReading is not null))
+            return null;
+
         try
         {
+            if (!HasValidPrice(details.UnitPrice, item.ItemType))
+                return null;
+
+            // Only a meter can have zero usage. The shortened quantity checks sign, never the amount.
+            if (item.ItemType == InvoiceItemType.Service && inputs.StartReading is null && InvoiceItemRow.Decimal(details.Quantity) <= 0)
+                return null;
+
             return item.ExactAmount();
         }
         catch (Exception error) when (error is InvalidOperationException or FormatException or OverflowException or ArgumentOutOfRangeException)

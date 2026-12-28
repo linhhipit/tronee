@@ -5,13 +5,28 @@ using Tronee.Api.Features.Payments.Domain;
 
 namespace Tronee.Api.Features.Payments;
 
+// Retained independently by the trusted fixture at issue, never reconstructed from the facts under review.
+// For a room, PropertyId is the verified parent property at that time. The issuer need not be its owner.
+internal sealed record SimulatedCommissionIssue(InvoiceBasis.Header Header, Guid LandlordId, Guid PropertyId,
+    CommissionContractOrigin? Origin, (Guid? RoomId, Guid? RentalPropertyId) Target)
+{
+    internal bool Matches(CommissionInvoice invoice, (Guid? RoomId, Guid? RentalPropertyId) current) =>
+        LandlordId != Guid.Empty && LandlordId == invoice.LandlordId &&
+        PropertyId != Guid.Empty && PropertyId == invoice.PropertyId &&
+        Origin is CommissionContractOrigin origin && Enum.IsDefined(origin) && origin == invoice.Origin &&
+        Target == current && (Target.RoomId is Guid room
+            ? room != Guid.Empty && Target.RentalPropertyId is null
+            : Target.RentalPropertyId == PropertyId);
+}
+
 internal static class SimulatedInvoiceCommission
 {
     internal static CommissionRecognitionResult Recognize(RentPaymentSimulator payments, CommissionSimulator ledger,
-        CommissionInvoice invoice, InvoiceBasis.Header expected, InvoiceBasis? basis, DateTimeOffset recordedAt)
+        CommissionInvoice invoice, InvoiceBasis.Header expected, InvoiceBasis? basis,
+        SimulatedCommissionIssue? history, (Guid? RoomId, Guid? RentalPropertyId) currentTarget, DateTimeOffset recordedAt)
     {
-        // The fixture supplies independent contract and payment facts. The issuer need not be the landlord.
-        if (basis is null || basis.Invoice != expected || invoice.InvoiceId != expected.InvoiceId ||
+        if (basis is null || basis.Invoice != expected || history is null || history.Header != expected ||
+            !history.Matches(invoice, currentTarget) || invoice.InvoiceId != expected.InvoiceId ||
             invoice.Version != expected.Revision || invoice.InvoiceMonth != expected.BillingMonth ||
             invoice.IssuedAt != expected.IssuedAt || invoice.DueDate != expected.DueDate)
             return new(CommissionRecognitionStatus.Review);
@@ -35,7 +50,7 @@ internal static class SimulatedInvoiceCommission
 
         var issue = new CommissionIssueIdentity(expected.InvoiceId, expected.InvoiceNumber, expected.RentalContractId,
             expected.BillToUserId, expected.BillingMonth, expected.CreatedAt, expected.Revision, expected.IssuedByUserId,
-            expected.IssuedAt, expected.DueDate);
-        return payments.RecognizeCommission(ledger, invoice, recordedAt, lines.MoveToImmutable(), issue);
+            expected.IssuedAt, expected.DueDate, history.Target.RoomId);
+        return payments.RecognizeCommission(ledger, invoice, recordedAt, lines.MoveToImmutable(), (issue, basis.PaidAt));
     }
 }

@@ -14,11 +14,15 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
     private static readonly DateTimeOffset Paid = Issued.AddDays(1);
     private const int Total = 3_000_000;
     private readonly Guid owner = Guid.NewGuid();
+    private readonly Guid property = Guid.NewGuid();
     private readonly Guid payer = Guid.NewGuid();
     private readonly CommissionSimulator ledger = new();
 
     private Header Issue(string number) => new(Guid.NewGuid(), number, Guid.NewGuid(), payer, Month,
         Issued.AddHours(-1), 2, owner, Issued, new(2026, 2, 7));
+
+    private SimulatedCommissionIssue History(Header header) =>
+        new(header, owner, property, CommissionContractOrigin.Marketplace, (null, property));
 
     private SimulatedRentInvoice Publish(Header header) =>
         new(new(header.InvoiceId, header.Revision), owner, SimulatedInvoiceStatus.Unpaid,
@@ -79,14 +83,14 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
         return basis;
     }
 
-    private CommissionInvoice Facts(Header header) => new(header.InvoiceId, header.Revision, owner, Guid.NewGuid(),
+    private CommissionInvoice Facts(Header header) => new(header.InvoiceId, header.Revision, owner, property,
         Month, header.DueDate, header.IssuedAt, CommissionContractOrigin.Marketplace, CommissionInvoiceState.Paid, true);
 
     private CommissionContribution RecordOnce(RentPaymentSimulator payments, CommissionInvoice facts,
-        InvoiceBasis basis, Guid proof, int rent, int fee)
+        InvoiceBasis basis, SimulatedCommissionIssue history, Guid proof, int rent, int fee)
     {
         CommissionRecognitionResult Record() =>
-            SimulatedInvoiceCommission.Recognize(payments, ledger, facts, basis.Invoice, basis, Paid);
+            SimulatedInvoiceCommission.Recognize(payments, ledger, facts, basis.Invoice, basis, history, (null, property), Paid);
 
         var first = Record();
         Assert.Equal(CommissionRecognitionStatus.Recorded, first.Status);
@@ -112,6 +116,8 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
     {
         var a = Issue("HD2601ABCDEFGH");
         var b = Issue("HD2601ABCDEFGJ");
+        var historyA = History(a);
+        var historyB = History(b);
         var first = Publish(a);
         var second = Publish(b);
         var payments = new RentPaymentSimulator([first, second]);
@@ -124,12 +130,12 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
         var factsB = Facts(b);
 
         Assert.Equal(new CommissionRecognitionResult(CommissionRecognitionStatus.Review),
-            SimulatedInvoiceCommission.Recognize(payments, ledger, factsA, b, basisB, Paid));
+            SimulatedInvoiceCommission.Recognize(payments, ledger, factsA, b, basisB, historyB, (null, property), Paid));
         Assert.Equal(new CommissionRecognitionResult(CommissionRecognitionStatus.Review),
-            SimulatedInvoiceCommission.Recognize(payments, ledger, factsB, a, basisA, Paid));
+            SimulatedInvoiceCommission.Recognize(payments, ledger, factsB, a, basisA, historyA, (null, property), Paid));
 
-        var sourceA = RecordOnce(payments, factsA, basisA, proofA, 2_500_000, 125_000);
-        var sourceB = RecordOnce(payments, factsB, basisB, proofB, 2_000_000, 100_000);
+        var sourceA = RecordOnce(payments, factsA, basisA, historyA, proofA, 2_500_000, 125_000);
+        var sourceB = RecordOnce(payments, factsB, basisB, historyB, proofB, 2_000_000, 100_000);
         var statement = ledger.Close(new(owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
         Assert.Equal(225_000, statement.AmountVnd);
         Assert.Equal(2, statement.Lines.Length);
@@ -143,20 +149,23 @@ public sealed class SimulatedInvoiceCommissionIdentityTests
     public void Q12AnInternallyConsistentIssueMustMatchTheWinningPayment(string field)
     {
         var header = Issue("HD2601ABCDEFGH");
+        var other = field == nameof(Header.Revision)
+            ? header with { Revision = 1 }
+            : header with { IssuedAt = Issued.AddTicks(-1) };
+        var history = History(header);
+        var otherHistory = History(other);
         var published = Publish(header);
         var payments = new RentPaymentSimulator([published]);
         var proof = Collect(payments, published);
         var facts = Facts(header);
-        var other = field == nameof(Header.Revision)
-            ? header with { Revision = 1 }
-            : header with { IssuedAt = Issued.AddTicks(-1) };
 
         Assert.Equal(new CommissionRecognitionResult(CommissionRecognitionStatus.Review),
-            SimulatedInvoiceCommission.Recognize(payments, ledger, facts, other, PaidBasis(other, 2_500_000), Paid));
+            SimulatedInvoiceCommission.Recognize(payments, ledger, facts, other, PaidBasis(other, 2_500_000),
+                otherHistory, (null, property), Paid));
         Assert.Equal(new CommissionRecognitionResult(CommissionRecognitionStatus.Review),
-            SimulatedInvoiceCommission.Recognize(payments, ledger, facts, header, null, Paid));
+            SimulatedInvoiceCommission.Recognize(payments, ledger, facts, header, null, history, (null, property), Paid));
 
-        var source = RecordOnce(payments, facts, PaidBasis(header, 2_500_000), proof, 2_500_000, 125_000);
+        var source = RecordOnce(payments, facts, PaidBasis(header, 2_500_000), history, proof, 2_500_000, 125_000);
         var statement = ledger.Close(new(owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
         Assert.Same(source, Assert.Single(statement.Lines).Source);
         Assert.Equal(125_000, statement.AmountVnd);

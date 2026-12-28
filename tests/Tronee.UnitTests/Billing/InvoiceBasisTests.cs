@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Globalization;
 using Tronee.Api.Features.Billing.Domain;
 using Tronee.Api.Features.Billing.Persistence;
@@ -45,6 +46,58 @@ public sealed class InvoiceBasisTests
             price.ToString("0.00", CultureInfo.InvariantCulture), new(null, null)),
         Amount = price
     };
+
+    [Theory]
+    [InlineData("quantity")]
+    [InlineData("price")]
+    [InlineData("unit")]
+    [InlineData("startReading")]
+    [InlineData("endReading")]
+    [InlineData("readings")]
+    [InlineData("start")]
+    [InlineData("end")]
+    [InlineData("description")]
+    [InlineData("service")]
+    public void Q12LineProofChecksStoredFieldsEvenWhenTheMeterStandsStill(string field)
+    {
+        var rent = Line(Rent, 100);
+        var details = new InvoiceItemDetails("0", "kWh", "3500.00", new("1250", "1250"));
+        var meter = Line(Service, 0) with { Details = details };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, meter]);
+        Assert.NotNull(issued);
+        var changed = field switch
+        {
+            "quantity" => meter with { Details = details with { Quantity = "99" } },
+            "price" => meter with { Details = details with { UnitPrice = "1.00" } },
+            "unit" => meter with { Details = details with { Unit = "m3" } },
+            "startReading" => meter with { Details = details with { Inputs = new("1250.0", "1250") } },
+            "endReading" => meter with { Details = details with { Inputs = new("1250", "1250.0") } },
+            "readings" => meter with { Details = details with { Inputs = new("1251", "1251") } },
+            "start" => meter with { PeriodStart = Month.AddDays(1) },
+            "end" => meter with { PeriodEnd = Month.AddDays(30) },
+            "description" => meter with { DescriptionSnapshot = "Electricity" },
+            "service" => meter with { ServiceTypeId = Guid.NewGuid() },
+            _ => throw new ArgumentException(field)
+        };
+
+        Assert.Equal(meter.ExactAmount(), changed.ExactAmount());
+        Assert.NotNull(IssueSnapshot.Capture(Invoice, Revision, [rent, changed]));
+        Assert.Null(Verify(issued, Invoice, Revision, [rent, changed]));
+    }
+
+    [Fact]
+    public void Q12LineProofAcceptsReloadedRowsAndReorderedJsonKeys()
+    {
+        var rent = Line(Rent, 100);
+        var meter = Line(Service, 20) with { Details = new("2", "kWh", "10.00", new("7", "9")) };
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, meter]);
+        var details = JsonSerializer.Deserialize<InvoiceItemDetails>(
+            """{"Inputs":{"EndReading":"9","StartReading":"7"},"UnitPrice":"10.00","Unit":"kWh","Quantity":"2"}""");
+        var copy = JsonSerializer.Deserialize<InvoiceItemRow>(JsonSerializer.Serialize(rent));
+        Assert.NotNull(details);
+        Assert.NotNull(copy);
+        Assert.NotNull(Verify(issued, Invoice, Revision, [meter with { Details = details }, copy]));
+    }
 
     [Fact]
     public void Pay15_RequiresTheIssuedSetEvenWhenAddedLinesCancelOut()
