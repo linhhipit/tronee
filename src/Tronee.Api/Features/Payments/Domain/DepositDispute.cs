@@ -40,12 +40,20 @@ internal readonly record struct DisputeFunds(
 {
     public override string ToString() => nameof(DisputeFunds);
 
-    internal bool Covers(decimal amount) =>
-        !FinanciallyBlocked && Valid(Received) && Valid(Paid) && Valid(Reserved) && Valid(Disputed) && Disputed > 0 &&
-        Valid(amount) && amount > 0 && amount <= Received - Paid - Reserved - Disputed;
+    internal bool Covers(decimal amount) => Disputed > 0 && RemainingAfter(amount).HasValue;
+
+    internal decimal? RemainingAfter(decimal amount)
+    {
+        if (FinanciallyBlocked || !Valid(Received) || !Valid(Paid) || !Valid(Reserved) || !Valid(Disputed) ||
+            !Valid(amount) || amount == 0)
+            return null;
+
+        var available = Received - Paid - Reserved - Disputed;
+        return amount <= available ? available - amount : null;
+    }
 
     private static bool Valid(decimal value) =>
-        value is >= 0 and <= 999_999_999_999.99m && decimal.Round(value, 2) == value;
+        value is >= 0 and <= 999_999_999_999.99m && value % 0.01m == 0;
 }
 
 internal readonly record struct SeparatePayoutReview(
