@@ -110,16 +110,36 @@ public sealed class InvoiceBasisTests
         Assert.NotNull(Verify(issued, Invoice, Revision, [rent]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EditingOrPaidInvoicesCanVerifyOnlyTheirIssuedRevisionButCannotCapture(bool paid)
+    {
+        var rent = Line(Rent, 100);
+        var issued = IssueSnapshot.Capture(Invoice, Revision, [rent]);
+        var current = paid
+            ? Invoice with { Status = InvoiceStatus.Paid, PaidAt = Issued.AddDays(1) }
+            : Invoice with { EditingStartedAt = Issued.AddHours(1) };
+
+        Assert.NotNull(Verify(issued, current, Revision, [rent]));
+        Assert.Null(IssueSnapshot.Capture(current, Revision, [rent]));
+        var next = Invoice.Revision + 1;
+        Assert.Null(Verify(issued, current with { Revision = next }, Revision with { Revision = next },
+            [rent with { Revision = next }]));
+    }
+
     [Fact]
     public void ComparesEachKeyKindAndDisplayedShareEvenWhenTotalsMatch()
     {
-        var rent = Line(Rent, 100);
-        var service = Line(Service, 20);
-        var extra = Line(Surcharge, 10);
+        // Both service IDs sort between rent and surcharge under Guid.CompareTo.
+        var rent = Line(Rent, 100) with { Id = new Guid("00000000-0000-0000-0000-000000000001") };
+        var service = Line(Service, 20) with { Id = new Guid("00000000-0000-0000-0000-000000000002") };
+        var replacement = service with { Id = new Guid("00000000-0000-0000-0000-000000000003") };
+        var extra = Line(Surcharge, 10) with { Id = new Guid("00000000-0000-0000-0000-000000000004") };
         var issued = IssueSnapshot.Capture(Invoice, Revision, [rent, service, extra]);
         Assert.NotNull(Verify(issued, Invoice, Revision, [extra, rent, service]));
         Assert.Null(Verify(issued, Invoice, Revision, [rent, service]));
-        Assert.Null(Verify(issued, Invoice, Revision, [rent, service with { Id = Guid.NewGuid() }, extra]));
+        Assert.Null(Verify(issued, Invoice, Revision, [rent, replacement, extra]));
         Assert.Null(Verify(issued, Invoice, Revision, [rent, service, extra, Line(Service, 0)]));
         Assert.Null(Verify(issued, Invoice, Revision, [rent, service with { ItemType = Rent, ServiceTypeId = null }, extra]));
         Assert.Null(Verify(issued, Invoice, Revision, [rent with { Id = service.Id }, service with { Id = rent.Id }, extra]));
