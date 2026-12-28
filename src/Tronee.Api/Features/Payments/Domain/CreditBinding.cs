@@ -15,27 +15,27 @@ internal sealed record CreditBindingKey(Guid TransactionId, Guid RequestId, Guid
 internal sealed record CreditBindingRequest(Guid Id, Guid ConnectionId, string ReferenceCode,
     PaymentScope Scope, decimal Amount, DateTimeOffset? CreatedAt);
 
-internal sealed record CreditSourceEntry(Guid EvidenceId, CreditSourceIdentity? Source);
+internal sealed record CreditSourceEntry(Guid EvidenceId, CreditSourceIdentity? Source, VerifiedCredit? Evidence);
 
 internal sealed record CreditSourceHistory(Guid TransactionId, Guid ConnectionId, string ExternalTransactionId,
     Guid Version, int? ReceiptCount, int? PendingCount, ImmutableArray<CreditSourceEntry?> Entries)
 {
-    internal bool Matches(CreditBindingKey key)
+    internal bool Matches(CreditBindingKey key, VerifiedCredit proof)
     {
-        if (TransactionId != key.TransactionId || Version != key.Version ||
+        if (key.EvidenceId == Guid.Empty || TransactionId != key.TransactionId || Version != key.Version ||
             ConnectionId != key.ConnectionId || ExternalTransactionId != key.ExternalTransactionId ||
             PendingCount != 0 || Entries.IsDefaultOrEmpty || ReceiptCount != Entries.Length)
             return false;
 
-        var found = false;
+        // No equivalence rule exists for distinct attestations. Compare every original
+        // proof by value, including the UTC ticks of occurrence, credit and verification.
         foreach (var entry in Entries)
         {
-            if (entry is null || entry.EvidenceId == Guid.Empty || entry.Source != key.PinnedSource)
+            if (entry is null || entry.EvidenceId != key.EvidenceId || entry.Source != key.PinnedSource ||
+                entry.Evidence != proof)
                 return false;
-
-            found |= entry.EvidenceId == key.EvidenceId;
         }
-        return found;
+        return true;
     }
 }
 
@@ -49,7 +49,8 @@ internal sealed record CreditBindingSnapshot(Guid Version, Guid TransactionId, G
 // Server-only, never bound from a callback. Read authenticated evidence and current stored
 // facts together. Load AuthenticatedSource from the attestation independently of the
 // server's prior pin. Include every authenticated receipt for the connection and external
-// transaction ID, even replays and other evidence IDs. Count receipts independently of the
+// transaction ID, even replays and other evidence IDs. Load each receipt's own proof with
+// its original VerifiedAt, never the time of a later recheck. Count receipts independently of the
 // projection. Return null if coverage is uncertain. Change Version on any fact/history change.
 internal interface ICreditBindingSource
 {
@@ -95,7 +96,7 @@ internal static class CreditBinding
             return null;
 
         // Even a legitimate configuration rotation needs review for the same transaction.
-        if (!history.Matches(key))
+        if (!history.Matches(key, proof))
             return null;
 
         var assessment = observation.Assess(proof);
