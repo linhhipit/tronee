@@ -92,8 +92,121 @@ public sealed class CommissionReceiptTests
         Assert.Equal(0, statement.AmountVnd);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Pay07BZeroFirstBlocksEveryVariantBeforeReceipt(bool reuseEvent)
+    {
+        var zero = NewInvoice() with { Status = SimulatedInvoiceStatus.NoPaymentRequired, FinalVnd = 0, Destination = null };
+        var other = NewInvoice();
+        var independent = NewInvoice();
+        var payments = new RentPaymentSimulator([zero, Rent, other, independent]);
+        var ledger = new CommissionSimulator();
+        var bank = Bank(Rent);
+        var first = bank with { Invoice = zero.Key, EventId = reuseEvent ? bank.EventId : "sim_zero" };
+        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(first).Reason);
+        var retry = first with { EventId = "sim_retry", VerifiedAt = Verified.AddMinutes(1) };
+        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(retry).Reason);
+        Assert.Empty(payments.FindConflicts(bank.Transfer.Key));
+        Assert.Equal(SimulatedPaymentReason.InvalidInput,
+            payments.ReconcilePendingQrTransfer(zero.Key, bank.Transfer.Key, Verified).Reason);
+        Assert.Equal(CommissionRecognitionStatus.Review,
+            payments.RecognizeCommission(ledger, Snapshot(zero), Verified, Lines).Status);
+        Assert.Equal(SimulatedCheckoutStatus.NotAllowed, payments.RequestQr(zero.Key, zero.BillToUserId, Issued).Status);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, payments.RequestQr(Rent.Key, Rent.BillToUserId, Issued).Status);
+        var pending = payments.ObserveTransfer(bank);
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation, pending.Reason);
+        Assert.Equal(pending with { IsReplay = true }, payments.ObserveTransfer(bank with { EventId = "sim_again" }));
+        Assert.Equal(SimulatedPaymentReason.PendingReconciliation,
+            payments.ReconcilePendingQrTransfer(Rent.Key, bank.Transfer.Key, Verified).Reason);
+        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(first).Reason);
+        var third = bank with { Invoice = other.Key, Transfer = bank.Transfer with { Amount = 1 } };
+        Assert.Equal(SimulatedPaymentReason.EventConflict, payments.ObserveTransfer(third).Reason);
+        payments.ObserveTransfer(third with { EventId = "sim_third" });
+        var variants = payments.FindConflicts(bank.Transfer.Key);
+        Assert.Equal(2, variants.Length);
+        Assert.Contains(bank, variants);
+        Assert.Contains(third, variants);
+        foreach (var invoice in new[] { Rent, other })
+        {
+            Assert.Equal(SimulatedCheckoutStatus.PendingReconciliation,
+                payments.RequestQr(invoice.Key, invoice.BillToUserId, Issued).Status);
+            Assert.Equal(SimulatedPaymentReason.PendingReconciliation,
+                payments.ConfirmCash(new(Owner, true), new(Guid.NewGuid(), invoice.Key, 3_000_000), Paid).Reason);
+            Assert.Equal(CommissionRecognitionStatus.Review,
+                payments.RecognizeCommission(ledger, Snapshot(invoice), Verified, Lines).Status);
+            Assert.Null(payments.FindReceipt(invoice.Key.Id));
+        }
+        Assert.Null(payments.FindReceipt(zero.Key.Id));
+        Assert.Equal(SimulatedCheckoutStatus.QrReady,
+            payments.RequestQr(independent.Key, independent.BillToUserId, Issued).Status);
+        Assert.True(payments.ObserveTransfer(Bank(independent, retry.EventId)).NewlyRecognized);
+        Assert.Equal(CommissionRecognitionStatus.Recorded,
+            payments.RecognizeCommission(ledger, Snapshot(independent), Verified, Lines).Status);
+        Assert.Single(ledger.Close(new(Owner, January), Close).Statement!.Lines);
+    }
+
     [Fact]
-    public void Pay07BZeroInvoiceCannotClaimIdentityButDisputesAnExistingTransfer()
+    public void Pay07BZeroFirstRetainsChangedFactsAndProtectsAnExistingCashFee()
+    {
+        var zero = NewInvoice() with { Status = SimulatedInvoiceStatus.NoPaymentRequired, FinalVnd = 0, Destination = null };
+        var payments = new RentPaymentSimulator([zero, Rent]);
+        var bank = Bank(Rent);
+        var first = bank with { Invoice = zero.Key };
+        var changed = first with { Transfer = first.Transfer with { OccurredAt = Paid.AddTicks(1) } };
+        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(first).Reason);
+        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(changed).Reason);
+        Assert.Equal(changed, Assert.Single(payments.FindConflicts(bank.Transfer.Key)));
+
+        var request = new SimulatedCashConfirmation(Guid.NewGuid(), Rent.Key, 3_000_000);
+        var cash = payments.ConfirmCash(new(Owner, true), request, Paid);
+        Assert.True(cash.NewlyRecognized);
+        var ledger = new CommissionSimulator();
+        var prior = payments.RecognizeCommission(ledger, Invoice, Verified, Lines);
+        Assert.Equal(CommissionRecognitionStatus.Recorded, prior.Status);
+        Assert.False(payments.ObserveTransfer(bank).NewlyRecognized);
+        Assert.Equal(cash with { IsReplay = true }, payments.ConfirmCash(new(Owner, true), request, Verified));
+        Assert.Equal(CommissionRecognitionStatus.Review,
+            payments.RecognizeCommission(new CommissionSimulator(), Invoice, Verified, Lines).Status);
+        Assert.Equal(prior with { Status = CommissionRecognitionStatus.Replay },
+            payments.RecognizeCommission(ledger, Invoice, Verified, Lines));
+        Assert.Single(ledger.Close(new(Owner, January), Close).Statement!.Lines);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Pay07BNonPositiveTransferCannotCreateOrDisputeZeroInvoiceEvidence(int amount)
+    {
+        var zero = NewInvoice() with { Status = SimulatedInvoiceStatus.NoPaymentRequired, FinalVnd = 0, Destination = null };
+        var bank = Bank(Rent);
+        var invalid = bank with { Invoice = zero.Key, Transfer = bank.Transfer with { Amount = amount } };
+        var simulator = new RentPaymentSimulator([Rent, zero]);
+        Assert.Equal(SimulatedPaymentReason.InvalidInput, simulator.ObserveTransfer(invalid).Reason);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, simulator.RequestQr(Rent.Key, Rent.BillToUserId, Issued).Status);
+        Assert.True(simulator.ObserveTransfer(bank).NewlyRecognized);
+        Assert.Equal(SimulatedPaymentReason.InvalidInput, simulator.ObserveTransfer(invalid).Reason);
+        Assert.Empty(simulator.FindConflicts(bank.Transfer.Key));
+    }
+
+    [Fact]
+    public void Pay07BInvalidZeroReportsCannotPlantAConflict()
+    {
+        var zero = NewInvoice() with { Status = SimulatedInvoiceStatus.NoPaymentRequired, FinalVnd = 0, Destination = null };
+        var payments = new RentPaymentSimulator([Rent, zero]);
+        var bank = Bank(Rent);
+        var report = bank with { Invoice = zero.Key };
+        Assert.Equal(SimulatedPaymentReason.UnverifiedSource,
+            payments.ObserveTransfer(report with { IsSourceVerified = false }).Reason);
+        Assert.Equal(SimulatedPaymentReason.InvalidInput,
+            payments.ObserveTransfer(report with { VerifiedAt = default }).Reason);
+        Assert.Equal(SimulatedCheckoutStatus.QrReady, payments.RequestQr(Rent.Key, Rent.BillToUserId, Issued).Status);
+        Assert.True(payments.ObserveTransfer(bank).NewlyRecognized);
+        Assert.Empty(payments.FindConflicts(bank.Transfer.Key));
+    }
+
+    [Fact]
+    public void Pay07BZeroInvoiceDisputesAnExistingTransferWithoutClaimingItsEvent()
     {
         var zero = NewInvoice() with { Status = SimulatedInvoiceStatus.NoPaymentRequired, FinalVnd = 0, Destination = null };
         var independent = NewInvoice();
@@ -101,8 +214,6 @@ public sealed class CommissionReceiptTests
         var ledger = new CommissionSimulator();
         var original = Bank(Rent);
         var variant = original with { Invoice = zero.Key, EventId = "sim_zero", HasVerifiedInvoiceAttribution = true };
-        Assert.Equal(SimulatedPaymentReason.NoPaymentRequired, payments.ObserveTransfer(variant).Reason);
-        Assert.Empty(payments.FindConflicts(original.Transfer.Key));
         Assert.Equal(SimulatedCheckoutStatus.QrReady, payments.RequestQr(Rent.Key, Rent.BillToUserId, Issued).Status);
         var winner = payments.ObserveTransfer(original);
         Assert.True(winner.NewlyRecognized);

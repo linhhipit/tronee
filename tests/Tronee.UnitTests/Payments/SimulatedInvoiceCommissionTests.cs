@@ -66,6 +66,111 @@ public sealed class SimulatedInvoiceCommissionTests
         return payments;
     }
 
+    private static InvoiceBasis VerifiedBasis(Header header, params InvoiceItemRow[] items)
+    {
+        var invoice = Invoice with
+        {
+            RentalContractId = header.RentalContractId,
+            InvoiceNumber = header.InvoiceNumber,
+            CreatedAt = header.CreatedAt
+        };
+        var revision = Revision with { IssuedByUserId = header.IssuedByUserId };
+        var basis = Verify(IssueSnapshot.Capture(invoice, revision, items), invoice, revision, items);
+        Assert.NotNull(basis);
+        Assert.Equal(header, basis.Invoice);
+        return basis;
+    }
+
+    [Theory]
+    [InlineData(nameof(Header.RentalContractId))]
+    [InlineData(nameof(Header.IssuedByUserId))]
+    [InlineData(nameof(Header.InvoiceNumber))]
+    [InlineData(nameof(Header.CreatedAt))]
+    public void Q12ReplacingTheEntireIssueSnapshotCannotReplay(string field)
+    {
+        var changed = field switch
+        {
+            nameof(Header.RentalContractId) => Expected with { RentalContractId = Guid.NewGuid() },
+            nameof(Header.IssuedByUserId) => Expected with { IssuedByUserId = Guid.NewGuid() },
+            nameof(Header.InvoiceNumber) => Expected with { InvoiceNumber = "HD2601ABCDEFGJ" },
+            nameof(Header.CreatedAt) => Expected with { CreatedAt = Expected.CreatedAt.AddTicks(1) },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+        var rent = Line(Rent, 100);
+        var service = Line(Service, 20);
+        var payments = Collect(Published(120, 2));
+        var ledger = new CommissionSimulator();
+        CommissionRecognitionResult Record(Header header, params InvoiceItemRow[] items) =>
+            SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, header, VerifiedBasis(header, items), Paid);
+
+        var first = Record(Expected, rent, service);
+        Assert.Equal(CommissionRecognitionStatus.Recorded, first.Status);
+        Assert.Equal(new CommissionRecognitionResult(CommissionRecognitionStatus.Review), Record(changed, rent, service));
+        var replay = Record(Expected, service, rent);
+        Assert.Equal(CommissionRecognitionStatus.Replay, replay.Status);
+        Assert.Same(first.Contribution, replay.Contribution);
+        var statement = ledger.Close(new(Owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+        Assert.Equal(5, statement.AmountVnd);
+        Assert.Same(first.Contribution, Assert.Single(statement.Lines).Source);
+        Assert.Equal(CommissionRecognitionStatus.Review, Record(changed, service, rent).Status);
+        Assert.Same(first.Contribution, Record(Expected, rent, service).Contribution);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Q12CannotMixSourcesWithAndWithoutIssueIdentity(bool boundFirst)
+    {
+        var rent = Line(Rent, 100);
+        var basis = VerifiedBasis(Expected, rent);
+        var payments = Collect(Published(100, 1));
+        var ledger = new CommissionSimulator();
+        CommissionRecognitionResult Record(bool bound) => bound
+            ? SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, Expected, basis, Paid)
+            : payments.RecognizeCommission(ledger, Facts, Paid,
+                [new(rent.Id.ToString("D"), CommissionLineKind.Rent, new(100, 1))]);
+
+        var first = Record(boundFirst);
+        Assert.Equal(CommissionRecognitionStatus.Recorded, first.Status);
+        Assert.Equal(CommissionRecognitionStatus.Review, Record(!boundFirst).Status);
+        Assert.Equal(first with { Status = CommissionRecognitionStatus.Replay }, Record(boundFirst));
+        var statement = ledger.Close(new(Owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+        Assert.Same(first.Contribution, Assert.Single(statement.Lines).Source);
+    }
+
+    private static async Task<CommissionRecognitionResult[]> Race(
+        Func<Header, CommissionRecognitionResult> record, Header other)
+    {
+        using var start = new Barrier(2);
+        Task<CommissionRecognitionResult> Compete(Header header) => Task.Factory.StartNew(() =>
+        {
+            Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(10)));
+            return record(header);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        return await Task.WhenAll(Compete(Expected), Compete(other));
+    }
+
+    [Fact]
+    public async Task Q12CompetingContractsKeepOnlyTheWinningIdentity()
+    {
+        var rent = Line(Rent, 100);
+        var payments = Collect(Published(100, 1));
+        var ledger = new CommissionSimulator();
+        var other = Expected with { RentalContractId = Guid.NewGuid() };
+        CommissionRecognitionResult Record(Header header) =>
+            SimulatedInvoiceCommission.Recognize(payments, ledger, Facts, header, VerifiedBasis(header, rent), Paid);
+
+        var results = await Race(Record, other);
+        var winner = Assert.Single(results, result => result.Status == CommissionRecognitionStatus.Recorded);
+        Assert.Single(results, result => result.Status == CommissionRecognitionStatus.Review);
+        var expectedWon = results[0] == winner;
+        var statement = ledger.Close(new(Owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+        Assert.Same(winner.Contribution, Assert.Single(statement.Lines).Source);
+        Assert.Equal(winner with { Status = CommissionRecognitionStatus.Replay }, Record(expectedWon ? Expected : other));
+        Assert.Equal(CommissionRecognitionStatus.Review, Record(expectedWon ? other : Expected).Status);
+    }
+
     [Fact]
     public void Q12OnlyTheIssuedSetCanClaimTheSource()
     {
@@ -193,8 +298,10 @@ public sealed class SimulatedInvoiceCommissionTests
         Assert.Equal(CommissionRecognitionStatus.Recorded, Record(published));
     }
 
-    [Fact]
-    public void Pay07BConflictOnlyPermitsReplayOfAnExistingSource()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pay07BConflictOnlyPermitsReplayOfAnExistingSource(bool closeFirst)
     {
         InvoiceItemRow[] items = [Line(Rent, 100)];
         var issued = IssueSnapshot.Capture(Invoice, Revision, items);
@@ -211,9 +318,20 @@ public sealed class SimulatedInvoiceCommissionTests
         var existing = new CommissionSimulator();
         var prior = Record(existing);
         Assert.Equal(CommissionRecognitionStatus.Recorded, prior.Status);
+        if (closeFirst)
+        {
+            var statement = existing.Close(new(Owner, Month.AddMonths(1)), Issued.AddMonths(1)).Statement!;
+            Assert.Same(prior.Contribution, Assert.Single(statement.Lines).Source);
+        }
         var changed = bank with { EventId = "sim_variant", Transfer = bank.Transfer with { Amount = 101 } };
         payments.ObserveTransfer(changed);
         Assert.Single(payments.FindConflicts(bank.Transfer.Key));
+        Assert.Equal(CommissionRecognitionStatus.Review, Record(new()).Status);
+        var other = Expected with { IssuedByUserId = Guid.NewGuid() };
+        var results = await Race(header => SimulatedInvoiceCommission.Recognize(
+            payments, existing, Facts, header, VerifiedBasis(header, items), Paid), other);
+        Assert.Equal(prior with { Status = CommissionRecognitionStatus.Replay }, results[0]);
+        Assert.Equal(CommissionRecognitionStatus.Review, results[1].Status);
         Assert.Equal(CommissionRecognitionStatus.Review, Record(new()).Status);
         Assert.Equal(prior with { Status = CommissionRecognitionStatus.Replay }, Record(existing));
     }

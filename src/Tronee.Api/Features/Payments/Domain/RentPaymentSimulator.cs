@@ -14,6 +14,7 @@ internal sealed partial class RentPaymentSimulator
     private readonly Dictionary<Guid, SimulatedRentReceipt> receipts = [];
     private readonly Dictionary<string, RecordedTransfer> events = new(StringComparer.Ordinal);
     private readonly Dictionary<SimulatedTransferKey, RecordedTransfer> transactions = [];
+    private readonly Dictionary<SimulatedTransferKey, SimulatedTransferObservation> zeroInvoiceOrigins = [];
     private readonly Dictionary<SimulatedTransferKey,
         Dictionary<(SimulatedInvoiceVersion Invoice, SimulatedTransfer Transfer), SimulatedTransferObservation>> conflicts = [];
     private readonly RentInvoiceBlocks blockedInvoices = new();
@@ -37,7 +38,7 @@ internal sealed partial class RentPaymentSimulator
 
     // Only the snapshot and exact lines are trusted fixture inputs. Read the winner here, never from a caller.
     internal CommissionRecognitionResult RecognizeCommission(CommissionSimulator ledger, CommissionInvoice invoice,
-        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, Guid? expectedBillToUserId = null)
+        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, CommissionIssueIdentity? issue = null)
     {
         CommissionRentEvidence evidence;
         lock (gate)
@@ -45,7 +46,7 @@ internal sealed partial class RentPaymentSimulator
             var key = new SimulatedInvoiceVersion(invoice.InvoiceId, invoice.Version);
             if (!receipts.TryGetValue(key.Id, out var receipt) || receipt.Invoice != key ||
                 !invoices.TryGetValue(key.Id, out var published) || published.Key != key ||
-                (expectedBillToUserId.HasValue && published.BillToUserId != expectedBillToUserId) ||
+                (issue is not null && published.BillToUserId != issue.BillToUserId) ||
                 published.LandlordId != invoice.LandlordId || published.EffectiveAt != invoice.IssuedAt ||
                 published.FinalVnd != receipt.AmountVnd || lines.IsDefault || published.ValidLineCount != lines.Length)
             {
@@ -62,7 +63,7 @@ internal sealed partial class RentPaymentSimulator
         }
 
         // Pass the live block state without holding the rent lock while waiting for the ledger.
-        return ledger.Recognize(invoice, evidence, recordedAt, lines, blockedInvoices);
+        return ledger.Recognize(invoice, evidence, recordedAt, lines, blockedInvoices, issue);
     }
 
     public SimulatedRentReceipt? FindReceipt(Guid invoiceId)
@@ -77,7 +78,7 @@ internal sealed partial class RentPaymentSimulator
             return conflicts.TryGetValue(key, out var variants) ? [.. variants.Values] : [];
     }
 
-    private void RecordConflict(RecordedTransfer original, SimulatedTransferObservation observation)
+    private void RecordConflict(SimulatedTransferObservation original, SimulatedTransferObservation observation)
     {
         var key = observation.Transfer.Key;
         if (!conflicts.TryGetValue(key, out var variants))
@@ -89,7 +90,7 @@ internal sealed partial class RentPaymentSimulator
         // Keep the first evidence for each distinct report, independent of delivery ID and lookup time.
         if (variants.TryAdd((observation.Invoice, observation.Transfer), observation))
         {
-            blockedInvoices.Block(original.Input.Invoice.Id, observation.Invoice.Id);
+            blockedInvoices.Block(original.Invoice.Id, observation.Invoice.Id);
         }
     }
 
@@ -101,7 +102,7 @@ internal sealed partial class RentPaymentSimulator
         var transfer = observation.Transfer;
         if (transfer is null || !IsValidVersion(observation.Invoice) || !IsSimulatedReference(observation.EventId) ||
             !IsSimulatedReference(transfer.Id) || !IsValidDestination(transfer.Destination) ||
-            string.IsNullOrWhiteSpace(transfer.Currency) || transfer.OccurredAt == default ||
+            transfer.Amount <= 0 || string.IsNullOrWhiteSpace(transfer.Currency) || transfer.OccurredAt == default ||
             observation.VerifiedAt == default ||
             transfer.Direction is not (SimulatedTransferDirection.Incoming or SimulatedTransferDirection.Outgoing))
         {
@@ -112,16 +113,19 @@ internal sealed partial class RentPaymentSimulator
         {
             var invoice = invoices.GetValueOrDefault(observation.Invoice.Id);
             var problem = CheckInvoice(invoice, observation.Invoice);
-            // Event collisions still use the global event rule. Only the scoped transaction can freeze funds.
             transactions.TryGetValue(transfer.Key, out var previousTransaction);
-            if (previousTransaction is not null &&
-                (previousTransaction.Input.Transfer != transfer || previousTransaction.Input.Invoice != observation.Invoice))
-            {
-                RecordConflict(previousTransaction, observation);
-            }
+            // A zero invoice can supply the first evidence without owning a transaction or delivery ID.
+            // Keep comparing against it even after a payable invoice enters reconciliation.
+            var original = zeroInvoiceOrigins.GetValueOrDefault(transfer.Key) ?? previousTransaction?.Input;
+            if (original is not null && (original.Transfer != transfer || original.Invoice != observation.Invoice))
+                RecordConflict(original, observation);
 
             if (problem == SimulatedPaymentReason.NoPaymentRequired)
+            {
+                if (original is null)
+                    zeroInvoiceOrigins.Add(transfer.Key, observation);
                 return Reject(SimulatedPaymentReason.NoPaymentRequired);
+            }
 
             if (events.TryGetValue(observation.EventId, out var previousEvent))
             {

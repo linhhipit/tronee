@@ -33,6 +33,9 @@ internal static class SimulatedInvoiceCommission
             lines.Add(new(line.Id.ToString("D"), kind.Value, line.ExactAmount));
         }
 
-        return payments.RecognizeCommission(ledger, invoice, recordedAt, lines.MoveToImmutable(), expected.BillToUserId);
+        var issue = new CommissionIssueIdentity(expected.InvoiceId, expected.InvoiceNumber, expected.RentalContractId,
+            expected.BillToUserId, expected.BillingMonth, expected.CreatedAt, expected.Revision, expected.IssuedByUserId,
+            expected.IssuedAt, expected.DueDate);
+        return payments.RecognizeCommission(ledger, invoice, recordedAt, lines.MoveToImmutable(), issue);
     }
 }

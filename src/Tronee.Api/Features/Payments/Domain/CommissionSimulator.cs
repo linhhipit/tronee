@@ -3,6 +3,10 @@ using Tronee.Api.Features.Billing.Domain;
 
 namespace Tronee.Api.Features.Payments.Domain;
 
+internal sealed record CommissionIssueIdentity(Guid InvoiceId, string InvoiceNumber, Guid RentalContractId,
+    Guid BillToUserId, DateOnly BillingMonth, DateTimeOffset CreatedAt, int Revision, Guid IssuedByUserId,
+    DateTimeOffset IssuedAt, DateOnly DueDate);
+
 internal sealed class CommissionSimulator
 {
     private const int PaymentTermDays = 7;
@@ -12,7 +16,7 @@ internal sealed class CommissionSimulator
 
     private readonly Lock gate = new();
     private readonly CommissionPolicy[] policies;
-    private readonly Dictionary<Guid, CommissionContribution> sourcesByInvoice = [];
+    private readonly Dictionary<Guid, (CommissionContribution Source, CommissionIssueIdentity? Issue)> sourcesByInvoice = [];
     private readonly HashSet<Guid> usedProofs = [];
     private readonly Dictionary<CommissionPeriod, List<CommissionContribution>> openPeriods = [];
     private readonly Dictionary<CommissionPeriod, CommissionClosedPeriod> closedPeriods = [];
@@ -38,7 +42,8 @@ internal sealed class CommissionSimulator
         Recognize(invoice, evidence, recordedAt, lines, blocks: null);
 
     internal CommissionRecognitionResult Recognize(CommissionInvoice invoice, CommissionRentEvidence evidence,
-        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, RentInvoiceBlocks? blocks)
+        DateTimeOffset recordedAt, ImmutableArray<CommissionInvoiceLine> lines, RentInvoiceBlocks? blocks,
+        CommissionIssueIdentity? issue = null)
     {
         if (!IsValidTime(recordedAt) || !TryOrderLines(lines, out var orderedLines))
         {
@@ -47,9 +52,11 @@ internal sealed class CommissionSimulator
 
         lock (gate)
         {
-            if (sourcesByInvoice.TryGetValue(invoice.InvoiceId, out var prior))
+            if (sourcesByInvoice.TryGetValue(invoice.InvoiceId, out var stored))
             {
-                return prior.Invoice == invoice && prior.Evidence == evidence && prior.InvoiceLines.SequenceEqual(orderedLines)
+                var prior = stored.Source;
+                return stored.Issue == issue && prior.Invoice == invoice && prior.Evidence == evidence
+                    && prior.InvoiceLines.SequenceEqual(orderedLines)
                     ? new(CommissionRecognitionStatus.Replay, prior)
                     : new(CommissionRecognitionStatus.Review);
             }
@@ -119,7 +126,7 @@ internal sealed class CommissionSimulator
                 openPeriods.Add(destination, contributions);
             }
             contributions.Add(source);
-            sourcesByInvoice.Add(invoice.InvoiceId, source);
+            sourcesByInvoice.Add(invoice.InvoiceId, (source, issue));
             usedProofs.Add(evidence.ProofId);
             return new(CommissionRecognitionStatus.Recorded, source);
         }

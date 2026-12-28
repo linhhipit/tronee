@@ -465,7 +465,7 @@ public sealed class RentPaymentSimulatorTests
     }
 
     [Fact]
-    public void AValidZeroInvoiceDoesNotRegisterAReceiptOrClaimTransferIdentity()
+    public void AValidZeroInvoiceDoesNotRegisterAReceiptOrClaimEventOrCashRequest()
     {
         var zero = Invoice with
         {
@@ -475,7 +475,7 @@ public sealed class RentPaymentSimulatorTests
             Destination = null
         };
         var simulator = WithIssuedQr(Invoice, zero);
-        var zeroTarget = Observation with { Invoice = zero.Key };
+        var zeroTarget = Observation with { Invoice = zero.Key, Transfer = Observation.Transfer with { Id = "sim_zero" } };
 
         AssertRejected(simulator.ObserveTransfer(zeroTarget), SimulatedPaymentReason.NoPaymentRequired);
         Assert.True(simulator.ObserveTransfer(Observation).NewlyRecognized);
