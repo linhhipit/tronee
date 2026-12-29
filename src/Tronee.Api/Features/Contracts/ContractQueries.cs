@@ -77,7 +77,8 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
 
         TenantContract TenantView(ContractSigningState? progress, IReadOnlyList<ContractDocument> files) =>
             new(id, status, Relationship(record, actorId), Name(record.LandlordName), Place(record), terms,
-                record.Request.DepositAmountSnapshot, progress, files, contract.PrimaryTenantUserId == actorId ? returnedAt : null, contract.CreatedAt, contract.UpdatedAt);
+                record.Request.DepositAmountSnapshot, progress, files, contract.PrimaryTenantUserId == actorId ? returnedAt : null,
+                contract.CreatedAt, TenantUpdatedAt(contract, actorId));
     }
 
     /// <summary>The record of a document this person may open, or null.</summary>
@@ -151,7 +152,7 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
         return side == ContractSide.Tenant
             ? new TenantContractSummary(contract.RentalRequestId, status, Relationship(record, actorId), Name(record.LandlordName),
                 Place(record), record.StartDate, record.EndDate, record.MonthlyRent,
-                SeesOriginal(side, actorId, record) ? contract.SigningDeadlineAt : null, contract.CreatedAt, contract.UpdatedAt)
+                SeesOriginal(side, actorId, record) ? contract.SigningDeadlineAt : null, contract.CreatedAt, TenantUpdatedAt(contract, actorId))
             : new LandlordContractSummary(contract.RentalRequestId, status, Name(record.TenantName),
                 Place(record), record.StartDate, record.EndDate, record.MonthlyRent, contract.SigningDeadlineAt, contract.CreatedAt, contract.UpdatedAt);
     }
@@ -161,6 +162,10 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
 
     private static string Relationship(Record record, Guid actorId) =>
         record.Contract.PrimaryTenantUserId == actorId ? "Current" : "Former";
+
+    // No transfer timestamp is stored. Later updates can reveal when the next tenant returned the room.
+    private static DateTimeOffset TenantUpdatedAt(RentalContractRow contract, Guid actorId) =>
+        contract.PrimaryTenantUserId == actorId ? contract.UpdatedAt : contract.CreatedAt;
 
     private static string? Name(string? name) => string.IsNullOrWhiteSpace(name) ? null : name.Trim();
 
