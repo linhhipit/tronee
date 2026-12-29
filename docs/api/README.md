@@ -127,6 +127,8 @@ Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, A
 
 ## 3. Hóa đơn
 
+Xem [10 API hóa đơn, quyền, dữ liệu và mã lỗi](invoices.md).
+
 T là `/api/invoices` cho người đứng tên, L là `/api/landlord/invoices` cho chủ quản lý. Chỉ chủ có quyền ghi.
 
 | Route | Dữ liệu và kết quả | Lỗi chính |
