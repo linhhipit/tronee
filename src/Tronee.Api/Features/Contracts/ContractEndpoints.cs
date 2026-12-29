@@ -24,6 +24,11 @@ internal static partial class ContractEndpoints
         {
             MapSampleProposals(tenant, ContractSide.Tenant);
             MapSampleProposals(landlord, ContractSide.Landlord);
+            if (testServices.IsService(typeof(ISampleConfirmationStore)))
+            {
+                MapSampleConfirmations(tenant, ContractSide.Tenant);
+                MapSampleConfirmations(landlord, ContractSide.Landlord);
+            }
         }
         if (testServices?.IsService(typeof(ContractHandoverService)) == true)
             landlord.MapPost("/{id:guid}/sample-return", RecordSampleReturnAsync)
