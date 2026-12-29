@@ -66,6 +66,7 @@ internal interface IContractStore
 
 internal interface IContractTransaction
 {
+    Guid RentalRequestId { get; }
     IRentalTransaction Rental { get; }
     RentalContract? Contract { get; }
     DateTimeOffset? StoredSigningDeadline { get; }

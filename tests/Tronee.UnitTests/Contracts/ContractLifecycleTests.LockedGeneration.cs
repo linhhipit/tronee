@@ -50,6 +50,62 @@ public sealed partial class ContractLifecycleTests
         Assert.Empty(f.Events);
     }
 
+    [Fact]
+    public async Task Empty_transaction_rejects_another_held_request_for_the_same_target()
+    {
+        var f = new ContractFixture();
+        var other = f.AddHeldRequestForSameTarget();
+        var result = await f.Transactions.TransactLockedAsync(f.Id, async (tx, request) =>
+        {
+            Assert.Equal(request.Id, tx.RentalRequestId);
+            Assert.NotEqual(request.Id, other.Id);
+            Assert.Equal(request.Target, other.Target);
+            Assert.Equal(HeldRentalRequest.From(other),
+                await new HeldRentalRequestSource().FindAsync(tx.Rental, other, CancellationToken.None));
+            return await f.Signing.GenerateLockedAsync(tx, other);
+        }, CancellationToken.None);
+
+        Assert.Null(result);
+        Assert.Null(f.Contract);
+        Assert.Equal(0, f.RenderCount);
+        Assert.Empty(f.Events);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Locked_generation_rejects_a_copy_with_changed_target_or_terms(bool changeTarget)
+    {
+        var f = new ContractFixture();
+        var result = await f.Transactions.TransactLockedAsync(f.Id, (tx, request) =>
+        {
+            var target = changeTarget ? RentalTarget.Room(Guid.NewGuid()) : request.Target;
+            var terms = changeTarget ? request.Terms : request.Terms with { MonthlyRent = request.Terms.MonthlyRent - 1 };
+            var copy = new RentalRequest(request.Id, target, request.ApplicantUserId, request.LandlordUserId,
+                terms, request.MaxOccupantsSnapshot, request.CreatedAt, request.Status);
+            return f.Signing.GenerateLockedAsync(tx, copy);
+        }, CancellationToken.None);
+
+        Assert.Null(result);
+        Assert.Null(f.Contract);
+        Assert.Equal(0, f.RenderCount);
+        Assert.Empty(f.Events);
+    }
+
+    [Fact]
+    public async Task Document_recovery_cannot_open_a_new_session_without_a_held_deposit()
+    {
+        var f = new ContractFixture { Template = null };
+        Assert.NotNull(await f.Generate());
+        f.Template = "restored";
+        f.DepositHeld = false;
+
+        Assert.Null(await f.Generate());
+        Assert.Null(f.Contract!.Session);
+        Assert.Equal(1, f.RenderCount);
+        Assert.IsType<SigningAttention>(Assert.Single(f.Events));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

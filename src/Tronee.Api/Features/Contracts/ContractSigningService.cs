@@ -14,26 +14,30 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
     internal async Task<ContractSigningView?> GenerateLockedAsync(IContractTransaction tx, RentalRequest request,
         CancellationToken cancellationToken = default)
     {
-        var contract = tx.Contract;
-        if (contract is not null && contract.Source.RentalRequestId != request.Id)
-        {
+        if (request.Id != tx.RentalRequestId)
             return null;
-        }
 
-        if (contract is null)
+        var locked = await tx.Rental.GetRequestAsync(tx.RentalRequestId, cancellationToken);
+        if (locked is null || locked != request)
+            return null;
+
+        var contract = tx.Contract;
+        var expected = HeldRentalRequest.From(locked);
+        if (contract is not null && contract.Source != expected)
+            return null;
+
+        if (contract is null || (contract.Session is null && !contract.DocumentIssueEscalated))
         {
-            var source = await rentals.FindAsync(tx.Rental, request, cancellationToken);
-            if (source is null || source.RentalRequestId != request.Id || !source.IsValid())
-            {
+            var source = await rentals.FindAsync(tx.Rental, locked, cancellationToken);
+            if (source is null || source != expected || !source.IsValid())
                 return null;
+
+            if (contract is null)
+            {
+                contract = new RentalContract(source);
+                tx.Create(contract);
             }
 
-            contract = new RentalContract(source);
-            tx.Create(contract);
-        }
-
-        if (contract.Session is null && !contract.DocumentIssueEscalated)
-        {
             var now = Now();
             if (contract.DocumentIssueAt is { } first && now >= first.AddHours(24))
             {
