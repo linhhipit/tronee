@@ -37,19 +37,7 @@ Máy chủ ghi `Paid` cùng thời điểm xác nhận `paidAt` theo UTC, giữ 
 
 Lần xác nhận thành công đầu tiên ghi kết quả thanh toán và thông báo trong cùng giao dịch. Chủ đang quản lý và khách đứng tên hóa đơn nhận mỗi người một thông báo `payment-result` trong vai trò tương ứng. Không gửi email. Gửi lại yêu cầu không tạo thêm thông báo. Nếu xác nhận bị từ chối hoặc giao dịch bị hủy, hộp thư giữ nguyên.
 
-1. Đọc `GET /api/notifications?workspace=tenant` hoặc `GET /api/notifications?workspace=landlord` bằng token của người nhận. Bản xem trước không chứa mã hóa đơn.
-2. Khi người nhận mở thông báo, gọi `GET /api/notifications/{noticeId}/resolve`. Dùng `hint.id` khi `hint.type` là `invoice` và vai trò khớp. Chủ đọc `GET /api/landlord/invoices/{id}`, khách đọc `GET /api/invoices/{id}`. Không dùng thông báo để tự gửi lại lệnh thanh toán.
-3. Chỉ sau khi mở chi tiết thành công, gọi `POST /api/notifications/{noticeId}/confirm-opened` với gợi ý vừa nhận. Ví dụ cho hóa đơn trên
-
-```json
-{"hint":{"type":"invoice","id":"8ac069cc-f3e2-4477-a1ea-59c7b59571ec"}}
-```
-
-Mỗi người chỉ mở được thông báo của mình. Nếu máy chủ từ chối quyền truy cập, giữ nguyên trạng thái chưa đọc và không đoán đích từ nội dung hiển thị.
-
-Khi mất phản hồi, đọc lại chi tiết bằng cùng tài khoản. Nếu cần gửi lại, chỉ dùng đúng mã và phiên bản ban đầu. Khi chưa rõ kết quả, không yêu cầu khách giao tiền lần nữa.
-
-Trong [bộ mô phỏng tiền mặt](invoices.md#kiểm-thử-thanh-toán-mẫu-sau-khi-phát-hành), biên nhận mất khi khởi động lại và hai API đọc vẫn trả `Unpaid`. Với route này, khi khởi động lại máy chủ dùng cùng schema thử, chủ và khách đứng tên vẫn đọc được `Paid` và cùng `paidAt` qua API chi tiết tương ứng.
+Xem [cách mở hóa đơn từ hộp thư](notifications.md) để kiểm tra lại quyền và lấy trạng thái thanh toán. Chỉ xác nhận đã đọc sau khi mở được chi tiết. Không dùng thông báo để tự gửi lại lệnh thanh toán.
 
 ## Lỗi
 

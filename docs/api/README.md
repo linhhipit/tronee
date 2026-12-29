@@ -1,8 +1,8 @@
 # API Web | Từ yêu cầu thuê tới hóa đơn
 
-Dùng Bearer token. Các ví dụ phản hồi chỉ hiển thị một số trường cần cho màn hình. GET không có body. POST, PUT có dữ liệu dùng application/json. Ngày theo lịch Việt Nam, tiền VND, mã đối tượng UUID. Các danh sách dùng offset từ 0, mỗi trang tối đa 20 mục. Gửi status đúng chữ hoa và chữ thường như trong phản hồi. Ngày endDate và periodEnd là mốc kết thúc, không tính ngày này vào kỳ thuê. Không gửi danh tính người thao tác trong JSON. Chỉ hiện chi tiết trong phạm vi tài khoản. Với lỗi 401 đăng nhập lại, 403 ẩn thao tác, 404 quay về danh sách, 409 tải lại trước khi người dùng quyết định. Không tự gửi lại thao tác thay đổi tiền.
+Dùng Bearer token. Các ví dụ phản hồi chỉ hiển thị một số trường cần cho màn hình. GET không có body. POST, PUT có dữ liệu dùng application/json. Ngày theo lịch Việt Nam, tiền VND, mã đối tượng UUID. Các danh sách thuê và hóa đơn dùng offset từ 0, mỗi trang tối đa 20 mục. [Hộp thư thông báo](notifications.md) dùng cursor và cho phép tối đa 100 mục. Gửi status đúng chữ hoa và chữ thường như trong phản hồi. Ngày endDate và periodEnd là mốc kết thúc, không tính ngày này vào kỳ thuê. Không gửi danh tính người thao tác trong JSON. Chỉ hiện chi tiết trong phạm vi tài khoản. Với lỗi 401 đăng nhập lại, 403 ẩn thao tác, 404 quay về danh sách, 409 tải lại trước khi người dùng quyết định. Không tự gửi lại thao tác thay đổi tiền.
 
-Ví dụ trang trống dùng chung cho mọi danh sách. Khi có dữ liệu, mỗi phần tử trong items có dạng mô tả ở từng mục.
+Ví dụ trang trống cho danh sách dùng offset. Khi có dữ liệu, mỗi phần tử trong items có dạng mô tả ở từng mục.
 
 ```json
 {"items":[],"total":0,"offset":0,"limit":20}
