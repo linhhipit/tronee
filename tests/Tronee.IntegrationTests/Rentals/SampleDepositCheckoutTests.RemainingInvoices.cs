@@ -42,6 +42,7 @@ public sealed partial class SampleDepositCheckoutTests
             {
                 var early = await fixture.LoginAtAsync(sample.Owner, instant.AddSeconds(-1));
                 await CheckLifecycleAsync(RentalContractStatus.Active);
+                await CheckEarlyReturnAsync(fixture, sample, early);
                 var blocked = await PostAsync(early, "/preview", preview, HttpStatusCode.OK);
                 Assert.False(blocked.GetProperty("canIssue").GetBoolean());
                 Assert.Equal(end, blocked.GetProperty("issuableFrom").Deserialize<DateOnly>());

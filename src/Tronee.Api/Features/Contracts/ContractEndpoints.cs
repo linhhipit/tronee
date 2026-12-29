@@ -13,11 +13,15 @@ internal static class ContractEndpoints
 
     public static void MapContractEndpoints(this WebApplication endpoints)
     {
-        // Only a test host can inject the synthetic signing service. The product never registers it.
-        var sampleSigning = endpoints.Environment.IsEnvironment("Testing") &&
-            endpoints.Services.GetRequiredService<IServiceProviderIsService>().IsService(typeof(ContractSigningService));
+        var testServices = endpoints.Environment.IsEnvironment("Testing")
+            ? endpoints.Services.GetRequiredService<IServiceProviderIsService>() : null;
+        var sampleSigning = testServices?.IsService(typeof(ContractSigningService)) == true;
         Map(endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant), ContractSide.Tenant, sampleSigning);
-        Map(endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord), ContractSide.Landlord, sampleSigning);
+        var landlord = endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord);
+        Map(landlord, ContractSide.Landlord, sampleSigning);
+        if (testServices?.IsService(typeof(ContractHandoverService)) == true)
+            landlord.MapPost("/{id:guid}/sample-return", RecordSampleReturnAsync)
+                .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
     }
 
     internal static bool OwnsPath(PathString path) =>
@@ -51,6 +55,57 @@ internal static class ContractEndpoints
                 SignSampleAsync(side, id, sessionId, body, http, queries, signing, token))
                 .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         ContractAppendixEndpoints.Map(group, side);
+    }
+
+    private static async Task<IResult> RecordSampleReturnAsync(Guid id, HttpContext http, ContractQueries queries,
+        ContractHandoverService handover, CancellationToken token)
+    {
+        if (await ReadReturnEvidenceAsync(http.Request, token) is not { } evidence)
+            return IdentityEndpoints.Problem(400, "contract_invalid_return_request", "Dữ liệu xác nhận trả phòng không hợp lệ.");
+
+        var actor = PropertyEndpoints.ActorId(http.User);
+        if (!await queries.CanSeeAsync(ContractSide.Landlord, actor, id, token))
+            return NotFound();
+
+        var result = await handover.RecordReturnAsync(id, actor, evidence, token);
+        if (result is null)
+            return IdentityEndpoints.Problem(409, "contract_return_unavailable", "Không thể xác nhận trả phòng vào lúc này.");
+
+        return Results.Ok(new
+        {
+            contractId = id,
+            contractStatus = result.ContractStatus.ToString(),
+            returnedAt = result.ReturnedAt.ToUniversalTime(),
+            sampleOnly = true
+        });
+    }
+
+    private static async Task<string?> ReadReturnEvidenceAsync(HttpRequest request, CancellationToken token)
+    {
+        if (request.QueryString.HasValue || !request.HasJsonContentType())
+            return null;
+
+        const string prefix = "fixture/";
+        try
+        {
+            var body = await request.ReadFromJsonAsync<JsonElement>(token);
+            if (body.ValueKind != JsonValueKind.Object || body.EnumerateObject().Count() != 1 ||
+                !body.TryGetProperty("evidenceReference", out var field) || field.ValueKind != JsonValueKind.String ||
+                field.GetString() is not { } value || !value.StartsWith(prefix, StringComparison.Ordinal) ||
+                value.Length - prefix.Length is < 1 or > 80)
+                return null;
+
+            return value[prefix.Length..].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? value : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        catch (InvalidOperationException)
+        {
+            // Invalid character encodings can fail when decoding the JSON string.
+            return null;
+        }
     }
 
     private static async Task<IResult> SignSampleAsync(ContractSide side, Guid id, Guid sessionId, JsonElement body,

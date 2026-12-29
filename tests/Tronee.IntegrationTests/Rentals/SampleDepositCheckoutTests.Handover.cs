@@ -109,6 +109,20 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(prior?.Id, current?.Id);
         Assert.Equal(prior?.CreatedAt, current?.CreatedAt);
 
+        if (!crossMidnight)
+        {
+            // Physical return alone does not release the hold while still awaiting handover.
+            var returnedAt = fixture.Clock.Now;
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Set<RentalContractRow>()
+                .Where(row => row.RentalRequestId == previousId && row.Status == RentalContractStatus.AwaitingHandover)
+                .ExecuteUpdateAsync(update => update
+                    .SetProperty(row => row.ReturnedAt, returnedAt)
+                    .SetProperty(row => row.ReturnEvidenceReference, "fixture/keys-004"))));
+            var blocked = await CheckoutAsync();
+            await ProblemAsync(blocked, 409, "rental_sample_checkout_unavailable");
+            Assert.False(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().AnyAsync()));
+        }
+
         await fixture.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == previousId)
             .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RentalContractStatus.AwaitingSettlement)));
         using var opened = await fixture.SendAsync(url, tenant.Token, new { });

@@ -28,8 +28,10 @@ public sealed partial class ContractPostgresTests
 
             var tenant = await test.Rentals.ReadAsync($"{Tenants}/{test.Id}", test.Tenant.Token);
             var landlord = await test.Rentals.ReadAsync($"{Landlords}/{test.Id}", test.Landlord.Token);
-            AssertFields(tenant, "id", "status", "relationship", "landlordDisplayName", "place", "terms", "depositAmount", "signing", "documents", "createdAt", "updatedAt");
-            AssertFields(landlord, "id", "status", "tenantDisplayName", "place", "terms", "depositAmount", "signing", "documents", "createdAt", "updatedAt");
+            AssertFields(tenant, "id", "status", "relationship", "landlordDisplayName", "place", "terms", "depositAmount", "signing", "documents", "returnedAt", "createdAt", "updatedAt");
+            AssertFields(landlord, "id", "status", "tenantDisplayName", "place", "terms", "depositAmount", "signing", "documents", "returnedAt", "createdAt", "updatedAt");
+            Assert.Equal(JsonValueKind.Null, tenant.GetProperty("returnedAt").ValueKind);
+            Assert.Equal(JsonValueKind.Null, landlord.GetProperty("returnedAt").ValueKind);
             AssertFields(Assert.Single(tenant.GetProperty("documents").EnumerateArray()), "id", "kind", "createdAt");
             Assert.Equal(("PendingSignatures", "Current"), (Text(tenant, "status"), Text(tenant, "relationship")));
             Assert.Equal(("Chủ trọ mẫu", "Người thuê mẫu"), (Text(tenant, "landlordDisplayName"), Text(landlord, "tenantDisplayName")));
@@ -138,6 +140,16 @@ public sealed partial class ContractPostgresTests
         var incoming = await test.Rentals.AccountAsync(displayName: "Người nhận mẫu");
         await test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().ExecuteUpdateAsync(update =>
             update.SetProperty(row => row.PrimaryTenantUserId, incoming.Id).SetProperty(row => row.MonthlyRent, 5_000_000m)));
+        var createdAt = original.GetProperty("createdAt").GetDateTimeOffset();
+        var endDate = original.GetProperty("endDate").Deserialize<DateOnly>();
+        var returnedAt = new DateTimeOffset(endDate.ToDateTime(new TimeOnly(9, 30)), TimeSpan.Zero);
+        Assert.True(returnedAt > createdAt);
+        await test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == test.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RentalContractStatus.AwaitingHandover)
+                .SetProperty(row => row.ReturnedAt, returnedAt)
+                .SetProperty(row => row.ReturnEvidenceReference, "sample-return-after-transfer")
+                .SetProperty(row => row.UpdatedAt, returnedAt)));
+
         await AssertAsync(Tenants, test.Tenant.Token, "Former", 4_000_000m, 2);
         await AssertAsync(Tenants, incoming.Token, "Current", 5_000_000m, 0);
         await AssertAsync(Landlords, test.Landlord.Token, null, 5_000_000m, 2);
@@ -150,6 +162,14 @@ public sealed partial class ContractPostgresTests
             Assert.Equal((relationship, rent), (Text(listed, "relationship"), listed.GetProperty("monthlyRent").GetDecimal()));
             Assert.Equal((relationship, rent, documents), (Text(read, "relationship"),
                 read.GetProperty("terms").GetProperty("monthlyRent").GetDecimal(), read.GetProperty("documents").GetArrayLength()));
+            var expectedUpdatedAt = relationship == "Former" ? createdAt : returnedAt;
+            Assert.Equal(expectedUpdatedAt, listed.GetProperty("updatedAt").GetDateTimeOffset());
+            Assert.Equal(expectedUpdatedAt, read.GetProperty("updatedAt").GetDateTimeOffset());
+            if (relationship == "Former")
+                Assert.Equal(JsonValueKind.Null, read.GetProperty("returnedAt").ValueKind);
+            else
+                Assert.Equal(returnedAt, read.GetProperty("returnedAt").GetDateTimeOffset());
+
             var signing = read.GetProperty("signing");
             var deadline = listed.GetProperty("signingDeadlineAt");
             if (token == incoming.Token)

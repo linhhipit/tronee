@@ -11,11 +11,26 @@ internal sealed record RentalContractRow
     public short PaymentDay { get; init; }
     public int OccupantCount { get; init; }
     public RentalContractStatus Status { get; init; }
+    public DateTimeOffset? ReturnedAt { get; init; }
+    public string? ReturnEvidenceReference { get; init; }
     public DateTimeOffset? SigningDeadlineAt { get; init; }
     public DateTimeOffset? DocumentIssueAt { get; init; }
     public bool DocumentIssueEscalated { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; init; }
+
+    internal PhysicalReturn? ReadPhysicalReturn()
+    {
+        if (ReturnedAt is null && ReturnEvidenceReference is null)
+            return null;
+        if (ReturnedAt is not { } at || at.Offset != TimeSpan.Zero ||
+            string.IsNullOrWhiteSpace(ReturnEvidenceReference) || ReturnEvidenceReference.Length > 128 ||
+            Status is not (RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed) ||
+            RentalContract.LocalDate(at) < EndDate)
+            throw new InvalidOperationException("Invalid physical return on the rental contract.");
+
+        return new(at, ReturnEvidenceReference);
+    }
 }
 
 internal enum ContractFileKind { SigningOriginal, FullySigned }

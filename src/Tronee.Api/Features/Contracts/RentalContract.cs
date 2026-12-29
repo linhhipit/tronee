@@ -25,13 +25,13 @@ public sealed partial class RentalContract
     internal SigningResolution SigningResolution =>
         ResolutionOf(Status, Session?.Stage, DocumentIssueAt is not null, DocumentIssueEscalated);
 
-    // The tables hold one signing session of the contract, and no invitation or handover yet.
+    // The tables hold one signing session of the contract, and no invitations or deposit proposals yet.
     internal bool HasUnstoredState => HasEarlyEndHistory || Session is { HasUnstoredState: true } || previousSessions.Count != 0 ||
-        invitations.Count != 0 || PhysicalReturn is not null || depositProposals.Count != 0;
+        invitations.Count != 0 || depositProposals.Count != 0;
 
     internal static RentalContract Restore(HeldRentalRequest source, Guid primaryTenantUserId, ContractTerms terms,
         RentalContractStatus status, DateTimeOffset? documentIssueAt, bool documentIssueEscalated, SigningSession? session,
-        IEnumerable<ContractAppendix> appendices, IEnumerable<ContractOccupant> occupants)
+        IEnumerable<ContractAppendix> appendices, IEnumerable<ContractOccupant> occupants, PhysicalReturn? physicalReturn = null)
     {
         var contract = new RentalContract(source)
         {
@@ -40,7 +40,8 @@ public sealed partial class RentalContract
             Status = status,
             DocumentIssueAt = documentIssueAt,
             DocumentIssueEscalated = documentIssueEscalated,
-            Session = session
+            Session = session,
+            PhysicalReturn = physicalReturn
         };
         contract.Replay(appendices);
         contract.occupants.AddRange(occupants);

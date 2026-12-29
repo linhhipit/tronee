@@ -1037,6 +1037,13 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.Property<Guid>("PrimaryTenantUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ReturnEvidenceReference")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("ReturnedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset?>("SigningDeadlineAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1057,6 +1064,8 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
 
                     b.ToTable("RentalContracts", null, t =>
                         {
+                            t.HasCheckConstraint("CK_RentalContracts_PhysicalReturn", "(\"ReturnedAt\" IS NULL AND \"ReturnEvidenceReference\" IS NULL)\nOR (\"ReturnedAt\" IS NOT NULL AND \"ReturnEvidenceReference\" IS NOT NULL\n    AND char_length(\"ReturnEvidenceReference\") BETWEEN 1 AND 128\n    AND btrim(\"ReturnEvidenceReference\",\n        U&'\\0009\\000A\\000B\\000C\\000D\\0020\\0085\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000') <> ''\n    AND \"Status\" IN ('AwaitingHandover', 'AwaitingSettlement', 'Completed')\n    AND isfinite(\"ReturnedAt\")\n    AND (\"ReturnedAt\" AT TIME ZONE INTERVAL '+07:00')::date >= \"EndDate\")");
+
                             t.HasCheckConstraint("CK_RentalContracts_Status", "\"Status\" IN ('Preparing', 'PendingSignatures', 'Signed', 'Active', 'AwaitingHandover', 'AwaitingSettlement',\n    'Completed', 'SigningExpired')\nAND (\"Status\" = 'Preparing') = (\"SigningDeadlineAt\" IS NULL)\nAND (\"DocumentIssueAt\" IS NOT NULL OR NOT \"DocumentIssueEscalated\")\nAND \"UpdatedAt\" >= \"CreatedAt\"");
 
                             t.HasCheckConstraint("CK_RentalContracts_Terms", "\"EndDate\" > \"StartDate\" AND \"MonthlyRent\" > 0 AND \"PaymentDay\" BETWEEN 1 AND 28 AND \"OccupantCount\" > 0");

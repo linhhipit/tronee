@@ -84,6 +84,9 @@ public sealed partial class SampleDepositCheckoutTests
         await ActivateAsync(fixture, sample);
         await IssueFirstInvoiceAsync(fixture, sample);
         await IssueRemainingInvoicesAsync(fixture, sample);
+        await CheckReturnGuardAsync(fixture, sample);
+        await ReturnRoomAsync(fixture, sample);
+        await CheckReturnAvailabilityAsync(fixture, sample);
 
         // Remove only this test's proof. A Held flag on its own cannot establish acceptance.
         Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(

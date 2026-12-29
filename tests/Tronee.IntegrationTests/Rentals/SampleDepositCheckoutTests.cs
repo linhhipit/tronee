@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Domain;
 using Tronee.Api.Features.Payments.Persistence;
@@ -28,10 +29,14 @@ public sealed partial class SampleDepositCheckoutTests
         await using var app = ApiTests.CreateApp(environment, configure: builder =>
         {
             if (register)
+            {
                 builder.Services.AddSingleton(new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid()));
+                builder.Services.AddScoped<ContractHandoverService>(_ => throw new InvalidOperationException());
+            }
         });
         var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>();
         Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-checkout") == true);
+        Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-return") == true);
     }
 
     [FixtureFact(OptIn)]
@@ -217,6 +222,19 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Empty(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
     }
 
+    private static void RegisterSampleReturn(IServiceCollection services)
+    {
+        services.AddScoped(provider =>
+        {
+            var transactions = provider.GetRequiredService<ContractTransactions>();
+            var clock = provider.GetRequiredService<TimeProvider>();
+            var appendices = new ContractAppendixService(transactions,
+                provider.GetRequiredService<IContractAppendixPolicy>(), new NoAppendixDocuments(), clock);
+            var unavailable = new NoSettlement();
+            return new ContractHandoverService(transactions, unavailable, unavailable, appendices, clock);
+        });
+    }
+
     private static async Task<RentalPostgresFixture> StartAsync(SampleDepositFund fund, string provider = SampleDepositFund.Provider,
         bool loopback = false, bool sampleCash = false)
     {
@@ -225,7 +243,10 @@ public sealed partial class SampleDepositCheckoutTests
             services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
             services.AddSingleton(fund);
             if (sampleCash)
+            {
                 CashBook.Register(services, new CashBook());
+                RegisterSampleReturn(services);
+            }
         }, loopback: loopback);
         try
         {
