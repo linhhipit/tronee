@@ -57,12 +57,30 @@ public sealed record SimulatedDepositPayoutRequested(Guid RentalRequestId, Guid 
     IReadOnlyList<DepositAllocation> Allocations) : ContractEvent(RentalRequestId);
 
 internal sealed record PhysicalReturn(DateTimeOffset At, string EvidenceReference);
+internal sealed record DepositObjection(Guid Actor, DateTimeOffset At, string? Reason)
+{
+    public override string ToString() => nameof(DepositObjection);
+}
+
 internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation> Allocations,
     IReadOnlyList<DepositDeduction> Deductions, IReadOnlyList<Guid> RequiredApprovers)
 {
     internal HashSet<Guid> Approvals { get; } = [];
-    internal Guid? DisputedBy { get; set; }
+    private readonly List<DepositObjection> objections = [];
+    internal IReadOnlyList<DepositObjection> Objections => objections;
+    internal bool IsDisputed => objections.Count > 0;
+
+    internal bool RecordObjection(Guid actor, DateTimeOffset at, string? reason)
+    {
+        if (Processing && string.IsNullOrWhiteSpace(reason)) return false;
+        if (objections.Find(x => x.Actor == actor) is { } prior)
+            return prior.Reason == reason;
+
+        objections.Add(new(actor, at, reason));
+        return true;
+    }
     internal bool Processing { get; set; }
+    internal ISimulatedPayoutLedger? SimulatedLedger { get; set; }
     // Replay protection lasts only for the lifetime of this simulated proposal.
     private ImmutableHashSet<SimulatedCredit>? reconciledCredits;
     internal string? ReconciledReference { get; private set; }
@@ -70,6 +88,7 @@ internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation>
     internal bool Reconcile(Guid contractId, Guid depositId, SimulatedPayoutEvidence evidence)
     {
         if (evidence.ValidateCredits(contractId, depositId, this) is not { } credits) return false;
+        if (SimulatedLedger is { } ledger && !ledger.Confirms(depositId, Id, credits)) return false;
         if (reconciledCredits is not null)
         {
             return ReconciledReference == evidence.AggregateReference && reconciledCredits.SetEquals(credits);
@@ -181,7 +200,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
         {
             var proposal = contract.CurrentProposal;
             if (proposal?.Id != proposalId || !proposal.RequiredApprovers.Contains(actor) ||
-                proposal.DisputedBy is not null)
+                proposal.IsDisputed)
             {
                 return false;
             }
@@ -194,16 +213,21 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
 
     public ValueTask<HandoverView?> DisputeAsync(Guid contractId, Guid proposalId, Guid actor,
         CancellationToken cancellationToken = default) =>
+        DisputeAsync(contractId, proposalId, actor, null, cancellationToken);
+
+    public ValueTask<HandoverView?> DisputeAsync(Guid contractId, Guid proposalId, Guid actor, string? reason,
+        CancellationToken cancellationToken = default) =>
         Change(contractId, (_, contract, _) =>
         {
             var proposal = contract.CurrentProposal;
-            if (proposal?.Id != proposalId || proposal.Processing || !proposal.RequiredApprovers.Contains(actor))
+            if (proposal?.Id != proposalId || proposal.ReconciledReference is not null ||
+                !proposal.RequiredApprovers.Contains(actor) || (proposal.Processing && !contract.IsCurrentParty(actor)))
             {
                 return false;
             }
 
-            proposal.DisputedBy ??= actor;
-            return true;
+            // An objection freezes new payments. Keep the original request available for reconciliation.
+            return proposal.RecordObjection(actor, clock.GetUtcNow(), reason?.Trim());
         }, cancellationToken);
 
     public ValueTask<HandoverView?> StartSimulatedPayoutAsync(Guid contractId, Guid proposalId,
@@ -288,8 +312,8 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             null when noPayout => SettlementStage.WaitingForInvoices,
             null => SettlementStage.Preparing,
             { ReconciledReference: not null } => SettlementStage.Completed,
+            { IsDisputed: true } => SettlementStage.Disputed,
             { Processing: true } => SettlementStage.Processing,
-            { DisputedBy: not null } => SettlementStage.Disputed,
             _ when billing.Blocker is not null => SettlementStage.WaitingForInvoices,
             _ when proposal.RequiredApprovers.All(proposal.Approvals.Contains) &&
                 ProposalMatchesCustody(contract, proposal, calculation) => SettlementStage.Approved,

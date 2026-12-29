@@ -1,3 +1,6 @@
+using System.Collections.Immutable;
+using Tronee.Api.Features.Contracts;
+
 namespace Tronee.Api.Features.Payments.Domain;
 
 internal readonly record struct ApprovedPayout(Guid PartId, Guid RecipientId, decimal Amount)
@@ -19,8 +22,9 @@ internal readonly record struct PayoutObservation(PayoutAttempt Attempt, PayoutS
 
 // One approved, reserved allocation. A trusted caller serializes reports, supplies current
 // PAY-07B holds and owns durable uniqueness across allocations. No payment is issued here.
-internal sealed class DepositPayoutReconciliation
+internal sealed class DepositPayoutReconciliation : ISimulatedPayoutLedger
 {
+    public Guid LedgerId { get; } = Guid.NewGuid();
     private readonly Guid depositId;
     private readonly Guid proposalId;
     private readonly Dictionary<Guid, ApprovedPayout> approved = [];
@@ -29,6 +33,12 @@ internal sealed class DepositPayoutReconciliation
     private DepositPayoutReconciliation(Guid depositId, Guid proposalId) =>
         (this.depositId, this.proposalId) = (depositId, proposalId);
 
+    internal bool RequiresContract { get; private set; }
+    private bool newAttemptsSuspended;
+
+    // PAY-27 keeps existing attempts available for lookup, including after an inconclusive report.
+    internal void SuspendNewAttempts() => newAttemptsSuspended = true;
+
     internal bool RequiresReview { get; private set; }
     internal IReadOnlyCollection<PayoutObservation> Attempts => attempts.Values;
     internal decimal Paid => Attempts.Where(x => x.Status == PayoutStatus.Succeeded).Sum(x => x.Attempt.Part.Amount);
@@ -36,6 +46,26 @@ internal sealed class DepositPayoutReconciliation
     // Even a complete PAY-13 allocation says nothing about the disputed remainder.
     internal bool AllocationComplete => !RequiresReview &&
         Attempts.Count(x => x.Status == PayoutStatus.Succeeded) == approved.Count;
+
+    bool ISimulatedPayoutLedger.Confirms(Guid deposit, Guid proposal, ImmutableHashSet<SimulatedCredit> credits)
+    {
+        if (!RequiresContract || !AllocationComplete || deposit != depositId || proposal != proposalId ||
+            credits.Count != approved.Count)
+            return false;
+
+        // T06 already checked uniqueness of parts, attempts and receipts on this immutable snapshot.
+        return credits.All(credit => attempts.TryGetValue(credit.AttemptId, out var observed) &&
+            observed.Status == PayoutStatus.Succeeded && observed.Attempt.Part ==
+                new ApprovedPayout(credit.PartId, credit.RecipientUserId, credit.AmountReceived));
+    }
+
+    internal static DepositPayoutReconciliation? OpenForContract(Guid depositId, Guid proposalId, decimal reserved,
+        IReadOnlyList<ApprovedPayout>? parts, bool financiallyBlocked)
+    {
+        var ledger = Open(depositId, proposalId, reserved, parts, financiallyBlocked);
+        if (ledger is not null) ledger.RequiresContract = true;
+        return ledger;
+    }
 
     internal static DepositPayoutReconciliation? Open(Guid depositId, Guid proposalId, decimal reserved,
         IReadOnlyList<ApprovedPayout>? parts, bool financiallyBlocked)
@@ -57,12 +87,41 @@ internal sealed class DepositPayoutReconciliation
         return reserved == 0 ? allocation : null;
     }
 
-    internal PayoutChange RecordAttempt(PayoutAttempt attempt, bool financiallyBlocked)
+    // The simulator must read the current proposal and register its attempt under the same
+    // contract lock. A separate PAY-13 share is not a full contract payout.
+    internal PayoutChange RecordContractAttempt(RentalContract contract, PayoutAttempt attempt, bool financiallyBlocked)
+    {
+        if (!RequiresContract || contract.Source.DepositId != depositId || contract.Status != RentalContractStatus.Completed ||
+            contract.CurrentProposal is not { Processing: true } proposal || proposal.Id != proposalId ||
+            proposal.Allocations.Count != approved.Count ||
+            !approved.Values.Select(p => new DepositAllocation(p.RecipientId, p.Amount)).ToHashSet()
+                .SetEquals(proposal.Allocations))
+            return PayoutChange.Invalid;
+
+        // A second in-memory ledger has no knowledge of pending attempts on the first.
+        if (proposal.SimulatedLedger is { } bound && !ReferenceEquals(bound, this))
+            return PayoutChange.Blocked;
+        if (proposal.IsDisputed || proposal.ReconciledReference is not null)
+            SuspendNewAttempts();
+
+        var change = Register(attempt, financiallyBlocked);
+        if (change == PayoutChange.Applied)
+            proposal.SimulatedLedger ??= this;
+        return change;
+    }
+
+    internal PayoutChange RecordAttempt(PayoutAttempt attempt, bool financiallyBlocked) =>
+        RequiresContract ? PayoutChange.Blocked : Register(attempt, financiallyBlocked);
+
+    private PayoutChange Register(PayoutAttempt attempt, bool financiallyBlocked)
     {
         if (financiallyBlocked || RequiresReview)
             return PayoutChange.Blocked;
         if (attempts.TryGetValue(attempt.AttemptId, out var existing))
             return existing.Attempt == attempt ? PayoutChange.Replay : Conflict();
+
+        if (newAttemptsSuspended)
+            return PayoutChange.Blocked;
 
         if (attempt.AttemptId == Guid.Empty || attempt.DepositId != depositId || attempt.ProposalId != proposalId ||
             !approved.TryGetValue(attempt.Part.PartId, out var part) || part != attempt.Part ||

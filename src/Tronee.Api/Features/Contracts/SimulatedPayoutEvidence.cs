@@ -14,6 +14,14 @@ internal interface ISimulatedPayoutSource
         Guid proposalId, CancellationToken cancellationToken);
 }
 
+// The first registered attempt binds a proposal to one live simulator ledger.
+// Receipt metadata alone cannot attest that an attempt actually succeeded.
+internal interface ISimulatedPayoutLedger
+{
+    Guid LedgerId { get; }
+    bool Confirms(Guid depositId, Guid proposalId, ImmutableHashSet<SimulatedCredit> credits);
+}
+
 internal enum SimulatedCreditStatus { Unknown, Pending, Failed, Succeeded }
 
 internal sealed record SimulatedCredit(Guid PartId, Guid AttemptId, string ReceiptReference,
@@ -26,9 +34,12 @@ internal sealed record SimulatedPayoutEvidence(Guid ContractId, Guid DepositId, 
     string AggregateReference, bool FullSettlement, bool FinanciallyBlocked, bool RequiresReview,
     IReadOnlyList<SimulatedPayoutPart> Parts)
 {
+    internal Guid? SimulatedLedgerId { get; init; }
+
     internal ImmutableHashSet<SimulatedCredit>? ValidateCredits(Guid contractId, Guid depositId, DepositProposal proposal)
     {
         if (ContractId != contractId || DepositId != depositId || ProposalId != proposal.Id ||
+            SimulatedLedgerId != proposal.SimulatedLedger?.LedgerId ||
             !FullSettlement || FinanciallyBlocked || RequiresReview || string.IsNullOrWhiteSpace(AggregateReference) ||
             Parts is not { Count: var count } || count <= 0 || count != proposal.Allocations.Count)
         {
