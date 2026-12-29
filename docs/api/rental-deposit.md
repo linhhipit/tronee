@@ -50,3 +50,41 @@ Ví dụ lỗi 404, trích các trường dùng trên Web
 ```
 
 Các tình huống cần kiểm tra gồm khách khác, khách chưa đăng nhập, yêu cầu đang chờ duyệt, đọc lặp sau chấp nhận, đúng hạn, tín hiệu chờ tại hạn, đã giữ và đã hủy. Không phát sinh tiền hoặc hợp đồng khi đọc.
+
+## POST /api/rental-requests/{id:guid}/deposit/sample-checkout
+
+Chỉ dùng trong bộ kiểm thử cô lập. Máy chủ Testing phải đăng ký một `SampleDepositFund` với đúng tài khoản và kết nối mẫu của bộ kiểm thử. Các máy chủ khác và cấu hình mặc định không có đường dẫn này. Không bật nút trên Web thật. GET vẫn báo PaymentUnavailable khi chưa có tín hiệu.
+
+Sau khi chủ chấp nhận, người gửi có quyền Tenant có thể mở yêu cầu thanh toán mẫu trước hạn. Gửi Bearer token, không kèm tham số truy vấn. Gửi đối tượng JSON rỗng. Máy chủ tự chọn số tiền, tài khoản, mã tham chiếu và thời hạn.
+
+```http
+POST /api/rental-requests/fee1abe5-3eca-45de-aec8-16d817a57c12/deposit/sample-checkout
+Authorization: Bearer <access-token>
+Content-Type: application/json
+
+{}
+```
+
+Ví dụ 200 khi mở hoặc thử lại cùng yêu cầu còn đủ điều kiện
+
+```json
+{
+  "rentalRequestId": "fee1abe5-3eca-45de-aec8-16d817a57c12",
+  "paymentRequestId": "e78e39a8-0991-469c-9ab7-7c8a43e36947",
+  "amount": 8000000,
+  "currency": "VND",
+  "paymentDeadlineAt": "2026-12-30T03:00:00+00:00",
+  "sampleOnly": true,
+  "nextAction": "AwaitResolution"
+}
+```
+
+Hiển thị “Đã mở yêu cầu mẫu, chưa thu tiền”. Không tạo QR, chuyển tiền hay xác nhận đã cọc. GET trả PendingPayment và AwaitResolution ngay sau khi mở. Yêu cầu mẫu đã lưu có thể chặn rút yêu cầu thuê. Không dùng dữ liệu thật. Khi mất phản hồi, thử lại cùng ID trước hạn sẽ dùng lại cùng paymentRequestId nếu chưa có tín hiệu mới. Không lưu vào bộ nhớ đệm.
+
+| HTTP | code | Xử lý |
+|---|---|---|
+| 400 | rental_invalid_request | Bỏ dữ liệu bổ sung |
+| 401, 403 | như GET | Kiểm tra phiên và quyền |
+| 404 | rental_request_not_found | Không tìm thấy khoản cọc thuộc tài khoản hoặc kênh mẫu không mở |
+| 409 | rental_sample_checkout_unavailable | Tải lại GET. Không tự thử lại khi đã hết hạn, trạng thái thay đổi, có bằng chứng giao dịch hoặc cấu hình mẫu không hợp lệ |
+| 429 | | Chờ trước khi thử lại |
