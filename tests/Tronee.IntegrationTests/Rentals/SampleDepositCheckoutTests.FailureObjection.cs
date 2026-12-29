@@ -61,6 +61,31 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.True(review.GetProperty("tenantConfirmed").GetBoolean());
         Assert.Equal("Disputed", review.GetProperty("responseStatus").GetString());
         Assert.Equal("Clear", review.GetProperty("invoiceStatus").GetString());
+        Assert.Equal("Pending", review.GetProperty("inFlight").GetProperty("status").GetString());
+
+        if (previous.Count == 0)
+        {
+            var owner = await fixture.LoginAtAsync(sample.Owner, fixture.Clock.Now);
+            var ownerPath = $"/api/landlord/contracts/{id}/sample-deposit-proposals";
+            var count = await RequestCountAsync();
+            using var rejected = await ReceiptRequestAsync(client, ownerPath, owner, new
+            {
+                requestId = Guid.NewGuid(),
+                expectedRevision = 6,
+                landlordAmount = 6_000_000m,
+                evidenceReference = "fixture/key-07"
+            });
+            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+            var problem = await rejected.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("contract_proposal_unavailable", problem.GetProperty("code").GetString());
+            Assert.False(problem.TryGetProperty("landlordMinimum", out _));
+            Assert.False(problem.TryGetProperty("tenantMinimum", out _));
+            Assert.Equal(count, await RequestCountAsync());
+        }
+
+        Task<int> RequestCountAsync() => fixture.QueryAsync(db => db.Database.SqlQuery<int>($"""
+            SELECT count(*)::int AS "Value" FROM "SampleProposalRequests" WHERE "ContractId" = {id}
+            """).SingleAsync());
 
         Task<List<Guid>> RequestsAsync() => fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
             SELECT "RequestId" AS "Value" FROM "SampleObjectionRequests"
