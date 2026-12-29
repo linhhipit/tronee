@@ -4,6 +4,22 @@ Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán c�
 
 ## Ca kiểm trên TestServer với cọc 8.000.000 đồng
 
+### Ba ca độc lập trên bản 1
+
+Mỗi ca dùng một cọc mẫu 8.000.000 đồng và sổ chi trống trong `Testing`, không nạp sẵn lệnh hay chứng từ. Chủ lập đề xuất bản 1 qua HTTP. Khách xác nhận trước, sau đó chủ xác nhận, kể cả khi một bên hưởng 0 đồng.
+
+| Ca TestServer | Chủ hưởng (đồng) | Khách hưởng (đồng) | Lệnh cần đối soát |
+|---|---:|---:|---|
+| `CleanSplitPaysBothParties` | 3.000.000 | 5.000.000 | Hai lệnh lần lượt, mỗi bên một lệnh |
+| `CleanRefundPaysOnlyTenant` | 0 | 8.000.000 | Một lệnh cho khách |
+| `CleanAllocationPaysOnlyLandlord` | 8.000.000 | 0 | Một lệnh cho chủ |
+
+Chỉ lập lệnh cho phần dương. Mỗi phần cần bằng chứng đồng ý riêng của cả hai bên và phê duyệt mẫu riêng. Bộ thử ghi và tra cứu lệnh bằng dịch vụ nội bộ. Nguồn mô phỏng độc lập trả `Succeeded` và ghi rõ phí 0 đồng cho từng lệnh. Không có HTTP duyệt, ghi lệnh hay tra cứu kết quả lệnh, không chuyển tiền thật.
+
+Kiểm tra [GET `review` của cả hai bên](sample-proposal-review.md#bản-1-với-sổ-chi-ban-đầu-trống). Lệnh đầu còn chờ thì vẫn là `NotStarted` kèm `inFlight`. Chỉ ca chia cho cả hai bên đi qua `PartiallyPaid`. Khi chứng từ thành công đủ 8.000.000 đồng, cả ba ca đều kết thúc ở `Paid` và mỗi bên còn nhận 0 đồng.
+
+### Phản đối bản 4 và đổi sang bản 5
+
 [Bộ thử xuyên suốt](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.ReceiptFloors.cs) dùng dữ liệu giả trong `Testing`, không có phụ lục hay dòng ngân hàng đi. Kiểm phản đối trên bản 4 khi bản này còn hiện hành.
 
 1. Cả hai bên đã xác nhận. Khách hưởng 6.000.000 đồng, đã nhận 1.000.000, còn 5.000.000. Chủ hưởng 2.000.000 đồng, đã nhận 500.000, còn 1.500.000.

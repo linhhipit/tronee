@@ -50,87 +50,106 @@ public sealed partial class SampleDepositCheckoutTests
             return host.GetTestClient();
         }
 
-        using (var client = await RestartAsync())
-        {
-            await CheckProposalMonthsAsync(fixture, sample, client, owner);
-            await CheckProposalGuardAsync(fixture, sample, client, owner);
-        }
-        await CheckProposalsAsync(fixture, sample, RestartAsync, owner, tenant);
-        using (var client = await RestartAsync())
-        {
-            await CheckConfirmationResetAsync(fixture, sample, client, owner, tenant);
-            await CheckProposalHistoryAsync(fixture, sample, client, owner, tenant);
-            await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, false, false);
-        }
-        using (var client = await RestartAsync())
-            await CheckProposalInboxAsync(fixture, sample, client, owner, tenant);
-
-        var recipients = await fixture.QueryAsync(db => db.Set<NotificationRow>()
-            .Where(row => row.Type == NotificationKind.DepositProposed && row.TargetId == sample.Key.DepositId)
-            .Select(row => row.RecipientUserId).ToListAsync());
-        Assert.Equal(6, recipients.Count);
-        Assert.Equal(3, recipients.Count(id => id == sample.Owner.Id));
-        Assert.Equal(3, recipients.Count(id => id == sample.Tenant.Id));
-
-        using (var client = await RestartAsync())
-            await CheckConfirmationGuardAsync(fixture, sample, client, owner);
-        await CheckConfirmationsAsync(fixture, sample, RestartAsync, owner, tenant);
-        using (var client = await RestartAsync())
-        {
-            await CheckReviewBillingAsync(fixture, sample, client, owner, tenant);
-            await CheckObjectionInputAsync(fixture, sample, client, owner, tenant);
-            await CheckObjectionGuardAsync(fixture, sample, client, owner, tenant);
-            await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, true, false);
-        }
-        await CheckObjectionsAsync(fixture, sample, RestartAsync, owner, tenant);
-        using (var client = await RestartAsync())
-        {
-            await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, true, true);
-            await CheckObjectionInboxAsync(fixture, sample, client, owner, tenant);
-        }
-
         async Task<bool> RunAsync(Func<SampleProposalStore, Task<bool>> operation)
         {
             await using var scope = host!.Services.CreateAsyncScope();
             return await operation(scope.ServiceProvider.GetRequiredService<SampleProposalStore>());
         }
 
-        var key = sample.Key;
-        var id = key.DepositId;
-        // Remove only this test's proof. A Held flag on its own cannot establish acceptance.
-        Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
-            $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
-        using (var client = await RestartAsync())
-            await CheckProposalMissingAsync(fixture, sample, client, owner, tenant);
-
-        // Restore only the fixture link removed above, then repeat the loss check after partial payouts.
-        Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
-            $"""INSERT INTO "SampleAccepted" ("RentalRequestId", "TransactionId") VALUES ({id}, {key.TransactionId})""")));
-        using (var client = await RestartAsync())
-            history = await SeedReceiptsAsync(fixture, sample, client, owner, tenant);
-        await CheckReceiptFloorsAsync(fixture, sample, RestartAsync, owner, tenant);
-        using (var client = await RestartAsync())
-            await CheckReceiptGuardAsync(fixture, sample, client, owner, tenant);
         Task<HttpClient> RestartWithAsync(SamplePayoutHistory snapshot)
         {
             history = snapshot;
             return RestartAsync();
         }
 
-        if (path != PayoutPath.LateSuccess)
-            await CheckFailedPayoutAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync, path);
+        var key = sample.Key;
+        var id = key.DepositId;
+        if (path is PayoutPath.CleanSplit or PayoutPath.Refund or PayoutPath.Allocation)
+        {
+            var amount = path switch
+            {
+                PayoutPath.Refund => 0m,
+                PayoutPath.Allocation => sample.Confirmed.Amount,
+                _ => 3_000_000m
+            };
+            await CheckCleanPayoutAsync(fixture, sample, owner, tenant, amount, RestartWithAsync, RunAsync);
+        }
         else
-            await CheckAttemptsAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync);
+        {
+            await ExercisePriorHistoryAsync();
+        }
 
         Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
             $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
         using (var client = await RestartAsync())
             await CheckReceiptUnavailableAsync(fixture, sample, client, owner, tenant, path switch
             {
+                PayoutPath.CleanSplit or PayoutPath.Refund or PayoutPath.Allocation => 1,
                 PayoutPath.Resplit => 9,
                 PayoutPath.Failed => 8,
                 _ => 7
             });
         await host!.StopAsync();
+
+        async Task ExercisePriorHistoryAsync()
+        {
+            using (var client = await RestartAsync())
+            {
+                await CheckProposalMonthsAsync(fixture, sample, client, owner);
+                await CheckProposalGuardAsync(fixture, sample, client, owner);
+            }
+            await CheckProposalsAsync(fixture, sample, RestartAsync, owner, tenant);
+            using (var client = await RestartAsync())
+            {
+                await CheckConfirmationResetAsync(fixture, sample, client, owner, tenant);
+                await CheckProposalHistoryAsync(fixture, sample, client, owner, tenant);
+                await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, false, false);
+            }
+            using (var client = await RestartAsync())
+                await CheckProposalInboxAsync(fixture, sample, client, owner, tenant);
+
+            var recipients = await fixture.QueryAsync(db => db.Set<NotificationRow>()
+                .Where(row => row.Type == NotificationKind.DepositProposed && row.TargetId == sample.Key.DepositId)
+                .Select(row => row.RecipientUserId).ToListAsync());
+            Assert.Equal(6, recipients.Count);
+            Assert.Equal(3, recipients.Count(id => id == sample.Owner.Id));
+            Assert.Equal(3, recipients.Count(id => id == sample.Tenant.Id));
+
+            using (var client = await RestartAsync())
+                await CheckConfirmationGuardAsync(fixture, sample, client, owner);
+            await CheckConfirmationsAsync(fixture, sample, RestartAsync, owner, tenant);
+            using (var client = await RestartAsync())
+            {
+                await CheckReviewBillingAsync(fixture, sample, client, owner, tenant);
+                await CheckObjectionInputAsync(fixture, sample, client, owner, tenant);
+                await CheckObjectionGuardAsync(fixture, sample, client, owner, tenant);
+                await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, true, false);
+            }
+            await CheckObjectionsAsync(fixture, sample, RestartAsync, owner, tenant);
+            using (var client = await RestartAsync())
+            {
+                await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, true, true);
+                await CheckObjectionInboxAsync(fixture, sample, client, owner, tenant);
+            }
+
+            // Remove only this test's proof. A Held flag on its own cannot establish acceptance.
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
+                $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
+            using (var client = await RestartAsync())
+                await CheckProposalMissingAsync(fixture, sample, client, owner, tenant);
+
+            // Restore only the fixture link removed above, then repeat the loss check after partial payouts.
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
+                $"""INSERT INTO "SampleAccepted" ("RentalRequestId", "TransactionId") VALUES ({id}, {key.TransactionId})""")));
+            using (var client = await RestartAsync())
+                history = await SeedReceiptsAsync(fixture, sample, client, owner, tenant);
+            await CheckReceiptFloorsAsync(fixture, sample, RestartAsync, owner, tenant);
+            using (var client = await RestartAsync())
+                await CheckReceiptGuardAsync(fixture, sample, client, owner, tenant);
+            if (path != PayoutPath.LateSuccess)
+                await CheckFailedPayoutAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync, path);
+            else
+                await CheckAttemptsAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync);
+        }
     }
 }
