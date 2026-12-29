@@ -26,10 +26,10 @@ internal sealed record LandlordContractSummary(Guid Id, string Status, string? T
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 internal sealed record TenantContract(Guid Id, string Status, string Relationship, string? LandlordDisplayName,
     RentalPlaceSummary Place, ContractReadTerms Terms, decimal DepositAmount, ContractSigningState? Signing,
-    IReadOnlyList<ContractDocument> Documents, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    IReadOnlyList<ContractDocument> Documents, DateTimeOffset? ReturnedAt, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 internal sealed record LandlordContract(Guid Id, string Status, string? TenantDisplayName,
     RentalPlaceSummary Place, ContractReadTerms Terms, decimal DepositAmount, ContractSigningState Signing,
-    IReadOnlyList<ContractDocument> Documents, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    IReadOnlyList<ContractDocument> Documents, DateTimeOffset? ReturnedAt, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
 internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider clock)
 {
@@ -57,6 +57,7 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
             return null;
 
         var contract = record.Contract;
+        var returnedAt = contract.ReturnedAt?.ToUniversalTime();
         var status = Status(record, RentalContract.LocalDate(clock.GetUtcNow()));
         var terms = new ContractReadTerms(record.StartDate, record.EndDate, record.MonthlyRent, record.PaymentDay, record.Occupants,
             record.Request.RulesTextSnapshot);
@@ -72,11 +73,11 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
         return side == ContractSide.Tenant
             ? TenantView(state, documents)
             : new LandlordContract(id, status, Name(record.TenantName), Place(record), terms,
-                record.Request.DepositAmountSnapshot, state, documents, contract.CreatedAt, contract.UpdatedAt);
+                record.Request.DepositAmountSnapshot, state, documents, returnedAt, contract.CreatedAt, contract.UpdatedAt);
 
         TenantContract TenantView(ContractSigningState? progress, IReadOnlyList<ContractDocument> files) =>
             new(id, status, Relationship(record, actorId), Name(record.LandlordName), Place(record), terms,
-                record.Request.DepositAmountSnapshot, progress, files, contract.CreatedAt, contract.UpdatedAt);
+                record.Request.DepositAmountSnapshot, progress, files, contract.PrimaryTenantUserId == actorId ? returnedAt : null, contract.CreatedAt, contract.UpdatedAt);
     }
 
     /// <summary>The record of a document this person may open, or null.</summary>

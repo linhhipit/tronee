@@ -124,7 +124,9 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
                     ? new(contract.Status, returned.At) : null;
             }
 
-            var now = clock.GetUtcNow();
+            // PostgreSQL timestamps retain whole microseconds. Return the same instant on every replay.
+            var ticks = clock.GetUtcNow().UtcTicks;
+            var now = new DateTimeOffset(ticks - ticks % TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
             await appendices.ApplyDueAsync(tx, contract, RentalContract.LocalDate(now), cancellationToken);
             if (contract.Status != RentalContractStatus.AwaitingHandover)
             {
@@ -135,7 +137,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             tx.Enqueue(new PhysicalHandoverRecorded(contractId, contract.Source.Target, now,
                 contract.Terms.EndDate, evidenceReference));
             return new(contract.Status, now);
-        }, cancellationToken);
+        }, cancellationToken, requireMatchingDeadline: true);
 
     public ValueTask<HandoverView?> ProposeAsync(Guid contractId, Guid actor, IReadOnlyList<DepositAllocation> allocations,
         IReadOnlyList<DepositDeduction> deductions, CancellationToken cancellationToken = default) =>
