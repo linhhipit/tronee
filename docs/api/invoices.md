@@ -19,6 +19,13 @@ Dùng `Authorization: Bearer <token>`. POST và PUT nhận `Content-Type: applic
 
 Khách cũ vẫn xem được hóa đơn đứng tên mình. Người nhận chuyển giao và người ở cùng không tự có quyền đọc hóa đơn của người khác. Admin không có quyền đọc qua hai nhóm route này. API kiểm tra quyền theo tài khoản đăng nhập, không nhận ID người thao tác trong body.
 
+### [Tranh chấp hóa đơn mẫu](sample-invoice-disputes.md)
+
+Chỉ trên `TestServer` trong `Testing` có đăng ký `ISampleInvoiceDisputes`. Dùng dữ liệu giả, kể cả lý do.
+
+- `POST /api/invoices/{id:guid}/sample-disputes` dành cho Tenant đứng tên hóa đơn còn hiệu lực. Gửi `revision` vừa xem và `reason`.
+- `GET /api/admin/sample-invoice-disputes?offset=0` chỉ cho Admin có MFA và quyền `Disputes` ở phạm vi `Global` xem danh sách.
+
 ## Đọc danh sách và chi tiết
 
 Hai danh sách nhận cùng bộ lọc tùy chọn. Ví dụ `GET /api/invoices?status=Unpaid&billingMonth=2027-04&overdue=false&offset=0`. Có thể thêm `contractId` để lọc theo hợp đồng. Dùng đúng chữ hoa, chữ thường của `status`. `overdue=true` chỉ chọn hóa đơn chưa trả đã quá hạn. `overdue=false` chọn tất cả hóa đơn còn lại.

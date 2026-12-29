@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Payments.Persistence;
@@ -21,6 +22,7 @@ public sealed partial class SampleDepositCheckoutTests
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ObjectionSchema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ReceiptSchema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.AttemptSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleInvoiceDisputes.Schema));
         var history = new SamplePayoutHistory([]);
         WebApplication? host = null;
 
@@ -31,6 +33,7 @@ public sealed partial class SampleDepositCheckoutTests
             host = fixture.CreateApp(services =>
             {
                 services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
+                services.AddScoped<ISampleInvoiceDisputes, SampleInvoiceDisputes>();
                 services.AddScoped<INotificationTargetAccess, SampleProposalTargets>();
                 services.AddScoped(provider =>
                     ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History, history));

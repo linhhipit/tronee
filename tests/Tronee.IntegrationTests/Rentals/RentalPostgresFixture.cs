@@ -117,6 +117,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     {
         void ConfigureServices(WebApplicationBuilder builder)
         {
+            // Preserve warnings and errors without streaming every query on each fixture restart.
+            builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
             if (storage is not null)
                 builder.Services.AddSingleton(new ObjectStorageTransport(storage.CreateHandler()));
             builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());

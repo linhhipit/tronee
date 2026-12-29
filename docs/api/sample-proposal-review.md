@@ -113,11 +113,12 @@ Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiê
 | `responseStatus` | `Disputed` | Ít nhất một bên đã [phản đối đề xuất](sample-deposit-objections.md), kể cả khi cả hai cờ xác nhận vẫn là `true`. |
 | | `Confirmed` | Không có phản đối và cả hai bên đã xác nhận. |
 | | `AwaitingConfirmations` | Không có phản đối và còn thiếu xác nhận của một hoặc cả hai bên. |
-| `invoiceStatus` | `Editing` | Có hóa đơn còn hiệu lực đang sửa, kể cả khi cùng lúc có hóa đơn chưa thanh toán. |
+| `invoiceStatus` | `Disputed` | Đã đủ hóa đơn cho mọi kỳ, kể cả kỳ cuối, và có [tranh chấp hóa đơn](sample-invoice-disputes.md) đang mở. |
+| | `Editing` | Có hóa đơn còn hiệu lực đang sửa, kể cả khi cùng lúc có hóa đơn chưa thanh toán. |
 | | `Outstanding` | Không có hóa đơn đang sửa và có hóa đơn còn hiệu lực ở trạng thái `Unpaid`. |
 | | `Clear` | Đủ kỳ và mọi hóa đơn còn hiệu lực đều là `Paid` hoặc `ValidZero`. |
 
-`sampleOnly` luôn là `true`. API không trả lý do phản đối hay chi tiết hóa đơn. Bộ thử chưa có nguồn dữ liệu tranh chấp hóa đơn T08. Không có HTTP tạo chứng từ, duyệt hay chi tiền.
+`sampleOnly` luôn là `true`. API không trả lý do phản đối hay chi tiết hóa đơn. Tranh chấp hóa đơn không đổi `responseStatus`. Khi tranh chấp đang mở, chỉ chặn lệnh chi mới và lần thử lại, vẫn tra cứu được lệnh đã ghi trong bộ thử. Không có HTTP tạo chứng từ, duyệt hay chi tiền.
 
 ## Hiển thị trên Web
 

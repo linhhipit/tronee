@@ -1,12 +1,15 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
+using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Payments.Domain;
 using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Rental;
@@ -35,14 +38,37 @@ public sealed partial class SampleDepositCheckoutTests
                 builder.Services.AddScoped<ISampleProposalStore>(_ => throw new InvalidOperationException());
                 builder.Services.AddScoped<ISampleConfirmationStore>(_ => throw new InvalidOperationException());
                 builder.Services.AddScoped<ISampleObjectionStore>(_ => throw new InvalidOperationException());
+                builder.Services.AddScoped<ISampleInvoiceDisputes>(_ => throw new InvalidOperationException());
             }
         });
         var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>();
         Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-checkout") == true);
         Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-return") == true);
         Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-deposit-proposals") == true);
+        Assert.Empty(DisputeRoutes(routes));
         if (environment == "Testing")
+        {
             await CheckProposalServicesAsync();
+            await using var enabled = ApiTests.CreateApp(environment, configure: builder =>
+                builder.Services.AddScoped<ISampleInvoiceDisputes>(_ => throw new InvalidOperationException()));
+            var endpoints = ((IEndpointRouteBuilder)enabled).DataSources.SelectMany(source => source.Endpoints);
+            var disputes = DisputeRoutes(endpoints.OfType<RouteEndpoint>());
+            Assert.Collection(disputes.OrderBy(route => route.RoutePattern.RawText, StringComparer.Ordinal),
+                route => AssertRoute(route, "GET", "/api/admin/sample-invoice-disputes", IdentityPolicies.AdminSession),
+                route => AssertRoute(route, "POST", "/api/invoices/{id:guid}/sample-disputes", IdentityPolicies.Tenant));
+        }
+
+        static IEnumerable<RouteEndpoint> DisputeRoutes(IEnumerable<RouteEndpoint> endpoints) =>
+            endpoints.Where(route => route.RoutePattern.RawText?.Contains("sample-disputes") == true ||
+                route.RoutePattern.RawText?.Contains("sample-invoice-disputes") == true);
+
+        static void AssertRoute(RouteEndpoint route, string method, string path, string policy)
+        {
+            Assert.Equal(path, route.RoutePattern.RawText);
+            Assert.Equal(method, Assert.Single(route.Metadata.GetRequiredMetadata<IHttpMethodMetadata>().HttpMethods));
+            Assert.Equal(policy, route.Metadata.GetRequiredMetadata<IAuthorizeData>().Policy);
+            Assert.Null(route.Metadata.GetMetadata<IAllowAnonymous>());
+        }
     }
 
     [FixtureFact(OptIn)]

@@ -110,6 +110,12 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
         }
         if (month < terms.EndDate)
             return null;
+        // A revision change cannot silently resolve an open dispute on the same invoice.
+        if (await db.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (SELECT 1 FROM "SampleInvoiceDisputes" d JOIN "Invoices" i ON i."Id" = d."InvoiceId"
+                WHERE i."RentalContractId" = {contract.RentalRequestId}) AS "Value"
+            """).SingleAsync(token))
+            return "Disputed";
         if (invoices.HasOpenEdit)
             return "Editing";
         return invoices.Evidence.Any(row => row.State == BillingState.Outstanding) ? "Outstanding" : "Clear";
