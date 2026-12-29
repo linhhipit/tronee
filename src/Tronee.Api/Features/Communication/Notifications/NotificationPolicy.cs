@@ -41,6 +41,8 @@ internal sealed record NotificationPolicy(
             "Tiến độ bàn giao đã thay đổi", "Mở Tronee để xem bước tiếp theo.", false),
         NotificationKind.DepositProposed => new(NotificationContext.Deposit, "deposit",
             "Có đề xuất xử lý cọc", "Mở Tronee để xem đề xuất.", false),
+        NotificationKind.DepositObjected => new(NotificationContext.Deposit, "deposit",
+            "Có phản đối đề xuất chia cọc", "Mở Tronee để xem tình trạng đề xuất.", false),
         NotificationKind.DepositSettled => new(NotificationContext.Deposit, "deposit",
             "Có kết quả xử lý cọc", "Mở Tronee để xem kết quả hoàn hoặc chuyển cọc.", false),
         NotificationKind.OccupantInvited => new(NotificationContext.Occupancy, "occupancy-invitation",

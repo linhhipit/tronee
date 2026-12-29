@@ -2,6 +2,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Domain;
 using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Rental.Domain;
@@ -42,6 +44,21 @@ public sealed partial class SampleDepositCheckoutTests
             ("Tenant", tenantPath, tenant)
         })
         {
+            var objectionUrl = $"{path}/{latest.ProposalId}/objections";
+            await ProblemAsync(await SendAsync(objectionUrl, token), 404, "contract_not_found");
+            var objectionKeys = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
+                SELECT "RequestId" AS "Value" FROM "SampleObjectionRequests"
+                WHERE "ContractId" = {id} AND "Revision" = {latest.Revision} AND "Side" = {side}
+                """).ToListAsync());
+            Assert.NotEmpty(objectionKeys);
+            // Match the accepted reasons so a changed reason cannot account for the conflict.
+            var reason = side == "Tenant" ? "Cần kiểm tra lại phần cọc mẫu" : null;
+            foreach (var requestId in objectionKeys.Append(Guid.NewGuid()))
+            {
+                var objection = new { requestId, expectedRevision = latest.Revision, reason };
+                await ProblemAsync(await SendAsync(objectionUrl, token, objection), 409, "contract_objection_unavailable");
+            }
+
             var url = $"{path}/{latest.ProposalId}/confirmations";
             await ProblemAsync(await SendAsync(url, token), 404, "contract_not_found");
             var requests = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
@@ -70,10 +87,22 @@ public sealed partial class SampleDepositCheckoutTests
                 SELECT count(*)::int AS "Value" FROM "SampleConfirmationRequests"
                 WHERE "ContractId" = {id} AND "Revision" = {latest.Revision}
                 """).SingleAsync());
+            Assert.Equal(2, await db.Database.SqlQuery<int>($"""
+                SELECT count(*)::int AS "Value" FROM "SampleObjections"
+                WHERE "ContractId" = {id} AND "Revision" = {latest.Revision}
+                """).SingleAsync());
+            Assert.Equal(3, await db.Database.SqlQuery<int>($"""
+                SELECT count(*)::int AS "Value" FROM "SampleObjectionRequests"
+                WHERE "ContractId" = {id} AND "Revision" = {latest.Revision}
+                """).SingleAsync());
+            Assert.Equal(6, await db.Set<NotificationRow>().CountAsync(row =>
+                row.Type == NotificationKind.DepositObjected && row.TargetId == id));
             Assert.False(await db.Set<BankTransactionRow>().AnyAsync(row =>
                 row.ConnectionId == sample.Key.ConnectionId && row.Direction == TransferDirection.Outgoing));
             Assert.Equal(6, await db.Set<NotificationRow>().CountAsync(row =>
                 row.Type == NotificationKind.DepositProposed && row.TargetId == id));
+            var contract = await db.Set<RentalContractRow>().AsNoTracking().SingleAsync(row => row.RentalRequestId == id);
+            Assert.Equal(RentalContractStatus.AwaitingSettlement, contract.Status);
             var deposit = await db.Set<RentalDepositRow>().AsNoTracking().SingleAsync(row => row.RentalRequestId == id);
             Assert.Equal(RentalDepositStatus.Held, deposit.Status);
             return true;

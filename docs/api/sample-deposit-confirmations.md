@@ -13,7 +13,8 @@ Gửi `Authorization: Bearer <token>`. Máy chủ lấy người thao tác và q
 
 1. Gọi GET [đề xuất chia cọc mẫu](sample-deposit-proposals.md) theo đúng vai. Hiển thị nội dung bản mới nhất và giữ lại `contractId`, `proposalId`, `revision` của bản đó.
 2. Dùng `contractId` làm `id` và `proposalId` làm mã đề xuất trên đường dẫn xác nhận. GET chỉ trả trạng thái xác nhận nếu mã này vẫn là bản mới nhất.
-3. Khi người dùng chọn xác nhận bản đang xem, gửi POST trên cùng đường dẫn. Mỗi bên chỉ có thể xác nhận cho chính mình.
+3. Nếu bộ thử đăng ký thêm `ISampleObjectionStore`, đọc [phản đối mẫu](sample-deposit-objections.md) của cùng bản. Khi `landlordObjected` hoặc `tenantObjected` là `true`, tắt thao tác xác nhận cho cả hai bên.
+4. Khi người dùng chọn xác nhận bản chưa có phản đối, gửi POST trên cùng đường dẫn. Mỗi bên chỉ có thể xác nhận cho chính mình.
 
 ## POST xác nhận
 
@@ -46,11 +47,15 @@ GET và POST thành công đều trả HTTP 200 với đúng sáu trường. Ví
 
 Lập đề xuất không tự xác nhận cho chủ. Mỗi bản mới bắt đầu với cả hai cờ bằng `false`. Web chỉ hiển thị các cờ cho đúng hợp đồng, mã đề xuất và phiên bản đang xem. `sampleOnly` luôn là `true`.
 
-Nếu đã phát hành đủ hóa đơn cho mọi kỳ áp dụng, kể cả kỳ cuối, hai bên có thể xác nhận đề xuất dù còn nợ. Ngay cả khi cả hai cờ đều là `true`, hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Xác nhận không cho phép chi, không chuyển tiền, tự khấu trừ, hoàn cọc hay tự động hoàn tất quyết toán.
+Sau phản đối đầu tiên, GET vẫn trả lịch sử xác nhận của bản hiện hành. Cả `landlordConfirmed` và `tenantConfirmed` có thể vẫn là `true`. Mọi POST xác nhận hợp lệ cho bản đó, kể cả phát lại yêu cầu từng thành công, đều trả 409 `contract_confirmation_unavailable`. Bản mới không kế thừa xác nhận hay phản đối.
+
+Nếu chưa có phản đối và đã phát hành đủ hóa đơn cho mọi kỳ áp dụng, kể cả kỳ cuối, hai bên có thể xác nhận đề xuất dù còn nợ. Ngay cả khi cả hai cờ đều là `true`, hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Xác nhận không cho phép chi, không chuyển tiền, tự khấu trừ, hoàn cọc hay tự động hoàn tất quyết toán.
 
 ## Thử lại và xử lý lỗi
 
-Nếu mất phản hồi, gửi lại cùng đường dẫn và cùng hai giá trị ban đầu. Với bản vẫn còn hiệu lực, cùng một bên gửi lại sẽ không tạo thêm xác nhận, kể cả khi dùng `requestId` mới. Máy chủ lưu khóa `requestId` riêng theo hợp đồng và vai. Trong cùng phạm vi đó, dùng lại khóa cho bản khác trả 409.
+Nếu mất phản hồi, gửi lại cùng đường dẫn và cùng hai giá trị ban đầu. Với bản hiện hành chưa có phản đối, cùng một bên gửi lại sẽ không tạo thêm xác nhận, kể cả khi dùng `requestId` mới. Máy chủ lưu khóa `requestId` riêng theo hợp đồng và vai. Trong cùng phạm vi đó, dùng lại khóa cho bản khác trả 409.
+
+Máy chủ kiểm lại chứng từ cọc gốc trước mỗi lần đọc hoặc ghi. Khi thiếu chứng từ, GET trả 404 và POST hợp lệ trả 409 kể cả khi phát lại đúng khóa. Hãy tải lại đề xuất theo đúng vai. Nếu vẫn gặp 404, dừng thao tác và giữ nguyên trạng thái đọc của thông báo. Không suy ra các cờ là `false`, tự tạo bản mới hoặc đổi khóa để gửi lại.
 
 | HTTP | `code` | Cách xử lý trên Web |
 |---|---|---|
@@ -58,7 +63,7 @@ Nếu mất phản hồi, gửi lại cùng đường dẫn và cùng hai giá t
 | 401 | `contract_sign_in_required` | Đăng nhập lại. |
 | 403 | `contract_action_forbidden` | Kiểm tra quyền theo đường dẫn. |
 | 404 | `contract_not_found` | Hợp đồng ngoài phạm vi hoặc GET đang đọc bản cũ. Tải lại đề xuất theo đúng vai, dừng nếu không còn quyền xem. |
-| 409 | `contract_confirmation_unavailable` | POST dùng mã hoặc phiên bản cũ, dùng lại khóa cho bản khác hoặc không đủ điều kiện xác nhận. Đọc lại đề xuất và trạng thái xác nhận. |
+| 409 | `contract_confirmation_unavailable` | POST dùng mã hoặc phiên bản cũ, dùng lại khóa cho bản khác, bản đã bị phản đối hoặc chưa đủ điều kiện xác nhận. Đọc lại đề xuất, trạng thái xác nhận và phản đối nếu có. |
 | 429 | `auth_rate_limited` | Chờ theo `Retry-After` nếu có rồi thử lại cùng yêu cầu. |
 
 Nếu đề xuất đã đổi, bỏ các cờ của bản cũ và hiển thị bản mới để người dùng xem lại. Chỉ gửi POST với mã, phiên bản mới và `requestId` mới khi người dùng chủ động xác nhận lại.

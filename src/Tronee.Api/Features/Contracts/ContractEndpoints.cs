@@ -28,6 +28,11 @@ internal static partial class ContractEndpoints
             {
                 MapSampleConfirmations(tenant, ContractSide.Tenant);
                 MapSampleConfirmations(landlord, ContractSide.Landlord);
+                if (testServices.IsService(typeof(ISampleObjectionStore)))
+                {
+                    MapSampleObjections(tenant, ContractSide.Tenant);
+                    MapSampleObjections(landlord, ContractSide.Landlord);
+                }
             }
         }
         if (testServices?.IsService(typeof(ContractHandoverService)) == true)
