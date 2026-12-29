@@ -13,6 +13,33 @@ namespace Tronee.IntegrationTests.Contracts;
 
 public sealed partial class ContractPostgresTests
 {
+    [FixtureFact(OptIn)]
+    public async Task SampleSigningHeldDepositIsPrivateAndReadingItDoesNotGenerateAContract()
+    {
+        await using var test = await ContractTest.StartAsync();
+        var path = $"/api/rental-requests/{test.Id}/deposit";
+        var other = await test.Rentals.AccountAsync();
+        using var concealed = await test.Rentals.SendAsync(path, other.Token);
+        Assert.Equal(HttpStatusCode.NotFound, concealed.StatusCode);
+        using var owner = await test.Rentals.SendAsync(path, test.Landlord.Token);
+        Assert.Equal(HttpStatusCode.NotFound, owner.StatusCode);
+
+        using var response = await test.Rentals.SendAsync(path, test.Tenant.Token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.Private);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var deposit = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(test.Id, deposit.GetProperty("rentalRequestId").GetGuid());
+        Assert.Equal("Held", deposit.GetProperty("status").GetString());
+        Assert.Equal("ViewContract", deposit.GetProperty("nextAction").GetString());
+        Assert.Equal(deposit.GetRawText(), (await test.Rentals.ReadAsync(path, test.Tenant.Token)).GetRawText());
+        Assert.Empty(await test.RowsAsync<RentalContractRow>());
+
+        Assert.NotNull(await test.GenerateAsync());
+        Assert.Equal(deposit.GetRawText(), (await test.Rentals.ReadAsync(path, test.Tenant.Token)).GetRawText());
+        Assert.Equal(test.Id, Assert.Single(await test.RowsAsync<RentalContractRow>()).RentalRequestId);
+    }
+
     [Fact]
     public async Task BothSampleSigningRoutesUseTheWriteRateLimit()
     {
