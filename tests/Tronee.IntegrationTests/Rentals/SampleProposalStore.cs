@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Payments.Domain;
+using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Infrastructure;
 
