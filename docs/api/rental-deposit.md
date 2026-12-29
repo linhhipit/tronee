@@ -86,5 +86,5 @@ Hiển thị “Đã mở yêu cầu mẫu, chưa thu tiền”. Không tạo QR
 | 400 | rental_invalid_request | Bỏ dữ liệu bổ sung |
 | 401, 403 | như GET | Kiểm tra phiên và quyền |
 | 404 | rental_request_not_found | Không tìm thấy khoản cọc thuộc tài khoản hoặc kênh mẫu không mở |
-| 409 | rental_sample_checkout_unavailable | Tải lại GET. Không tự thử lại khi đã hết hạn, trạng thái thay đổi, có bằng chứng giao dịch hoặc cấu hình mẫu không hợp lệ |
+| 409 | rental_sample_checkout_unavailable | Tải lại GET. Khi đã tới ngày nhận phòng theo giờ Việt Nam mà bên trước chưa bàn giao, hệ thống chặn cả mở mới và gọi lại, kể cả khi phải chờ khóa qua nửa đêm. Yêu cầu đã có vẫn giữ nguyên mã và giờ tạo. Không tự thử lại khi đã hết hạn, trạng thái thay đổi, có bằng chứng giao dịch hoặc cấu hình mẫu không hợp lệ |
 | 429 | | Chờ trước khi thử lại |
