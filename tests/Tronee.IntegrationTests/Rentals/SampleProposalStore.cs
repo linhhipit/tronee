@@ -3,7 +3,6 @@ using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Payments.Domain;
 using Tronee.Api.Features.Payments.Persistence;
-using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Infrastructure;
 
@@ -43,10 +42,13 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
 
     public Task<SampleProposalResult?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
         SampleProposalInput? input, CancellationToken token) =>
-        WithContractAsync<SampleProposalResult>(id, actor, side, (tx, contract, ledger, _) =>
-            input is not null && (side != ContractSide.Landlord || input.LandlordAmount > ledger.Balance.Total)
-                ? Task.FromResult<SampleProposalResult?>(null)
-                : ReadOrProposeAsync(tx, contract, ledger, input, token), token);
+        WithContractAsync<SampleProposalResult>(id, actor, side, async (tx, contract, ledger, _) =>
+        {
+            if (input is not null && (side != ContractSide.Landlord || input.LandlordAmount > ledger.Balance.Total))
+                return null;
+            var result = await ReadOrProposeAsync(tx, contract, ledger, input, token);
+            return result is null ? null : result with { ContractStatus = contract.Status };
+        }, token);
 
     private async Task<T?> WithContractAsync<T>(Guid id, Guid actor, ContractSide side,
         Func<IContractTransaction, RentalContract, Ledger, string, Task<T?>> action, CancellationToken token) where T : class
@@ -58,39 +60,19 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
         {
             if (request.Status != RentalRequestStatus.Accepted ||
                 tx.Contract is not { Session.Stage: SigningStage.Completed, PhysicalReturn: not null } contract ||
-                contract.Status is not (RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement) ||
+                contract.Status is not (RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed) ||
                 contract.Appendices.Any() || contract.Terms != contract.Source.Terms ||
                 contract.PrimaryTenantUserId != request.ApplicantUserId ||
                 !(side == ContractSide.Landlord && contract.IsManager(actor) ||
                   side == ContractSide.Tenant && actor == contract.PrimaryTenantUserId))
                 return null;
 
-            var held = contract.ExpectedHeldDepositAmount;
-            if (held <= 0 || !await HasCreditAsync(tx, held, token))
-                return null;
-
             var invoiceStatus = await ReadInvoiceStatusAsync(contract, token);
             if (invoiceStatus is null)
                 return null;
-            var ledger = await ReadBalanceAsync(contract, held, token);
+            var ledger = await ReadLedgerAsync(tx, contract, token);
             return ledger is null ? null : await action(tx, contract, ledger, invoiceStatus);
         }, token, onHistoryMismatch: _ => Task.FromResult<T?>(null), requireMatchingDeadline: true);
-    }
-
-    private async Task<bool> HasCreditAsync(IContractTransaction tx, decimal held, CancellationToken token)
-    {
-        if (!await db.Set<BankTransactionRow>().AnyAsync(row => row.Id == key.TransactionId, token))
-            return false;
-        await new PaymentStore(db).LockClassifiedHistoryAsync(key.TransactionId, token);
-        var decision = await ((IDepositDecisionLock)tx.Rental).LockDepositAsync(key.DepositId, token);
-        if (!decision.HasContract || decision.Deposit?.Status != RentalDepositStatus.Held ||
-            await db.Set<BankTransactionRow>().AnyAsync(row => row.ConnectionId == key.ConnectionId &&
-                row.Direction == TransferDirection.Outgoing, token))
-            return false;
-
-        var credit = await new SampleCreditLookup(db, fund, key, history).ReadAsync(token);
-        return credit is not null && credit.Id == key.TransactionId && credit.RentalRequestId == key.DepositId &&
-            credit.Amount == held;
     }
 
     private async Task<string?> ReadInvoiceStatusAsync(RentalContract contract, CancellationToken token)
@@ -140,7 +122,7 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             WHERE "ContractId" = {id}
             ORDER BY "Revision"
             """).ToListAsync(token);
-        if ((versions.Count > 0) != (contract.Status == RentalContractStatus.AwaitingSettlement) ||
+        if ((versions.Count > 0) != (contract.Status is RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed) ||
             versions.Where((row, index) => row.Revision != index + 1 || row.LandlordAmount + row.TenantAmount != balance.Total).Any())
             return null;
 
@@ -162,7 +144,10 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             return prior.ExpectedRevision == input.ExpectedRevision && prior.Revision <= versions.Count &&
                 Matches(versions[prior.Revision - 1]) ? new(versions[prior.Revision - 1]) : null;
 
-        if (ledger.InFlight is not null || input.ExpectedRevision != versions.Count)
+        if (ledger.InFlight is not null || input.ExpectedRevision != versions.Count || FullyPaid(ledger))
+            return null;
+        if (contract.Status == RentalContractStatus.Completed && (latest is null ||
+            await ReadResponsesAsync(contract, latest, null, token) is not { Objections.Count: > 0 }))
             return null;
 
         if (!balance.Allows(input.LandlordAmount))
@@ -182,7 +167,8 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
                 VALUES ({id}, {latest.Revision}, {latest.ProposalId}, {owner}, {tenant},
                     {latest.LandlordAmount}, {latest.TenantAmount}, {latest.EvidenceReference}, {now})
                 """, token);
-            contract.RefreshHandoverStatus(depositReady: true, finalBillingReady: true);
+            if (contract.Status != RentalContractStatus.Completed)
+                contract.RefreshHandoverStatus(depositReady: true, finalBillingReady: true);
             tx.Enqueue(new SampleDepositProposed(id, latest.ProposalId));
         }
 

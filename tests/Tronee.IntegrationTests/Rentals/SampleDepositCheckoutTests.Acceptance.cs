@@ -86,9 +86,9 @@ public sealed partial class SampleDepositCheckoutTests
         await CompleteSigningAsync(fixture, sample, session);
         await ActivateAsync(fixture, sample);
         await IssueFirstInvoiceAsync(fixture, sample);
-        await IssueRemainingInvoicesAsync(fixture, sample);
-        await CheckReturnGuardAsync(fixture, sample);
-        var (owner, tenant) = await ReturnRoomAsync(fixture, sample);
+        var (owner, tenant) = await IssueRemainingInvoicesAsync(fixture, sample);
+        await CheckReturnGuardAsync(fixture, sample, owner);
+        await ReturnRoomAsync(fixture, sample, owner, tenant);
         await CheckReturnAvailabilityAsync(fixture, sample);
         await ExerciseProposalsAsync(fixture, sample, fund, owner, tenant, failedAfterObjection);
 

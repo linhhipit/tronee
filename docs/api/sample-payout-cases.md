@@ -1,6 +1,6 @@
-# PAY-13 B2 · Ca kiểm thử chia cọc sau khi đã chi một phần
+# PAY-13 B2 · Ca kiểm thử chia cọc từ chi một phần đến tất toán
 
-Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md) chỉ dùng dữ liệu giả. [GET review](sample-proposal-review.md) trả `NotStarted` khi chưa có chứng từ chi thành công và `PartiallyPaid` khi đã đối chiếu được chứng từ chi một phần. Bộ thử hiện kiểm mức tối thiểu, số dư, phát lại và đổi bản. Các ca liên quan đến phụ lục, lệnh chi thật, quyết định có hiệu lực và duyệt của Admin là yêu cầu cho các bước sau.
+Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md) chỉ dùng dữ liệu giả. [GET review](sample-proposal-review.md) trả `NotStarted` khi chưa có chứng từ chi thành công, `PartiallyPaid` khi mới chi một phần và `Paid` khi đã đối soát đủ cọc mẫu. Bộ thử hiện kiểm mức tối thiểu, số dư, phát lại và đổi bản. Các ca liên quan đến phụ lục, lệnh chi thật, quyết định có hiệu lực và duyệt của Admin là yêu cầu cho các bước sau.
 
 ## Ca kiểm trên TestServer với cọc 8.000.000 đồng
 
@@ -21,7 +21,7 @@ Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán c�
 
 Trong cả hai trạng thái có `inFlight`, POST [đề xuất](sample-deposit-proposals.md) với `requestId` mới trả 409 `contract_proposal_unavailable` trước khi xét mức tối thiểu, kể cả khi nội dung không đổi hoặc phân bổ dưới mức đã nhận. Phát lại đúng yêu cầu đề xuất đã lưu với mã cũ vẫn trả 200 và bản gốc.
 
-### Bản 8 với hai phần chi tuần tự cho chủ và khách
+### Hai khoản chi đầu trên bản 8
 
 Tiếp nối [nhánh `Failed` của #238](sample-failed-attempt.md), lệnh trên bản 6 không tạo chứng từ. Chủ lập bản 7 với phần của mình bằng mức tối thiểu 500.000 đồng, rồi lập bản 8 với 3.000.000 đồng cho chủ và 5.000.000 đồng cho khách. Hai bên xác nhận bản 8. Mỗi phần chi có đủ bằng chứng đồng ý và duyệt riêng trong bộ thử.
 
@@ -37,7 +37,18 @@ Kiểm tra `amounts` trong GET `review` của cả hai bên theo bảng sau. Đ�
 2. Khi chủ đã nhận thêm 250.000 đồng, thử lại cùng phần chi với mã mới phải bị từ chối. Ghi lệnh cho khách và tra cứu đến khi thành công. Kiểm tra cùng quy tắc chống chi lặp cho phần của khách.
 3. Khởi động lại host với cùng sổ kiểm thử, cấp lại lịch sử, quyết định duyệt và kết quả mẫu độc lập. [Tra cứu lại từng lệnh](sample-payout-attempts.md) không làm tăng số chứng từ hoặc phí. Cả hai bên vẫn thấy số liệu ở dòng cuối, `payoutStatus = PartiallyPaid` và không còn `inFlight`.
 
-Cọc vẫn ở `Held`, hồ sơ vẫn ở `AwaitingSettlement`. Bộ thử chưa mở thao tác chi qua HTTP hay tất toán 5.750.000 đồng còn giữ.
+### Đối soát 5.750.000 đồng còn lại trên bản 8
+
+[Bộ thử tất toán](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Settlement.cs) tiếp tục trên cùng bản 8 trong `Testing`. Mỗi khoản sau có xác nhận chi riêng của hai bên và phê duyệt mẫu riêng. Bộ thử ghi và tra cứu lệnh nội bộ.
+
+1. Đối soát thành công thêm 2.250.000 đồng cho chủ, phí 0 đồng. Chủ đã nhận đủ 3.000.000 đồng. Hợp đồng vẫn ở `AwaitingSettlement`, cọc ở `Held`.
+2. Đăng ký đồng thời hai mã lần thử cho cùng phần cuối của khách. Chỉ một mã được ghi vào `SampleSettlements`. Hợp đồng chuyển sang `Completed`, cọc vẫn `Held`. [GET `review` của hai bên](sample-proposal-review.md#tất-toán-bản-8) trả 13 trường, gồm `PartiallyPaid` và `inFlight` cho khách ở `Pending`. Khách đã nhận 1.500.000 đồng, còn 3.500.000 đồng.
+3. [Gây lỗi khi chuyển cọc sang `Settled`](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.FinalRollback.cs). Sau khi giao dịch bị hủy, lệnh vẫn `Pending`, chưa có phí, chứng từ hay thời điểm tất toán.
+4. Tra cứu đồng thời hai lần cùng lệnh cuối. Cả hai lần đều thành công nhưng chỉ ghi một chứng từ 3.500.000 đồng và phí 400 đồng. Hợp đồng vẫn `Completed`, cọc chuyển sang `Settled`. GET `review` trả 12 trường, giữ `Confirmed`, `Clear` và `sampleOnly = true`, chuyển sang `Paid` và bỏ `inFlight`. Khách đã nhận đủ 5.000.000 đồng. Cả hai bên còn 0 đồng.
+
+Khi khởi động lại mà thiếu báo cáo độc lập của lệnh cuối, tra cứu nội bộ thất bại. GET đề xuất và GET `review` của cả hai bên trả 404 `contract_not_found`. Cấp lại đủ bằng chứng rồi tra cứu lại và đăng ký lại đúng lệnh cũ phải thành công. Đổi mã lần thử bị từ chối. [Các POST mới sau tất toán](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.FinalDeny.cs) trả 409 với `contract_proposal_unavailable`, `contract_confirmation_unavailable` hoặc `contract_objection_unavailable` tương ứng với lập đề xuất, xác nhận hoặc phản đối.
+
+[Đối chiếu sổ cuối](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.FinalLedger.cs) phải có 5 lần thử gồm 1 lần thất bại trên bản 6 và 4 lần thành công trên bản 8. Tổng phí Tronee chịu là 1.000 đồng, kể cả 300 đồng của lần thất bại. Tính cả chứng từ từ các bản trước, có đúng 7 chứng từ tổng cộng 8.000.000 đồng và không có dòng ngân hàng đi.
 
 ## Ví dụ nghiệp vụ độc lập với cọc 5.000.000 đồng
 

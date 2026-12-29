@@ -54,6 +54,8 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
                     SELECT "Revision" AS "Value" FROM "SampleObjectionRequests"
                     WHERE "ContractId" = {id} AND "Side" = {role} AND "RequestId" = {input.RequestId}
                     """).SingleOrDefaultAsync(token);
+                if (FullyPaid(balance) && (previous != revision || !objections.GetValueOrDefault(role)))
+                    return null;
                 if (now < latest.CreatedAt || previous is not null && previous != revision ||
                     objections.TryGetValue(role, out var matches) && !matches)
                     return null;

@@ -31,12 +31,17 @@ internal sealed partial class SampleProposalStore
                     state.LastConfirmation is not { } confirmed || confirmed > share.ApprovedAt)
                     return null;
 
+                var final = share.Part.Amount == ledger.Balance.Total - ledger.Balance.LandlordReceived - ledger.Balance.TenantReceived;
+                if (share.Final != final)
+                    return null;
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO "SamplePayoutAttempts" ("AttemptId", "DepositId", "Revision", "ProposalId", "PartId",
                         "RecipientId", "Amount", "ApproverId", "ApprovedAt", "Status")
                     VALUES ({attempt.AttemptId}, {attempt.DepositId}, {latest.Revision}, {latest.ProposalId}, {share.Part.PartId},
                         {share.Part.RecipientId}, {share.Part.Amount}, {share.ApproverId}, {share.ApprovedAt}, 'Pending')
                     """, token);
+                if (final)
+                    await StartSettlementAsync(contract, share, attempt.AttemptId, token);
                 return (await AttemptsAsync(attempt.DepositId, token)).Single(row => row.AttemptId == attempt.AttemptId);
             }, token) is not null;
 
@@ -86,6 +91,9 @@ internal sealed partial class SampleProposalStore
                     """, token);
                 if (updated != 1)
                     throw new InvalidOperationException("Lost the locked sample attempt.");
+                if (report.ReceiptId.HasValue &&
+                    row.Amount == ledger.Balance.Total - ledger.Balance.LandlordReceived - ledger.Balance.TenantReceived)
+                    await FinishSettlementAsync(contract, row, token);
                 return row;
             }, token) is not null;
 }

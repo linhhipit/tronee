@@ -4,7 +4,7 @@
 
 **Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trên `TestServer` riêng trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Trên `TestServer` riêng có đủ ba dịch vụ mẫu, chủ và khách còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả khi sổ mẫu đã ghi nhận một phần cọc.
 
-Chỉ cần một bên phản đối, GET `confirmations` vẫn giữ hai cờ xác nhận đã ghi, còn POST `confirmations` của cả hai bên trả 409 `contract_confirmation_unavailable`, kể cả khi phát lại. Hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Bản mới không kế thừa xác nhận hay phản đối.
+Chỉ cần một bên phản đối, GET `confirmations` vẫn giữ hai cờ xác nhận đã ghi, còn POST `confirmations` của cả hai bên trả 409 `contract_confirmation_unavailable`, kể cả khi phát lại. Phản đối không đổi trạng thái hồ sơ hay cọc. Trước khi đăng ký lệnh cuối, hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Bản mới không kế thừa xác nhận hay phản đối.
 
 ## Khoản đã nhận và lệnh đang chờ trong bộ thử
 
@@ -15,9 +15,23 @@ Trên `TestServer` trong `Testing` có đủ ba dịch vụ mẫu, [GET trạng 
 
 Khi có `inFlight`, cả hai bên vẫn có thể phản đối bản hiện hành. POST đề xuất với `requestId` mới trả 409 `contract_proposal_unavailable` trước khi xét mức tối thiểu, kể cả khi giữ nguyên nội dung. Phát lại đúng yêu cầu đề xuất đã lưu với mã cũ vẫn trả 200 và bản gốc.
 
-Khi một bên phản đối sau khi đã nhận một phần, GET `review` của cả hai bên trả `responseStatus` là `Disputed`. Trên cùng phiên bản, `payoutStatus` vẫn là `PartiallyPaid`, cả bốn số trong `amounts` giữ nguyên. Các xác nhận cũ chỉ còn giá trị lịch sử. Cả hai bên đều không thể xác nhận lại bản đó.
+Khi một bên phản đối trên bản 4 sau khi đã nhận một phần, GET `review` của cả hai bên trả `responseStatus` là `Disputed`. Trên cùng phiên bản, `payoutStatus` vẫn là `PartiallyPaid`, cả bốn số trong `amounts` giữ nguyên. Các xác nhận cũ chỉ còn giá trị lịch sử. Cả hai bên đều không thể xác nhận lại bản đó.
 
-Chủ chia **tổng cọc gốc**, kể cả phần đã nhận. Khi không có lệnh đang chờ, máy chủ xét mức tối thiểu cho yêu cầu hợp lệ. Nếu phần của một bên thấp hơn số đã nhận, POST trả 409 `contract_proposal_below_minimum`. Phản hồi lỗi trả cả `landlordMinimum` và `tenantMinimum`. Đúng bằng mức tối thiểu là hợp lệ. [Các ca PAY-13](sample-payout-cases.md) mô tả cả luồng đầy đủ. Bộ thử này chưa hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hoặc quyết định của tòa.
+Chủ chia **tổng cọc gốc**, kể cả phần đã nhận. Khi không có lệnh đang chờ, máy chủ xét mức tối thiểu cho yêu cầu hợp lệ. Nếu phần của một bên thấp hơn số đã nhận, POST trả 409 `contract_proposal_below_minimum`. Phản hồi lỗi trả cả `landlordMinimum` và `tenantMinimum`. Đúng bằng mức tối thiểu là hợp lệ. [Các ca PAY-13](sample-payout-cases.md) mô tả cả luồng đầy đủ. Bộ thử này chưa hỗ trợ phụ lục, rút phản đối hoặc quyết định của tòa.
+
+### Khi nào cọc mẫu đã được chi đủ?
+
+Trên [bản 8](sample-proposal-review.md#tất-toán-bản-8), bộ thử trong `Testing` dùng một chủ, một khách, chứng từ thu cọc gốc và sổ chi mẫu trong schema riêng. Cả hai bên đều đọc được GET `review`. Trạng thái cọc trong bảng là dữ liệu kiểm tra nội bộ.
+
+| Mốc | Hợp đồng | Cọc | `payoutStatus` | Khoản còn phải chi |
+|---|---|---|---|---|
+| Chủ đã nhận đủ, chưa ghi lệnh cuối | `AwaitingSettlement` | `Held` | `PartiallyPaid` | Khách còn 3.500.000 đồng |
+| Đã ghi lệnh cuối cho khách | `Completed` | `Held` | `PartiallyPaid` | Vẫn còn 3.500.000 đồng trong `inFlight` ở trạng thái `Pending` |
+| Đối soát thành công, đủ toàn bộ cọc | `Completed` | `Settled` | `Paid` | Hai số còn lại trong `amounts` đều bằng 0, không có `inFlight` |
+
+Với `sampleOnly = true`, chỉ hiển thị kết quả mô phỏng. Khi đã chi đủ, không tạo lệnh 0 đồng. Các yêu cầu mới để lập đề xuất, xác nhận hoặc phản đối đều bị từ chối.
+
+### Giới hạn của dịch vụ mẫu
 
 Khi có thêm `ISampleInvoiceDisputes`, khách đứng tên được [mở tranh chấp hóa đơn mẫu](sample-invoice-disputes.md). Admin có quyền chỉ xem danh sách. Khi đủ mọi kỳ, kể cả kỳ cuối, GET `review` ưu tiên `invoiceStatus` theo thứ tự `Disputed`, `Editing`, `Outstanding`, `Clear`. Tranh chấp đang mở chỉ chặn lệnh chi mới và lần thử lại của hợp đồng liên quan. Bộ thử vẫn tra cứu được lệnh đã ghi.
 
@@ -68,7 +82,7 @@ Lọc [HandoverApprovalTests](../../tests/Tronee.UnitTests/Contracts/HandoverApp
 
 Với PAY-27, thử riêng chủ và khách phản đối sau khi bắt đầu chi. Hồ sơ phải giữ `Completed`, cọc giữ `Disputed` khi chưa xác minh đủ. Gọi lại thao tác bắt đầu chi không phát thêm lệnh. Chỉ sau khi xác minh đủ các khoản của lệnh gốc, cọc mới chuyển sang `Completed`. Ca này chỉ kiểm mô phỏng nội bộ.
 
-Kiểm [từng khoản chi mẫu](../../tests/Tronee.UnitTests/Payments/PayoutDisputeTests.cs) bằng `--filter FullyQualifiedName~PayoutDisputeTests`. Khi có phản đối, ngừng tạo lệnh mới và giữ dữ liệu để đối soát lệnh đã gửi. Một khoản thành công không đủ để hiển thị toàn bộ đề xuất đã tất toán. Các mô phỏng hiện chỉ giữ dữ liệu trong bộ nhớ.
+Kiểm [từng khoản chi mẫu](../../tests/Tronee.UnitTests/Payments/PayoutDisputeTests.cs) bằng `--filter FullyQualifiedName~PayoutDisputeTests`. Khi có phản đối, ngừng tạo lệnh mới và giữ dữ liệu để đối soát lệnh đã gửi. Một khoản thành công không đủ để hiển thị toàn bộ đề xuất đã tất toán. Các kiểm thử đơn vị này chỉ giữ dữ liệu trong bộ nhớ. Sổ chi của TestServer dùng schema PostgreSQL riêng.
 
 Trong mô phỏng nội bộ kết hợp sổ chi với bàn giao, chủ và khách đang đứng tên có thể phản đối khi lệnh đang xử lý. Mỗi bên phải nêu lý do. Hệ thống giữ thời điểm và lý do ban đầu khi nhận lại cùng yêu cầu. Mỗi lần ghi lệnh cần đọc đề xuất hiện hành dưới khóa hợp đồng. Để xác nhận đủ tiền, từng phần của chứng từ phải khớp mã phần chi, mã lần thử thành công, người nhận và số tiền trong sổ mẫu. Chưa hỗ trợ rút phản đối, khôi phục sổ sau khi khởi động lại hay tự động tra cứu nhà cung cấp.
 

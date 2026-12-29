@@ -7,7 +7,7 @@ namespace Tronee.IntegrationTests.Rentals;
 
 // An independent test decision for one exact share, not the two proposal confirmations.
 internal sealed record SampleShare(Guid DepositId, Guid ProposalId, int Revision, ApprovedPayout Part,
-    ApprovedPayout OwnerConsent, ApprovedPayout TenantConsent, Guid ApproverId, DateTimeOffset ApprovedAt);
+    ApprovedPayout OwnerConsent, ApprovedPayout TenantConsent, Guid ApproverId, DateTimeOffset ApprovedAt, bool Final = false);
 
 internal sealed record SampleLookup(PayoutObservation Observation, Guid? ReceiptId);
 
@@ -16,6 +16,7 @@ internal sealed partial class SampleProposalStore
     internal const string AttemptSchema = """
         CREATE TABLE "SamplePayoutAttempts" (
             "AttemptId" uuid PRIMARY KEY,
+            "AttemptOrder" bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
             "DepositId" uuid NOT NULL,
             "Revision" integer NOT NULL,
             "ProposalId" uuid NOT NULL,
@@ -47,7 +48,7 @@ internal sealed partial class SampleProposalStore
             SELECT "AttemptId", "ProposalId", "Revision", "PartId", "RecipientId", "Amount", "ApproverId",
                    "ApprovedAt", "Status", "Fee", "ReceiptId"
             FROM "SamplePayoutAttempts" WHERE "DepositId" = {id}
-            ORDER BY ("Status" <> 'Failed'), "AttemptId" FOR UPDATE
+            ORDER BY "AttemptOrder" FOR UPDATE
             """).ToListAsync(token);
 
     private bool ValidShare(SampleShare share) =>
@@ -84,6 +85,6 @@ internal sealed partial class SampleProposalStore
                 ? proposal.TenantAmount - balance.TenantReceived : 0;
         return proposal.ProposalId == share.ProposalId && proposal.Revision == share.Revision &&
             share.ApprovedAt >= proposal.CreatedAt && share.Part.Amount <= remaining &&
-            share.Part.Amount < balance.Total - balance.LandlordReceived - balance.TenantReceived;
+            share.Part.Amount <= balance.Total - balance.LandlordReceived - balance.TenantReceived;
     }
 }

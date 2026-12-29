@@ -12,7 +12,7 @@ Gửi `Authorization: Bearer <token>`. Dùng UUID hợp đồng làm `id`. Khôn
 | `GET /api/landlord/contracts/{id:guid}/sample-deposit-proposals` | Cùng chủ trọ có quyền quản lý |
 | `GET /api/contracts/{id:guid}/sample-deposit-proposals` | Người thuê có quyền `Tenant` đang đứng tên hợp đồng (`Current`) |
 
-Khách cũ (`Former`) không được xem đề xuất. Chỉ dùng hợp đồng mẫu có một chủ, một khách, không có phụ lục và không có dòng ngân hàng đi. Cọc phải ở trạng thái `Held` với chứng cứ gốc. Hợp đồng phải có [mốc trả phòng](sample-return.md) và đã phát hành đầy đủ hóa đơn, kể cả hóa đơn cuối. Phát hành hóa đơn không đồng nghĩa với đã thu tiền.
+Khách cũ (`Former`) không được xem đề xuất. Chỉ dùng hợp đồng mẫu có một chủ, một khách, không có phụ lục và không có dòng ngân hàng đi. Cọc phải có chứng cứ gốc. Chỉ lập hoặc sửa đề xuất khi cọc còn `Held`. Hợp đồng phải có [mốc trả phòng](sample-return.md) và đã phát hành đầy đủ hóa đơn, kể cả hóa đơn cuối. Phát hành hóa đơn không đồng nghĩa với đã thu tiền.
 
 ## Chủ gửi đề xuất
 
@@ -64,9 +64,16 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 ```
 
 - GET trả một đối tượng là bản mới nhất. Khi tải lại, dùng `revision` của bản này cho lần sửa tiếp theo. `createdAt` là thời điểm tạo bản theo UTC.
-- Khi không có lệnh chưa rõ kết quả, POST với nội dung thay đổi và phiên bản khớp tạo bản mới, tăng `revision`. Web hiển thị “Chờ tất toán” và ghi rõ đây là đề xuất mẫu. Thao tác này giữ nguyên thanh toán và cọc `Held`, không phê duyệt, khấu trừ, hoàn hay chi tiền.
+- Khi được phép sửa, POST với nội dung thay đổi và phiên bản khớp tạo bản mới, tăng `revision`. Web ghi rõ đây là đề xuất mẫu. Thao tác này giữ nguyên thanh toán và cọc `Held`, không phê duyệt, khấu trừ, hoàn hay chi tiền.
 - Nếu mất phản hồi, gửi lại đúng hợp đồng và cả bốn giá trị ban đầu. Phát lại đúng `requestId`, `expectedRevision`, số tiền và tham chiếu trả lại bản gốc, kể cả khi đã có bản mới hơn hoặc mức tối thiểu đã thay đổi. Không tạo bản hay gửi thông báo lần nữa. Dùng GET để tránh ghi đè bản mới trên màn hình bằng kết quả phát lại.
-- Khi không có lệnh chờ kết quả và chủ dùng `requestId` mới, nếu `expectedRevision` khớp bản mới nhất và cả số tiền lẫn tham chiếu đều giống bản đó, POST trả bản hiện hành, không tăng phiên bản và không phát lại thông báo.
+- Khi được phép sửa và chủ dùng `requestId` mới, nếu `expectedRevision` khớp bản mới nhất và cả số tiền lẫn tham chiếu đều giống bản đó, POST trả bản hiện hành, không tăng phiên bản và không phát lại thông báo.
+
+## Trạng thái hợp đồng và quyền sửa
+
+Cả hai GET trả `contractStatus` hiện hành của hợp đồng. Trước khi ghi [lệnh chi cuối](sample-payout-attempts.md), giá trị là `AwaitingSettlement` (“Chờ tất toán”). Ngay khi ghi lệnh cuối, giá trị chuyển sang `Completed`, dù cọc vẫn `Held`. Web dùng [GET `review`](sample-proposal-review.md) để hiển thị số đã nhận và số còn phải chi.
+
+- Khi hợp đồng đã `Completed` và lệnh cuối có kết quả `Failed`, chủ chỉ được sửa nếu bản hiện hành đã bị ít nhất một bên phản đối và không còn lệnh chờ kết quả. Bản mới vẫn phải đáp ứng mức tối thiểu của từng bên. Hợp đồng giữ nguyên `Completed`.
+- Khi lệnh cuối thành công và cọc đã `Settled`, cả hai bên vẫn đọc được đề xuất. POST với mọi `requestId` mới trả HTTP 409 `contract_proposal_unavailable`, kể cả khi giữ nguyên nội dung. Chủ vẫn có thể phát lại đúng yêu cầu đã lưu.
 
 ## Khi có lệnh chưa rõ kết quả
 
@@ -78,7 +85,7 @@ Chỉ GET [`review` của bản hiện hành](sample-proposal-review.md) trả t
 
 ## Sửa đề xuất khi đã nhận một phần
 
-Trong `Testing`, POST đề xuất dùng `ISampleProposalStore` để kiểm mức tối thiểu. Để mở thêm GET `review`, bộ thử cần đăng ký cả `ISampleConfirmationStore` và `ISampleObjectionStore`. Sổ trong schema thử chỉ tính những chứng từ mẫu thành công đã ghim và đối chiếu. Không có HTTP tạo chứng từ, duyệt hay chi tiền. Xem [các ca PAY-13](sample-payout-cases.md) để đối chiếu cách tính. Bộ thử này không hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hay ngoại lệ theo quyết định của tòa.
+Trong `Testing`, POST đề xuất dùng `ISampleProposalStore` để kiểm mức tối thiểu. Để mở thêm GET `review`, bộ thử cần đăng ký cả `ISampleConfirmationStore` và `ISampleObjectionStore`. Sổ trong schema thử chỉ tính những chứng từ mẫu thành công đã ghim và đối chiếu. Không có HTTP tạo chứng từ, duyệt hay chi tiền. Xem [các ca PAY-13](sample-payout-cases.md) để đối chiếu cách tính. Bộ thử này không hỗ trợ phụ lục, rút phản đối hay ngoại lệ theo quyết định của tòa.
 
 Mỗi bản mới phải chia đủ **cọc gốc**. Phần của từng bên phải lớn hơn hoặc bằng số bên đó đã nhận. Ví dụ với bản 1 ở trên, chủ đã nhận 100.000 đồng và khách đã nhận 600.000 đồng. Dù còn giữ 1.300.000 đồng, tổng đề xuất vẫn là 2.000.000 đồng. Chủ có thể nhập từ 100.000 đến 1.400.000 đồng, kể cả hai đầu mút.
 
@@ -100,9 +107,9 @@ Nếu chủ gửi yêu cầu mới đúng phiên bản nhưng đề nghị phầ
 
 Mỗi bản mới tạo một thông báo `DepositProposed` cho chủ trọ và một cho khách đang đứng tên. Khi mở [thông báo](notifications.md), dùng `workspace` từ `resolve` để chọn GET tương ứng ở trên. Với `kind` là `deposit-proposed` và `hint.type` là `deposit`, dùng `hint.id` làm mã hợp đồng. GET luôn đọc bản mới nhất, kể cả khi thông báo được tạo cho bản trước. Chỉ gửi `confirm-opened` sau khi GET thành công và đã hiển thị đề xuất.
 
-Khi bật thêm `ISampleConfirmationStore`, mỗi bên có thể [xác nhận riêng](sample-deposit-confirmations.md) theo `proposalId` và `revision`. Nếu đăng ký thêm cả `ISampleObjectionStore`, mỗi bên còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả sau khi cả hai đã xác nhận.
+Khi bật thêm `ISampleConfirmationStore`, mỗi bên có thể [xác nhận riêng](sample-deposit-confirmations.md) theo `proposalId` và `revision`. Nếu đăng ký thêm cả `ISampleObjectionStore`, mỗi bên còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả sau khi cả hai đã xác nhận, miễn là cọc vẫn `Held`.
 
-Sau phản đối đầu tiên, GET `confirmations` giữ lịch sử xác nhận. POST `confirmations` bị chặn cho cả hai bên, kể cả khi phát lại. Khi chủ lập bản mới, cả hai cờ xác nhận và hai cờ phản đối đều trở về `false`. Không tự gửi lại ý kiến của bản cũ. Các thao tác này không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn ở `AwaitingSettlement`.
+Sau phản đối đầu tiên, GET `confirmations` giữ lịch sử xác nhận. POST `confirmations` bị chặn cho cả hai bên, kể cả khi phát lại. Khi chủ lập bản mới, cả hai cờ xác nhận và hai cờ phản đối đều trở về `false`. Không tự gửi lại ý kiến của bản cũ. Các thao tác này không phát sinh chi. Việc sửa đề xuất giữ nguyên trạng thái hợp đồng và cọc.
 
 ## Lỗi và giới hạn
 
@@ -113,7 +120,7 @@ Sau phản đối đầu tiên, GET `confirmations` giữ lịch sử xác nhậ
 | 403 | `contract_action_forbidden` | Kiểm tra quyền theo route. Chỉ chủ được gửi đề xuất. |
 | 404 | `contract_not_found` | Hợp đồng ngoài phạm vi. GET cũng trả 404 khi chưa có đề xuất hoặc khi mất chứng từ thu cọc gốc, kể cả khi đã có đề xuất. Không dùng 404 để suy ra quyền tạo bản đầu tiên. |
 | 409 | `contract_proposal_below_minimum` | Phần của chủ hoặc khách thấp hơn số đã nhận. Hiển thị cả `landlordMinimum` và `tenantMinimum`. |
-| 409 | `contract_proposal_unavailable` | Yêu cầu mới khi có lệnh chưa rõ kết quả, không đủ điều kiện, chứng từ không khớp, dùng lại `requestId` với nội dung hoặc `expectedRevision` khác, hoặc yêu cầu mới sai phiên bản. Các lỗi này vẫn trả mã này dù số tiền dưới mức tối thiểu. Đọc lại bản mới nhất và để chủ xem lại trước khi gửi yêu cầu mới. |
+| 409 | `contract_proposal_unavailable` | Yêu cầu mới khi có lệnh chưa rõ kết quả, cọc đã `Settled` hoặc không đủ điều kiện sửa. Các trường hợp khác gồm chứng từ không khớp, dùng lại `requestId` với nội dung hoặc `expectedRevision` khác, hoặc yêu cầu mới sai phiên bản. Các lỗi này vẫn trả mã này dù số tiền dưới mức tối thiểu. Đọc lại bản mới nhất và để chủ xem lại trước khi gửi yêu cầu mới. |
 | 429 | `auth_rate_limited` | Chờ số giây trong `Retry-After` nếu có rồi thử lại với cùng yêu cầu. |
 
 POST dùng chung giới hạn ghi theo IP với thao tác trả phòng mẫu, tối đa 40 yêu cầu trong mỗi cửa sổ cố định một phút, không xếp hàng. Lần thử lại cũng tính vào giới hạn.

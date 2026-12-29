@@ -30,6 +30,7 @@ internal sealed partial class SampleProposalStore
             // Never infer authorization to pay from either the responses or the invoice snapshot.
             return new SampleProposalReview(id, proposalId, latest.Revision, owner, tenant,
                 objections.ContainsKey(nameof(ContractSide.Landlord)), objections.ContainsKey(nameof(ContractSide.Tenant)),
-                responseStatus, invoiceStatus, amounts is null ? "NotStarted" : "PartiallyPaid", true, amounts, ledger.InFlight);
+                responseStatus, invoiceStatus, amounts is null ? "NotStarted" : FullyPaid(ledger) ? "Paid" : "PartiallyPaid",
+                true, amounts, ledger.InFlight);
         }, token);
 }

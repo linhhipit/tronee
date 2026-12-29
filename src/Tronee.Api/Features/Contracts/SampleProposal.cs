@@ -6,7 +6,8 @@ internal sealed record SampleProposalView(Guid ProposalId, int Revision, decimal
     string? EvidenceReference, DateTimeOffset CreatedAt);
 
 internal sealed record SampleMinimum(decimal Landlord, decimal Tenant);
-internal sealed record SampleProposalResult(SampleProposalView? Proposal, SampleMinimum? Minimum = null);
+internal sealed record SampleProposalResult(SampleProposalView? Proposal, SampleMinimum? Minimum = null,
+    RentalContractStatus ContractStatus = RentalContractStatus.AwaitingSettlement);
 
 internal interface ISampleProposalStore
 {
