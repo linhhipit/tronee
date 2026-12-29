@@ -1,6 +1,6 @@
 # Đề xuất chia cọc mẫu
 
-Ba route chỉ mở khi máy chủ chạy trong môi trường `Testing` và bộ thử đăng ký riêng dịch vụ đề xuất qua DI. Cấu hình mặc định và DEV không mở các route này. Web chỉ dùng dữ liệu giả trong bộ thử cô lập.
+Ba route chỉ mở khi bộ thử chạy `TestServer` riêng trong môi trường `Testing` và đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và DEV không mở các route này. Web chỉ dùng dữ liệu giả trong bộ thử cô lập.
 
 ## Quyền và phạm vi
 
@@ -68,6 +68,10 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 - Nếu mất phản hồi, gửi lại đúng hợp đồng và cả bốn giá trị ban đầu. Cùng `requestId` và cùng nội dung trả lại bản gốc, kể cả khi đã có bản mới hơn. Không tạo bản hay gửi thông báo lần nữa. Dùng GET để tránh ghi đè bản mới trên màn hình bằng kết quả phát lại.
 - Với `requestId` mới, nếu `expectedRevision` khớp bản mới nhất và cả số tiền lẫn tham chiếu đều giống bản đó, POST trả bản hiện hành, không tăng phiên bản và không phát lại thông báo.
 
+## Mở từ thông báo Q15
+
+Mỗi bản mới tạo một thông báo `DepositProposed` cho chủ trọ và một cho khách đang đứng tên. Khi mở [thông báo](notifications.md), dùng `workspace` từ `resolve` để chọn GET tương ứng ở trên. Với `kind` là `deposit-proposed` và `hint.type` là `deposit`, dùng `hint.id` làm mã hợp đồng. GET luôn đọc bản mới nhất, kể cả khi thông báo được tạo cho bản trước. Chỉ gửi `confirm-opened` sau khi GET thành công và đã hiển thị đề xuất.
+
 ## Lỗi và giới hạn
 
 | HTTP | `code` | Cách xử lý trên Web |
@@ -75,7 +79,7 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 | 400 | `contract_invalid_proposal_request` | Kiểm tra JSON, kiểu dữ liệu, đủ bốn khóa và điều kiện về chứng cứ. |
 | 401 | `contract_sign_in_required` | Đăng nhập lại. |
 | 403 | `contract_action_forbidden` | Kiểm tra quyền theo route. Chỉ chủ được gửi đề xuất. |
-| 404 | `contract_not_found` | Hợp đồng ngoài phạm vi hoặc GET chưa có đề xuất. Không dùng 404 để suy ra quyền tạo bản đầu tiên. |
+| 404 | `contract_not_found` | Hợp đồng ngoài phạm vi. GET cũng trả 404 khi chưa có đề xuất hoặc khi mất chứng từ thu cọc gốc, kể cả khi đã có đề xuất. Không dùng 404 để suy ra quyền tạo bản đầu tiên. |
 | 409 | `contract_proposal_unavailable` | Kiểm tra điều kiện lập đề xuất, việc dùng lại `requestId` với nội dung khác hoặc `expectedRevision` đã cũ cho yêu cầu mới. Đọc lại bản mới nhất và để chủ xem lại trước khi gửi yêu cầu mới. |
 | 429 | `auth_rate_limited` | Chờ số giây trong `Retry-After` nếu có rồi thử lại với cùng yêu cầu. |
 

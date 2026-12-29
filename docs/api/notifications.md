@@ -52,6 +52,22 @@ Với `hint.type` là `invoice`, dùng `workspace` vừa trả về để chọn
 
 Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. Lấy trạng thái thanh toán từ chi tiết hóa đơn. Mở thông báo không gọi lại `sample-cash`.
 
+### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
+
+Hai đích dưới đây chỉ mở trên `TestServer` riêng trong môi trường `Testing` khi bộ thử đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và mọi môi trường ngoài `Testing` không mở thêm hai đích này.
+
+Đối chiếu `kind` của mục trong hộp thư với `hint.type` từ `resolve`. Sau khi kiểm quyền thành công, chuyển sang `workspace` mà `resolve` trả về, giữ nguyên workspace mặc định. Trong cả hai trường hợp, `hint.id` là UUID hợp đồng mẫu, cũng là mã yêu cầu thuê.
+
+| `kind` | `hint.type` | `tenant` (khách đang đứng tên) | `landlord` (chủ đang quản lý) |
+| --- | --- | --- | --- |
+| `deposit-proposed` | `deposit` | `GET /api/contracts/{hint.id}/sample-deposit-proposals` | `GET /api/landlord/contracts/{hint.id}/sample-deposit-proposals` |
+| `handover-changed` | `handover` | `GET /api/contracts/{hint.id}` | `GET /api/landlord/contracts/{hint.id}` |
+
+- Chỉ `DepositProposed` dùng đích `deposit` để đọc [đề xuất mới nhất](sample-deposit-proposals.md), kể cả khi mở thông báo của bản cũ. Các thông báo cọc khác không đi tới GET đề xuất.
+- Với `HandoverChanged`, đọc `returnedAt` ở cấp ngoài cùng của [chi tiết hợp đồng](sample-return.md) để hiển thị giờ trả phòng.
+
+Chỉ gọi `confirm-opened` với nguyên `hint` sau khi GET đúng vai trò thành công và Web đã hiển thị đích. Nếu GET thất bại, kể cả khi mất chứng từ thu cọc gốc khiến GET đề xuất trả 404, giữ nguyên trạng thái đọc.
+
 ## 3. Xác nhận đã mở
 
 `POST /api/notifications/{noticeId}/confirm-opened`

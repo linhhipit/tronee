@@ -38,11 +38,18 @@ public sealed partial class SampleDepositCheckoutTests
         }
 
         using (var client = await RestartAsync())
+        {
+            await CheckProposalMonthsAsync(fixture, sample, client, owner);
             await CheckProposalGuardAsync(fixture, sample, client, owner);
+        }
         await CheckProposalsAsync(fixture, sample, RestartAsync, owner, tenant);
         using (var client = await RestartAsync())
+        {
             await CheckProposalRaceAsync(fixture, sample, client, owner);
-
+            await CheckProposalHistoryAsync(fixture, sample, client, owner, tenant);
+        }
+        using (var client = await RestartAsync())
+            await CheckProposalInboxAsync(fixture, sample, client, owner, tenant);
 
         var recipients = await fixture.QueryAsync(db => db.Set<NotificationRow>()
             .Where(row => row.Type == NotificationKind.DepositProposed && row.TargetId == sample.Key.DepositId)
