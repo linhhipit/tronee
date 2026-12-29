@@ -87,7 +87,7 @@ public sealed partial class SampleDepositCheckoutTests
             return Assert.IsType<InvoiceBasis.IssueSnapshot>(InvoiceBasis.IssueSnapshot.Capture(invoice, revision, [item]));
         });
 
-        await CheckSampleCashAsync(fixture, sample, id, issued, tenantInvoice.GetProperty("total").GetInt64());
+        await CheckSampleCashAsync(fixture, sample, id, issued, checked((long)tenantInvoice.GetProperty("total").GetDecimal()));
         AssertInvoice(await fixture.ReadAsync($"/api/invoices/{id}", tenant));
         AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
 
