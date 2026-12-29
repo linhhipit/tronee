@@ -14,7 +14,7 @@ PAYMENTS = "20261227015548_CreatePayments"
 INSTANTS = "20261227055358_PreservePaymentInstants"
 CONFLICTS = "20261227112315_RetainBankTransactionConflicts"
 RETURN = "20261229080321_RecordPhysicalReturn"
-SEED = '''INSERT INTO "AuthUsers" ("Id","Email","NormalizedEmail","DisplayName","CreatedAt")
+RENTAL = '''INSERT INTO "AuthUsers" ("Id","Email","NormalizedEmail","DisplayName","CreatedAt")
 VALUES (md5('u')::uuid,'a@example.invalid','A@EXAMPLE.INVALID','Fixture',now()),(md5('t')::uuid,'t@example.invalid','T@EXAMPLE.INVALID','Fixture',now());
 INSERT INTO "AdministrativeProvinces" VALUES ('x','Fixture',true);
 INSERT INTO "AdministrativeWards" VALUES ('x','x','Fixture',true);
@@ -23,7 +23,15 @@ INSERT INTO "RentalProperties" ("Id","OwnerUserId","PropertyTypeCode","Name","De
 VALUES(md5('p')::uuid,md5('u')::uuid,'x','Fixture','Fixture','Fixture','x',0,0,now(),now());
 INSERT INTO "RentalRequests" ("Id","RentalPropertyId","ApplicantUserId","DesiredStartDate","ExpectedEndDate","ExpectedOccupantCount","MonthlyRentSnapshot","DepositAmountSnapshot","PaymentDaySnapshot","Status","CreatedAt","UpdatedAt")
 VALUES(md5('r')::uuid,md5('p')::uuid,md5('t')::uuid,'2027-01-01','2028-01-01',1,100,100,5,'Accepted',now(),now());
-INSERT INTO "RentalDeposits" VALUES(md5('r')::uuid,now()+interval '1 day','PendingPayment',now(),now());
+'''
+RETURN_SEED = RENTAL + '''INSERT INTO "RentalContracts"
+    ("RentalRequestId","PrimaryTenantUserId","StartDate","EndDate","MonthlyRent","PaymentDay",
+     "OccupantCount","Status","SigningDeadlineAt","DocumentIssueEscalated","CreatedAt","UpdatedAt",
+     "ReturnedAt","ReturnEvidenceReference")
+    VALUES (md5('r')::uuid,md5('t')::uuid,'2027-01-01','2028-01-01',100,5,1,'AwaitingHandover',
+            '2026-12-31 00:00Z',false,'2026-12-30 00:00Z','2028-01-01 00:00Z',
+            '2028-01-01 00:00Z','fixture-return');'''
+SEED = RENTAL + '''INSERT INTO "RentalDeposits" VALUES(md5('r')::uuid,now()+interval '1 day','PendingPayment',now(),now());
 INSERT INTO "BankAccounts" ("Id","BankBin","AccountNumberEncrypted","AccountHolderName") VALUES(md5('a')::uuid,'fixture','fixture','fixture');
 INSERT INTO "BankAccountConnections" ("Id","BankAccountId","Provider","ExternalConnectionId","Status") VALUES(md5('c')::uuid,md5('a')::uuid,'fixture','first','Active');
 '''
@@ -83,7 +91,7 @@ def generate(start, end):
 
 
 class Fixture:
-    def __init__(self, return_down):
+    def __init__(self, return_down=None):
         admin, client = clients()
         self.name = "tronee_ci_down_" + secrets.token_hex(8)
         self.client = client + ["-d", self.name]
@@ -98,7 +106,8 @@ class Fixture:
             AND NOT EXISTS (SELECT FROM "BankTransactions")
             AND NOT EXISTS (SELECT FROM "PaymentRequests")
             AND NOT EXISTS (SELECT FROM "BankTransactionConflicts");''') == "t", "Expected empty tables")
-        self.empty_down(return_down, RETURN, CONFLICTS, 3)
+        if return_down is not None:
+            self.empty_down(return_down, RETURN, CONFLICTS, 3)
 
     def command(self, role):
         return dict(args=self.client + self.options + ["-U", "tronee_" + role],
@@ -124,6 +133,25 @@ class Fixture:
         require(conflicts_missing == ("f" if end == CONFLICTS else "t")
                 and self.query(TICKS) == str(ticks), "Unexpected objects after Down")
         print(f"PASS empty Down {start} -> {end}", flush=True)
+
+    def blocked_return_down(self, sql):
+        history, acl = self.query(HISTORY), self.query(ACL)
+        require([row.split("|")[0] for row in history.splitlines()[-2:]] == [CONFLICTS, RETURN],
+                "Unexpected physical return history")
+        # Runtime can only read contracts. Commit the fixture before attempting Down.
+        self.query("BEGIN; " + RETURN_SEED + " COMMIT;", "migrator")
+        evidence = '''SELECT to_jsonb(c) FROM "RentalContracts" c
+                      WHERE "ReturnedAt" = '2028-01-01 00:00Z'
+                        AND "ReturnEvidenceReference" = 'fixture-return';'''
+        expected = self.query(evidence, "runtime")
+        require(expected, "Missing physical return evidence")
+        down = subprocess.run(**self.command("migrator"), input=LIMITS + sql, timeout=20)
+        require(down.returncode == 3 and re.search(
+            r"^ERROR:\s+P0001:\s+Cannot downgrade while physical return evidence exists\.$",
+            down.stderr, re.M), f"Unexpected physical return Down result, exit={down.returncode}")
+        require(self.query(evidence, "runtime") == expected, "Physical return evidence changed")
+        require(self.query(HISTORY) == history and self.query(ACL) == acl, "History or ACL changed")
+        print("PASS physical return Down blocked with evidence", flush=True)
 
     def race(self, table, insert, sql, message):
         history, acl = self.query(HISTORY), self.query(ACL)
@@ -182,6 +210,7 @@ if __name__ == "__main__":
     return_down = generate(RETURN, CONFLICTS)
     conflict_down = generate(CONFLICTS, INSTANTS)
     tick_down = generate(INSTANTS, PAYMENTS)
+    Fixture().blocked_return_down(return_down)
     empty = Fixture(return_down)
     empty.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
     empty.empty_down(tick_down, INSTANTS, PAYMENTS, 0)
