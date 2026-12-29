@@ -47,6 +47,10 @@ public sealed partial class SampleDepositCheckoutTests
         }
 
         history = Paid(first, 100m);
+        // The report is now available, but the first transfer is still Unknown until lookup commits.
+        using (await restart(history))
+            Assert.False(await Register(second));
+
         // A defective unused grant must not prevent lookup of an unrelated registered transfer.
         using (await restart(history with { AdditionalShares = [landlord, renter with { ApproverId = Guid.Empty }] }))
         {
@@ -55,7 +59,6 @@ public sealed partial class SampleDepositCheckoutTests
         }
         using (var client = await restart(history))
         {
-            Assert.False(await Register(second));
             Assert.True(await Lookup(first));
             Assert.True(await Register(first));
             Assert.False(await Register(first with { AttemptId = Guid.NewGuid() }));
