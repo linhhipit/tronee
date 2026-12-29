@@ -42,9 +42,14 @@ internal sealed class OccupancyService(ContractTransactions repository, TimeProv
                 return null;
             }
 
-            return contract.FindOccupant(invitationId) ??
-                (CanLink(contract, actor, invitation.MoveInDate, clock.GetUtcNow())
-                    ? contract.ConfirmOccupant(invitation, clock.GetUtcNow()) : null);
+            if (contract.FindOccupant(invitationId) is { } existing)
+            {
+                return existing;
+            }
+
+            var now = clock.GetUtcNow();
+            return CanLink(contract, actor, invitation.MoveInDate, now)
+                ? contract.ConfirmOccupant(invitation, now) : null;
         }, cancellationToken);
 
     public ValueTask<IReadOnlyList<ContractOccupant>> ListAsync(Guid contractId, Guid actor,

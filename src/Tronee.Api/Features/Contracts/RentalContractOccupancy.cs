@@ -35,43 +35,80 @@ public sealed partial class RentalContract
         }
 
         var occupant = new ContractOccupant(invite.Id, RentalRequestId, invite.UserId, invite.MoveInDate, null, now);
+        if (!FitsSignedChanges(occupant))
+        {
+            return null;
+        }
+
         occupants.Add(occupant);
         return occupant;
     }
 
+    // A confirmation must not invalidate a signed change. Simulate exactly the same
+    // closures on a private copy, leaving the real stays open until the effective day.
+    private bool FitsSignedChanges(ContractOccupant candidate)
+    {
+        List<ContractOccupant> projected = [.. occupants, candidate];
+        var terms = Terms;
+        var tenant = PrimaryTenantUserId;
+        foreach (var change in Appendices.Where(x => x.Status == AppendixStatus.Signed))
+        {
+            if (!change.Matches(terms, tenant) || HasLaterAppliedTerms(change.EffectiveDate))
+                return false;
+
+            terms = change.MergeInto(terms);
+            tenant = change.AfterTenant;
+            if (!TryChangeOccupants(projected, change.EffectiveDate, terms.OccupantCount,
+                tenant, terms.EndDate, change.Changes.EndOccupantIds!))
+                return false;
+        }
+
+        return true;
+    }
+
     internal bool CanEndOccupants(DateOnly effective, IReadOnlyList<Guid> endIds) =>
-        endIds.All(id => id != Guid.Empty && FindOccupant(id) is { } stay &&
+        CanEndOccupants(occupants, effective, endIds);
+
+    private static bool CanEndOccupants(List<ContractOccupant> stays, DateOnly effective, IReadOnlyList<Guid> endIds) =>
+        endIds.All(id => id != Guid.Empty && stays.Find(x => x.Id == id) is { } stay &&
             stay.MoveInDate < effective && (stay.MoveOutDate is null || stay.MoveOutDate > effective));
 
-    internal bool TryChangeOccupants(DateOnly effective, int total, Guid primary, DateOnly newEnd, IReadOnlyList<Guid> endIds)
+    internal bool TryChangeOccupants(DateOnly effective, int total, Guid primary, DateOnly newEnd, IReadOnlyList<Guid> endIds) =>
+        TryChangeOccupants(occupants, effective, total, primary, newEnd, endIds);
+
+    private static bool TryChangeOccupants(List<ContractOccupant> stays, DateOnly effective, int total,
+        Guid primary, DateOnly newEnd, IReadOnlyList<Guid> endIds)
     {
-        if (occupants.Any(x => x.MoveInDate >= newEnd) || !CanEndOccupants(effective, endIds))
+        if (stays.Any(x => x.MoveInDate >= newEnd) || !CanEndOccupants(stays, effective, endIds))
         {
             return false;
         }
 
-        var ending = occupants.Where(x => x.MoveInDate < effective &&
+        var ending = stays.Where(x => x.MoveInDate < effective &&
             (x.MoveOutDate is null || x.MoveOutDate > effective) &&
             (endIds.Contains(x.Id) || x.UserId == primary)).Select(x => x.Id).ToHashSet();
-        var retained = occupants.Where(x => !ending.Contains(x.Id) && x.Overlaps(effective, newEnd)).ToArray();
+        var retained = stays.Where(x => !ending.Contains(x.Id) && x.Overlaps(effective, newEnd)).ToArray();
         if (retained.Any(x => x.UserId == primary) || !Fits(retained, effective, newEnd, total - 1, adding: false))
         {
             return false;
         }
 
-        CloseOccupancy(effective, o => ending.Contains(o.Id));
+        CloseOccupancy(stays, effective, o => ending.Contains(o.Id));
         return true;
     }
 
-    internal void CloseOccupancy(DateOnly date, Func<ContractOccupant, bool> shouldClose)
+    internal void CloseOccupancy(DateOnly date, Func<ContractOccupant, bool> shouldClose) =>
+        CloseOccupancy(occupants, date, shouldClose);
+
+    private static void CloseOccupancy(List<ContractOccupant> stays, DateOnly date, Func<ContractOccupant, bool> shouldClose)
     {
-        for (var i = 0; i < occupants.Count; i++)
+        for (var i = 0; i < stays.Count; i++)
         {
-            var occupant = occupants[i];
+            var occupant = stays[i];
             if (shouldClose(occupant) && occupant.MoveInDate < date &&
                 (occupant.MoveOutDate is null || occupant.MoveOutDate > date))
             {
-                occupants[i] = occupant with { MoveOutDate = date };
+                stays[i] = occupant with { MoveOutDate = date };
             }
         }
     }
