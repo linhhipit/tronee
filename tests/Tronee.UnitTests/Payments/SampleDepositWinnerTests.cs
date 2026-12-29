@@ -102,19 +102,29 @@ public sealed class SampleDepositWinnerTests
         var source = new CreditSourceIdentity(CreditSource.Bank, Guid.NewGuid(), Guid.NewGuid(), fund.Connection);
         var connection = new BankAccountConnectionRow
         {
-            Id = fund.Connection, BankAccountId = fund.Account, Provider = SampleDepositFund.Provider,
-            ExternalConnectionId = "sample", Status = "Active"
+            Id = fund.Connection,
+            BankAccountId = fund.Account,
+            Provider = SampleDepositFund.Provider,
+            ExternalConnectionId = "sample",
+            Status = "Active"
         };
         var account = new BankAccountRow
         {
-            Id = fund.Account, BankBin = SampleDepositFund.BankBin, AccountNumberEncrypted = [1],
-            AccountHolderName = "Sample", VerifiedAt = deposit.CreatedAt
+            Id = fund.Account,
+            BankBin = SampleDepositFund.BankBin,
+            AccountNumberEncrypted = [1],
+            AccountHolderName = "Sample",
+            VerifiedAt = deposit.CreatedAt
         };
         var created = PaymentInstant.Split(deposit.CreatedAt.AddTicks(2));
         var request = new PaymentRequestRow
         {
-            Id = Guid.NewGuid(), RentalDepositId = id, ConnectionId = fund.Connection,
-            ReferenceCode = reference, Amount = amount, CreatedAtMicrosecondUtc = created.MicrosecondUtc,
+            Id = Guid.NewGuid(),
+            RentalDepositId = id,
+            ConnectionId = fund.Connection,
+            ReferenceCode = reference,
+            Amount = amount,
+            CreatedAtMicrosecondUtc = created.MicrosecondUtc,
             CreatedAtTickRemainder = created.TickRemainder
         };
         var time = deposit.CreatedAt.AddMinutes(1);
@@ -130,11 +140,20 @@ public sealed class SampleDepositWinnerTests
             var observed = PaymentInstant.Split(time.AddTicks(7));
             var original = new BankTransactionRow
             {
-                Id = transactionId, ConnectionId = fund.Connection, ExternalTransactionId = externalId,
-                PaymentRequestId = request.Id, ReportedDepositId = id, ReferenceCode = reference,
-                Amount = amount, Currency = "VND", Direction = TransferDirection.Incoming, Review = TransferReview.Candidate,
-                OccurredAtMicrosecondUtc = occurred.MicrosecondUtc, OccurredAtTickRemainder = occurred.TickRemainder,
-                ObservedAtMicrosecondUtc = observed.MicrosecondUtc, ObservedAtTickRemainder = observed.TickRemainder
+                Id = transactionId,
+                ConnectionId = fund.Connection,
+                ExternalTransactionId = externalId,
+                PaymentRequestId = request.Id,
+                ReportedDepositId = id,
+                ReferenceCode = reference,
+                Amount = amount,
+                Currency = "VND",
+                Direction = TransferDirection.Incoming,
+                Review = TransferReview.Candidate,
+                OccurredAtMicrosecondUtc = occurred.MicrosecondUtc,
+                OccurredAtTickRemainder = occurred.TickRemainder,
+                ObservedAtMicrosecondUtc = observed.MicrosecondUtc,
+                ObservedAtTickRemainder = observed.TickRemainder
             };
             var transfer = new Transfer(fund.Connection, externalId, reference, new(null, null, id),
                 amount, "VND", TransferDirection.Incoming, time.AddTicks(3));
