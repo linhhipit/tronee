@@ -6,8 +6,11 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Contracts.Persistence;
+using Tronee.Api.Features.Payments.Domain;
 using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Rental;
+using Tronee.Api.Features.Rental.Domain;
+using Tronee.Api.Features.Rental.Persistence;
 
 namespace Tronee.IntegrationTests.Rentals;
 
@@ -86,6 +89,72 @@ public sealed class SampleDepositCheckoutTests
         await ProblemAsync(await OpenAsync(tenant.Token), 409, "rental_sample_checkout_unavailable");
         Assert.Empty(await fixture.QueryAsync(db => db.Set<BankTransactionRow>().ToListAsync()));
         Assert.Empty(await fixture.QueryAsync(db => db.Set<RentalContractRow>().ToListAsync()));
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task MatchingSampleTransferAndReplayStillRequireDepositReconciliation()
+    {
+        var fund = new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid());
+        await using var fixture = await StartAsync(fund);
+        var tenant = await fixture.AccountAsync();
+        var owner = await fixture.AccountAsync(AuthRoles.Landlord);
+        var id = await fixture.SendRequestAsync(tenant, await fixture.PlaceAsync(owner));
+        using var accepted = await fixture.AcceptAsync(owner, id);
+        accepted.EnsureSuccessStatusCode();
+
+        var path = $"/api/rental-requests/{id}/deposit";
+        using var response = await fixture.SendAsync(path + "/sample-checkout", tenant.Token, new { });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var checkout = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var requestId = checkout.GetProperty("paymentRequestId").GetGuid();
+        var opening = Assert.Single(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
+        Assert.Equal(requestId, opening.Id);
+        Assert.Equal(id, opening.RentalDepositId);
+        Assert.Equal(fund.Connection, opening.ConnectionId);
+        Assert.Equal(fund.Destination(id).ReferenceCode, opening.ReferenceCode);
+        Assert.Empty(await fixture.QueryAsync(db => db.Set<BankTransactionRow>().ToListAsync()));
+        await AssertPendingAsync();
+
+        // The fixture supplies an independent incoming bank report outside the tenant HTTP request.
+        var transfer = new Transfer(fund.Connection, "sample-credit", fund.Destination(id).ReferenceCode,
+            new(null, null, id), 8_000_000m, "VND", TransferDirection.Incoming, fixture.Clock.Now.AddTicks(17));
+        fixture.Clock.Now = transfer.OccurredAt.AddSeconds(1);
+        var firstSeen = fixture.Clock.Now;
+        var first = await ObserveAsync();
+        Assert.Equal(ObservationResult.Recorded, first.Result);
+        Assert.Equal(TransferReview.Candidate, first.Review);
+        await AssertPendingAsync();
+
+        fixture.Clock.Now = firstSeen.AddMinutes(1);
+        var replay = await ObserveAsync();
+        Assert.Equal(first with { Result = ObservationResult.Replay }, replay);
+        await AssertPendingAsync();
+        var stored = Assert.Single(await fixture.QueryAsync(db => db.Set<BankTransactionRow>().ToListAsync()));
+        Assert.Equal(first.Id, stored.Id);
+        Assert.Equal(requestId, stored.PaymentRequestId);
+        Assert.Equal(transfer, stored.Observation());
+        Assert.Equal(firstSeen, stored.ObservedAt);
+        Assert.Equal(TransferReview.Candidate, stored.Review);
+        Assert.Empty(await fixture.QueryAsync(db => db.Set<BankTransactionConflictRow>().ToListAsync()));
+
+        Task<Observation> ObserveAsync() => fixture.QueryAsync(async db =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            var observation = await new PaymentStore(db).ObserveAsync(transfer, fixture.Clock, default);
+            await transaction.CommitAsync();
+            return observation;
+        });
+
+        async Task AssertPendingAsync()
+        {
+            var view = await fixture.ReadAsync(path, tenant.Token);
+            Assert.Equal("Accepted", view.GetProperty("requestStatus").GetString());
+            Assert.Equal("PendingPayment", view.GetProperty("status").GetString());
+            Assert.Equal("AwaitResolution", view.GetProperty("nextAction").GetString());
+            var deposit = await fixture.QueryAsync(db => db.Set<RentalDepositRow>().SingleAsync(d => d.RentalRequestId == id));
+            Assert.Equal(RentalDepositStatus.PendingPayment, deposit.Status);
+            Assert.Empty(await fixture.QueryAsync(db => db.Set<RentalContractRow>().ToListAsync()));
+        }
     }
 
     [FixtureFact(OptIn)]
