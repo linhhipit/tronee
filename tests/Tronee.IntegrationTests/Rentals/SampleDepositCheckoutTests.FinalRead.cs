@@ -25,7 +25,16 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.Equal(id, details.GetProperty("id").GetGuid());
             Assert.Equal("Completed", details.GetProperty("status").GetString());
 
-            var reviewPath = $"{path}/sample-deposit-proposals/{proposal}/review";
+            var proposalPath = $"{path}/sample-deposit-proposals";
+            using var proposalResponse = await ReceiptRequestAsync(client, proposalPath, token);
+            Assert.Equal(HttpStatusCode.OK, proposalResponse.StatusCode);
+            var latest = await proposalResponse.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(id, latest.GetProperty("contractId").GetGuid());
+            Assert.Equal(proposal, latest.GetProperty("proposalId").GetGuid());
+            Assert.Equal(8, latest.GetProperty("revision").GetInt32());
+            Assert.Equal("Completed", latest.GetProperty("contractStatus").GetString());
+
+            var reviewPath = $"{proposalPath}/{proposal}/review";
             using var response = await ReceiptRequestAsync(client, reviewPath, token);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var review = await response.Content.ReadFromJsonAsync<JsonElement>();

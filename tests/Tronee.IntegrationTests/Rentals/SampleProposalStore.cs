@@ -41,10 +41,13 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
 
     public Task<SampleProposalResult?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
         SampleProposalInput? input, CancellationToken token) =>
-        WithContractAsync<SampleProposalResult>(id, actor, side, (tx, contract, ledger, _) =>
-            input is not null && (side != ContractSide.Landlord || input.LandlordAmount > ledger.Balance.Total)
-                ? Task.FromResult<SampleProposalResult?>(null)
-                : ReadOrProposeAsync(tx, contract, ledger, input, token), token);
+        WithContractAsync<SampleProposalResult>(id, actor, side, async (tx, contract, ledger, _) =>
+        {
+            if (input is not null && (side != ContractSide.Landlord || input.LandlordAmount > ledger.Balance.Total))
+                return null;
+            var result = await ReadOrProposeAsync(tx, contract, ledger, input, token);
+            return result is null ? null : result with { ContractStatus = contract.Status };
+        }, token);
 
     private async Task<T?> WithContractAsync<T>(Guid id, Guid actor, ContractSide side,
         Func<IContractTransaction, RentalContract, Ledger, string, Task<T?>> action, CancellationToken token) where T : class
@@ -140,7 +143,10 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             return prior.ExpectedRevision == input.ExpectedRevision && prior.Revision <= versions.Count &&
                 Matches(versions[prior.Revision - 1]) ? new(versions[prior.Revision - 1]) : null;
 
-        if (contract.Status == RentalContractStatus.Completed || ledger.InFlight is not null || input.ExpectedRevision != versions.Count)
+        if (ledger.InFlight is not null || input.ExpectedRevision != versions.Count || FullyPaid(ledger))
+            return null;
+        if (contract.Status == RentalContractStatus.Completed && (latest is null || Matches(latest) ||
+            await ReadResponsesAsync(contract, latest, null, token) is not { Objections.Count: > 0 }))
             return null;
 
         if (!balance.Allows(input.LandlordAmount))
@@ -160,7 +166,8 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
                 VALUES ({id}, {latest.Revision}, {latest.ProposalId}, {owner}, {tenant},
                     {latest.LandlordAmount}, {latest.TenantAmount}, {latest.EvidenceReference}, {now})
                 """, token);
-            contract.RefreshHandoverStatus(depositReady: true, finalBillingReady: true);
+            if (contract.Status != RentalContractStatus.Completed)
+                contract.RefreshHandoverStatus(depositReady: true, finalBillingReady: true);
             tx.Enqueue(new SampleDepositProposed(id, latest.ProposalId));
         }
 

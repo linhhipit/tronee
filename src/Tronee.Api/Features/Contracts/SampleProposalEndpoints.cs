@@ -57,7 +57,7 @@ internal static partial class ContractEndpoints
             result.TenantAmount,
             result.EvidenceReference,
             createdAt = result.CreatedAt.ToUniversalTime(),
-            contractStatus = nameof(RentalContractStatus.AwaitingSettlement),
+            contractStatus = outcome.ContractStatus.ToString(),
             sampleOnly = true
         });
     }

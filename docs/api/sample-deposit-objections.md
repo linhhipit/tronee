@@ -50,7 +50,7 @@ Lần đầu mỗi bên phản đối một bản, máy chủ ghi một phản �
 
 Khi một trong hai cờ phản đối là `true`, Web tắt thao tác [xác nhận](sample-deposit-confirmations.md) cho cả hai bên trên bản đó. GET `confirmations` vẫn trả hai cờ lịch sử `landlordConfirmed` và `tenantConfirmed`. POST `confirmations`, kể cả phát lại yêu cầu từng thành công, trả 409 `contract_confirmation_unavailable`. Bản mới bắt đầu với cả bốn cờ bằng `false`.
 
-Phản đối không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn ở `AwaitingSettlement`. HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin hay tranh chấp hóa đơn.
+Phản đối không phát sinh chi và không thay đổi trạng thái cọc hay hợp đồng. HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin hay tranh chấp hóa đơn.
 
 ## Phản đối khi lệnh mẫu đang chờ kết quả
 
@@ -60,7 +60,13 @@ Trong [ca bản 6](sample-payout-cases.md), chủ phản đối khi lệnh 250.0
 
 Khi có `inFlight`, POST [đề xuất](sample-deposit-proposals.md) với `requestId` mới trả 409 `contract_proposal_unavailable` trước khi xét mức tối thiểu, kể cả khi giữ nguyên nội dung. Phát lại đúng yêu cầu đề xuất đã lưu với mã cũ vẫn trả 200 và bản gốc.
 
-Khi không có `inFlight`, máy chủ giữ nguyên bản hiện hành nếu chủ gửi lại cùng số tiền và cùng tham chiếu chứng cứ, kể cả với mã yêu cầu mới. Phản đối vẫn có hiệu lực. Chỉ khi nội dung thay đổi mới có bản mới và hai bên cần xem xét lại.
+## Sau khi ghi lệnh cuối
+
+Từ lúc ghi lệnh cuối, GET đề xuất trả `contractStatus` là `Completed`. Khi cọc còn `Held`, hai bên vẫn có thể phản đối bản hiện hành. Nếu lệnh cuối `Failed`, chủ chỉ được sửa đề xuất khi bản hiện hành đã bị phản đối và không còn `inFlight`. Sau khi sửa, hợp đồng vẫn ở `Completed`.
+
+Khi được phép sửa, máy chủ giữ nguyên bản hiện hành nếu chủ gửi lại cùng số tiền và cùng tham chiếu chứng cứ, kể cả với mã yêu cầu mới. Phản đối vẫn có hiệu lực. Chỉ khi nội dung thay đổi mới có bản mới và hai bên cần xem xét lại.
+
+Khi cọc đã `Settled`, GET `objections` vẫn trả trạng thái của bản hiện hành. POST chỉ trả HTTP 200 cho chính bên đã phản đối nếu dùng lại `requestId` đã ghi cho đúng `proposalId`, `expectedRevision` và cùng lý do sau khi bỏ khoảng trắng ở hai đầu (hoặc cùng `null`). Mọi `requestId` mới đều trả HTTP 409 `contract_objection_unavailable`, kể cả khi lý do giống hệt.
 
 ## Thông báo Q15
 
@@ -74,7 +80,7 @@ Mỗi phản đối mới tạo [thông báo](notifications.md) cho cả chủ v
 
 ## Thử lại và xử lý lỗi
 
-Nếu mất phản hồi, gửi lại cùng đường dẫn và cả ba giá trị ban đầu. Cùng bên, cùng bản hiện hành và cùng lý do sau khi bỏ khoảng trắng ở hai đầu được tính là phát lại, kể cả với `requestId` mới. Máy chủ giữ nguyên phản đối và thời điểm ban đầu.
+Nếu mất phản hồi, gửi lại cùng đường dẫn và cả ba giá trị ban đầu. Khi cọc còn `Held`, cùng bên, cùng bản hiện hành và cùng lý do sau khi bỏ khoảng trắng ở hai đầu được tính là phát lại, kể cả với `requestId` mới. Máy chủ giữ nguyên phản đối và thời điểm ban đầu.
 
 Máy chủ kiểm lại chứng từ cọc gốc trước mỗi lần đọc hoặc ghi. Khi thiếu chứng từ, GET trả 404 và POST hợp lệ trả 409 kể cả khi phát lại đúng khóa. Hãy tải lại đề xuất theo đúng vai. Nếu vẫn gặp 404, dừng thao tác và giữ nguyên trạng thái đọc của thông báo. Không suy ra các cờ là `false`, tự tạo bản mới hoặc đổi khóa để gửi lại.
 
@@ -84,7 +90,7 @@ Máy chủ kiểm lại chứng từ cọc gốc trước mỗi lần đọc ho�
 | 401 | `contract_sign_in_required` | Đăng nhập lại. |
 | 403 | `contract_action_forbidden` | Kiểm tra quyền theo đường dẫn. |
 | 404 | `contract_not_found` | Hợp đồng ngoài phạm vi truy cập hoặc GET dùng bản cũ. Đọc lại đề xuất, dừng nếu không còn quyền. |
-| 409 | `contract_objection_unavailable` | POST sai `proposalId` hoặc `expectedRevision`, cùng bên dùng lại `requestId` cho bản khác hoặc đổi lý do đã gửi. Đọc lại đề xuất và trạng thái phản đối. |
+| 409 | `contract_objection_unavailable` | POST dùng khóa mới sau `Settled`, sai `proposalId` hoặc `expectedRevision`, cùng bên dùng lại `requestId` cho bản khác hoặc đổi lý do đã gửi. Đọc lại đề xuất và trạng thái phản đối. |
 | 429 | `auth_rate_limited` | Chờ theo `Retry-After` nếu có rồi thử lại cùng yêu cầu. |
 
 Không tự chuyển phản đối sang bản mới. Chỉ gửi POST với `proposalId`, `expectedRevision` của bản mới và `requestId` mới khi người dùng chủ động phản đối bản đó.

@@ -54,7 +54,7 @@ internal sealed partial class SampleProposalStore
             return !settled && contract.Status != RentalContractStatus.Completed ? ledger : null;
         if (contract.Status != RentalContractStatus.Completed ||
             ledger.Rows.SingleOrDefault(row => row.AttemptId == evidence.AttemptId) is not { } final ||
-            evidence.ProposalId != final.ProposalId || evidence.Revision != final.Revision ||
+            !ledger.Shares[final.PartId].Final || evidence.ProposalId != final.ProposalId || evidence.Revision != final.Revision ||
             settled != (final.Status == "Succeeded") || settled != evidence.SettledAt.HasValue ||
             settled && (ledger.InFlight is not null || evidence.SettledAt != decision.Deposit.UpdatedAt) ||
             !settled && final.Amount != held - ledger.Balance.LandlordReceived - ledger.Balance.TenantReceived)
@@ -70,8 +70,9 @@ internal sealed partial class SampleProposalStore
         var recorded = await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "SampleSettlements" ("DepositId", "ProposalId", "Revision", "AttemptId")
             VALUES ({share.DepositId}, {share.ProposalId}, {share.Revision}, {attemptId})
-            ON CONFLICT ("DepositId") DO UPDATE SET "AttemptId" = EXCLUDED."AttemptId"
-            WHERE "SampleSettlements"."ProposalId" = EXCLUDED."ProposalId" AND "SampleSettlements"."SettledAt" IS NULL
+            ON CONFLICT ("DepositId") DO UPDATE SET "AttemptId" = EXCLUDED."AttemptId",
+                "ProposalId" = EXCLUDED."ProposalId", "Revision" = EXCLUDED."Revision"
+            WHERE "SampleSettlements"."Revision" <= EXCLUDED."Revision" AND "SampleSettlements"."SettledAt" IS NULL
             """, token);
         if (recorded != 1)
             throw new InvalidOperationException("Conflicting sample settlement.");

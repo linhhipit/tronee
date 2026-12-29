@@ -7,7 +7,7 @@ namespace Tronee.IntegrationTests.Rentals;
 
 // An independent test decision for one exact share, not the two proposal confirmations.
 internal sealed record SampleShare(Guid DepositId, Guid ProposalId, int Revision, ApprovedPayout Part,
-    ApprovedPayout OwnerConsent, ApprovedPayout TenantConsent, Guid ApproverId, DateTimeOffset ApprovedAt);
+    ApprovedPayout OwnerConsent, ApprovedPayout TenantConsent, Guid ApproverId, DateTimeOffset ApprovedAt, bool Final = false);
 
 internal sealed record SampleLookup(PayoutObservation Observation, Guid? ReceiptId);
 

@@ -17,7 +17,7 @@ public sealed partial class SampleDepositCheckoutTests
             return new(id, proposal, 8, part, part, part, Guid.NewGuid(), approvedAt);
         }
         var landlord = Approve(sample.Owner.Id, 2_250_000m);
-        var renter = Approve(sample.Tenant.Id, 3_500_000m);
+        var renter = Approve(sample.Tenant.Id, 3_500_000m) with { Final = true };
         var first = new PayoutAttempt(id, proposal, landlord.Part, Guid.NewGuid());
         var last = new PayoutAttempt(id, proposal, renter.Part, Guid.NewGuid());
         Task<bool> Register(PayoutAttempt attempt) => run(store => store.RegisterAsync(sample.Owner.Id, attempt));
@@ -59,6 +59,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.True(await Lookup(last));
         Assert.True(await Register(last));
         Assert.False(await Register(last with { AttemptId = Guid.NewGuid() }));
+        await CheckFinalLinkAsync(fixture, sample, restored, owner, tenant, last.AttemptId, first.AttemptId, () => Lookup(last));
         await CheckFinalDenyAsync(fixture, sample, restored, owner, tenant, proposal);
         await CheckFinalReadAsync(fixture, sample, restored, owner, tenant, proposal, true);
         await CheckFinalLedgerAsync(fixture, sample, proposal);
