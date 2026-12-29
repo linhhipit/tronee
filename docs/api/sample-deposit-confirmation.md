@@ -23,7 +23,7 @@ Ca [SampleAcceptanceCommitsWithContractAndReplaysAfterRestart](../../tests/Trone
 ### Điều kiện đối soát và thử lại
 
 - Sai `EvidenceId` phải trả `ReconciliationUnavailable` nội bộ. Khi bộ thử ném lỗi sau khi lưu phiên ký nhưng trước commit, GET phải trả `PendingPayment`. Yêu cầu thanh toán và giao dịch gốc vẫn còn. Không có liên kết nhận tiền, hợp đồng, tệp, phiên, `DepositReconciled` hay `ContractReady`.
-- Thử lại với chứng cứ đúng và mỗi lần đối soát sau khởi động lại phải trả `Held`. Chỉ có một liên kết, một hợp đồng, một tệp, một phiên, một thông báo `DepositReconciled` và hai `ContractReady`. ID yêu cầu thanh toán, giao dịch và phiên ký phải giữ nguyên.
+- Hai lần giữ cọc đồng thời với chứng cứ đúng và mỗi lần đối soát sau khởi động lại phải trả `Held`. Chỉ có một liên kết, một hợp đồng, một tệp, một phiên, một thông báo `DepositReconciled` và hai `ContractReady`. ID yêu cầu thanh toán, giao dịch và phiên ký phải giữ nguyên. Sau rollback chưa có email sẵn sàng ký trong hàng đợi. Sau khi giữ cọc và phát lại, mỗi bên có một email trong hàng đợi. Bộ thử không gửi thư.
 - Sau phát lại, bộ thử dùng chính phiên đó cho [hai POST ký mẫu](sample-signing.md). Khi chưa có bản cuối, phiên vẫn ở `Finalizing`. Sau đối soát với hai xác nhận và bản cuối mẫu, cả hai bên phải đọc được `Completed`. Cuối ca, bộ thử loại bỏ liên kết mẫu trong schema riêng. Chỉ còn trạng thái `Held` thì đối soát phải dừng, không được tự tạo lại liên kết.
 
 ## Ví dụ GET khoản cọc
@@ -105,7 +105,7 @@ Ca kiểm tra chứng cứ riêng đối chiếu cả phần thời gian nhỏ h
 Chạy hai ca trong môi trường thử cô lập với dữ liệu tổng hợp.
 
 - [Ca HTTP qua Kestrel](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Loopback.cs) tự cấp tài khoản, phòng và tài khoản nhận cọc mẫu. Máy chủ chỉ nghe tại `127.0.0.1` trên cổng tạm trong lúc chạy. Bộ thử đăng nhập qua HTTP, thực hiện các bước 1–3, kiểm 401 khi thiếu đăng nhập, 403 với Admin, 404 với khách khác và 400 khi gửi thêm `approved`. Hai lần mở hợp lệ phải dùng lại một mã. Khi kết thúc vẫn là `PendingPayment` và `AwaitResolution`, chưa có giao dịch ngân hàng hay hợp đồng.
-- Ca xuyên suốt dùng TestServer trong tiến trình. Sau bước 7, bộ thử hoàn tất ký mẫu, kích hoạt hợp đồng, phát hành [hóa đơn kỳ đầu và thử hai cách thanh toán](invoices.md#kiểm-thử-thanh-toán-mẫu-sau-khi-phát-hành). Mỗi biên nhận chỉ có trong bộ mô phỏng tương ứng.
+- Ca xuyên suốt dùng TestServer trong tiến trình. Sau bước 7, bộ thử hoàn tất ký mẫu, kích hoạt hợp đồng, phát hành [hóa đơn kỳ đầu và thử hai cách thanh toán](invoices.md#kiểm-thử-thanh-toán-mẫu-sau-khi-phát-hành). Mỗi biên nhận chỉ có trong bộ mô phỏng tương ứng. Sau khi kiểm cả hai GET vẫn trả `Unpaid`, bộ thử chuyển sang bước [xác nhận tiền mặt mẫu qua HTTP](sample-cash.md) trên cùng hóa đơn và schema riêng. Chủ gửi hai lần cùng phiên bản. Chủ và khách phải đọc được `Paid` và cùng `paidAt`. Chỉ bước HTTP này ghi trạng thái đã trả trong cơ sở dữ liệu thử.
 
 Không có địa chỉ máy chủ thường trực cho trình duyệt. Hai ca kiểm tra API, chưa kiểm giao diện Web. Kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
 
