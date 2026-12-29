@@ -125,7 +125,7 @@ Phản hồi tạo và GET chi tiết dùng changes dạng mảng. Ví dụ sau 
 
 Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined và Conflict. Sai định dạng nội dung có thể trả 415 contract_invalid_content_type.
 
-Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Trong môi trường `Testing`, bộ thử có thể đăng ký riêng dịch vụ ký mẫu, [ghi nhận giờ trả phòng mẫu](sample-return.md) và [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi đề xuất, chủ và khách đang đứng tên đọc bản mới nhất. Chưa mở ký thật, chuyển giao, duyệt hoặc phản đối đề xuất hay chi cọc qua HTTP.
+Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Trong môi trường `Testing`, bộ thử có thể đăng ký riêng dịch vụ ký mẫu, [ghi nhận giờ trả phòng mẫu](sample-return.md) và [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi đề xuất, chủ và khách đang đứng tên đọc bản mới nhất. Nếu có dịch vụ [xác nhận đề xuất mẫu](sample-deposit-confirmations.md), mỗi bên được xác nhận bản đang xem. Chưa mở ký thật, chuyển giao, phản đối đề xuất hay chi cọc qua HTTP.
 
 ## 3. Hóa đơn
 

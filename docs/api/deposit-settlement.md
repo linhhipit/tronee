@@ -1,6 +1,6 @@
 # Từ trả phòng đến tất toán cọc
 
-**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Chưa có API HTTP để duyệt hoặc phản đối đề xuất, yêu cầu chi hay đọc tiến độ chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
+**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Chưa có API HTTP để phản đối đề xuất, yêu cầu chi hay đọc tiến độ chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
 
 ## Web đọc được gì khi trả phòng?
 
