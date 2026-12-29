@@ -68,6 +68,23 @@ public sealed partial class SampleDepositCheckoutTests
 
         using var restarted = await restart();
         Check(await SuccessAsync(restarted, tenantUrl, tenant), true, false);
+        foreach (var (path, token) in new[] { (ownerPath, owner), (tenantPath, tenant) })
+        {
+            var review = await SuccessAsync(restarted, $"{path}/{proposalId}/review", token);
+            Assert.Equal(11, review.EnumerateObject().Count());
+            Assert.Equal(id, review.GetProperty("contractId").GetGuid());
+            Assert.Equal(proposalId, review.GetProperty("proposalId").GetGuid());
+            Assert.Equal(revision, review.GetProperty("revision").GetInt32());
+            Assert.True(review.GetProperty("landlordConfirmed").GetBoolean());
+            Assert.False(review.GetProperty("tenantConfirmed").GetBoolean());
+            Assert.False(review.GetProperty("landlordObjected").GetBoolean());
+            Assert.False(review.GetProperty("tenantObjected").GetBoolean());
+            Assert.Equal("AwaitingConfirmations", review.GetProperty("responseStatus").GetString());
+            Assert.Equal("Clear", review.GetProperty("invoiceStatus").GetString());
+            Assert.Equal("NotStarted", review.GetProperty("payoutStatus").GetString());
+            Assert.True(review.GetProperty("sampleOnly").GetBoolean());
+        }
+
         await ProblemAsync(await SendAsync(restarted, ownerUrl, owner, stale), 409, unavailable);
         Check(await SuccessAsync(restarted, ownerUrl, owner, confirm), true, false);
         Check(await SuccessAsync(restarted, ownerUrl, owner, other), true, false);
