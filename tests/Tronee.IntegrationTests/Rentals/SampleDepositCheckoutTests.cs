@@ -34,6 +34,7 @@ public sealed partial class SampleDepositCheckoutTests
                 builder.Services.AddScoped<ContractHandoverService>(_ => throw new InvalidOperationException());
                 builder.Services.AddScoped<ISampleProposalStore>(_ => throw new InvalidOperationException());
                 builder.Services.AddScoped<ISampleConfirmationStore>(_ => throw new InvalidOperationException());
+                builder.Services.AddScoped<ISampleObjectionStore>(_ => throw new InvalidOperationException());
             }
         });
         var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>();
