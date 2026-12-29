@@ -39,6 +39,16 @@ public sealed partial class SampleDepositCheckoutTests
         var (first, second) = await fixture.RaceAsync("INSERT INTO \"SampleObjections\"", PostTenantObjectionAsync, PostTenantObjectionAsync);
         Check(first, false, true);
         Check(second, false, true);
+        // A new request key alone cannot supersede an objection to unchanged terms.
+        var unchanged = await SuccessAsync(client, ownerPath, owner, new
+        {
+            requestId = Guid.NewGuid(),
+            expectedRevision = revision,
+            landlordAmount = latest.GetProperty("landlordAmount").GetDecimal(),
+            evidenceReference = latest.GetProperty("evidenceReference").GetString()
+        });
+        Assert.True(JsonElement.DeepEquals(latest, unchanged));
+        Check(await SuccessAsync(client, tenantUrl, tenant), false, true);
         var disputed = await SuccessAsync(client, $"{ownerPath}/{proposalId}/review", owner);
         Assert.Equal("Disputed", disputed.GetProperty("responseStatus").GetString());
         Assert.False(disputed.GetProperty("landlordObjected").GetBoolean());
