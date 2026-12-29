@@ -72,7 +72,7 @@ public sealed partial class InvoicePostgresTests
         await using var app = ApiTests.CreateApp(environment, configure: builder =>
         {
             if (enable)
-                RegisterCash(builder.Services, new CashBook());
+                CashBook.Register(builder.Services, new CashBook());
         });
         Assert.DoesNotContain(((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>(),
             route => route.RoutePattern.RawText?.Contains("sample-cash") == true);
