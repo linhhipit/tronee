@@ -76,6 +76,7 @@ internal sealed partial class InvoiceIssuing
             }
 
             return new(Receipt: new(id, revision, (long)total, paidAt));
-        }, token, missing, async target => await store.IsOwnerAsync(target, actorId, token) ? locked : missing);
+        }, token, missing, async target => await store.IsOwnerAsync(target, actorId, token) ? locked : missing,
+            requireMatchingDeadline: true);
     }
 }
