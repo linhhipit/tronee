@@ -147,7 +147,9 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
 
     private static HttpClient CreateLoopbackClient(WebApplication app)
     {
-        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+        var server = app.Services.GetRequiredService<IServer>();
+        Assert.IsNotType<TestServer>(server);
+        var addresses = server.Features.Get<IServerAddressesFeature>();
         if (!Uri.TryCreate(addresses?.Addresses.SingleOrDefault(), UriKind.Absolute, out var address) ||
             address.Scheme != Uri.UriSchemeHttp || address.Host != IPAddress.Loopback.ToString() || address.Port <= 0)
             throw new InvalidOperationException("Cần một địa chỉ HTTP loopback của fixture.");
@@ -346,6 +348,13 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
 
     public Task<HttpResponseMessage> AcceptAsync(Account landlord, Guid id) =>
         SendAsync($"/api/landlord/rental-requests/{id}/accept", landlord.Token, new { });
+
+    public async Task<HttpResponseMessage> AcceptWithoutBodyAsync(Account landlord, Guid id)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/landlord/rental-requests/{id}/accept");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", landlord.Token);
+        return await client.SendAsync(request);
+    }
 
     public Task<HttpResponseMessage> WithdrawAsync(Account tenant, Guid id) =>
         SendAsync($"/api/rental-requests/{id}/withdraw", tenant.Token, new { });

@@ -89,7 +89,7 @@ public sealed partial class SampleDepositCheckoutTests
         var pending = await submitted.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Pending", pending.GetProperty("status").GetString());
         var id = pending.GetProperty("id").GetGuid();
-        using var accepted = await fixture.AcceptAsync(owner, id);
+        using var accepted = await fixture.AcceptWithoutBodyAsync(owner, id);
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
         Assert.Equal("Accepted", (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
 
