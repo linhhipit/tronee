@@ -36,7 +36,6 @@ public sealed partial class SampleDepositCheckoutTests
 
         foreach (var invoice in new[] { invoices[1], invoices[^1] })
         {
-            var paidAt = Assert.IsType<DateTimeOffset>(invoice.PaidAt);
             foreach (var (status, editing, expected) in new (string, bool, string?)[]
             {
                 ("Unpaid", false, "Outstanding"),
@@ -44,32 +43,42 @@ public sealed partial class SampleDepositCheckoutTests
                 ("Cancelled", false, null)
             })
             {
+                await WithInvoiceAsync(invoice, status, editing, () => CheckBothAsync(expected));
+                await CheckBothAsync("Clear");
+            }
+        }
+
+        await WithInvoiceAsync(invoices[1], "Unpaid", false, () =>
+            WithInvoiceAsync(invoices[^1], "Unpaid", true, () => CheckBothAsync("Editing")));
+        await CheckBothAsync("Clear");
+
+        async Task WithInvoiceAsync(InvoiceRow invoice, string status, bool editing, Func<Task> checkAsync)
+        {
+            var paidAt = Assert.IsType<DateTimeOffset>(invoice.PaidAt);
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(guard + """
+                UPDATE "Invoices"
+                SET "Status" = {3}, "PaidAt" = NULL,
+                    "EditingStartedAt" = CASE WHEN {4} THEN "PaidAt" END,
+                    "CancelledAt" = CASE WHEN {3} = 'Cancelled' THEN "PaidAt" END,
+                    "CancellationReason" = CASE WHEN {3} = 'Cancelled' THEN 'fixture-missing-month' END
+                WHERE "Id" = {0} AND "RentalContractId" = {1} AND "Status" = 'Paid' AND "PaidAt" = {2}
+                """, invoice.Id, id, paidAt, status, editing)));
+            try
+            {
+                await checkAsync();
+            }
+            finally
+            {
                 Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(guard + """
                     UPDATE "Invoices"
-                    SET "Status" = {3}, "PaidAt" = NULL,
-                        "EditingStartedAt" = CASE WHEN {4} THEN "PaidAt" END,
-                        "CancelledAt" = CASE WHEN {3} = 'Cancelled' THEN "PaidAt" END,
-                        "CancellationReason" = CASE WHEN {3} = 'Cancelled' THEN 'fixture-missing-month' END
-                    WHERE "Id" = {0} AND "RentalContractId" = {1} AND "Status" = 'Paid' AND "PaidAt" = {2}
+                    SET "Status" = 'Paid', "PaidAt" = {2}, "EditingStartedAt" = NULL,
+                        "CancelledAt" = NULL, "CancellationReason" = NULL
+                    WHERE "Id" = {0} AND "RentalContractId" = {1} AND "Status" = {3}
+                        AND ("EditingStartedAt" IS NOT NULL) = {4}
+                        AND ({3} <> 'Cancelled' OR ("CancelledAt" = {2} AND "CancellationReason" = 'fixture-missing-month'))
                     """, invoice.Id, id, paidAt, status, editing)));
-                try
-                {
-                    await CheckBothAsync(expected);
-                }
-                finally
-                {
-                    Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(guard + """
-                        UPDATE "Invoices"
-                        SET "Status" = 'Paid', "PaidAt" = {2}, "EditingStartedAt" = NULL,
-                            "CancelledAt" = NULL, "CancellationReason" = NULL
-                        WHERE "Id" = {0} AND "RentalContractId" = {1} AND "Status" = {3}
-                            AND ("EditingStartedAt" IS NOT NULL) = {4}
-                            AND ({3} <> 'Cancelled' OR ("CancelledAt" = {2} AND "CancellationReason" = 'fixture-missing-month'))
-                        """, invoice.Id, id, paidAt, status, editing)));
-                    Assert.Equal(invoice, await fixture.QueryAsync(db => db.Set<InvoiceRow>().AsNoTracking()
-                        .SingleAsync(row => row.Id == invoice.Id)));
-                }
-                await CheckBothAsync("Clear");
+                Assert.Equal(invoice, await fixture.QueryAsync(db => db.Set<InvoiceRow>().AsNoTracking()
+                    .SingleAsync(row => row.Id == invoice.Id)));
             }
         }
 

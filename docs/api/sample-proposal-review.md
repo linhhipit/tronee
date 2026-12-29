@@ -41,9 +41,9 @@ Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiê
 |---|---|---|
 | `responseStatus` | `Disputed` | Ít nhất một bên đã [phản đối đề xuất](sample-deposit-objections.md), kể cả khi cả hai cờ xác nhận vẫn là `true`. |
 | | `Confirmed` | Không có phản đối và cả hai bên đã xác nhận. |
-| | `AwaitingConfirmations` | Không có phản đối và còn thiếu ít nhất một xác nhận. |
-| `invoiceStatus` | `Editing` | Có hóa đơn còn hiệu lực đang sửa, kể cả khi có hóa đơn khác chưa thanh toán. |
-| | `Outstanding` | Không có hóa đơn đang sửa và có hóa đơn còn hiệu lực chưa thanh toán. |
+| | `AwaitingConfirmations` | Không có phản đối và còn thiếu xác nhận của một hoặc cả hai bên. |
+| `invoiceStatus` | `Editing` | Có hóa đơn còn hiệu lực đang sửa, kể cả khi cùng lúc có hóa đơn chưa thanh toán. |
+| | `Outstanding` | Không có hóa đơn đang sửa và có hóa đơn còn hiệu lực chưa được ghi nhận là đã thanh toán. |
 | | `Clear` | Đủ kỳ và mọi hóa đơn còn hiệu lực đều là `Paid` hoặc `ValidZero`. |
 
 `sampleOnly` luôn là `true`. Trong bộ thử chưa có dòng chi, `payoutStatus` luôn là `NotStarted`. API không trả lý do phản đối hay chi tiết hóa đơn. Bộ thử chưa có nguồn dữ liệu tranh chấp hóa đơn T08 hoặc kết quả đối soát chi.
@@ -53,7 +53,8 @@ Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiê
 1. GET [đề xuất hiện hành](sample-deposit-proposals.md) theo đúng vai. Dùng `contractId` làm `id` và `proposalId` vừa nhận để GET `review`.
 2. Chỉ hiển thị kết quả khi `contractId`, `proposalId` và `revision` đều khớp bản đang xem. Nếu bản đã đổi, bỏ kết quả cũ và tải lại từ bước 1. Không chuyển ý kiến sang bản mới.
 3. Khi `responseStatus` là `Disputed`, hiển thị hai cờ xác nhận như lịch sử và tắt [xác nhận](sample-deposit-confirmations.md) cho cả hai bên. Không suy ra trạng thái cọc từ trạng thái phản hồi.
-4. Hiển thị tình trạng hóa đơn riêng. Kể cả khi nhận cả `Confirmed` và `Clear`, không bật thao tác chi hoặc hiển thị “Đã chuyển”. Xem [quy tắc tất toán cọc](deposit-settlement.md).
+4. Hiển thị tình trạng hóa đơn riêng. `Outstanding` không cho biết khoản thanh toán có đang chờ đối soát hay không. Chỉ với thông tin này, Web không thể kết luận khách cần trả thêm hay đã quá hạn. Theo PAY-20, trong lúc chờ đối soát, Web không yêu cầu khách thanh toán lại và không báo quá hạn.
+5. Không suy ra quyền chi từ kết quả `review`. Kể cả khi nhận cả `Confirmed` và `Clear`, không bật thao tác chi hoặc hiển thị “Đã chuyển”. Xem [quy tắc tất toán cọc](deposit-settlement.md).
 
 ## Lỗi
 
@@ -63,4 +64,3 @@ Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiê
 | 401 | `contract_sign_in_required` | Đăng nhập lại. |
 | 403 | `contract_action_forbidden` | Kiểm tra quyền theo đường dẫn. |
 | 404 | `contract_not_found` | Hợp đồng ngoài phạm vi, sai bản, thiếu kỳ hóa đơn, mất chứng từ gốc hoặc không đủ điều kiện của bộ thử. Tải lại đề xuất hiện hành. Nếu vẫn gặp 404, dừng và không tự đặt các cờ thành `false` hay hóa đơn thành `Clear`. |
-| 429 | `auth_rate_limited` | Chờ theo `Retry-After` nếu có rồi thử lại. |
