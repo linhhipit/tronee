@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Payments.Persistence;
 
@@ -47,10 +48,11 @@ public sealed partial class InvoicePostgresTests
             return await db.SaveChangesAsync();
         });
         var other = await fixture.AccountAsync();
+        var admin = await fixture.AccountAsync(AuthRoles.Admin);
         using var client = await fixture.ServiceAsync<IServer, HttpClient>(server =>
             Task.FromResult(Assert.IsType<TestServer>(server).CreateClient()));
         var payer = test.Tenant.Token;
-        await CheckSampleQrInputAsync(client, id, payer, other.Token, test.Landlord.Token);
+        await CheckSampleQrInputAsync(client, id, payer, other.Token, test.Landlord.Token, admin.Token);
         Assert.Empty(await test.RowsAsync<PaymentRequestRow>());
 
         // A failed check of the independent issue snapshot must roll back the flushed request.

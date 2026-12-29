@@ -39,8 +39,8 @@ Nếu mất phản hồi, khách đứng tên gửi lại đúng mã hóa đơn 
 |---|---|
 | 400 | Có query, thiếu body, JSON sai, khóa thừa hoặc trùng, thiếu `revision` hoặc giá trị không phải số nguyên dương. |
 | 401 | Thiếu thông tin đăng nhập hợp lệ. |
-| 403 | Tài khoản thiếu quyền `Tenant`. |
-| 404 | Không tìm thấy hóa đơn hoặc khách không đứng tên hóa đơn. |
+| 403 | Tài khoản thiếu quyền `Tenant`, ví dụ Admin. |
+| 404 | Không tìm thấy hóa đơn hoặc người gọi không đứng tên hóa đơn, kể cả chủ có quyền `Tenant`. |
 | 409 | `invoice_qr_unavailable` khi sai phiên bản, hóa đơn đang sửa hoặc không đủ điều kiện giữ chỗ, chẳng hạn tổng bằng 0. Đọc lại hóa đơn trước khi thử lại. |
 | 415 | Kiểu nội dung không phù hợp. Gửi `application/json`. |
 | 429 | Vượt giới hạn yêu cầu. Chờ theo `Retry-After` nếu có. |

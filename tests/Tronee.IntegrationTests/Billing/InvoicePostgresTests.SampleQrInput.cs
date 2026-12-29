@@ -8,12 +8,14 @@ namespace Tronee.IntegrationTests.Billing;
 public sealed partial class InvoicePostgresTests
 {
     private static async Task CheckSampleQrInputAsync(
-        HttpClient client, Guid invoiceId, string payer, string other, string landlord)
+        HttpClient client, Guid invoiceId, string payer, string other, string landlord, string admin)
     {
         const string valid = """{"revision":1}""";
         const string invalid = "invoice_invalid_request";
         await RejectAsync(null, valid, HttpStatusCode.Unauthorized, "invoice_sign_in_required");
-        await RejectAsync(landlord, valid, HttpStatusCode.Forbidden, "invoice_action_forbidden");
+        await RejectAsync(admin, valid, HttpStatusCode.Forbidden, "invoice_action_forbidden");
+        // Landlord includes the Tenant capability, but only the named payer can see this invoice.
+        await RejectAsync(landlord, valid, HttpStatusCode.NotFound, "invoice_not_found");
         await RejectAsync(other, valid, HttpStatusCode.NotFound, "invoice_not_found");
         await RejectAsync(payer, valid, HttpStatusCode.UnsupportedMediaType, "invoice_invalid_content_type",
             mediaType: "text/plain");
