@@ -1,0 +1,107 @@
+using Tronee.Api.Features.Property;
+
+namespace Tronee.Api.Features.Contracts;
+
+internal enum EarlyEndStatus { Pending, Agreed, Declined }
+internal enum EarlyEndOutcome { Created, Found, Invalid, Conflict, Unavailable }
+
+internal sealed record EarlyEndTerms(Guid ProposalId, DateOnly EndDate, string PaymentPlan, string DepositPlan);
+internal sealed record EarlyEndAgreement(EarlyEndTerms Proposal, Guid ProposedBy, DateTimeOffset ProposedAt,
+    ContractTerms OriginalTerms, Guid Tenant, Guid Landlord, int AppliedCount,
+    DateTimeOffset? LandlordConfirmedAt = null, DateTimeOffset? TenantConfirmedAt = null,
+    Guid? DeclinedBy = null, DateTimeOffset? DeclinedAt = null)
+{
+    internal EarlyEndStatus Status => DeclinedBy.HasValue ? EarlyEndStatus.Declined :
+        LandlordConfirmedAt.HasValue && TenantConfirmedAt.HasValue ? EarlyEndStatus.Agreed : EarlyEndStatus.Pending;
+}
+
+internal sealed record EarlyEndResult(EarlyEndOutcome Outcome, EarlyEndAgreement? Agreement = null);
+
+public sealed partial class RentalContract
+{
+    private readonly Dictionary<Guid, EarlyEndAgreement> earlyEnds = [];
+    internal bool HasEarlyEndHistory => earlyEnds.Count != 0;
+
+    internal EarlyEndResult ProposeEarlyEnd(Guid actor, EarlyEndTerms terms, DateTimeOffset now)
+    {
+        if (!IsCurrentParty(actor) || actor == Guid.Empty)
+            return new(EarlyEndOutcome.Unavailable);
+        if (earlyEnds.TryGetValue(terms.ProposalId, out var previous))
+            return previous.ProposedBy == actor && previous.Proposal == terms && previous.Tenant == PrimaryTenantUserId
+                ? new(EarlyEndOutcome.Found, previous) : new(EarlyEndOutcome.Conflict);
+
+        if (terms.ProposalId == Guid.Empty || !PropertySubmission.IsText(terms.PaymentPlan, 1000) ||
+            !PropertySubmission.IsText(terms.DepositPlan, 1000) ||
+            terms.EndDate <= LocalDate(now) || terms.EndDate >= Terms.EndDate)
+            return new(EarlyEndOutcome.Invalid);
+        if (!CanAgree(now) || earlyEnds.Values.Any(x => x.Status != EarlyEndStatus.Declined))
+            return new(EarlyEndOutcome.Conflict);
+
+        var agreement = new EarlyEndAgreement(terms, actor, now, Terms, PrimaryTenantUserId, Source.LandlordUserId, termsHistory.Count);
+        earlyEnds.Add(terms.ProposalId, agreement);
+        return new(EarlyEndOutcome.Created, agreement);
+    }
+
+    internal EarlyEndResult ReadEarlyEnd(Guid actor, Guid id) =>
+        actor != Guid.Empty && IsCurrentParty(actor) && earlyEnds.TryGetValue(id, out var stored) &&
+        stored.Tenant == PrimaryTenantUserId && stored.Landlord == Source.LandlordUserId
+            ? new(EarlyEndOutcome.Found, stored) : new(EarlyEndOutcome.Unavailable);
+
+    internal EarlyEndResult DecideEarlyEnd(Guid actor, Guid id, bool confirm, DateTimeOffset now)
+    {
+        var read = ReadEarlyEnd(actor, id);
+        if (read.Agreement is not { } agreement)
+            return read;
+        var landlord = actor == agreement.Landlord;
+        if (confirm && agreement.Status != EarlyEndStatus.Declined &&
+            (landlord ? agreement.LandlordConfirmedAt : agreement.TenantConfirmedAt).HasValue ||
+            !confirm && agreement.DeclinedBy == actor)
+            return read;
+        if (agreement.Status != EarlyEndStatus.Pending || now < agreement.ProposedAt ||
+            now < agreement.LandlordConfirmedAt || now < agreement.TenantConfirmedAt)
+            return new(EarlyEndOutcome.Conflict);
+
+        if (!confirm)
+            agreement = agreement with { DeclinedBy = actor, DeclinedAt = now };
+        else
+        {
+            if (LocalDate(now) >= agreement.Proposal.EndDate || !CanAgree(now) ||
+                Terms != agreement.OriginalTerms || termsHistory.Count != agreement.AppliedCount)
+                return new(EarlyEndOutcome.Conflict);
+            agreement = landlord ? agreement with { LandlordConfirmedAt = now } : agreement with { TenantConfirmedAt = now };
+            if (agreement.Status == EarlyEndStatus.Agreed)
+                Terms = Terms with { EndDate = agreement.Proposal.EndDate };
+        }
+
+        earlyEnds[id] = agreement;
+        return new(EarlyEndOutcome.Found, agreement);
+    }
+
+    private bool CanAgree(DateTimeOffset now) =>
+        Session?.Stage == SigningStage.Completed && PrimaryTenantUserId != Source.LandlordUserId &&
+        StatusOn(Status, Terms.StartDate, Terms.EndDate, LocalDate(now)) == RentalContractStatus.Active &&
+        PhysicalReturn is null && !Appendices.Any(x => x.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures
+            or AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict);
+}
+
+// Fixture only until agreement history and the new end date can commit together.
+internal sealed class ContractEarlyEndService(ContractTransactions transactions, TimeProvider clock)
+{
+    internal ValueTask<EarlyEndResult> ProposeAsync(Guid contractId, Guid actor, EarlyEndTerms terms,
+        CancellationToken token = default) =>
+        ExecuteAsync(contractId, contract => contract.ProposeEarlyEnd(actor, terms, clock.GetUtcNow()), token);
+
+    internal ValueTask<EarlyEndResult> GetAsync(Guid contractId, Guid actor, Guid id, CancellationToken token = default) =>
+        ExecuteAsync(contractId, contract => contract.ReadEarlyEnd(actor, id), token);
+
+    internal ValueTask<EarlyEndResult> DecideAsync(Guid contractId, Guid actor, Guid id, bool confirm,
+        CancellationToken token = default) =>
+        ExecuteAsync(contractId, contract => contract.DecideEarlyEnd(actor, id, confirm, clock.GetUtcNow()), token);
+
+    private ValueTask<EarlyEndResult> ExecuteAsync(Guid contractId, Func<RentalContract, EarlyEndResult> action,
+        CancellationToken token)
+    {
+        var missing = new EarlyEndResult(EarlyEndOutcome.Unavailable);
+        return transactions.TransactAsync(contractId, tx => tx.Contract is { } contract ? action(contract) : missing, token, missing);
+    }
+}

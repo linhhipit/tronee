@@ -1,0 +1,87 @@
+using Tronee.Api.Features.Contracts;
+
+namespace Tronee.UnitTests.Contracts;
+
+public sealed partial class ContractLifecycleTests
+{
+    private static EarlyEndTerms Proposal(int day = 15) =>
+        new(Guid.NewGuid(), new(2027, 3, day), "Pay the final invoice", "Settle after handover");
+
+    [Theory]
+    [InlineData(15, 3)]
+    [InlineData(1, 2)]
+    public async Task EarlyEnd_requires_both_parties_and_reuses_the_handover_and_billing_boundary(int day, int finalMonth)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var service = new ContractEarlyEndService(f.Transactions, f.Clock);
+        var proposal = Proposal(day);
+        var original = f.Contract!.Terms;
+        var id = proposal.ProposalId;
+        var created = await service.ProposeAsync(f.Id, f.Tenant, proposal);
+        Assert.Equal(EarlyEndOutcome.Created, created.Outcome);
+        Assert.Null(created.Agreement!.TenantConfirmedAt);
+        Assert.Equal(created.Agreement, (await service.ProposeAsync(f.Id, f.Tenant, proposal)).Agreement);
+        Assert.Equal(EarlyEndOutcome.Conflict, (await service.ProposeAsync(f.Id, f.Tenant, proposal with { DepositPlan = "Changed" })).Outcome);
+        Assert.Equal(EarlyEndOutcome.Conflict, (await service.ProposeAsync(f.Id, f.Landlord, Proposal())).Outcome);
+        Assert.Equal(EarlyEndOutcome.Unavailable, (await service.GetAsync(f.Id, f.Other, id)).Outcome);
+        Assert.Equal(EarlyEndOutcome.Unavailable, (await service.DecideAsync(f.Id, f.Other, id, true)).Outcome);
+        Assert.Equal(EarlyEndOutcome.Unavailable, (await service.DecideAsync(f.Id, f.Landlord, Guid.NewGuid(), true)).Outcome);
+
+        var first = await service.DecideAsync(f.Id, f.Landlord, id, true);
+        f.Clock.Now = f.Clock.Now.AddHours(1);
+        Assert.Equal(first, await service.DecideAsync(f.Id, f.Landlord, id, true));
+        Assert.Equal(EarlyEndStatus.Pending, first.Agreement!.Status);
+        Assert.Equal(original, f.Contract.Terms);
+        var agreed = await service.DecideAsync(f.Id, f.Tenant, id, true);
+        Assert.Equal(EarlyEndStatus.Agreed, agreed.Agreement!.Status);
+        Assert.Equal(original, agreed.Agreement.OriginalTerms);
+        Assert.Equal(original with { EndDate = proposal.EndDate }, f.Contract.Terms);
+        Assert.True(f.Contract.HasUnstoredState);
+        Assert.Equal(EarlyEndOutcome.Conflict, (await service.DecideAsync(f.Id, f.Landlord, id, false)).Outcome);
+
+        var facts = new HandoverFacts(f.Tenant, f.Other);
+        var handover = new ContractHandoverService(f.Transactions, facts, facts, Appendices(f), f.Clock);
+        var midnight = new DateTimeOffset(2027, 3, day, 0, 0, 0, TimeSpan.FromHours(7));
+        f.Clock.Now = midnight.AddTicks(-1);
+        Assert.Equal(RentalContractStatus.Active, (await handover.EvaluateAsync(f.Id))!.ContractStatus);
+        f.Clock.Now = midnight;
+        var view = (await handover.EvaluateAsync(f.Id))!;
+        Assert.Equal(RentalContractStatus.AwaitingHandover, view.ContractStatus);
+        Assert.Equal(new DateOnly(2027, finalMonth, 1), view.FinalBillingMonth);
+        Assert.Equal(proposal.EndDate, Assert.Single(f.Contract.BillingTerms(view.FinalBillingMonth, original.EndDate)).EndExclusive);
+        Assert.Null(view.ReturnedAt);
+        Assert.Null(view.ProposalId);
+        Assert.Equal(f.Input.DepositAmount, f.Contract.ExpectedHeldDepositAmount);
+        Assert.Equal(agreed, await service.DecideAsync(f.Id, f.Tenant, id, true));
+        Assert.NotNull(await handover.RecordReturnAsync(f.Id, f.Landlord, "fixture/keys"));
+    }
+
+    [Fact]
+    public async Task EarlyEnd_cannot_be_backdated_or_imposed_by_one_party()
+    {
+        var f = new ContractFixture();
+        var service = new ContractEarlyEndService(f.Transactions, f.Clock);
+        var proposal = Proposal();
+        Assert.Equal(EarlyEndOutcome.Unavailable, (await service.ProposeAsync(f.Id, f.Tenant, proposal)).Outcome);
+        await Activate(f);
+        var original = f.Contract!.Terms;
+        Assert.Equal(EarlyEndOutcome.Unavailable, (await service.ProposeAsync(f.Id, f.Other, proposal)).Outcome);
+        foreach (var invalid in new[] { proposal with { PaymentPlan = " " }, proposal with { DepositPlan = "" },
+                     proposal with { EndDate = original.StartDate }, proposal with { EndDate = original.EndDate },
+                     proposal with { ProposalId = Guid.Empty } })
+            Assert.Equal(EarlyEndOutcome.Invalid, (await service.ProposeAsync(f.Id, f.Landlord, invalid)).Outcome);
+
+        await service.ProposeAsync(f.Id, f.Landlord, proposal);
+        var declined = await service.DecideAsync(f.Id, f.Tenant, proposal.ProposalId, false);
+        Assert.Equal(EarlyEndStatus.Declined, declined.Agreement!.Status);
+        Assert.Equal(declined, await service.DecideAsync(f.Id, f.Tenant, proposal.ProposalId, false));
+        Assert.Equal(EarlyEndOutcome.Conflict, (await service.DecideAsync(f.Id, f.Landlord, proposal.ProposalId, true)).Outcome);
+        var next = Proposal();
+        Assert.Equal(EarlyEndOutcome.Created, (await service.ProposeAsync(f.Id, f.Tenant, next)).Outcome);
+        await service.DecideAsync(f.Id, f.Tenant, next.ProposalId, true);
+        f.Clock.Now = new(2027, 3, 14, 17, 0, 0, TimeSpan.Zero);
+        Assert.Equal(EarlyEndOutcome.Conflict, (await service.DecideAsync(f.Id, f.Landlord, next.ProposalId, true)).Outcome);
+        Assert.Equal(original, f.Contract.Terms);
+    }
+}
