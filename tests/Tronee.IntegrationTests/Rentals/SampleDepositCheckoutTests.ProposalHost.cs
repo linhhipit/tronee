@@ -84,6 +84,12 @@ public sealed partial class SampleDepositCheckoutTests
             await CheckObjectionInboxAsync(fixture, sample, client, owner, tenant);
         }
 
+        async Task<bool> RunAsync(Func<SampleProposalStore, Task<bool>> operation)
+        {
+            await using var scope = host!.Services.CreateAsyncScope();
+            return await operation(scope.ServiceProvider.GetRequiredService<SampleProposalStore>());
+        }
+
         var key = sample.Key;
         var id = key.DepositId;
         // Remove only this test's proof. A Held flag on its own cannot establish acceptance.
@@ -100,6 +106,11 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckReceiptFloorsAsync(fixture, sample, RestartAsync, owner, tenant);
         using (var client = await RestartAsync())
             await CheckReceiptGuardAsync(fixture, sample, client, owner, tenant);
+        await CheckAttemptsAsync(fixture, sample, owner, tenant, history, snapshot =>
+        {
+            history = snapshot;
+            return RestartAsync();
+        }, RunAsync);
 
         Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
             $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
