@@ -7,10 +7,15 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
@@ -66,20 +71,21 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
     public DateOnly Start => DateOnly.FromDateTime(Clock.Now.ToOffset(TimeSpan.FromHours(7)).DateTime).AddDays(10);
 
     public static async Task<RentalPostgresFixture> StartAsync(FakeS3Server? storage = null, bool kyc = true,
-        Action<IServiceCollection>? configure = null)
+        Action<IServiceCollection>? configure = null, bool loopback = false)
     {
         var connection = Environment.GetEnvironmentVariable("TroneeFixtures__IdentityPostgres") ??
             throw new InvalidOperationException("Cần PostgreSQL Testing cô lập.");
         var control = new NpgsqlConnection(connection);
-        await control.OpenAsync();
-        Assert.Equal(17, control.PostgreSqlVersion.Major);
-        var fixture = new RentalPostgresFixture(control, $"rental_{Guid.NewGuid():N}", connection, storage);
-        if (!kyc)
-            fixture.settings.Remove("Kyc:Mode");
+        RentalPostgresFixture? fixture = null;
         try
         {
+            await control.OpenAsync();
+            Assert.Equal(17, control.PostgreSqlVersion.Major);
+            fixture = new RentalPostgresFixture(control, $"rental_{Guid.NewGuid():N}", connection, storage);
+            if (!kyc)
+                fixture.settings.Remove("Kyc:Mode");
             await fixture.ExecuteAsync($"""CREATE SCHEMA "{fixture.schema}" """);
-            var app = fixture.CreateApp(configure);
+            var app = fixture.CreateApp(configure, loopback);
             await using (var scope = app.Services.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
@@ -90,20 +96,26 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
                 await db.SaveChangesAsync();
             }
             await app.StartAsync();
-            fixture.client = app.GetTestClient();
+            fixture.client = loopback ? CreateLoopbackClient(app) : app.GetTestClient();
             return fixture;
         }
         catch
         {
-            await fixture.DisposeAsync();
+            if (fixture is null)
+                await control.DisposeAsync();
+            else
+                await fixture.DisposeAsync();
             throw;
         }
     }
 
     /// <summary>Another process of the same release on the same database.</summary>
-    public WebApplication CreateApp(Action<IServiceCollection>? configure = null)
+    public WebApplication CreateApp(Action<IServiceCollection>? configure = null) =>
+        CreateApp(configure, loopback: false);
+
+    private WebApplication CreateApp(Action<IServiceCollection>? configure, bool loopback)
     {
-        var app = ApiTests.CreateApp(overrides: settings, configure: builder =>
+        void ConfigureServices(WebApplicationBuilder builder)
         {
             if (storage is not null)
                 builder.Services.AddSingleton(new ObjectStorageTransport(storage.CreateHandler()));
@@ -112,9 +124,41 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
             builder.Services.AddDbContext<TroneeDbContext>(options => options.AddInterceptors(pauses));
             if (configure is not null)
                 builder.Host.ConfigureContainer<IServiceCollection>((_, services) => configure(services));
-        });
+        }
+
+        var app = loopback
+            ? Program.CreateApplication(["--environment", "Testing"], builder =>
+            {
+                builder.Configuration.Sources.Clear();
+                builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:Redis"] = "127.0.0.1",
+                    ["Smtp:Host"] = "mailpit-testing"
+                });
+                builder.Configuration.AddInMemoryCollection(settings);
+                builder.Logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Warning);
+                builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+                ConfigureServices(builder);
+            })
+            : ApiTests.CreateApp(overrides: settings, configure: ConfigureServices);
         apps.Add(app);
         return app;
+    }
+
+    private static HttpClient CreateLoopbackClient(WebApplication app)
+    {
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+        if (!Uri.TryCreate(addresses?.Addresses.SingleOrDefault(), UriKind.Absolute, out var address) ||
+            address.Scheme != Uri.UriSchemeHttp || address.Host != IPAddress.Loopback.ToString() || address.Port <= 0)
+            throw new InvalidOperationException("Cần một địa chỉ HTTP loopback của fixture.");
+
+        return new HttpClient(new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            UseCookies = false
+        })
+        { BaseAddress = address };
     }
 
     public Task<int> SweepAsync(WebApplication? app = null) =>
@@ -376,11 +420,17 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        client?.Dispose();
-        foreach (var app in apps)
-            await app.DisposeAsync();
-        await ExecuteAsync($"""DROP SCHEMA IF EXISTS "{schema}" CASCADE""");
-        await control.DisposeAsync();
+        try
+        {
+            client?.Dispose();
+            foreach (var app in apps)
+                await app.DisposeAsync();
+            await ExecuteAsync($"""DROP SCHEMA IF EXISTS "{schema}" CASCADE""");
+        }
+        finally
+        {
+            await control.DisposeAsync();
+        }
     }
 
     internal sealed record Account(Guid Id, string Email, string Token);

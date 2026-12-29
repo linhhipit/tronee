@@ -80,41 +80,8 @@ public sealed partial class SampleDepositCheckoutTests
         var tenant = await fixture.AccountAsync();
         var owner = await fixture.AccountAsync(AuthRoles.Landlord);
         var place = await fixture.PlaceAsync(owner);
-        var terms = await fixture.ReadAsync($"/api/rental-requests/terms?roomId={place.RoomId}", tenant.Token);
-        Assert.True(terms.GetProperty("acceptsRequests").GetBoolean());
-        Assert.True(terms.GetProperty("hasCurrentKyc").GetBoolean());
-        Assert.False(terms.GetProperty("isOwner").GetBoolean());
-        var price = Assert.Single(terms.GetProperty("prices").EnumerateArray(),
-            option => option.GetProperty("occupants").GetInt32() == 2);
-        var start = terms.GetProperty("earliestStartDate").Deserialize<DateOnly>().AddDays(10);
-        var request = new
-        {
-            place.RoomId,
-            StartDate = start,
-            EndDate = start.AddMonths(3),
-            Occupants = 2,
-            SeenTerms = new
-            {
-                MonthlyRent = price.GetProperty("monthlyRent").GetDecimal(),
-                DepositAmount = price.GetProperty("depositAmount").GetDecimal(),
-                PaymentDay = terms.GetProperty("paymentDay").GetInt32(),
-                RulesText = terms.GetProperty("rulesText").GetString()
-            }
-        };
-        using var submitted = await fixture.SendAsync("/api/rental-requests", tenant.Token, request);
-        Assert.Equal(HttpStatusCode.Created, submitted.StatusCode);
-        var pending = await submitted.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("Pending", pending.GetProperty("status").GetString());
-        var id = pending.GetProperty("id").GetGuid();
-        using var accepted = await fixture.AcceptAsync(owner, id);
-        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
-        Assert.Equal("Accepted", (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
-
+        var (id, amount) = await AcceptFromTermsAsync(fixture, tenant, owner, place);
         var path = $"/api/rental-requests/{id}/deposit";
-        var before = await fixture.ReadAsync(path, tenant.Token);
-        Assert.Equal("PendingPayment", before.GetProperty("status").GetString());
-        Assert.Equal("PaymentUnavailable", before.GetProperty("nextAction").GetString());
-        Assert.Equal(request.SeenTerms.DepositAmount, before.GetProperty("amount").GetDecimal());
         var time = fixture.Clock.Now.AddMinutes(1);
         fixture.Clock.Now = time.AddTicks(1);
         async Task<Guid> OpenAsync()
@@ -123,7 +90,7 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var checkout = await response.Content.ReadFromJsonAsync<JsonElement>();
             Assert.True(checkout.GetProperty("sampleOnly").GetBoolean());
-            Assert.Equal(request.SeenTerms.DepositAmount, checkout.GetProperty("amount").GetDecimal());
+            Assert.Equal(amount, checkout.GetProperty("amount").GetDecimal());
             return checkout.GetProperty("paymentRequestId").GetGuid();
         }
 
