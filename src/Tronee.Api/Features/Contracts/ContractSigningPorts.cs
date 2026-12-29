@@ -68,6 +68,7 @@ internal interface IContractTransaction
 {
     IRentalTransaction Rental { get; }
     RentalContract? Contract { get; }
+    DateTimeOffset? StoredSigningDeadline { get; }
     void Create(RentalContract contract);
     // Writes the changes made so far, so that Rental.GetSigningResolutionAsync sees them before commit.
     // Without changes it writes nothing. It throws for a state that has no storage, and the owner then rolls back.

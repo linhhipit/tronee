@@ -94,6 +94,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         private readonly HashSet<SignerParty> savedSignatures = [.. contract?.Session?.Signatures.Select(signature => signature.Party) ?? []];
 
         public IRentalTransaction Rental => rental;
+        public DateTimeOffset? StoredSigningDeadline => savedContract?.SigningDeadlineAt;
         public RentalContract? Contract { get; private set; } = contract;
 
         public void Create(RentalContract created)

@@ -1,0 +1,213 @@
+# T07 · Hóa đơn cho Web
+
+Dùng `Authorization: Bearer <token>`. POST và PUT nhận `Content-Type: application/json`. GET và DELETE không có body. Các mã đối tượng là UUID. Ví dụ dùng dữ liệu giả và trích các trường cần cho từng thao tác.
+
+## Route và quyền
+
+| Phương thức và đường dẫn | Ai được dùng | Dữ liệu gửi | Thành công |
+|---|---|---|---|
+| `GET /api/invoices` | Tenant đứng tên hóa đơn | Bộ lọc | 200 trang hóa đơn |
+| `GET /api/invoices/{id}` | Tenant đứng tên hóa đơn | ID hóa đơn | 200 chi tiết |
+| `GET /api/landlord/invoices` | Landlord đang sở hữu nơi thuê | Bộ lọc | 200 trang hóa đơn |
+| `GET /api/landlord/invoices/{id}` | Chủ hiện tại | ID hóa đơn | 200 chi tiết |
+| `POST /api/landlord/invoices/preview` | Chủ hiện tại | Kỳ mới hoặc phiên sửa | 200 kết quả tính thử |
+| `POST /api/landlord/invoices` | Chủ hiện tại | Kỳ mới và `id` | 201 chi tiết và header `Location`, 200 khi gửi lại đúng yêu cầu |
+| `POST /api/landlord/invoices/{id}/edit` | Chủ hiện tại | `revision` | 200 chi tiết kèm `editToken` |
+| `PUT /api/landlord/invoices/{id}` | Chủ hiện tại | Phiên sửa và toàn bộ dữ liệu nhập | 200 chi tiết đã phát hành |
+| `DELETE /api/landlord/invoices/{id}/edit` | Chủ hiện tại | Query `revision` và `editToken` | 200 chi tiết sau khi bỏ sửa |
+| `POST /api/landlord/invoices/{id}/cancel` | Chủ hiện tại | `revision`, `reason`, thêm `editToken` nếu đang sửa | 200 chi tiết đã hủy |
+
+Khách cũ vẫn xem được hóa đơn đứng tên mình. Người nhận chuyển giao và người ở cùng không tự có quyền đọc hóa đơn của người khác. Admin không có quyền đọc qua hai nhóm route này. API kiểm tra quyền theo tài khoản đăng nhập, không nhận ID người thao tác trong body.
+
+## Đọc danh sách và chi tiết
+
+Hai danh sách nhận cùng bộ lọc tùy chọn. Ví dụ `GET /api/invoices?status=Unpaid&billingMonth=2027-04&overdue=false&offset=0`. Có thể thêm `contractId` để lọc theo hợp đồng. Dùng đúng chữ hoa, chữ thường của `status`. `overdue=true` chỉ chọn hóa đơn chưa trả đã quá hạn. `overdue=false` chọn tất cả hóa đơn còn lại.
+
+`offset` là số mục bỏ qua, mặc định 0. Mỗi trang tối đa 20 mục. Kết quả sắp giảm dần theo kỳ, ngày tạo rồi ID. `total` ở cấp trang là số hóa đơn khớp bộ lọc, còn `total` của từng hóa đơn là số tiền VND.
+
+```json
+{
+  "items": [{
+    "id": "8ac069cc-f3e2-4477-a1ea-59c7b59571ec",
+    "invoiceNumber": "HD2704ABCDE234",
+    "contractId": "fee1abe5-3eca-45de-aec8-16d817a57c12",
+    "contractStatus": "Active",
+    "relationship": "Current",
+    "landlordDisplayName": "An",
+    "billingMonth": "2027-04",
+    "periodStart": "2027-04-01",
+    "periodEnd": "2027-05-01",
+    "status": "Unpaid",
+    "revision": 1,
+    "isBeingEdited": false,
+    "isOverdue": false,
+    "dueDate": "2027-06-05",
+    "total": 4162000
+  }],
+  "total": 1,
+  "offset": 0,
+  "limit": 20
+}
+```
+
+- Khách nhận `relationship` là `Current` hoặc `Former` và `landlordDisplayName`. Phía chủ nhận `billToDisplayName`. Tên hiển thị có thể là `null`.
+- Hai phía đều nhận `place` gồm `propertyId`, `roomId`, `propertyName`, `roomNumber`, `addressLine`, `wardName`, `provinceName`. Thuê nguyên căn thì hai trường phòng là `null`. Các mốc gồm `createdAt`, `issuedAt`, `paidAt`, `cancelledAt` và lý do hủy `cancellationReason` nếu có.
+- Chỉ chi tiết có `items` bên trong hóa đơn. Đây là các dòng của phiên bản đang hiệu lực, kể cả khi `isBeingEdited=true`. Loại dòng gồm `Rent`, `Service`, `Surcharge`, `Deduction`. Hiển thị `amount` và `total` từ API. `quantity` và chỉ số là chuỗi, đơn giá là số.
+
+Ví dụ một dòng trong chi tiết
+
+```json
+{
+  "id": "87dc57f2-c6aa-409e-8eff-4ca96bf5e632",
+  "type": "Service", "description": "Điện",
+  "periodStart": "2027-04-01", "periodEnd": "2027-05-01",
+  "quantity": "25.5", "unit": "kWh", "unitPrice": 4000,
+  "startReading": "120", "endReading": "145.5", "amount": 102000
+}
+```
+
+| `status` | Hiển thị và hành động |
+|---|---|
+| `Unpaid` | Chưa trả. Chủ có thể đề nghị sửa hoặc hủy. API kiểm tra lại khóa và điều khoản. `isOverdue` chuyển thành true từ ngày sau `dueDate` theo giờ Việt Nam. |
+| `NoPaymentRequired` | Tổng bằng 0, `dueDate=null`, không thu tiền, không sửa hoặc hủy. |
+| `Cancelled` | Đã hủy, vẫn xem được lý do và các dòng cũ. |
+| `Paid` | Đã trả, khóa sửa và hủy. Chưa mở ghi Paid qua PostgreSQL. |
+
+Không có route thu tiền, xuất biên nhận hay hoàn tiền trong nhóm này. `isBeingEdited` và `isOverdue` là hai cờ riêng, không phải giá trị của `status`.
+
+## Xem trước và phát hành
+
+**1. Lấy các đồng hồ cần nhập.** Gọi `POST /api/landlord/invoices/preview` bằng `contractId` và `billingMonth` dạng `yyyy-MM`. Có thể bỏ hai mảng ở lần đầu. API trả `meters` cùng lỗi thiếu chỉ số nếu có. Dùng `meters[].serviceTypeId` để gắn các ô nhập. Khi `startReadingLocked=true`, giữ nguyên chỉ số đầu kỳ do API cung cấp. API cũng tự điền từ hóa đơn trước nếu bỏ trống chỉ số này và có dữ liệu liền kỳ.
+
+**2. Tính lại trước khi phát hành.** Ví dụ kỳ tháng 4 có tiền thuê 4.000.000 đồng, dịch vụ cố định 60.000 đồng và tiền điện 102.000 đồng. Khi phát hành ngày 10/05, ngày thanh toán theo hợp đồng là ngày 5 nên hạn tiếp theo là 05/06.
+
+```json
+{
+  "contractId": "fee1abe5-3eca-45de-aec8-16d817a57c12",
+  "billingMonth": "2027-04",
+  "readings": [{
+    "serviceTypeId": "875cb238-3436-48d9-9321-c37d04897485",
+    "startReading": "120", "endReading": "145.5"
+  }],
+  "adjustments": []
+}
+```
+
+- Tối đa 100 chỉ số và 100 điều chỉnh. Mỗi dịch vụ đồng hồ gửi một dòng. Chỉ số không âm, tối đa 15 chữ số nguyên và 6 chữ số thập phân, dùng dấu chấm, không thêm số 0 ở đầu phần nguyên. Chỉ số cuối phải từ chỉ số đầu trở lên và khớp kỳ kế tiếp nếu có.
+- Ví dụ điều chỉnh `{"type":"Deduction","description":"Giảm giá","amount":50000}`. Chọn `Surcharge` cho phụ thu. Cả hai gửi số **nguyên đồng dương**, máy chủ tự trừ khấu trừ. Số âm hoặc lẻ bị từ chối ở bước đọc yêu cầu. Số 0 gây lỗi `adjustment_invalid` ở bước tính. Mô tả bắt buộc, tối đa 255 ký tự.
+- Máy chủ lấy giá, người trả và kỳ từ hợp đồng, bảng giá và lịch sử hóa đơn. Không gửi tổng tiền hoặc tự chia kỳ. Hợp đồng phải ký xong và chưa hoàn tất. Luồng hiện tại có thể từ chối khi có phụ lục đã áp dụng hoặc đến ngày hiệu lực mà đang ở `Signed` hay `AwaitingDocument`.
+
+Ví dụ phản hồi 200 khi đủ dữ liệu, đã lược mảng dòng tiền `items`. Các dòng xem trước chưa có `id`.
+
+```json
+{
+  "canIssue": true, "issuableFrom": "2027-05-01",
+  "periodStart": "2027-04-01", "periodEnd": "2027-05-01",
+  "dueDate": "2027-06-05", "total": 4162000,
+  "meters": [{
+    "serviceTypeId": "875cb238-3436-48d9-9321-c37d04897485",
+    "name": "Điện", "unit": "kWh", "unitPrice": 4000,
+    "startReading": null, "startReadingLocked": false
+  }],
+  "issues": []
+}
+```
+
+`periodEnd` là ngày đầu tiên **ngoài** kỳ. Chỉ cho phát hành khi `canIssue=true`. Kỳ thường mở từ 00:00 giờ Việt Nam ngày đầu tháng sau. Kỳ cuối kết thúc sớm trong tháng mở từ 00:00 ngày kết thúc hợp đồng. Khi xem trước quá sớm, `total` có thể đã có giá trị và `dueDate` được tính theo ngày đầu tiên cho phép phát hành. Hạn thực tế là ngày thanh toán đầu tiên sau ngày phát hành.
+
+**3. Phát hành.** Gọi `POST /api/landlord/invoices` với dữ liệu đã xem trước, thêm `id` do Web tạo một lần. Ví dụ yêu cầu đầy đủ
+
+```json
+{
+  "id": "8ac069cc-f3e2-4477-a1ea-59c7b59571ec",
+  "contractId": "fee1abe5-3eca-45de-aec8-16d817a57c12",
+  "billingMonth": "2027-04",
+  "readings": [{"serviceTypeId":"875cb238-3436-48d9-9321-c37d04897485","startReading":"120","endReading":"145.5"}],
+  "adjustments": []
+}
+```
+
+Nếu mất phản hồi, giữ nguyên ID, chuỗi chỉ số và thứ tự điều chỉnh khi gửi lại. Lần phát hành thành công trả 201 với `Location: /api/landlord/invoices/8ac069cc-f3e2-4477-a1ea-59c7b59571ec`. Gửi lại cùng lệnh trả 200 và chi tiết **hiện tại** của hóa đơn, kể cả khi đã sửa hoặc hủy. Cùng ID mà đổi nội dung gây `invoice_request_conflict`. Muốn thay hóa đơn đã hủy, xem trước lại và dùng ID mới nếu đủ điều kiện.
+
+## Sửa, bỏ sửa và hủy
+
+**Mở hoặc lấy lại phiên** bằng `POST /api/landlord/invoices/{id}/edit` với `{"revision":1}`. Lấy phiên bản đang xem từ chi tiết. Chỉ phản hồi mở phiên trả `editToken`. Giữ mã trong phiên làm việc, tránh ghi mã vào log. Nếu tải lại trang khi đang sửa, gọi lại thao tác mở với phiên bản hiện tại để lấy mã.
+
+```json
+{"id":"8ac069cc-f3e2-4477-a1ea-59c7b59571ec","revision":1,"status":"Unpaid","isBeingEdited":true,"editToken":"<token>"}
+```
+
+**Xem trước bản sửa** bằng `POST /api/landlord/invoices/preview`. Dùng `invoiceId` để chọn nhánh sửa. Gửi đủ hai mảng vì bỏ mảng được hiểu là danh sách rỗng. Phản hồi có thêm `currentDueDate` nếu có hạn cũ. `dueDate` là hạn dự kiến khi phát hành bản sửa.
+
+```json
+{
+  "invoiceId": "8ac069cc-f3e2-4477-a1ea-59c7b59571ec",
+  "revision": 1, "editToken": "<token>",
+  "readings": [{"serviceTypeId":"875cb238-3436-48d9-9321-c37d04897485","startReading":"120","endReading":"146"}],
+  "adjustments": []
+}
+```
+
+**Phát hành bản sửa** bằng `PUT /api/landlord/invoices/{id}`. ID nằm trên đường dẫn. Trước khi PUT thành công, khách vẫn xem bản đã phát hành.
+
+```json
+{
+  "revision": 1, "editToken": "<token>",
+  "readings": [{"serviceTypeId":"875cb238-3436-48d9-9321-c37d04897485","startReading":"120","endReading":"146"}],
+  "adjustments": []
+}
+```
+
+```json
+{"revision":2,"status":"Unpaid","total":4164000,"isBeingEdited":false}
+```
+
+**Bỏ phiên thay vì lưu** bằng `DELETE /api/landlord/invoices/{id}/edit?revision=1&editToken={token}`. Mã hóa URL cho token. Giữ nguyên phiên bản, tiền và các dòng đã công bố. Nếu phụ lục đổi giá đã áp dụng khi đang sửa, chủ có thể lấy lại phiên cũ và bỏ sửa khi người trả vẫn phù hợp. Không dùng mã cũ cho phiên mới.
+
+**Hủy hóa đơn** bằng `POST /api/landlord/invoices/{id}/cancel`. Gửi lý do từ 1 đến 1.000 ký tự sau khi bỏ khoảng trắng hai đầu. Nếu đang sửa, phải kèm mã phiên. Nếu chưa mở phiên, bỏ hẳn trường `editToken`. Ví dụ khi còn ở phiên bản 1
+
+```json
+{"revision":1,"reason":"Sai chỉ số","editToken":"<token>"}
+```
+
+```json
+{"revision":1,"status":"Cancelled","isBeingEdited":false,"cancellationReason":"Sai chỉ số"}
+```
+
+## Xử lý lỗi
+
+Đọc `code` để chọn hành động. Khi xem trước, HTTP 200 với `canIssue=false` vẫn cần hiển thị lỗi. Ví dụ dưới đây cũng minh họa cách tìm dòng khi API trả 422 lúc phát hành.
+
+```json
+{
+  "canIssue": false, "total": null, "items": [],
+  "issues": [{
+    "code": "reading_missing", "serviceTypeId": "875cb238-3436-48d9-9321-c37d04897485",
+    "adjustmentIndex": null, "message": "Vui lòng nhập đủ chỉ số đầu và cuối kỳ của Điện."
+  }]
+}
+```
+
+`issues[].adjustmentIndex` tính từ 0. Các mã theo dòng gồm `reading_missing`, `reading_invalid`, `reading_conflict`, `adjustment_invalid`, `adjustment_description_invalid`. Các mã còn lại gồm `not_yet_issuable`, `total_negative`, `total_too_large`, `service_price_missing`, `occupants_invalid`, `data_invalid`.
+
+```json
+{"status":409,"code":"invoice_revision_conflict","title":"Phiên bản hóa đơn đã thay đổi. Vui lòng tải lại."}
+```
+
+| HTTP | Mã | Cách xử lý |
+|---|---|---|
+| 400 | `invoice_invalid_filter`, `invoice_invalid_request` | Kiểm tra bộ lọc, JSON, ID, kỳ, revision từ 1 hoặc lý do hủy. |
+| 401, 403 | `invoice_sign_in_required`, `invoice_action_forbidden` | Đăng nhập lại hoặc ẩn thao tác thiếu quyền. |
+| 404 | `invoice_not_found`, `invoice_contract_not_found` | Hóa đơn hoặc hợp đồng không có trong phạm vi đọc. Trở về danh sách. |
+| 409 | `invoice_contract_not_billable`, `invoice_period_unavailable`, `invoice_terms_changed` | Đọc lại hợp đồng, kỳ thuê và phụ lục. |
+| 409 | `invoice_too_early`, `invoice_already_issued` | Hiển thị `issuableFrom` hoặc mở hóa đơn hiện có bằng `invoiceId`. |
+| 409 | `invoice_reading_conflict` | So chỉ số với kỳ liền kề theo `issues`. |
+| 409 | `invoice_request_conflict` | Đối chiếu lệnh gốc trước khi thử lại. |
+| 409 | `invoice_revision_conflict`, `invoice_edit_conflict`, `invoice_not_being_edited` | Đọc lại chi tiết và kiểm tra phiên. Không ghi đè bản mới. |
+| 409 | `invoice_locked` | Dừng thay đổi, kiểm tra trạng thái hóa đơn. |
+| 415 | `invoice_invalid_content_type` | Gửi JSON. |
+| 422 | `invoice_incomplete` | Hiển thị từng lỗi trong `issues` nếu có. |
+| 429 | `auth_rate_limited` | Chờ theo `Retry-After` khi có. |
+| Khác | `invoice_request_failed` | Đọc lại trạng thái trước khi thử lại. |
+
+Đối chiếu [route và mã lỗi](../../src/Tronee.Api/Features/Billing/InvoiceEndpoints.cs), [trường dữ liệu và quyền đọc](../../src/Tronee.Api/Features/Billing/InvoiceQueries.cs), [phát hành](../../src/Tronee.Api/Features/Billing/InvoiceIssuing.cs), [phiên sửa](../../src/Tronee.Api/Features/Billing/InvoiceEditing.cs) và [kiểm thử PostgreSQL](../../tests/Tronee.IntegrationTests/Billing/).

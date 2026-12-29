@@ -43,6 +43,19 @@ internal static class RentalHolds
             IsSigned = contract != null
         };
 
+    public static IQueryable<RentalHold> ForTarget(TroneeDbContext db, RentalTarget target)
+    {
+        var (roomId, propertyId) = (target.RoomId, target.RentalPropertyId);
+        return Committed(db).Where(hold => hold.RoomId == roomId && hold.RentalPropertyId == propertyId);
+    }
+
+    public static async Task<bool> HasHandoverConflictAsync(TroneeDbContext db, RentalTarget target,
+        RentalPeriod period, DateTimeOffset decisionAt, CancellationToken token)
+    {
+        var today = VietnamCalendar.Today(decisionAt);
+        return period.Start <= today && await NotReturned(ForTarget(db, target), today).AnyAsync(token);
+    }
+
     /// <summary>
     /// Places that an earlier tenant should have returned by today. They block whoever starts today or earlier. A request
     /// with an unpaid deposit has no signed contract, so its own hold is never one of them.

@@ -24,6 +24,7 @@ Ký hiệu T là `/api/rental-requests` cho Tenant, L là `/api/landlord/rental-
 | POST L/{id}/reject | Ví dụ `{"reason":"Phòng chưa sẵn sàng"}`, tối đa 1.000 ký tự. 200 Rejected | 400 rental_reason_required |
 | POST T/{id}/withdraw | Không body. 200 Cancelled | 409 rental_withdrawal_blocked |
 | GET T/{id}/deposit | [Trạng thái, số tiền, hạn và hành động](rental-deposit.md) | 404 rental_request_not_found |
+| POST T/{id}/deposit/sample-checkout | [Yêu cầu đóng cọc mẫu trên máy kiểm thử](rental-deposit.md) | 409 rental_sample_checkout_unavailable |
 
 Ví dụ đơn giá từ GET T/terms
 
@@ -78,6 +79,7 @@ T là `/api/contracts`, L là `/api/landlord/contracts`. Landlord đọc theo n�
 | GET G | status, offset. 200 danh sách có startDate, endDate, monthlyRent ở cấp ngoài | 400 contract_invalid_filter |
 | GET G/{id} | 200 thông tin, terms, depositAmount, signing và documents | 404 contract_not_found |
 | GET G/{id}/signing | 200 tiến độ phiên gốc của bên có quyền, không ký qua GET | 404 contract_not_found |
+| POST G/{id}/signing/{sessionId}/sign | [Xác nhận trong phiên ký mẫu trên máy kiểm thử](sample-signing.md) | 409 contract_signing_unavailable |
 | GET G/{id}/documents/{documentId} | 200 application/pdf, dùng documents[].id của chi tiết hợp đồng | 404 contract_document_not_found, 503 contract_document_unavailable |
 | GET G/{id}/appendices | offset. 200 danh sách chi tiết phụ lục | 400 contract_invalid_filter, 404 contract_not_found |
 | GET G/{id}/appendices/{aid} | 200 chi tiết, aid là id phụ lục | 404 contract_not_found hoặc appendix_not_found |
@@ -121,9 +123,11 @@ Phản hồi tạo và GET chi tiết dùng changes dạng mảng. Ví dụ sau 
 
 Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined và Conflict. Sai định dạng nội dung có thể trả 415 contract_invalid_content_type.
 
-Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Chưa mở xác nhận ký, chuyển giao hoặc ghi bàn giao trên HTTP.
+Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Chỉ máy chủ kiểm thử được cấu hình riêng có POST ký mẫu. Chưa mở ký thật, chuyển giao hoặc ghi bàn giao trên HTTP.
 
 ## 3. Hóa đơn
+
+Xem [10 API hóa đơn, quyền, dữ liệu và mã lỗi](invoices.md).
 
 T là `/api/invoices` cho người đứng tên, L là `/api/landlord/invoices` cho chủ quản lý. Chỉ chủ có quyền ghi.
 

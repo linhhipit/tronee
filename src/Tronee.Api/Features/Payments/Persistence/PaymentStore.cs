@@ -75,6 +75,10 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
         if (intake is not null && await CheckedIntake().BlocksReferenceAsync(db, destination.ConnectionId, destination.ReferenceCode, token))
             return null;
 
+        var sample = fund as SampleDepositFund;
+        if (sample is not null && (!IsClosedFor(db) || scope.RentalDepositId is null || sample.Destination(id) != destination))
+            return null;
+
         decimal amount;
         DateTimeOffset? deadline = null;
         Guid? owner;
@@ -108,8 +112,24 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
         }
         else
         {
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"""SELECT 1 FROM "RentalDeposits" WHERE "RentalRequestId" = {id} FOR UPDATE""", token);
+            if (sample is not null)
+            {
+                // Take the reference lock above before the decision lock. Never invert ObserveAsync's order.
+                if (rental is not IClosedDepositSweep { IsIntakeClosed: true } locks ||
+                    await rental.GetDepositAsync(id, token) is not { } initial ||
+                    await locks.LockDepositAsync(id, token) != (initial, false) ||
+                    await rental.GetRequestAsync(id, token) != request ||
+                    !await rental.HasWorkspaceAccessAsync(actorId, RentalWorkspace.Tenant, token) ||
+                    !SampleDepositFund.CanOpen(initial, request.Terms.DepositAmount, clock.GetUtcNow()) ||
+                    await rental.GetListingAsync(actorId, request.Terms.Period, request.Terms.Occupants, token)
+                        is not { HasRequiredContractData: true })
+                    return null;
+            }
+            else
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""SELECT 1 FROM "RentalDeposits" WHERE "RentalRequestId" = {id} FOR UPDATE""", token);
+            }
             if (request.ApplicantUserId != actorId || fund?.AccountId != destination.AccountId ||
                 await rental.GetDepositAsync(id, token) is not { Status: RentalDepositStatus.PendingPayment } deposit ||
                 await BlocksDepositAsync(id, token))
@@ -122,10 +142,16 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
         // Future privileged writers must take the same account lock before disabling it or a connection.
         await LockAsync($"payment-account:{destination.AccountId:N}", token);
         var now = clock.GetUtcNow();
+        var sampleOnly = sample is not null;
+        // The account wait can cross midnight in Vietnam. Use the opening instant for HAND-04 too.
+        if (sampleOnly && await RentalHolds.HasHandoverConflictAsync(db, request.Target, request.Terms.Period, now, token))
+            return null;
+
         if (amount <= 0 || now >= deadline || !await (
             from connection in db.Set<BankAccountConnectionRow>()
             join account in db.Set<BankAccountRow>() on connection.BankAccountId equals account.Id
             where connection.Id == destination.ConnectionId && connection.Status == "Active" &&
+                (!sampleOnly || connection.Provider == SampleDepositFund.Provider && account.BankBin == SampleDepositFund.BankBin) &&
                 account.Id == destination.AccountId && account.OwnerUserId == owner &&
                 account.VerifiedAt <= now && account.DisabledAt == null
             select account.Id).AnyAsync(token))
@@ -144,6 +170,9 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
             (scope.RentalDepositId != null && row.RentalDepositId == scope.RentalDepositId), token);
         if (existing is not null)
         {
+            if (sampleOnly && (existing.ReferenceCode != destination.ReferenceCode ||
+                existing.RestoreCreatedAt() is not { } opened || opened > now || opened < deadline - TimeSpan.FromHours(24)))
+                return null;
             if (existing.Scope() != scope || existing.Amount != amount || existing.ConnectionId != destination.ConnectionId ||
                 await db.Set<BankTransactionRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token) ||
                 await db.Set<BankTransactionConflictRow>().AnyAsync(row => row.PaymentRequestId == existing.Id, token))
