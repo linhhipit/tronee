@@ -42,7 +42,7 @@ public sealed partial class RentalContract
             !PropertySubmission.IsText(terms.DepositPlan, 1000) ||
             terms.EndDate <= LocalDate(now) || terms.EndDate >= Terms.EndDate)
             return new(EarlyEndOutcome.Invalid);
-        if (!CanAgree(now) || earlyEnds.Values.Any(x => x.Status is EarlyEndStatus.Pending or EarlyEndStatus.Agreed))
+        if (!CanAgree(now, terms.EndDate) || earlyEnds.Values.Any(x => x.Status is EarlyEndStatus.Pending or EarlyEndStatus.Agreed))
             return new(EarlyEndOutcome.Conflict);
 
         var agreement = new EarlyEndAgreement(terms, actor, now, Terms, PrimaryTenantUserId, Source.LandlordUserId, termsHistory.Count);
@@ -73,7 +73,7 @@ public sealed partial class RentalContract
             agreement = agreement with { DeclinedBy = actor, DeclinedAt = now };
         else
         {
-            if (LocalDate(now) >= agreement.Proposal.EndDate || !CanAgree(now) ||
+            if (LocalDate(now) >= agreement.Proposal.EndDate || !CanAgree(now, agreement.Proposal.EndDate) ||
                 Terms != agreement.OriginalTerms || termsHistory.Count != agreement.AppliedCount)
                 return new(EarlyEndOutcome.Conflict);
             agreement = landlord ? agreement with { LandlordConfirmedAt = now } : agreement with { TenantConfirmedAt = now };
@@ -85,7 +85,8 @@ public sealed partial class RentalContract
         return new(EarlyEndOutcome.Found, agreement);
     }
 
-    private bool CanAgree(DateTimeOffset now) =>
+    private bool CanAgree(DateTimeOffset now, DateOnly end) =>
+        !occupants.Any(x => x.MoveInDate >= end) &&
         Session?.Stage == SigningStage.Completed && PrimaryTenantUserId != Source.LandlordUserId &&
         StatusOn(Status, Terms.StartDate, Terms.EndDate, LocalDate(now)) == RentalContractStatus.Active &&
         PhysicalReturn is null && !Appendices.Any(x => x.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures
