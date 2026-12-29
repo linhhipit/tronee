@@ -12,7 +12,7 @@ public sealed partial class InvoicePostgresTests
         var items = await test.ItemsAsync();
         var line = items.First(row => row.InvoiceId == id && row.Revision == reservation.Revision);
         const string changed = "Mô tả đã thay đổi";
-        Assert.NotEqual(line.DescriptionSnapshot, changed);
+        Assert.NotEqual(changed, line.DescriptionSnapshot);
 
         Assert.Equal(1, await ReplaceAsync(line.DescriptionSnapshot, changed));
         try
