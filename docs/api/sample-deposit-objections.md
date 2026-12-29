@@ -52,6 +52,8 @@ Khi một trong hai cờ phản đối là `true`, Web tắt thao tác [xác nh�
 
 Phản đối không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn ở `AwaitingSettlement`. HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin, tranh chấp hóa đơn hoặc phản đối khi đang chi.
 
+Nếu chủ gửi lại đề xuất với cùng số tiền và cùng tham chiếu chứng cứ, máy chủ giữ nguyên bản hiện hành, kể cả khi dùng mã yêu cầu mới. Phản đối vẫn có hiệu lực. Chỉ khi nội dung thay đổi mới có bản mới và hai bên cần xem xét lại.
+
 ## Thông báo Q15
 
 Bộ thử đăng ký thêm `SampleProposalTargets` cho `INotificationTargetAccess`. Khi gọi `resolve`, bộ kiểm tra này xác minh quyền đọc đề xuất hiện hành. Web vẫn cần kiểm tra đúng phiên bản khi tải phản đối.
