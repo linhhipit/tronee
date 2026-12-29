@@ -13,7 +13,7 @@ namespace Tronee.IntegrationTests.Rentals;
 
 public sealed partial class SampleDepositCheckoutTests
 {
-    private static async Task CheckReturnGuardAsync(RentalPostgresFixture fixture, ObservedCheckout sample)
+    private static async Task CheckReturnGuardAsync(RentalPostgresFixture fixture, ObservedCheckout sample, string owner)
     {
         const string evidence = "fixture/rollback";
         const string guard = """
@@ -47,7 +47,6 @@ public sealed partial class SampleDepositCheckoutTests
         await RejectAsync(midnight, evidence, RentalContractStatus.Active);
         await AssertUnreturnedAsync();
 
-        var owner = await fixture.LoginAtAsync(sample.Owner, fixture.Clock.Now);
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(guard + """
             CREATE SEQUENCE return_commit_attempt;
             CREATE FUNCTION reject_return_commit() RETURNS trigger LANGUAGE plpgsql AS $fn$

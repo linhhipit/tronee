@@ -49,7 +49,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(cutoff, refused.GetProperty("issuableFrom").Deserialize<DateOnly>());
         Assert.False(await fixture.QueryAsync(db => db.Set<InvoiceRow>().AnyAsync(row => row.RentalContractId == contractId)));
 
-        owner = await fixture.LoginAtAsync(sample.Owner, instant);
+        fixture.Clock.Now = instant;
         var tenant = await fixture.LoginAtAsync(sample.Tenant, instant);
         using (var forbidden = await fixture.SendAsync(path, tenant, issue))
             Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);

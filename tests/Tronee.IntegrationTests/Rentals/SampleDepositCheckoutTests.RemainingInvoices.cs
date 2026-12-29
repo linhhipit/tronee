@@ -13,7 +13,7 @@ namespace Tronee.IntegrationTests.Rentals;
 
 public sealed partial class SampleDepositCheckoutTests
 {
-    private static async Task IssueRemainingInvoicesAsync(RentalPostgresFixture fixture, ObservedCheckout sample)
+    private static async Task<(string Owner, string Tenant)> IssueRemainingInvoicesAsync(RentalPostgresFixture fixture, ObservedCheckout sample)
     {
         const string path = "/api/landlord/invoices";
         var contractId = sample.Key.DepositId;
@@ -22,6 +22,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(contract.StartDate.AddMonths(3), contract.EndDate);
         var book = await fixture.ServiceAsync<CashBook, CashBook>(Task.FromResult);
         var first = new DateOnly(contract.StartDate.Year, contract.StartDate.Month, 1);
+        (string Owner, string Tenant)? last = null;
         for (var start = first.AddMonths(1); start < contract.EndDate; start = start.AddMonths(1))
         {
             var next = start.AddMonths(1);
@@ -38,9 +39,10 @@ public sealed partial class SampleDepositCheckoutTests
             var preview = new { contractId, billingMonth, readings = Array.Empty<object>(), adjustments = Array.Empty<object>() };
             var id = Guid.NewGuid();
             var issue = new { id, contractId, billingMonth, preview.readings, preview.adjustments };
+            string? early = null;
             if (final)
             {
-                var early = await fixture.LoginAtAsync(sample.Owner, instant.AddSeconds(-1));
+                early = await fixture.LoginAtAsync(sample.Owner, instant.AddSeconds(-1));
                 await CheckLifecycleAsync(RentalContractStatus.Active);
                 await CheckEarlyReturnAsync(fixture, sample, early);
                 var blocked = await PostAsync(early, "/preview", preview, HttpStatusCode.OK);
@@ -53,8 +55,10 @@ public sealed partial class SampleDepositCheckoutTests
                     .AnyAsync(row => row.RentalContractId == contractId && row.BillingMonth == start)));
             }
 
-            var owner = await fixture.LoginAtAsync(sample.Owner, instant);
+            var owner = early ?? await fixture.LoginAtAsync(sample.Owner, instant);
             var tenant = await fixture.LoginAtAsync(sample.Tenant, instant);
+            if (final)
+                last = (owner, tenant);
             if (final)
                 await CheckLifecycleAsync(RentalContractStatus.AwaitingHandover);
             var ready = await PostAsync(owner, "/preview", preview, HttpStatusCode.OK);
@@ -114,6 +118,7 @@ public sealed partial class SampleDepositCheckoutTests
             }
         }
         await CheckFinalFactsAsync(fixture, sample, true);
+        return last ?? throw new InvalidOperationException("Expected the last invoice period.");
 
         async Task CheckLifecycleAsync(RentalContractStatus expected)
         {

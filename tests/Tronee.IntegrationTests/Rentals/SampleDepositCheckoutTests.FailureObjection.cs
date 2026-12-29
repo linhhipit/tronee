@@ -9,7 +9,7 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task CheckFailureObjectionAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
-        HttpClient client, string tenant, Guid proposal, Guid requestId)
+        HttpClient client, string owner, string tenant, Guid proposal, Guid requestId)
     {
         var id = sample.Key.DepositId;
         var path = $"/api/contracts/{id}/sample-deposit-proposals/{proposal}";
@@ -65,7 +65,6 @@ public sealed partial class SampleDepositCheckoutTests
 
         if (previous.Count == 0)
         {
-            var owner = await fixture.LoginAtAsync(sample.Owner, fixture.Clock.Now);
             var ownerPath = $"/api/landlord/contracts/{id}/sample-deposit-proposals";
             var count = await RequestCountAsync();
             using var rejected = await ReceiptRequestAsync(client, ownerPath, owner, new

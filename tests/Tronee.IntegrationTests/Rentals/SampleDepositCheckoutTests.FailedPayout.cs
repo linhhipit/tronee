@@ -39,11 +39,11 @@ public sealed partial class SampleDepositCheckoutTests
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             }
             Assert.True(await Register(first));
-            await CheckFailureObjectionAsync(fixture, sample, client, tenant, proposal, requestId);
+            await CheckFailureObjectionAsync(fixture, sample, client, owner, tenant, proposal, requestId);
         }
         using (var client = await restart(history))
         {
-            await CheckFailureObjectionAsync(fixture, sample, client, tenant, proposal, requestId);
+            await CheckFailureObjectionAsync(fixture, sample, client, owner, tenant, proposal, requestId);
             Assert.False(await Lookup());
             Assert.False(await Register(retry));
         }
