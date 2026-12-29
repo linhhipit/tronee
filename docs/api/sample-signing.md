@@ -1,0 +1,37 @@
+# T06 | Xác nhận ký mẫu
+
+Chỉ chạy trên máy chủ Testing có đăng ký dịch vụ ký mẫu trong mã kiểm thử. Máy chủ mặc định, Development và Production không mở hai POST này. Dữ liệu mẫu cần yêu cầu Accepted, cọc Held và phiên đã có bản gốc. HTTP không tạo cọc, tạo phiên, chuyển tiền, nhận chứng từ hay ký thật.
+
+| POST | Bearer token và phạm vi |
+|---|---|
+| `/api/contracts/{id}/signing/{sessionId}/sign` | Quyền Tenant, chính người gửi yêu cầu thuê ban đầu |
+| `/api/landlord/contracts/{id}/signing/{sessionId}/sign` | Quyền Landlord, chính chủ cho thuê của hợp đồng |
+
+Dùng UUID hợp đồng (mã yêu cầu thuê) và UUID phiên từ GET cùng đường dẫn bỏ phần `/{sessionId}/sign`. Gửi `Content-Type: application/json`, không có query. Body duy nhất
+
+```json
+{}
+```
+
+Hệ thống lấy người ký từ token và giờ UTC từ máy chủ. Ví dụ 200 sau khi người thuê ký trước
+
+```json
+{"sessionId":"29b6142a-59cc-4132-a6cd-62646d993c31","stage":"AwaitingSignatures","deadlineAt":"2027-01-03T00:00:00Z","tenantSignedAt":"2027-01-01T01:00:00Z","landlordSignedAt":null,"message":null,"recoveryActions":[]}
+```
+
+Hai bên có thể ký theo bất kỳ thứ tự nào, đến hết deadlineAt. Gửi lại cùng phiên khi đang chờ hoặc đang hoàn tất trả tiến độ hiện tại, giữ nguyên giờ ký. Hai xác nhận đưa phiên sang Finalizing, hợp đồng vẫn PendingSignatures. Chỉ đối soát nội bộ có bản cuối hợp lệ mới đưa phiên sang Completed. GET trả message và recoveryActions khi cần hỗ trợ. Khi phiên chuyển sang VerifyingSignatures, DocumentRecovery, OperationalReview, Completed hoặc Expired, chỉ đọc tiến độ.
+
+| HTTP | code |
+|---|---|
+| 400 | contract_invalid_signature_request khi có query hoặc JSON khác {}. contract_invalid_filter khi thiếu body hoặc JSON sai cú pháp |
+| 401 | contract_sign_in_required |
+| 403 | contract_action_forbidden |
+| 404 | contract_not_found khi sai bên, hợp đồng hoặc phiên không tìm thấy, hoặc phiên không hiển thị |
+| 409 | contract_signing_unavailable khi quá hạn, sai trạng thái hoặc không còn đủ điều kiện. Đọc lại tiến độ |
+| 415 | contract_invalid_content_type |
+
+Ví dụ lỗi (trích)
+
+```json
+{"status":404,"code":"contract_not_found","title":"Không tìm thấy hợp đồng."}
+```
