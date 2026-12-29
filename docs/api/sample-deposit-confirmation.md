@@ -98,3 +98,44 @@ Chỉ người gửi yêu cầu có quyền Tenant được mở cọc mẫu. Th
 | Thiếu đăng ký mẫu hoặc chạy ngoài Testing | Không có route checkout mẫu. Dịch vụ mặc định vẫn từ chối ghi `Held` và tạo hợp đồng từ cọc |
 
 Ca kiểm tra chứng cứ riêng đối chiếu cả phần thời gian nhỏ hơn một micro giây. Thiếu lịch sử, sai mã giao dịch hoặc có báo mâu thuẫn đều không đủ căn cứ. Chỉ đối chiếu chứng cứ không làm thay đổi `PendingPayment` và `AwaitResolution`.
+
+
+## Chạy lại trên máy thử
+
+Ca này dùng TestServer trong tiến trình kiểm thử. Không có địa chỉ cho trình duyệt kết nối. Dùng mã nguồn đúng phiên bản, kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
+
+Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`global.json` tắt roll-forward), có nguồn gói theo lockfile. Máy thử phải cấp riêng biến `TroneeFixtures__IdentityPostgres` qua môi trường cho DB trống dùng một lần, đã xác minh đích, không có dữ liệu thật. Không ghi chuỗi kết nối vào lệnh, log hoặc repo. Tên biến và việc đặt Testing **không kiểm được đích DB**. Nếu chưa xác minh cô lập thì dừng. Chỉ cần role thử có CONNECT, CREATE trên DB đó để sở hữu schema tạm và chạy migration trong đó. Không dùng superuser cho test, không nới quyền runtime ở môi trường khác.
+
+```bash
+(
+  set -eu
+  umask 077
+  : "${TroneeFixtures__IdentityPostgres:?Missing isolated PostgreSQL 17 fixture}"
+  export DOTNET_ENVIRONMENT=Testing ASPNETCORE_ENVIRONMENT=Testing
+  export TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE=1
+  results=$(mktemp -d)
+  printf 'TRX %s/journey.trx\n' "$results"
+  git rev-parse HEAD
+  dotnet restore Tronee.slnx --locked-mode
+  dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj \
+    -c Release --no-restore -m:1 -p:UseSharedCompilation=false \
+    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart' \
+    --results-directory "$results" --logger 'trx;LogFileName=journey.trx'
+  python3 - "$results/journey.trx" <<'PYTHON'
+import sys
+from xml.etree import ElementTree
+
+name = "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart"
+root = ElementTree.parse(sys.argv[1])
+rows = root.findall("./{*}Results/{*}UnitTestResult")
+counts = root.find("./{*}ResultSummary/{*}Counters")
+if [(row.get("testName"), row.get("outcome")) for row in rows] != [(name, "Passed")]:
+    sys.exit("Expected exactly one passing journey")
+if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["1", "1", "1", "0", "0"]:
+    sys.exit("Unexpected TRX counts")
+print("PASS", name)
+PYTHON
+)
+```
+
+Giữ TRX trên máy thử vì tệp có thể chứa nhật ký nội bộ. Khi báo kết quả, chỉ cần SHA và số ca đạt, trượt hoặc bị bỏ qua.
