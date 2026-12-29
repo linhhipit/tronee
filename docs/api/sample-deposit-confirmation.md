@@ -18,13 +18,13 @@ Ca [SampleAcceptanceCommitsWithContractAndReplaysAfterRestart](../../tests/Trone
 | 4 | Ghi nhận tiền vào đúng mã và tài khoản trước hạn, cọc vẫn chờ | `PaymentStore.ObserveAsync` lưu riêng giao dịch 8.000.000 VND, kiểm tra `Recorded` và `Candidate`. Không gọi HTTP xác nhận |
 | 5 | Đối soát, giữ cọc và tạo hợp đồng trong cùng giao dịch DB | Gọi nội bộ `ApplyReconciledTransactionAsync` qua `SampleAcceptanceRepository`. Thử sai chứng cứ, gây lỗi sau khi lưu phiên ký rồi thử lại như mô tả dưới đây |
 | 6 | Khách đọc lại cọc. Khách và chủ đọc hợp đồng và phiên ký | Kiểm tra GET 200 cho `/api/contracts/{id}`, `/api/contracts/{id}/signing` và hai đường dẫn tương ứng dưới `/api/landlord/contracts`. Cùng ID hợp đồng `PendingSignatures` và cùng phiên `AwaitingSignatures` |
-| 7 | Phát lại sau khi khởi động lại, không ghi trùng | Chỉ khởi động lại máy chủ đối soát, giữ DB, lịch sử chứng cứ mẫu trong bộ thử và máy chủ phục vụ GET. Phát lại báo có một lần, gọi đối soát hai lần song song rồi kiểm tra lại bước 6 |
+| 7 | Phát lại sau khi khởi động lại, không ghi trùng | Bộ thử giữ DB và cấp lại lịch sử chứng cứ mẫu. Máy chủ mới nhận lại cùng báo có với kết quả `Replay`, đối soát hai lần song song rồi phục vụ GET ở bước 6 |
 
 ### Điều kiện đối soát và thử lại
 
 - Sai `EvidenceId` phải trả `ReconciliationUnavailable` nội bộ. Khi bộ thử ném lỗi sau khi lưu phiên ký nhưng trước commit, GET phải trả `PendingPayment`. Yêu cầu thanh toán và giao dịch gốc vẫn còn. Không có liên kết nhận tiền, hợp đồng, tệp, phiên, `DepositReconciled` hay `ContractReady`.
 - Thử lại với chứng cứ đúng và mỗi lần đối soát sau khởi động lại phải trả `Held`. Chỉ có một liên kết, một hợp đồng, một tệp, một phiên, một thông báo `DepositReconciled` và hai `ContractReady`. ID yêu cầu thanh toán, giao dịch và phiên ký phải giữ nguyên.
-- Sau phát lại, bộ thử dùng chính phiên đó cho [hai POST ký mẫu](sample-signing.md). Khi chưa có bản cuối, phiên vẫn ở `Finalizing`. Sau đối soát với hai xác nhận và bản cuối mẫu, cả hai bên phải đọc được `Completed`. Đây là kiểm thử khởi động lại máy chủ đối soát, chưa kiểm khôi phục toàn bộ hệ thống.
+- Sau phát lại, bộ thử dùng chính phiên đó cho [hai POST ký mẫu](sample-signing.md). Khi chưa có bản cuối, phiên vẫn ở `Finalizing`. Sau đối soát với hai xác nhận và bản cuối mẫu, cả hai bên phải đọc được `Completed`. Cuối ca, bộ thử loại bỏ liên kết mẫu trong schema riêng. Chỉ còn trạng thái `Held` thì đối soát phải dừng, không được tự tạo lại liên kết.
 
 ## Ví dụ GET khoản cọc
 
