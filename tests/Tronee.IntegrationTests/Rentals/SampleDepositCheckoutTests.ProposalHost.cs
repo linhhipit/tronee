@@ -22,6 +22,7 @@ public sealed partial class SampleDepositCheckoutTests
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ObjectionSchema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ReceiptSchema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.AttemptSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.AuditSchema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.SettlementSchema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleInvoiceDisputes.Schema));
         var history = new SamplePayoutHistory([]);

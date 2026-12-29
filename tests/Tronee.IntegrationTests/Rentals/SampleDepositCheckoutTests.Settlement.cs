@@ -58,6 +58,7 @@ public sealed partial class SampleDepositCheckoutTests
         using (var missing = await restart(history with { Reports = history.Reports.Remove(last.AttemptId) }))
         {
             Assert.False(await Lookup(last));
+            await CheckSettledLossAsync(fixture, sample, missing, owner, tenant);
             await CheckReceiptUnavailableAsync(fixture, sample, missing, owner, tenant, 8);
         }
         using var restored = await restart(history);
@@ -69,5 +70,7 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckFinalDenyAsync(fixture, sample, restored, owner, tenant, proposal);
         await CheckFinalReadAsync(fixture, sample, restored, owner, tenant, proposal, true);
         await CheckFinalLedgerAsync(fixture, sample, proposal);
+        await CheckPayoutAuditAsync(fixture, sample, 8);
+        await CheckSettledInboxAsync(fixture, sample, restored, owner, tenant, proposal, 8);
     }
 }

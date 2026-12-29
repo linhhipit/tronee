@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Domain;
@@ -66,6 +67,8 @@ public sealed partial class SampleDepositCheckoutTests
             var deposit = await db.Set<RentalDepositRow>().AsNoTracking().SingleAsync(row => row.RentalRequestId == id);
             Assert.Equal(RentalContractStatus.Completed, contract.Status);
             Assert.Equal(settled ? RentalDepositStatus.Settled : RentalDepositStatus.Held, deposit.Status);
+            Assert.Equal(settled ? 2 : 0, await db.Set<NotificationRow>().CountAsync(row =>
+                row.Type == NotificationKind.DepositSettled && row.TargetId == id));
             Assert.False(await db.Set<BankTransactionRow>().AnyAsync(row =>
                 row.ConnectionId == sample.Key.ConnectionId && row.Direction == TransferDirection.Outgoing));
             Assert.True(await db.Database.SqlQuery<bool>($"""

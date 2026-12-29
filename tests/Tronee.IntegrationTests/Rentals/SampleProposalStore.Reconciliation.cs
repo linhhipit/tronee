@@ -40,6 +40,7 @@ internal sealed partial class SampleProposalStore
                     VALUES ({attempt.AttemptId}, {attempt.DepositId}, {latest.Revision}, {latest.ProposalId}, {share.Part.PartId},
                         {share.Part.RecipientId}, {share.Part.Amount}, {share.ApproverId}, {share.ApprovedAt}, 'Pending')
                     """, token);
+                await AuditAsync(attempt.AttemptId, token);
                 if (final)
                     await StartSettlementAsync(contract, share, attempt.AttemptId, token);
                 return (await AttemptsAsync(attempt.DepositId, token)).Single(row => row.AttemptId == attempt.AttemptId);
@@ -91,9 +92,13 @@ internal sealed partial class SampleProposalStore
                     """, token);
                 if (updated != 1)
                     throw new InvalidOperationException("Lost the locked sample attempt.");
+                await AuditAsync(attemptId, token);
                 if (report.ReceiptId.HasValue &&
                     row.Amount == ledger.Balance.Total - ledger.Balance.LandlordReceived - ledger.Balance.TenantReceived)
+                {
                     await FinishSettlementAsync(contract, row, token);
+                    tx.Enqueue(new SampleDepositSettled(key.DepositId, row.ProposalId));
+                }
                 return row;
             }, token) is not null;
 }

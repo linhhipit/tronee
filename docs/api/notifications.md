@@ -56,20 +56,24 @@ Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. L�
 
 Các đích dưới đây chỉ mở trên `TestServer` riêng trong môi trường `Testing` khi bộ thử đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và mọi môi trường ngoài `Testing` không mở thêm các đích này. Riêng phản đối cần đăng ký thêm cả `ISampleConfirmationStore` và `ISampleObjectionStore`.
 
-Đối chiếu `kind` của mục trong hộp thư với `hint.type` từ `resolve`. Sau khi kiểm quyền thành công, chuyển sang `workspace` mà `resolve` trả về, giữ nguyên workspace mặc định. Với cả ba loại thông báo, `hint.id` là UUID hợp đồng mẫu, cũng là mã yêu cầu thuê.
+Đối chiếu `kind` của mục trong hộp thư với `hint.type` từ `resolve`. Sau khi kiểm tra quyền thành công, chuyển sang `workspace` mà `resolve` trả về, giữ nguyên workspace mặc định. Với cả bốn loại thông báo, `hint.id` là UUID hợp đồng mẫu, cũng là mã yêu cầu thuê.
 
 | `kind` | `hint.type` | `tenant` (khách đang đứng tên) | `landlord` (chủ đang quản lý) |
 | --- | --- | --- | --- |
 | `deposit-proposed` | `deposit` | `GET /api/contracts/{hint.id}/sample-deposit-proposals` | `GET /api/landlord/contracts/{hint.id}/sample-deposit-proposals` |
 | `deposit-objected` | `deposit` | `GET /api/contracts/{hint.id}/sample-deposit-proposals` | `GET /api/landlord/contracts/{hint.id}/sample-deposit-proposals` |
+| `deposit-settled` | `deposit` | `GET /api/contracts/{hint.id}/sample-deposit-proposals` | `GET /api/landlord/contracts/{hint.id}/sample-deposit-proposals` |
 | `handover-changed` | `handover` | `GET /api/contracts/{hint.id}` | `GET /api/landlord/contracts/{hint.id}` |
 
-- `DepositProposed` và `DepositObjected` cùng dùng đích `deposit` để đọc [đề xuất mới nhất](sample-deposit-proposals.md), kể cả khi mở thông báo của bản cũ. Các thông báo cọc khác không đi tới GET đề xuất.
+- `DepositProposed`, `DepositObjected` và `DepositSettled` cùng dùng đích `deposit` để đọc [đề xuất mới nhất](sample-deposit-proposals.md), kể cả khi mở thông báo của bản cũ. Các thông báo cọc khác không đi tới GET đề xuất.
 - Giống `DepositProposed`, `DepositObjected` gửi một thông báo cho chủ và một cho khách đang đứng tên. Mỗi bên phản đối lần đầu trên mỗi bản đều tạo một cặp thông báo riêng. Phát lại không gửi thêm. Thông báo không chứa lý do.
 - Với `deposit-objected`, sau khi đọc đề xuất, nối `/{proposalId}/objections` vào đường dẫn GET tương ứng trong bảng để đọc [trạng thái phản đối](sample-deposit-objections.md) của bản hiện hành. Chỉ hiển thị khi `contractId`, `proposalId` và `revision` khớp với đề xuất vừa đọc. Nếu bản đã đổi, tải lại đề xuất trước khi đọc lại phản đối.
-- Với `HandoverChanged`, đọc `returnedAt` ở cấp ngoài cùng của [chi tiết hợp đồng](sample-return.md) để hiển thị giờ trả phòng.
+- Với `deposit-settled`, sau khi đọc đề xuất hiện hành, nối `/{proposalId}/review` vào đường dẫn GET của cùng vai trò. Dùng `proposalId` vừa nhận. Chỉ hiển thị [kết quả tất toán mẫu](sample-proposal-review.md#tất-toán-bản-8) khi `contractId`, `proposalId` và `revision` khớp với đề xuất và `payoutStatus` là `Paid`. Nếu bản đã đổi, tải lại từ bước đọc đề xuất.
+- Với `handover-changed`, đọc `returnedAt` ở cấp ngoài cùng của [chi tiết hợp đồng](sample-return.md) để hiển thị giờ trả phòng.
 
-Chỉ gọi `confirm-opened` với nguyên `hint` sau khi GET đúng vai trò thành công và Web đã hiển thị đích. Nếu GET thất bại, kể cả khi mất chứng từ thu cọc gốc khiến GET đề xuất trả 404, giữ nguyên trạng thái đọc.
+Khi mở [thông báo tất toán mẫu](sample-payout-attempts.md#thông-báo-tất-toán-mẫu), máy chủ kiểm tra lại quyền hiện tại và dữ liệu sổ cọc ở cả `resolve` và `confirm-opened`. Nếu người nhận mất quyền hoặc sổ thiếu chứng từ, sai liên kết lệnh cuối hay không khớp số tiền đã chi, máy chủ trả lỗi và giữ nguyên trạng thái đọc.
+
+Chỉ gọi `confirm-opened` với nguyên `hint` sau khi tất cả các yêu cầu GET đúng vai trò đều thành công và Web đã hiển thị đích. Nếu GET thất bại, kể cả khi mất chứng từ thu cọc gốc khiến GET đề xuất trả 404, giữ nguyên trạng thái đọc.
 
 ## 3. Xác nhận đã mở
 

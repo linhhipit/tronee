@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Tronee.Api.Features.Communication.Notifications;
 
 namespace Tronee.IntegrationTests.Rentals;
 
@@ -50,6 +51,8 @@ public sealed partial class SampleDepositCheckoutTests
         Task<bool> AssertPendingAsync() => fixture.QueryAsync(async db =>
         {
             var id = sample.Key.DepositId;
+            Assert.False(await db.Set<NotificationRow>().AnyAsync(row =>
+                row.Type == NotificationKind.DepositSettled && row.TargetId == id));
             Assert.True(await db.Database.SqlQuery<bool>($"""
                 SELECT c."Status" = 'Completed' AND d."Status" = 'Held' AS "Value"
                 FROM "RentalContracts" c JOIN "RentalDeposits" d USING ("RentalRequestId")
