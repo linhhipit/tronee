@@ -1,4 +1,5 @@
 using System.Data;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -78,17 +79,59 @@ public sealed partial class SampleDepositCheckoutTests
     {
         var tenant = await fixture.AccountAsync();
         var owner = await fixture.AccountAsync(AuthRoles.Landlord);
-        var id = await fixture.SendRequestAsync(tenant, await fixture.PlaceAsync(owner));
+        var place = await fixture.PlaceAsync(owner);
+        var terms = await fixture.ReadAsync($"/api/rental-requests/terms?roomId={place.RoomId}", tenant.Token);
+        Assert.True(terms.GetProperty("acceptsRequests").GetBoolean());
+        Assert.True(terms.GetProperty("hasCurrentKyc").GetBoolean());
+        Assert.False(terms.GetProperty("isOwner").GetBoolean());
+        var price = Assert.Single(terms.GetProperty("prices").EnumerateArray(),
+            option => option.GetProperty("occupants").GetInt32() == 2);
+        var start = terms.GetProperty("earliestStartDate").Deserialize<DateOnly>().AddDays(10);
+        var request = new
+        {
+            place.RoomId,
+            StartDate = start,
+            EndDate = start.AddMonths(3),
+            Occupants = 2,
+            SeenTerms = new
+            {
+                MonthlyRent = price.GetProperty("monthlyRent").GetDecimal(),
+                DepositAmount = price.GetProperty("depositAmount").GetDecimal(),
+                PaymentDay = terms.GetProperty("paymentDay").GetInt32(),
+                RulesText = terms.GetProperty("rulesText").GetString()
+            }
+        };
+        using var submitted = await fixture.SendAsync("/api/rental-requests", tenant.Token, request);
+        Assert.Equal(HttpStatusCode.Created, submitted.StatusCode);
+        var pending = await submitted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Pending", pending.GetProperty("status").GetString());
+        var id = pending.GetProperty("id").GetGuid();
         using var accepted = await fixture.AcceptAsync(owner, id);
-        accepted.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal("Accepted", (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
 
         var path = $"/api/rental-requests/{id}/deposit";
+        var before = await fixture.ReadAsync(path, tenant.Token);
+        Assert.Equal("PendingPayment", before.GetProperty("status").GetString());
+        Assert.Equal("PaymentUnavailable", before.GetProperty("nextAction").GetString());
+        Assert.Equal(request.SeenTerms.DepositAmount, before.GetProperty("amount").GetDecimal());
         var time = fixture.Clock.Now.AddMinutes(1);
         fixture.Clock.Now = time.AddTicks(1);
-        using var response = await fixture.SendAsync(path + "/sample-checkout", tenant.Token, new { });
-        response.EnsureSuccessStatusCode();
-        var checkout = await response.Content.ReadFromJsonAsync<JsonElement>();
-        var requestId = checkout.GetProperty("paymentRequestId").GetGuid();
+        async Task<Guid> OpenAsync()
+        {
+            using var response = await fixture.SendAsync(path + "/sample-checkout", tenant.Token, new { });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var checkout = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(checkout.GetProperty("sampleOnly").GetBoolean());
+            Assert.Equal(request.SeenTerms.DepositAmount, checkout.GetProperty("amount").GetDecimal());
+            return checkout.GetProperty("paymentRequestId").GetGuid();
+        }
+
+        var ids = await Task.WhenAll(OpenAsync(), OpenAsync());
+        var requestId = Assert.Single(ids.Distinct());
+        Assert.NotEqual(Guid.Empty, requestId);
+        var waiting = await fixture.ReadAsync(path, tenant.Token);
+        Assert.Equal("AwaitResolution", waiting.GetProperty("nextAction").GetString());
 
         const string externalId = "sample-original";
         var reference = fund.Destination(id).ReferenceCode;
