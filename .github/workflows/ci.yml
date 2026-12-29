@@ -47,7 +47,7 @@ jobs:
       - run: dotnet test Tronee.slnx -c Release --no-build
   migration-integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     services:

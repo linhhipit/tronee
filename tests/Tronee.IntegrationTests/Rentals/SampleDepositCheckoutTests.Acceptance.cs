@@ -26,7 +26,7 @@ public sealed partial class SampleDepositCheckoutTests
     public Task SampleAcceptanceCommitsWithContractAndReplaysAfterRestart() =>
         CheckAcceptanceAsync(PayoutPath.LateSuccess);
 
-    private enum PayoutPath { LateSuccess, Failed, Resplit }
+    private enum PayoutPath { LateSuccess, Failed, Resplit, CleanSplit, Refund, Allocation }
 
     private static async Task CheckAcceptanceAsync(PayoutPath scenario)
     {

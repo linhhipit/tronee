@@ -61,6 +61,19 @@ Khi đã có chứng từ chi một phần và không có lệnh đang chờ k�
 
 Sổ trong schema thử chỉ tính mỗi chứng từ mẫu thành công đã ghim và đối chiếu một lần, kể cả khi đổi phiên bản. Xem [các ca tính số còn lại](sample-payout-cases.md). Bộ thử không hỗ trợ phụ lục, rút phản đối hay quyết định của tòa.
 
+### Bản 1 với sổ chi ban đầu trống
+
+Trong [ba ca TestServer độc lập](sample-payout-cases.md#ba-ca-độc-lập-trên-bản-1), khách xác nhận trước nên `tenantConfirmed = true`, `landlordConfirmed = false` và `responseStatus = AwaitingConfirmations`. Khi chủ xác nhận, cả hai cờ đều là `true` và `responseStatus` chuyển sang `Confirmed`. GET `review` của hai bên trả cùng trạng thái chi cho cọc mẫu 8.000.000 đồng.
+
+| Thời điểm | `payoutStatus` | `amounts` | `inFlight` |
+|---|---|---|---|
+| Chưa lập lệnh | `NotStarted` | Bỏ | Bỏ |
+| Lệnh đầu đang chờ, chưa có chứng từ | `NotStarted` | Bỏ | Lệnh đầu ở `Pending` |
+| Đã đối soát một phần, lệnh thứ hai đang chờ | `PartiallyPaid` | Chỉ tính chứng từ đầu | Lệnh thứ hai ở `Pending` |
+| Đã đối soát đủ 8.000.000 đồng | `Paid` | Cả hai số còn lại bằng 0 | Bỏ |
+
+`CleanSplitPaysBothParties` cần hai chứng từ, chủ nhận 3.000.000 đồng và khách nhận 5.000.000 đồng. Với `CleanRefundPaysOnlyTenant` (khách nhận toàn bộ) và `CleanAllocationPaysOnlyLandlord` (chủ nhận toàn bộ), một chứng từ đủ để chuyển thẳng từ `NotStarted` sang `Paid`. Bên hưởng 0 đồng không có lệnh và có cả số đã nhận lẫn số còn lại bằng 0 trong `amounts`.
+
 ### Bản 6 có lệnh chưa rõ kết quả
 
 Với cọc gốc 8.000.000 đồng, ở bản 4 chủ đã nhận 500.000 đồng và khách đã nhận 1.000.000 đồng. Đến bản 6, chủ hưởng 7.000.000 đồng, khách hưởng 1.000.000 đồng. Trong ví dụ này, hai bên đã xác nhận lại bản 6. Dịch vụ nội bộ trong `Testing` mô phỏng lệnh 250.000 đồng cho phần đã được duyệt sẵn của chủ.
@@ -148,7 +161,7 @@ Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiê
 2. Chỉ hiển thị kết quả khi `contractId`, `proposalId` và `revision` đều khớp bản đang xem. Nếu bản đã đổi, bỏ kết quả cũ và tải lại từ bước 1. Không chuyển ý kiến sang bản mới.
 3. Khi `responseStatus` là `Disputed`, hiển thị hai cờ xác nhận như lịch sử và tắt [xác nhận](sample-deposit-confirmations.md) cho cả hai bên. Không suy ra trạng thái cọc từ trạng thái phản hồi.
 4. Hiển thị tình trạng hóa đơn riêng. `Outstanding` không cho biết khoản thanh toán có đang chờ đối soát hay không. Chỉ với thông tin này, Web không thể kết luận khách cần trả thêm hay đã quá hạn. Theo PAY-20, trong lúc chờ đối soát, Web không yêu cầu khách thanh toán lại và không báo quá hạn.
-5. Với `NotStarted`, xóa số liệu chi của lần xem trước. Với `PartiallyPaid` hoặc `Paid`, hiển thị riêng tổng quyền hưởng, đã nhận và còn lại của từng bên. Chủ còn `landlordAmount - landlordReceived` (`landlordRemaining`), khách còn `tenantAmount - tenantReceived` (`tenantRemaining`). Dùng trực tiếp số còn lại, không trừ lần nữa. Một bên còn 0 không có nghĩa cả hai đã nhận đủ.
+5. Với `NotStarted`, xóa số liệu chi của lần xem trước và vẫn hiển thị lệnh chờ nếu có `inFlight`. Với `PartiallyPaid` hoặc `Paid`, hiển thị riêng tổng quyền hưởng, đã nhận và còn lại của từng bên. Chủ còn `landlordAmount - landlordReceived` (`landlordRemaining`), khách còn `tenantAmount - tenantReceived` (`tenantRemaining`). Dùng trực tiếp số còn lại, không trừ lần nữa. Một bên còn 0 không có nghĩa cả hai đã nhận đủ.
 6. Với `Paid`, xóa lệnh đang chờ khỏi màn hình và ghi rõ hai bên đã nhận đủ trong bộ thử. Không suy ra quyền chi từ kết quả `review`. Kể cả khi nhận cả `Confirmed` và `Clear`, không bật thao tác chi hoặc hiển thị “Đã chuyển”. Xem [quy tắc tất toán cọc](deposit-settlement.md).
 
 ## Lỗi
