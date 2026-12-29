@@ -2,16 +2,17 @@ using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Features.Contracts;
 
-internal enum EarlyEndStatus { Pending, Agreed, Declined }
+internal enum EarlyEndStatus { Pending, Agreed, Declined, Superseded }
 internal enum EarlyEndOutcome { Created, Found, Invalid, Conflict, Unavailable }
 
 internal sealed record EarlyEndTerms(Guid ProposalId, DateOnly EndDate, string PaymentPlan, string DepositPlan);
 internal sealed record EarlyEndAgreement(EarlyEndTerms Proposal, Guid ProposedBy, DateTimeOffset ProposedAt,
     ContractTerms OriginalTerms, Guid Tenant, Guid Landlord, int AppliedCount,
     DateTimeOffset? LandlordConfirmedAt = null, DateTimeOffset? TenantConfirmedAt = null,
-    Guid? DeclinedBy = null, DateTimeOffset? DeclinedAt = null)
+    Guid? DeclinedBy = null, DateTimeOffset? DeclinedAt = null, Guid? SupersededByAppendixId = null)
 {
-    internal EarlyEndStatus Status => DeclinedBy.HasValue ? EarlyEndStatus.Declined :
+    internal EarlyEndStatus Status => SupersededByAppendixId.HasValue ? EarlyEndStatus.Superseded :
+        DeclinedBy.HasValue ? EarlyEndStatus.Declined :
         LandlordConfirmedAt.HasValue && TenantConfirmedAt.HasValue ? EarlyEndStatus.Agreed : EarlyEndStatus.Pending;
 }
 
@@ -21,6 +22,13 @@ public sealed partial class RentalContract
 {
     private readonly Dictionary<Guid, EarlyEndAgreement> earlyEnds = [];
     internal bool HasEarlyEndHistory => earlyEnds.Count != 0;
+
+    private void SupersedePendingEarlyEnd(Guid appendixId)
+    {
+        var pending = earlyEnds.Values.SingleOrDefault(x => x.Status == EarlyEndStatus.Pending);
+        if (pending is not null)
+            earlyEnds[pending.Proposal.ProposalId] = pending with { SupersededByAppendixId = appendixId };
+    }
 
     internal EarlyEndResult ProposeEarlyEnd(Guid actor, EarlyEndTerms terms, DateTimeOffset now)
     {
@@ -34,7 +42,7 @@ public sealed partial class RentalContract
             !PropertySubmission.IsText(terms.DepositPlan, 1000) ||
             terms.EndDate <= LocalDate(now) || terms.EndDate >= Terms.EndDate)
             return new(EarlyEndOutcome.Invalid);
-        if (!CanAgree(now) || earlyEnds.Values.Any(x => x.Status != EarlyEndStatus.Declined))
+        if (!CanAgree(now) || earlyEnds.Values.Any(x => x.Status is EarlyEndStatus.Pending or EarlyEndStatus.Agreed))
             return new(EarlyEndOutcome.Conflict);
 
         var agreement = new EarlyEndAgreement(terms, actor, now, Terms, PrimaryTenantUserId, Source.LandlordUserId, termsHistory.Count);
@@ -53,7 +61,7 @@ public sealed partial class RentalContract
         if (read.Agreement is not { } agreement)
             return read;
         var landlord = actor == agreement.Landlord;
-        if (confirm && agreement.Status != EarlyEndStatus.Declined &&
+        if (confirm && agreement.Status is (EarlyEndStatus.Pending or EarlyEndStatus.Agreed) &&
             (landlord ? agreement.LandlordConfirmedAt : agreement.TenantConfirmedAt).HasValue ||
             !confirm && agreement.DeclinedBy == actor)
             return read;

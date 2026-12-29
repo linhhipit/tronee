@@ -7,6 +7,32 @@ public sealed partial class ContractLifecycleTests
     private static EarlyEndTerms Proposal(int day = 15) =>
         new(Guid.NewGuid(), new(2027, 3, day), "Pay the final invoice", "Settle after handover");
 
+    [Fact]
+    public async Task EarlyEnd_pending_before_transfer_does_not_block_new_parties()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var service = new ContractEarlyEndService(f.Transactions, f.Clock);
+        var proposal = Proposal();
+        var original = f.Contract!.Terms;
+        Assert.Equal(EarlyEndOutcome.Created, (await service.ProposeAsync(f.Id, f.Tenant, proposal)).Outcome);
+        await service.DecideAsync(f.Id, f.Tenant, proposal.ProposalId, true);
+
+        var appendices = Appendices(f);
+        var day = new DateOnly(2027, 2, 1);
+        var transfer = new TenantTransfer(f.Other, day, new(0, f.Input.DepositAmount, 0), []);
+        var appendix = (await appendices.CreateAsync(f.Id, f.Landlord, day, new(Transfer: transfer)))!;
+        await appendices.SignAsync(f.Id, appendix.Id, f.Landlord);
+        await appendices.SignAsync(f.Id, appendix.Id, f.Tenant);
+        await appendices.SignAsync(f.Id, appendix.Id, f.Other);
+        f.Clock.Now = new(2027, 1, 31, 17, 0, 0, TimeSpan.Zero);
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await appendices.ApplyDueAsync(f.Id)).Status);
+        Assert.Equal(EarlyEndOutcome.Unavailable, (await service.GetAsync(f.Id, f.Other, proposal.ProposalId)).Outcome);
+        Assert.Equal(EarlyEndOutcome.Unavailable, (await service.DecideAsync(f.Id, f.Landlord, proposal.ProposalId, true)).Outcome);
+        Assert.Equal(EarlyEndOutcome.Created, (await service.ProposeAsync(f.Id, f.Other, Proposal())).Outcome);
+        Assert.Equal(original.EndDate, f.Contract.Terms.EndDate);
+    }
+
     [Theory]
     [InlineData(15, 3)]
     [InlineData(1, 2)]
