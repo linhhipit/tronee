@@ -11,6 +11,7 @@ using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Rental;
 using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Features.Rental.Persistence;
+using Tronee.IntegrationTests.Billing;
 
 namespace Tronee.IntegrationTests.Rentals;
 
@@ -216,12 +217,15 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Empty(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
     }
 
-    private static async Task<RentalPostgresFixture> StartAsync(SampleDepositFund fund, string provider = SampleDepositFund.Provider, bool loopback = false)
+    private static async Task<RentalPostgresFixture> StartAsync(SampleDepositFund fund, string provider = SampleDepositFund.Provider,
+        bool loopback = false, bool sampleCash = false)
     {
         var fixture = await RentalPostgresFixture.StartAsync(configure: services =>
         {
             services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
             services.AddSingleton(fund);
+            if (sampleCash)
+                CashBook.Register(services, new CashBook());
         }, loopback: loopback);
         try
         {
