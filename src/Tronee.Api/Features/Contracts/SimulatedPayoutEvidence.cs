@@ -26,9 +26,12 @@ internal sealed record SimulatedPayoutEvidence(Guid ContractId, Guid DepositId, 
     string AggregateReference, bool FullSettlement, bool FinanciallyBlocked, bool RequiresReview,
     IReadOnlyList<SimulatedPayoutPart> Parts)
 {
+    internal Guid? SimulatedLedgerId { get; init; }
+
     internal ImmutableHashSet<SimulatedCredit>? ValidateCredits(Guid contractId, Guid depositId, DepositProposal proposal)
     {
         if (ContractId != contractId || DepositId != depositId || ProposalId != proposal.Id ||
+            SimulatedLedgerId != proposal.SimulatedLedgerId ||
             !FullSettlement || FinanciallyBlocked || RequiresReview || string.IsNullOrWhiteSpace(AggregateReference) ||
             Parts is not { Count: var count } || count <= 0 || count != proposal.Allocations.Count)
         {
