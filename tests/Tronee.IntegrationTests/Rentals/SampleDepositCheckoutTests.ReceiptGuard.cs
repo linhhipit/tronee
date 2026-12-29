@@ -65,6 +65,26 @@ public sealed partial class SampleDepositCheckoutTests
                 db.Database.ExecuteSqlRawAsync(update, original, id, recipient, changed)));
         }
 
+        // Corrupt only the order of consent on the receipt's original proposal, keeping both times in the past.
+        var now = fixture.Clock.Now;
+        const string move = guard + """
+            UPDATE "SampleConfirmations" SET "ConfirmedAt" = "ConfirmedAt" + {0}::interval
+            WHERE "ContractId" = {1} AND "Revision" = 4 AND "Side" = 'Landlord'
+            """;
+        Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(move, "1 second", id)));
+        try
+        {
+            fixture.Clock.Now = now.AddSeconds(2);
+            await CheckReceiptUnavailableAsync(fixture, sample, client, owner, tenant, 6);
+        }
+        finally
+        {
+            fixture.Clock.Now = now;
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(move, "-1 second", id)));
+        }
+        using var restored = await ReceiptRequestAsync(client, $"/api/contracts/{id}/sample-deposit-proposals", tenant);
+        Assert.Equal(System.Net.HttpStatusCode.OK, restored.StatusCode);
+
         async Task CheckRedactedAsync(string url, string actor, object? body = null)
         {
             using var response = await ReceiptRequestAsync(client, url, actor, body);

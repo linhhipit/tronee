@@ -94,6 +94,30 @@ public sealed partial class SampleDepositCheckoutTests
             landlordAmount = 0m,
             evidenceReference = (string?)null
         }), 409, "contract_proposal_unavailable");
+        if (revision == 6)
+        {
+            Task<int> RequestCountAsync() => fixture.QueryAsync(db => db.Database.SqlQuery<int>($"""
+                SELECT count(*)::int AS "Value" FROM "SampleProposalRequests" WHERE "ContractId" = {id}
+                """).SingleAsync());
+
+            var before = await RequestCountAsync();
+            using var replay = await ReceiptRequestAsync(client, path, owner, new
+            {
+                requestId = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
+                    SELECT "RequestId" AS "Value" FROM "SampleProposalRequests"
+                    WHERE "ContractId" = {id} AND "Revision" = 1 AND "ExpectedRevision" = 0
+                    """).SingleAsync()),
+                expectedRevision = 0,
+                landlordAmount = 0m,
+                evidenceReference = (string?)null
+            });
+            Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+            var problem = await replay.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("contract_proposal_unavailable", problem.GetProperty("code").GetString());
+            Assert.False(problem.TryGetProperty("landlordMinimum", out _));
+            Assert.False(problem.TryGetProperty("tenantMinimum", out _));
+            Assert.Equal(before, await RequestCountAsync());
+        }
         Assert.Equal(revision, await fixture.QueryAsync(db => db.Database.SqlQuery<int>($"""
             SELECT count(*)::int AS "Value" FROM "SampleProposals" WHERE "ContractId" = {id}
             """).SingleAsync()));

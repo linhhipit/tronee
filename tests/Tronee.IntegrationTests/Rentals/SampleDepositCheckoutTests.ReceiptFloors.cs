@@ -37,6 +37,7 @@ public sealed partial class SampleDepositCheckoutTests
             var fourth = await SuccessAsync(client, ownerPath, owner);
             await CheckBothAsync(client, fourth, 4, 2_000_000m, true);
             var before = await RequestCountAsync();
+            Assert.Equal(6, before);
             foreach (var invalid in new[]
             {
                 fifth with { landlordAmount = landlordReceived - 0.01m },
@@ -57,7 +58,12 @@ public sealed partial class SampleDepositCheckoutTests
                 await CheckBothAsync(client, fourth, 4, 2_000_000m, true);
             }
 
+            await CheckReceiptDisputeAsync(fixture, sample, client, owner, tenant, fourth.GetProperty("proposalId").GetGuid());
+        }
+        using (var client = await restart())
+        {
             saved = await SuccessAsync(client, ownerPath, owner, fifth);
+            Assert.Equal(7, await RequestCountAsync());
             await CheckBothAsync(client, saved, 5, fifth.landlordAmount, false);
         }
 
@@ -66,6 +72,7 @@ public sealed partial class SampleDepositCheckoutTests
         var latest = await SuccessAsync(restarted, ownerPath, owner, sixth);
         await CheckBothAsync(restarted, latest, 6, sixth.landlordAmount, false);
         var count = await RequestCountAsync();
+        Assert.Equal(8, count);
 
         var refund = new
         {

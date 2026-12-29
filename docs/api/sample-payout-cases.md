@@ -2,9 +2,20 @@
 
 Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md) chỉ dùng dữ liệu giả. [GET review](sample-proposal-review.md) trả `NotStarted` khi sổ mẫu chưa có khoản chi và `PartiallyPaid` khi đã đối chiếu được chứng từ chi một phần. Bộ thử hiện kiểm mức tối thiểu, số dư, phát lại và đổi bản. Các ca liên quan đến phụ lục, lệnh chi, quyết định có hiệu lực và duyệt của Admin là yêu cầu cho các bước sau.
 
-## Mốc đối chiếu
+## Ca kiểm trên TestServer với cọc 8.000.000 đồng
 
-Đơn vị là đồng. Mỗi ca bắt đầu độc lập từ cùng hồ sơ đã trả phòng. Tổng cọc gốc là **5.000.000**. Ba chứng từ khác nhau đã được đối soát thành công. K1 hoàn theo phụ lục cho khách 400.000, K2 chi riêng cho khách 600.000 và C1 chi riêng cho chủ 500.000. Còn giữ **3.500.000**.
+[Bộ thử xuyên suốt](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.ReceiptFloors.cs) dùng dữ liệu giả trong `Testing`, không có phụ lục hay dòng ngân hàng đi. Kiểm phản đối trên bản 4 khi bản này còn hiện hành.
+
+1. Cả hai bên đã xác nhận. Khách hưởng 6.000.000 đồng, đã nhận 1.000.000, còn 5.000.000. Chủ hưởng 2.000.000 đồng, đã nhận 500.000, còn 1.500.000.
+2. Một bên phản đối bản 4. GET `review` của cả hai bên phải ghi đúng bên phản đối, chuyển `responseStatus` từ `Confirmed` sang `Disputed`, giữ `payoutStatus` là `PartiallyPaid` và giữ nguyên bốn số trong `amounts`.
+3. GET `confirmations` vẫn trả hai cờ xác nhận là `true`. POST `confirmations` của mỗi bên trên bản 4 phải trả 409 `contract_confirmation_unavailable` với cả yêu cầu mới và yêu cầu phát lại.
+4. Khi chủ đổi phân bổ ở bản 5, tính lại số còn phải chi từ cùng số đã nhận. Bản mới không kế thừa xác nhận hay phản đối.
+
+Các bước này chỉ kiểm API mẫu, không xác lập quyền chi hay kiểm giao diện.
+
+## Ví dụ nghiệp vụ độc lập với cọc 5.000.000 đồng
+
+Các ca B2-01 đến B2-14 dưới đây mô tả yêu cầu nghiệp vụ cho hồ sơ đã trả phòng. Đơn vị là đồng. Ba chứng từ khác nhau đã được đối soát thành công. K1 hoàn theo phụ lục cho khách 400.000, K2 chi riêng cho khách 600.000 và C1 chi riêng cho chủ 500.000. Còn giữ **3.500.000**.
 
 | Người nhận | Tổng quyền hưởng đề xuất | Đã nhận (mức tối thiểu) | Còn phải chi |
 |---|---:|---:|---:|
@@ -14,7 +25,7 @@ Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán c�
 
 Hai bên xác nhận **tổng quyền hưởng**. Với từng người, lấy tổng đó trừ các khoản đã xác minh thành công đúng một lần. Phần tranh chấp và phần dành cho lệnh chưa rõ kết quả vẫn nằm trong số còn phải chi. Hiển thị riêng từng phần để tránh chi trùng.
 
-## Kiểm ngay khi lập đề xuất
+### Kiểm ngay khi lập đề xuất
 
 Mỗi cặp số theo thứ tự **khách / chủ**. Giả định có đủ căn cứ khấu trừ tương ứng với phần của chủ.
 
@@ -27,7 +38,7 @@ Mỗi cặp số theo thứ tự **khách / chủ**. Giả định có đủ că
 | B2-05 | 3.200.000 / 1.800.000 thay bản ở bảng trên | Lưu cả hai phiên bản. Còn 2.200.000 / 1.300.000. Yêu cầu xác nhận lại nội dung mới, trừ phần có quyết định ràng buộc. |
 | B2-06 | Như B2-01, có bản án hoặc quyết định có hiệu lực của cơ quan có thẩm quyền về khoản này | Chỉ khi có căn cứ đó mới chuyển ngoại lệ cho Admin. Admin không tự chia cọc. Không tự thu hồi hay bù trừ 100.000. |
 
-## Kiểm trước khi chi và khi đối soát
+### Kiểm trước khi chi và khi đối soát
 
 Dùng lại phân bổ 3.000.000 / 2.000.000. Trừ điều kiện được thay đổi trong từng ca, giả định đủ hóa đơn, xác nhận và phê duyệt cần thiết. Đối chiếu chứng từ với đúng cọc, phiên bản gốc, mã phần chi, lần thử thành công, người nhận và số tiền.
 

@@ -102,6 +102,11 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
             row.Actor != (row.Side == nameof(ContractSide.Landlord) ? contract.Source.LandlordUserId : contract.PrimaryTenantUserId)))
             return null;
 
+        // An objection blocks subsequent confirmations. The fixture clock can give both writes the same timestamp.
+        var firstObjection = rows.Where(row => row.Objected).Min(row => (DateTimeOffset?)row.At);
+        if (firstObjection.HasValue && rows.Any(row => !row.Objected && row.At > firstObjection.Value))
+            return null;
+
         return new(now, rows.Where(row => !row.Objected).Select(row => row.Side).ToHashSet(StringComparer.Ordinal),
             rows.Where(row => row.Objected).ToDictionary(row => row.Side, row => row.Matches, StringComparer.Ordinal));
     }
