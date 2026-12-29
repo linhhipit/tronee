@@ -120,9 +120,13 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
         result.Status != SimulatedPaymentStatus.Recognized || result.Receipt is not { } receipt ||
         receipt.Invoice != invoice.Key
             ? Task.CompletedTask
-            : StagePartiesAsync(FormattableString.Invariant($"rent-payment:{invoice.Key.Id:N}:{invoice.Key.Version}"),
-                NotificationKind.PaymentResult, invoice.Key.Id, invoice.LandlordId, [invoice.BillToUserId],
-                receipt.VerifiedAt, null, token);
+            : PublishPaymentResultAsync(invoice.Key.Id, invoice.Key.Version, invoice.LandlordId,
+                invoice.BillToUserId, receipt.VerifiedAt, token);
+
+    internal Task PublishPaymentResultAsync(Guid invoiceId, long revision, Guid landlordId, Guid billToUserId,
+        DateTimeOffset verifiedAt, CancellationToken token) =>
+        StagePartiesAsync(FormattableString.Invariant($"rent-payment:{invoiceId:N}:{revision}"),
+            NotificationKind.PaymentResult, invoiceId, landlordId, [billToUserId], verifiedAt, null, token);
 
     public Task PublishAsync(ViewingNotice source, ViewingAppointment appointment, ViewingListing listing,
         DateTimeOffset now, CancellationToken token)

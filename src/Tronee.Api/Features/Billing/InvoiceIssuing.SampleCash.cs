@@ -73,6 +73,8 @@ internal sealed partial class InvoiceIssuing
                         .SetProperty(row => row.PaidAt, paidAt), token);
                 if (changed != 1)
                     return locked;
+
+                await notifications.PublishPaymentResultAsync(id, revision, actorId, invoice.BillToUserId, paidAt, token);
             }
 
             return new(Receipt: new(id, revision, (long)total, paidAt));
