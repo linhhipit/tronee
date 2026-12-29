@@ -19,7 +19,7 @@ public sealed partial class SampleDepositCheckoutTests
         var tenant = await fixture.AccountAsync(AuthRoles.Tenant, verified: false);
         var global = Grant(AdminAuthorizationScope.Global, null);
 
-        await ErrorAsync(await client.GetAsync(path), HttpStatusCode.Unauthorized, "invoice_sign_in_required");
+        await ErrorAsync(() => client.GetAsync(path), HttpStatusCode.Unauthorized, "invoice_sign_in_required");
         await ForbiddenAsync(tenant.Token);
         await fixture.QueryAsync(db =>
         {
@@ -42,6 +42,9 @@ public sealed partial class SampleDepositCheckoutTests
             return await db.SaveChangesAsync();
         });
 
+        await CheckInvoiceDisputePagesAsync(fixture, invoiceId, disputeId, PageAsync,
+            () => CheckInvoiceAuditRollbackAsync(fixture, client, admin.Token, disputeId, reason));
+
         var revision = await fixture.QueryAsync(db => db.Set<InvoiceRow>()
             .Where(row => row.Id == invoiceId).Select(row => row.Revision).SingleAsync());
         foreach (var query in new[] { "", "?offset=0" })
@@ -61,7 +64,7 @@ public sealed partial class SampleDepositCheckoutTests
         foreach (var query in new[] { "?offset=-1", "?offset=10001", "?offset=", "?offset=x",
                      "?offset=0%00", "?offset=%2B1", "?offset=1%20", "?offset=%D9%A1",
                      "?offset=0&offset=1", "?Offset=0", "?offset=0&limit=1" })
-            await ErrorAsync(await ReceiptRequestAsync(client, path + query, admin.Token),
+            await ErrorAsync(() => ReceiptRequestAsync(client, path + query, admin.Token),
                 HttpStatusCode.BadRequest, "invoice_invalid_filter");
 
         await fixture.QueryAsync(async db =>
@@ -83,7 +86,7 @@ public sealed partial class SampleDepositCheckoutTests
             session.RevokedAt = now;
             return await db.SaveChangesAsync();
         });
-        await ErrorAsync(await ReceiptRequestAsync(client, path, admin.Token),
+        await ErrorAsync(() => ReceiptRequestAsync(client, path, admin.Token),
             HttpStatusCode.Unauthorized, "invoice_sign_in_required");
 
         AdminPermissionGrant Grant(string scope, Guid? id) => new()
@@ -96,27 +99,32 @@ public sealed partial class SampleDepositCheckoutTests
             GrantedAt = now
         };
 
-        async Task<JsonElement> PageAsync(string query, int offset)
+        async Task<JsonElement> PageAsync(string query, int offset, int total = 1)
         {
+            var before = await InvoiceDisputeAuditIdsAsync(fixture);
             using var response = await ReceiptRequestAsync(client, path + query, admin.Token);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.True(response.Headers.CacheControl?.NoStore);
             var page = await response.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal(new[] { "items", "limit", "offset", "total" },
                 page.EnumerateObject().Select(field => field.Name).Order(StringComparer.Ordinal));
-            Assert.Equal(1, page.GetProperty("total").GetInt32());
+            Assert.Equal(total, page.GetProperty("total").GetInt32());
             Assert.Equal(offset, page.GetProperty("offset").GetInt32());
             Assert.Equal(20, page.GetProperty("limit").GetInt32());
-            return page.GetProperty("items");
+            var items = page.GetProperty("items");
+            await CheckInvoiceDisputeAuditAsync(fixture, before, admin.Id,
+                items.EnumerateArray().Select(item => item.GetProperty("disputeId").GetGuid()));
+            return items;
         }
 
         async Task ForbiddenAsync(string token) =>
-            await ErrorAsync(await ReceiptRequestAsync(client, path, token),
+            await ErrorAsync(() => ReceiptRequestAsync(client, path, token),
                 HttpStatusCode.Forbidden, "invoice_action_forbidden");
 
-        async Task ErrorAsync(HttpResponseMessage response, HttpStatusCode status, string code)
+        async Task ErrorAsync(Func<Task<HttpResponseMessage>> request, HttpStatusCode status, string code)
         {
-            using (response)
+            var before = await InvoiceDisputeAuditIdsAsync(fixture);
+            using (var response = await request())
             {
                 Assert.Equal(status, response.StatusCode);
                 Assert.True(response.Headers.CacheControl?.NoStore);
@@ -126,6 +134,7 @@ public sealed partial class SampleDepositCheckoutTests
                 Assert.False(problem.TryGetProperty("reason", out _));
                 Assert.DoesNotContain(JsonSerializer.Serialize(reason.Trim()), problem.GetRawText());
             }
+            await CheckInvoiceDisputeAuditAsync(fixture, before, admin.Id, Array.Empty<Guid>());
         }
     }
 }

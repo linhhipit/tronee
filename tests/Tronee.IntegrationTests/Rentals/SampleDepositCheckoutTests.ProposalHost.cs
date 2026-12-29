@@ -85,6 +85,7 @@ public sealed partial class SampleDepositCheckoutTests
             await CheckReceiptUnavailableAsync(fixture, sample, client, owner, tenant, path switch
             {
                 PayoutPath.CleanSplit or PayoutPath.Refund or PayoutPath.Allocation => 1,
+                PayoutPath.InvoicePending => 6,
                 PayoutPath.Resplit => 9,
                 PayoutPath.Failed => 8,
                 _ => 7
