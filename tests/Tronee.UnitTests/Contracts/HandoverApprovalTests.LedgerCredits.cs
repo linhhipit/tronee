@@ -28,6 +28,8 @@ public sealed partial class HandoverApprovalTests
 
         var dispute = await service.DisputeAsync(f.Id, id, f.Tenant, "Incorrect deduction");
         Assert.Equal(SettlementStage.Disputed, dispute!.Settlement);
+        // A bare source cannot bypass the original ledger even with internally consistent receipts.
+        Assert.Null(await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
         await ObserveSuccessAsync(attempts[0]);
         Assert.Equal(attempts[0].Part.Amount, ledger.Paid);
         await AssertUnsettledAsync(SettlementStage.Disputed);

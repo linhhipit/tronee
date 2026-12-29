@@ -23,7 +23,7 @@ internal readonly record struct PayoutObservation(PayoutAttempt Attempt, PayoutS
 // PAY-07B holds and owns durable uniqueness across allocations. No payment is issued here.
 internal sealed class DepositPayoutReconciliation
 {
-    private readonly Guid ledgerId = Guid.NewGuid();
+    internal Guid LedgerId { get; } = Guid.NewGuid();
     private readonly Guid depositId;
     private readonly Guid proposalId;
     private readonly Dictionary<Guid, ApprovedPayout> approved = [];
@@ -86,14 +86,14 @@ internal sealed class DepositPayoutReconciliation
             return PayoutChange.Invalid;
 
         // A second in-memory ledger has no knowledge of pending attempts on the first.
-        if (proposal.SimulatedLedgerId is { } bound && bound != ledgerId)
+        if (proposal.SimulatedLedgerId is { } bound && bound != LedgerId)
             return PayoutChange.Blocked;
         if (proposal.IsDisputed || proposal.ReconciledReference is not null)
             SuspendNewAttempts();
 
         var change = Register(attempt, financiallyBlocked);
         if (change == PayoutChange.Applied)
-            proposal.SimulatedLedgerId ??= ledgerId;
+            proposal.SimulatedLedgerId ??= LedgerId;
         return change;
     }
 

@@ -28,6 +28,6 @@ internal sealed class LedgerPayoutSource(DepositPayoutReconciliation ledger, ISi
         }
 
         // Validation must consume the exact same snapshot, even if the source collection can change.
-        return expected.Count == 0 ? evidence with { Parts = parts } : null;
+        return expected.Count == 0 ? evidence with { Parts = parts, SimulatedLedgerId = ledger.LedgerId } : null;
     }
 }
