@@ -80,6 +80,7 @@ internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation>
         return true;
     }
     internal bool Processing { get; set; }
+    internal Guid? SimulatedLedgerId { get; set; }
     // Replay protection lasts only for the lifetime of this simulated proposal.
     private ImmutableHashSet<SimulatedCredit>? reconciledCredits;
     internal string? ReconciledReference { get; private set; }
