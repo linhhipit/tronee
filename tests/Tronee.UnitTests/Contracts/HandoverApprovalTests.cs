@@ -166,7 +166,7 @@ public sealed partial class HandoverApprovalTests
         Assert.Equal(SettlementStage.Processing, (await service.StartSimulatedPayoutAsync(f.Id, id))!.Settlement);
         facts.FailCustody = true;
         Assert.Equal(SettlementStage.Processing, (await service.EvaluateAsync(f.Id))!.Settlement);
-        Assert.Equal(SettlementStage.Disputed, (await service.DisputeAsync(f.Id, id, f.Tenant))!.Settlement);
+        Assert.Equal(SettlementStage.Disputed, (await service.DisputeAsync(f.Id, id, f.Tenant, "Wrong amount"))!.Settlement);
         Assert.Equal(SettlementStage.Disputed, (await service.StartSimulatedPayoutAsync(f.Id, id))!.Settlement);
         var source = new SimulatedPayoutFixture(f, id, new DepositAllocation(f.Tenant, f.Input.DepositAmount));
         Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, source))!.Settlement);

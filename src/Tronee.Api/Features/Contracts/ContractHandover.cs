@@ -57,11 +57,28 @@ public sealed record SimulatedDepositPayoutRequested(Guid RentalRequestId, Guid 
     IReadOnlyList<DepositAllocation> Allocations) : ContractEvent(RentalRequestId);
 
 internal sealed record PhysicalReturn(DateTimeOffset At, string EvidenceReference);
+internal sealed record DepositObjection(Guid Actor, DateTimeOffset At, string? Reason)
+{
+    public override string ToString() => nameof(DepositObjection);
+}
+
 internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation> Allocations,
     IReadOnlyList<DepositDeduction> Deductions, IReadOnlyList<Guid> RequiredApprovers)
 {
     internal HashSet<Guid> Approvals { get; } = [];
-    internal Guid? DisputedBy { get; set; }
+    private readonly List<DepositObjection> objections = [];
+    internal IReadOnlyList<DepositObjection> Objections => objections;
+    internal bool IsDisputed => objections.Count > 0;
+
+    internal bool RecordObjection(Guid actor, DateTimeOffset at, string? reason)
+    {
+        if (Processing && string.IsNullOrWhiteSpace(reason)) return false;
+        if (objections.Find(x => x.Actor == actor) is { } prior)
+            return prior.Reason == reason;
+
+        objections.Add(new(actor, at, reason));
+        return true;
+    }
     internal bool Processing { get; set; }
     // Replay protection lasts only for the lifetime of this simulated proposal.
     private ImmutableHashSet<SimulatedCredit>? reconciledCredits;
@@ -181,7 +198,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
         {
             var proposal = contract.CurrentProposal;
             if (proposal?.Id != proposalId || !proposal.RequiredApprovers.Contains(actor) ||
-                proposal.DisputedBy is not null)
+                proposal.IsDisputed)
             {
                 return false;
             }
@@ -194,6 +211,10 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
 
     public ValueTask<HandoverView?> DisputeAsync(Guid contractId, Guid proposalId, Guid actor,
         CancellationToken cancellationToken = default) =>
+        DisputeAsync(contractId, proposalId, actor, null, cancellationToken);
+
+    public ValueTask<HandoverView?> DisputeAsync(Guid contractId, Guid proposalId, Guid actor, string? reason,
+        CancellationToken cancellationToken = default) =>
         Change(contractId, (_, contract, _) =>
         {
             var proposal = contract.CurrentProposal;
@@ -204,8 +225,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             }
 
             // An objection freezes new payments. Keep the original request available for reconciliation.
-            proposal.DisputedBy ??= actor;
-            return true;
+            return proposal.RecordObjection(actor, clock.GetUtcNow(), reason?.Trim());
         }, cancellationToken);
 
     public ValueTask<HandoverView?> StartSimulatedPayoutAsync(Guid contractId, Guid proposalId,
@@ -290,7 +310,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             null when noPayout => SettlementStage.WaitingForInvoices,
             null => SettlementStage.Preparing,
             { ReconciledReference: not null } => SettlementStage.Completed,
-            { DisputedBy: not null } => SettlementStage.Disputed,
+            { IsDisputed: true } => SettlementStage.Disputed,
             { Processing: true } => SettlementStage.Processing,
             _ when billing.Blocker is not null => SettlementStage.WaitingForInvoices,
             _ when proposal.RequiredApprovers.All(proposal.Approvals.Contains) &&

@@ -1,3 +1,5 @@
+using Tronee.Api.Features.Contracts;
+
 namespace Tronee.Api.Features.Payments.Domain;
 
 internal readonly record struct ApprovedPayout(Guid PartId, Guid RecipientId, decimal Amount)
@@ -60,6 +62,23 @@ internal sealed class DepositPayoutReconciliation
             reserved -= part.Amount;
         }
         return reserved == 0 ? allocation : null;
+    }
+
+    // The simulator must read the current proposal and register its attempt under the same
+    // contract lock. A separate PAY-13 share is not a full contract payout.
+    internal PayoutChange RecordContractAttempt(RentalContract contract, PayoutAttempt attempt, bool financiallyBlocked)
+    {
+        if (contract.Source.DepositId != depositId || contract.Status != RentalContractStatus.Completed ||
+            contract.CurrentProposal is not { Processing: true } proposal || proposal.Id != proposalId ||
+            proposal.Allocations.Count != approved.Count ||
+            !approved.Values.Select(p => new DepositAllocation(p.RecipientId, p.Amount)).ToHashSet()
+                .SetEquals(proposal.Allocations))
+            return PayoutChange.Invalid;
+
+        if (proposal.IsDisputed || proposal.ReconciledReference is not null)
+            SuspendNewAttempts();
+
+        return RecordAttempt(attempt, financiallyBlocked);
     }
 
     internal PayoutChange RecordAttempt(PayoutAttempt attempt, bool financiallyBlocked)

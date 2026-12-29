@@ -16,13 +16,26 @@ public sealed partial class HandoverApprovalTests
         Assert.Equal(id, Assert.Single(f.Events.OfType<SimulatedDepositPayoutRequested>()).ProposalId);
         var events = f.Events.ToArray();
 
-        Assert.Null(await service.DisputeAsync(f.Id, id, Guid.NewGuid()));
-        Assert.Null(await service.DisputeAsync(f.Id, Guid.NewGuid(), actor));
+        Assert.Null(await service.DisputeAsync(f.Id, id, Guid.NewGuid(), "Incorrect deduction"));
+        Assert.Null(await service.DisputeAsync(f.Id, Guid.NewGuid(), actor, "Incorrect deduction"));
         AssertStage(SettlementStage.Processing, await service.EvaluateAsync(f.Id));
 
-        AssertStage(SettlementStage.Disputed, await service.DisputeAsync(f.Id, id, actor));
-        AssertStage(SettlementStage.Disputed, await service.DisputeAsync(f.Id, id, actor));
-        Assert.Equal(actor, f.Contract!.CurrentProposal!.DisputedBy);
+        Assert.Null(await service.DisputeAsync(f.Id, id, actor));
+        Assert.Null(await service.DisputeAsync(f.Id, id, actor, "  "));
+        AssertStage(SettlementStage.Processing, await service.EvaluateAsync(f.Id));
+        var at = f.Clock.Now;
+        AssertStage(SettlementStage.Disputed, await service.DisputeAsync(f.Id, id, actor, "Incorrect deduction"));
+        f.Clock.Now = at.AddMinutes(1);
+        AssertStage(SettlementStage.Disputed, await service.DisputeAsync(f.Id, id, actor, "Incorrect deduction"));
+        var proposal = f.Contract!.CurrentProposal!;
+        var first = Assert.Single(proposal.Objections);
+        Assert.Equal((actor, at, "Incorrect deduction"), (first.Actor, first.At, first.Reason));
+        Assert.Null(await service.DisputeAsync(f.Id, id, actor, "Replacement"));
+        AssertStage(SettlementStage.Disputed, await service.DisputeAsync(f.Id, id, otherParty, "Wrong amount"));
+        Assert.Equal(2, proposal.Objections.Count);
+        Assert.Equal(otherParty, proposal.Objections[1].Actor);
+        Assert.Equal(f.Clock.Now, proposal.Objections[1].At);
+        Assert.DoesNotContain(first.Reason!, first.ToString(), StringComparison.Ordinal);
         Assert.Null(await service.ApproveAsync(f.Id, id, otherParty));
         Assert.Null(await service.ProposeAsync(f.Id, f.Landlord, [new(f.Tenant, f.Input.DepositAmount)], []));
         AssertStage(SettlementStage.Disputed, await service.EvaluateAsync(f.Id));
@@ -41,7 +54,7 @@ public sealed partial class HandoverApprovalTests
         source.Evidence = full;
         AssertStage(SettlementStage.Completed, await service.ConfirmSimulatedPayoutAsync(f.Id, id, source));
         Assert.Equal(full.AggregateReference, f.Contract!.CurrentProposal!.ReconciledReference);
-        Assert.Null(await service.DisputeAsync(f.Id, id, otherParty));
+        Assert.Null(await service.DisputeAsync(f.Id, id, otherParty, "Wrong amount"));
         AssertStage(SettlementStage.Completed, await service.EvaluateAsync(f.Id));
         AssertStage(SettlementStage.Completed, await service.StartSimulatedPayoutAsync(f.Id, id));
         Assert.Equal(events, f.Events);
