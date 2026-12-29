@@ -50,3 +50,5 @@ Với PAY-27, thử riêng chủ và khách phản đối sau khi bắt đầu c
 Kiểm [từng khoản chi mẫu](../../tests/Tronee.UnitTests/Payments/PayoutDisputeTests.cs) bằng `--filter FullyQualifiedName~PayoutDisputeTests`. Khi có phản đối, ngừng tạo lệnh mới và giữ dữ liệu để đối soát lệnh đã gửi. Một khoản thành công không đủ để hiển thị toàn bộ đề xuất đã tất toán. Các mô phỏng hiện chỉ giữ dữ liệu trong bộ nhớ.
 
 Trong bộ thử kết hợp, chủ và khách đang đứng tên có thể phản đối khi lệnh đang xử lý. Mỗi bên phải nêu lý do. Hệ thống giữ thời điểm và lý do ban đầu khi nhận lại cùng yêu cầu. Mỗi lần ghi lệnh cần đọc đề xuất hiện hành dưới khóa hợp đồng. Để xác nhận đủ tiền, từng phần của chứng từ phải khớp mã phần chi, mã lần thử thành công, người nhận và số tiền trong sổ mẫu. Chưa hỗ trợ rút phản đối, khôi phục sổ sau khi khởi động lại hay tự động tra cứu nhà cung cấp.
+
+Sau khi ghi lệnh đầu tiên, đề xuất mẫu chỉ nhận các lệnh tiếp theo từ cùng sổ. Mở một sổ trống khác cho đề xuất đang xử lý sẽ bị chặn. Đối soát vẫn phải dùng sổ ban đầu. Khi lưu bền cần bảo toàn liên kết này cùng định danh giao dịch qua từng lần khởi động.

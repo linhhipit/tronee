@@ -84,6 +84,26 @@ public sealed partial class HandoverApprovalTests
         Assert.False(ledger.RequiresReview);
     }
 
+    [Fact]
+    public async Task A_second_ledger_cannot_resend_an_unresolved_part_or_claim_another_part()
+    {
+        var (f, service, _, id) = await ApprovedAsync(split: true);
+        var parts = await StartSplitPayoutAsync(f, service, id);
+        var first = OpenSplitLedger(f, id, parts);
+        var reopened = OpenSplitLedger(f, id, parts);
+        var sent = new PayoutAttempt(f.Input.DepositId, id, parts[0], Guid.NewGuid());
+        var other = new PayoutAttempt(f.Input.DepositId, id, parts[1], Guid.NewGuid());
+        Assert.Equal(PayoutChange.Invalid, await RecordLockedAsync(f, reopened, sent with { AttemptId = Guid.Empty }));
+        Assert.Equal(PayoutChange.Applied, await RecordLockedAsync(f, first, sent));
+        Assert.Equal(PayoutChange.Blocked, await RecordLockedAsync(f, reopened, sent with { AttemptId = Guid.NewGuid() }));
+        Assert.Equal(PayoutChange.Applied, first.Observe(sent, PayoutStatus.Unknown, null, false));
+        Assert.Equal(PayoutChange.Blocked, await RecordLockedAsync(f, reopened, other));
+        Assert.Empty(reopened.Attempts);
+        Assert.Equal(PayoutChange.Replay, await RecordLockedAsync(f, first, sent));
+        Assert.Equal(PayoutChange.Applied, await RecordLockedAsync(f, first, other));
+        Assert.Equal(2, first.Attempts.Count);
+    }
+
     private static DepositPayoutReconciliation OpenSplitLedger(ContractFixture f, Guid id, ApprovedPayout[] parts) =>
         Assert.IsType<DepositPayoutReconciliation>(DepositPayoutReconciliation.OpenForContract(
             f.Input.DepositId, id, f.Input.DepositAmount, parts, financiallyBlocked: false));
