@@ -127,9 +127,12 @@ public sealed partial class SampleDepositCheckoutTests
             return checkout.GetProperty("paymentRequestId").GetGuid();
         }
 
-        var ids = await Task.WhenAll(OpenAsync(), OpenAsync());
-        var requestId = Assert.Single(ids.Distinct());
+        var attempts = await fixture.RaceAsync("INSERT INTO \"PaymentRequests\"", OpenAsync, OpenAsync);
+        var requestId = attempts.First;
         Assert.NotEqual(Guid.Empty, requestId);
+        Assert.Equal(requestId, attempts.Second);
+        Assert.Equal(requestId, await fixture.QueryAsync(db => db.Set<PaymentRequestRow>()
+            .Where(row => row.RentalDepositId == id).Select(row => row.Id).SingleAsync()));
         var waiting = await fixture.ReadAsync(path, tenant.Token);
         Assert.Equal("AwaitResolution", waiting.GetProperty("nextAction").GetString());
 

@@ -58,10 +58,6 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(cutoff, ready.GetProperty("issuableFrom").Deserialize<DateOnly>());
         AssertRent(ready);
         AssertInvoice(await PostAsync("", issue, HttpStatusCode.Created));
-        AssertInvoice(await PostAsync("", issue, HttpStatusCode.OK));
-        var tenantInvoice = await fixture.ReadAsync($"/api/invoices/{id}", tenant);
-        AssertInvoice(tenantInvoice);
-        AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
 
         var issued = await fixture.QueryAsync(async db =>
         {
@@ -87,7 +83,14 @@ public sealed partial class SampleDepositCheckoutTests
             return Assert.IsType<InvoiceBasis.IssueSnapshot>(InvoiceBasis.IssueSnapshot.Capture(invoice, revision, [item]));
         });
 
-        await CheckSampleCashAsync(fixture, sample, id, issued, checked((long)tenantInvoice.GetProperty("total").GetDecimal()));
+        AssertInvoice(await PostAsync("", issue, HttpStatusCode.OK));
+        var tenantInvoice = await fixture.ReadAsync($"/api/invoices/{id}", tenant);
+        AssertInvoice(tenantInvoice);
+        AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
+
+        Assert.Equal(1, await fixture.QueryAsync(db => db.Set<NotificationRow>()
+            .CountAsync(row => row.Type == NotificationKind.InvoiceIssued && row.TargetId == id)));
+        await CheckSamplePaymentsAsync(fixture, sample, id, issued, checked((long)tenantInvoice.GetProperty("total").GetDecimal()));
         AssertInvoice(await fixture.ReadAsync($"/api/invoices/{id}", tenant));
         AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
 

@@ -11,7 +11,7 @@ namespace Tronee.IntegrationTests.Rentals;
 
 public sealed partial class SampleDepositCheckoutTests
 {
-    private static async Task CheckSampleCashAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
+    private static async Task CheckSamplePaymentsAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
         Guid id, InvoiceBasis.IssueSnapshot issued, long tenantTotal)
     {
         var basis = await ReadUnpaidAsync();
