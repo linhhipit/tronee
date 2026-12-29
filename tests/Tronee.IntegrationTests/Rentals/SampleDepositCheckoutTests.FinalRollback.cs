@@ -65,6 +65,10 @@ public sealed partial class SampleDepositCheckoutTests
                     AND "Status" = 'Pending' AND "Fee" IS NULL AND "ReceiptId" IS NULL AS "Value"
                 FROM "SamplePayoutAttempts" WHERE "DepositId" = {id} AND "AttemptId" = {attemptId}
                 """).SingleAsync());
+            Assert.True(await db.Database.SqlQuery<bool>($"""
+                SELECT "AttemptId" = {attemptId} AND "Revision" = 8 AND "SettledAt" IS NULL AS "Value"
+                FROM "SampleSettlements" WHERE "DepositId" = {id}
+                """).SingleAsync());
             return true;
         });
     }
