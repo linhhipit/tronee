@@ -37,6 +37,12 @@ Khi mất phản hồi, đọc lại chi tiết bằng cùng tài khoản. Nếu
 
 Trong [bộ mô phỏng tiền mặt](invoices.md#kiểm-thử-thanh-toán-mẫu-sau-khi-phát-hành), biên nhận mất khi khởi động lại và hai API đọc vẫn trả `Unpaid`. Với route này, khi khởi động lại máy chủ dùng cùng schema thử, chủ và khách đứng tên vẫn đọc được `Paid` và cùng `paidAt` qua API chi tiết tương ứng.
 
+### Thông báo trong ứng dụng
+
+Lần xác nhận thành công đầu tiên ghi kết quả thanh toán và thông báo trong cùng giao dịch. Chủ đang quản lý và khách đứng tên hóa đơn nhận mỗi người một thông báo `payment-result` trong vai trò tương ứng. Không gửi email. Gửi lại yêu cầu không tạo thêm thông báo. Nếu xác nhận bị từ chối hoặc giao dịch bị hủy, hộp thư giữ nguyên.
+
+Xem [cách mở hóa đơn từ hộp thư](notifications.md) để kiểm tra lại quyền và lấy trạng thái thanh toán. Chỉ xác nhận đã đọc sau khi mở được chi tiết. Không dùng thông báo để tự gửi lại lệnh thanh toán.
+
 ## Lỗi
 
 | HTTP | `code` | Khi nào |
@@ -55,4 +61,4 @@ Trong [bộ mô phỏng tiền mặt](invoices.md#kiểm-thử-thanh-toán-mẫu
 
 [Ca kiểm thử PostgreSQL](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.SampleCash.cs) cấp riêng một mốc phát hành trước khi thử thu tiền. Máy chủ thứ hai dùng cùng cơ sở dữ liệu và được cấp lại mốc đó. Khi thiếu mốc hoặc có yêu cầu QR chưa đóng, dừng xác nhận. Việc lưu mốc lâu dài, xử lý webhook và ghi phí nằm ngoài ca này.
 
-Chạy nhóm `FullyQualifiedName~SampleCash` theo [điều kiện cô lập PostgreSQL](sample-deposit-confirmation.md#chạy-lại-trên-máy-thử). Nhóm gồm ba lượt kiểm route mặc định đóng và sáu lượt trên PostgreSQL. Khi kiểm kết quả, yêu cầu cả chín lượt đều chạy và đạt. Không dùng bộ đọc TRX của luồng thuê vì bộ đó chỉ nhận hai tên ca riêng của luồng thuê.
+Chạy nhóm `FullyQualifiedName~SampleCash` theo [điều kiện cô lập PostgreSQL](sample-deposit-confirmation.md#chạy-lại-trên-máy-thử). Nhóm gồm ba lượt kiểm route mặc định đóng và chín lượt trên PostgreSQL. Các ca bao gồm hóa đơn đã hủy, tổng bằng 0, bản sửa thứ hai, báo có và báo mâu thuẫn không có yêu cầu thanh toán. Khi kiểm kết quả, yêu cầu cả mười hai lượt đều chạy và đạt. Không dùng bộ đọc TRX của luồng thuê vì bộ đó chỉ nhận hai tên ca riêng của luồng thuê.

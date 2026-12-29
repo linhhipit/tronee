@@ -11,6 +11,7 @@ public sealed partial class InvoicePostgresTests
     {
         await using var test = await StartCashAsync();
         var id = await IssueCashAsync(test);
+        var outbox = await OutboxIdsAsync(test);
         var path = $"/{id}/sample-cash";
         var body = new { revision = 1 };
 
@@ -48,6 +49,8 @@ public sealed partial class InvoicePostgresTests
         var unpaid = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.Equal(InvoiceStatus.Unpaid, unpaid.Status);
         Assert.Null(unpaid.PaidAt);
+        Assert.Empty(await PaymentNoticesAsync(test));
+        Assert.Equal(outbox, await OutboxIdsAsync(test));
         Assert.DoesNotContain(unpaid.InvoiceNumber, error.GetRawText(), StringComparison.Ordinal);
         Assert.DoesNotContain(id.ToString(), error.GetRawText(), StringComparison.OrdinalIgnoreCase);
 
@@ -62,6 +65,8 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal("Paid", Text(receipt, "status"));
         var paidAt = receipt.GetProperty("paidAt").GetDateTimeOffset();
         Assert.Equal(test.Rentals.Clock.Now, paidAt);
+        await AssertPaymentNoticesAsync(test, id, paidAt);
+        Assert.Equal(outbox, await OutboxIdsAsync(test));
         Assert.Equal(unpaid with { Status = InvoiceStatus.Paid, PaidAt = paidAt },
             Assert.Single(await test.RowsAsync<InvoiceRow>()));
     }
