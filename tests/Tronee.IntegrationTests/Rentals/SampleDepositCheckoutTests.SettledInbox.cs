@@ -57,6 +57,27 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.True(review.GetProperty("sampleOnly").GetBoolean());
 
             const string unavailable = "notification_target_unavailable";
+            if (revision == 8)
+            {
+                var original = await fixture.QueryAsync(db => db.Database.SqlQuery<DateTimeOffset>($"""
+                    SELECT "SettledAt" AS "Value" FROM "SampleSettlements"
+                    WHERE "DepositId" = {id} AND "ProposalId" = {proposal} AND "Revision" = 8 AND "SettledAt" IS NOT NULL
+                        AND length(current_schema) = 39 AND current_schema ~ '^rental_[0-9a-f]+$'
+                        AND current_setting('search_path') = current_schema::text
+                    """).SingleAsync());
+                var shifted = original.AddSeconds(1);
+                await ChangeSettledAtAsync(original, shifted);
+                try
+                {
+                    await ProblemAsync(await ReceiptRequestAsync(client, confirm, token, new { hint }), 404, unavailable);
+                    Assert.Equal(JsonValueKind.Null, (await ReadAtAsync()).ValueKind);
+                }
+                finally
+                {
+                    await ChangeSettledAtAsync(shifted, original);
+                }
+            }
+
             await ProblemAsync(await ReceiptRequestAsync(client, resolve, other), 404, unavailable);
             await ProblemAsync(await ReceiptRequestAsync(client, confirm, other, new { hint }), 404, unavailable);
             var wrong = new { type = "handover", id };
@@ -88,6 +109,14 @@ public sealed partial class SampleDepositCheckoutTests
                     .Single(item => item.GetProperty("id").GetGuid() == row.Id).GetProperty("readAt");
             }
         }
+
+        async Task ChangeSettledAtAsync(DateTimeOffset from, DateTimeOffset to) =>
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "SampleSettlements" SET "SettledAt" = {to}
+                WHERE "DepositId" = {id} AND "ProposalId" = {proposal} AND "Revision" = 8 AND "SettledAt" = {from}
+                    AND length(current_schema) = 39 AND current_schema ~ '^rental_[0-9a-f]+$'
+                    AND current_setting('search_path') = current_schema::text
+                """)));
 
         async Task<JsonElement> SuccessAsync(string path, string token, object? body = null)
         {

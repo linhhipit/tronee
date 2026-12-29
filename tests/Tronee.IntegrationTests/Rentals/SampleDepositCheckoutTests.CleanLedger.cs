@@ -41,6 +41,11 @@ public sealed partial class SampleDepositCheckoutTests
                 FROM "SamplePayoutAudit" WHERE "DepositId" = {id} ORDER BY "EventOrder"
                 """).ToListAsync();
             Assert.Equal(2 * parts, events.Count);
+            for (var i = 1; i < events.Count; i++)
+            {
+                Assert.True(events[i].EventOrder > events[i - 1].EventOrder);
+                Assert.True(events[i].OccurredAt >= events[i - 1].OccurredAt);
+            }
             foreach (var attempt in attempts)
             {
                 Assert.NotNull(attempt.ReceiptId);
