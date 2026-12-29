@@ -1,11 +1,16 @@
+using System.Text.Json.Serialization;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Features.Contracts;
 
+internal sealed record SamplePayoutAmounts(decimal LandlordReceived, decimal TenantReceived,
+    decimal LandlordRemaining, decimal TenantRemaining);
+
 internal sealed record SampleProposalReview(Guid ContractId, Guid ProposalId, int Revision,
     bool LandlordConfirmed, bool TenantConfirmed, bool LandlordObjected, bool TenantObjected,
-    string ResponseStatus, string InvoiceStatus, string PayoutStatus, bool SampleOnly);
+    string ResponseStatus, string InvoiceStatus, string PayoutStatus, bool SampleOnly,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SamplePayoutAmounts? Amounts);
 
 internal static partial class ContractEndpoints
 {

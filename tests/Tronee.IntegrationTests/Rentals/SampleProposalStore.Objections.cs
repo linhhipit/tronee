@@ -35,9 +35,9 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
 
     public Task<SampleObjectionView?> ObjectAsync(Guid id, Guid proposalId, Guid actor, ContractSide side,
         SampleObjectionInput? input, CancellationToken token) =>
-        WithContractAsync<SampleObjectionView>(id, actor, side, async (tx, contract, held, _) =>
+        WithContractAsync<SampleObjectionView>(id, actor, side, async (tx, contract, balance, _) =>
         {
-            var latest = await ReadOrProposeAsync(tx, contract, held, null, token);
+            var latest = (await ReadOrProposeAsync(tx, contract, balance, null, token))?.Proposal;
             if (latest is null || latest.ProposalId != proposalId ||
                 input is not null && latest.Revision != input.ExpectedRevision)
                 return null;
@@ -100,6 +100,11 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
         if (rows.Any(row => row.LandlordAmount != latest.LandlordAmount || row.TenantAmount != latest.TenantAmount ||
             row.EvidenceReference != latest.EvidenceReference || row.ProposedAt != latest.CreatedAt || row.At > now ||
             row.Actor != (row.Side == nameof(ContractSide.Landlord) ? contract.Source.LandlordUserId : contract.PrimaryTenantUserId)))
+            return null;
+
+        // An objection blocks subsequent confirmations. The fixture clock can give both writes the same timestamp.
+        var firstObjection = rows.Where(row => row.Objected).Min(row => (DateTimeOffset?)row.At);
+        if (firstObjection.HasValue && rows.Any(row => !row.Objected && row.At > firstObjection.Value))
             return null;
 
         return new(now, rows.Where(row => !row.Objected).Select(row => row.Side).ToHashSet(StringComparer.Ordinal),

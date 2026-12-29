@@ -19,6 +19,8 @@ public sealed partial class SampleDepositCheckoutTests
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ConfirmationSchema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ObjectionSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ReceiptSchema));
+        var history = new SamplePayoutHistory([]);
         WebApplication? host = null;
 
         async Task<HttpClient> RestartAsync()
@@ -30,7 +32,7 @@ public sealed partial class SampleDepositCheckoutTests
                 services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
                 services.AddScoped<INotificationTargetAccess, SampleProposalTargets>();
                 services.AddScoped(provider =>
-                    ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History));
+                    ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History, history));
                 services.AddScoped<ISampleProposalStore>(provider => provider.GetRequiredService<SampleProposalStore>());
                 services.AddScoped<ISampleConfirmationStore>(provider => provider.GetRequiredService<SampleProposalStore>());
                 services.AddScoped<ISampleObjectionStore>(provider => provider.GetRequiredService<SampleProposalStore>());
@@ -88,6 +90,20 @@ public sealed partial class SampleDepositCheckoutTests
             $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
         using (var client = await RestartAsync())
             await CheckProposalMissingAsync(fixture, sample, client, owner, tenant);
+
+        // Restore only the fixture link removed above, then repeat the loss check after partial payouts.
+        Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
+            $"""INSERT INTO "SampleAccepted" ("RentalRequestId", "TransactionId") VALUES ({id}, {key.TransactionId})""")));
+        using (var client = await RestartAsync())
+            history = await SeedReceiptsAsync(fixture, sample, client, owner, tenant);
+        await CheckReceiptFloorsAsync(fixture, sample, RestartAsync, owner, tenant);
+        using (var client = await RestartAsync())
+            await CheckReceiptGuardAsync(fixture, sample, client, owner, tenant);
+
+        Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
+            $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
+        using (var client = await RestartAsync())
+            await CheckReceiptUnavailableAsync(fixture, sample, client, owner, tenant, 6);
         await host!.StopAsync();
     }
 }

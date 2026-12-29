@@ -31,8 +31,20 @@ internal static partial class ContractEndpoints
         if (!await queries.CanSeeAsync(side, actor, id, token))
             return NotFound();
 
-        var result = await store.ExecuteAsync(id, actor, side, input, token);
-        if (result is null)
+        var outcome = await store.ExecuteAsync(id, actor, side, input, token);
+        if (input is not null && side == ContractSide.Landlord && outcome?.Minimum is { } minimum)
+        {
+            var title = FormattableString.Invariant(
+                $"Phần chủ tối thiểu {minimum.Landlord:0.##} đồng, phần khách tối thiểu {minimum.Tenant:0.##} đồng.");
+            return Results.Problem(statusCode: 409, title: title, extensions: new Dictionary<string, object?>
+            {
+                ["code"] = "contract_proposal_below_minimum",
+                ["landlordMinimum"] = minimum.Landlord,
+                ["tenantMinimum"] = minimum.Tenant
+            });
+        }
+
+        if (outcome?.Proposal is not { } result)
             return input is null ? NotFound() :
                 IdentityEndpoints.Problem(409, "contract_proposal_unavailable", "Không thể lập đề xuất chia cọc vào lúc này.");
 

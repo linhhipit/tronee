@@ -1,12 +1,18 @@
 # Từ trả phòng đến tất toán cọc
 
-**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Trên `TestServer` riêng có đủ ba dịch vụ mẫu, chủ và khách còn có thể [phản đối bản hiện hành](sample-deposit-objections.md) trước khi chi.
+**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trên `TestServer` riêng trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Trên `TestServer` riêng có đủ ba dịch vụ mẫu, chủ và khách còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả khi sổ mẫu đã ghi nhận một phần cọc.
 
 Chỉ cần một bên phản đối, GET `confirmations` vẫn giữ hai cờ xác nhận đã ghi, còn POST `confirmations` của cả hai bên trả 409 `contract_confirmation_unavailable`, kể cả khi phát lại. Hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Bản mới không kế thừa xác nhận hay phản đối.
 
-Trong bộ thử trên, [GET trạng thái đề xuất mẫu](sample-proposal-review.md) trả phản hồi của hai bên và tình trạng hóa đơn cho cùng một bản. `payoutStatus` luôn là `NotStarted` vì bộ thử chưa có dòng chi.
+## Đã nhận một phần trong bộ thử
 
-HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin, tranh chấp hóa đơn, phản đối khi đang chi, yêu cầu chi hay đọc tiến độ chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
+Trên `TestServer` trong `Testing` có đủ ba dịch vụ mẫu, [GET trạng thái đề xuất mẫu](sample-proposal-review.md) trả phản hồi, tình trạng hóa đơn và `payoutStatus` cho cùng một bản. Chưa có chứng từ chi mẫu thì API trả `NotStarted` và 11 trường. Khi đã nhận một phần, API trả `PartiallyPaid` và thêm `amounts` gồm số đã nhận và còn lại của từng bên. Sổ chỉ ghi chứng từ mẫu thành công đã ghim và đối chiếu trong schema thử, không có dòng ngân hàng đi.
+
+Khi một bên phản đối sau khi đã nhận một phần, GET `review` của cả hai bên trả `responseStatus` là `Disputed`. Trên cùng phiên bản, `payoutStatus` vẫn là `PartiallyPaid`, cả bốn số trong `amounts` giữ nguyên. Các xác nhận cũ chỉ còn giá trị lịch sử. Cả hai bên đều không thể xác nhận lại bản đó.
+
+Chủ chia **tổng cọc gốc**, kể cả phần đã nhận. Nếu bản mới dành cho một bên ít hơn số đã nhận, POST trả 409 `contract_proposal_below_minimum`. Phản hồi lỗi trả cả `landlordMinimum` và `tenantMinimum`. Đúng bằng mức tối thiểu là hợp lệ. [Các ca PAY-13](sample-payout-cases.md) mô tả cả luồng đầy đủ. Bộ thử này chưa hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hoặc quyết định của tòa.
+
+HTTP không cho tạo chứng từ, duyệt chi, yêu cầu chi, xử lý qua Admin, tranh chấp hóa đơn hay phản đối khi đang chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
 
 ## Web đọc được gì khi trả phòng?
 
@@ -40,7 +46,7 @@ Nếu cả số cọc dự kiến và số thực giữ đều được xác nh�
 
 ## Quy tắc cần triển khai cho Web và đối soát
 
-Theo [mục 8](../business-flow.md#giữ-và-tất-toán-cọc) và D57-190 ngày 29/12/2026, các yêu cầu dưới đây là tiêu chí nghiệp vụ cho luồng đầy đủ. Mô phỏng chưa cung cấp quy trình Admin, sổ chi riêng hay kết nối chi thật.
+Theo [mục 8](../business-flow.md#giữ-và-tất-toán-cọc) và D57-190 ngày 29/12/2026, các yêu cầu dưới đây là tiêu chí nghiệp vụ cho luồng đầy đủ. Mô phỏng chưa cung cấp quy trình Admin hay kết nối chi thật.
 
 - **PAY-13.** Chỉ Admin có quyền mới được duyệt chi riêng phần không tranh chấp sau khi hai bên cùng xác nhận việc chi riêng, người nhận và số tiền. Kiểm lại mọi hóa đơn còn hiệu lực trước khi chi. Giữ phần tranh chấp. Khách có thể phản đối hóa đơn của mình kèm lý do để Admin xem xét.
 - **Đề xuất sau khi đã chi riêng.** Hiển thị tổng quyền hưởng từng bên, số đã nhận, số còn phải chi, phần tranh chấp và lệnh chưa rõ kết quả. Trừ mỗi chứng từ đúng một lần, kể cả khoản hoàn theo phụ lục và khoản đã chi cho chủ. Ví dụ khách được hưởng 3 triệu đồng, đã nhận 1 triệu thì còn 2 triệu. Nếu ấn định dưới 1 triệu, từ chối ngay khi lập và báo mức tối thiểu của khách là 1 triệu. Không tự thu hồi hoặc bù trừ.
@@ -55,6 +61,6 @@ Với PAY-27, thử riêng chủ và khách phản đối sau khi bắt đầu c
 
 Kiểm [từng khoản chi mẫu](../../tests/Tronee.UnitTests/Payments/PayoutDisputeTests.cs) bằng `--filter FullyQualifiedName~PayoutDisputeTests`. Khi có phản đối, ngừng tạo lệnh mới và giữ dữ liệu để đối soát lệnh đã gửi. Một khoản thành công không đủ để hiển thị toàn bộ đề xuất đã tất toán. Các mô phỏng hiện chỉ giữ dữ liệu trong bộ nhớ.
 
-Trong bộ thử kết hợp, chủ và khách đang đứng tên có thể phản đối khi lệnh đang xử lý. Mỗi bên phải nêu lý do. Hệ thống giữ thời điểm và lý do ban đầu khi nhận lại cùng yêu cầu. Mỗi lần ghi lệnh cần đọc đề xuất hiện hành dưới khóa hợp đồng. Để xác nhận đủ tiền, từng phần của chứng từ phải khớp mã phần chi, mã lần thử thành công, người nhận và số tiền trong sổ mẫu. Chưa hỗ trợ rút phản đối, khôi phục sổ sau khi khởi động lại hay tự động tra cứu nhà cung cấp.
+Trong mô phỏng nội bộ kết hợp sổ chi với bàn giao, chủ và khách đang đứng tên có thể phản đối khi lệnh đang xử lý. Mỗi bên phải nêu lý do. Hệ thống giữ thời điểm và lý do ban đầu khi nhận lại cùng yêu cầu. Mỗi lần ghi lệnh cần đọc đề xuất hiện hành dưới khóa hợp đồng. Để xác nhận đủ tiền, từng phần của chứng từ phải khớp mã phần chi, mã lần thử thành công, người nhận và số tiền trong sổ mẫu. Chưa hỗ trợ rút phản đối, khôi phục sổ sau khi khởi động lại hay tự động tra cứu nhà cung cấp.
 
 Sau khi ghi lệnh đầu tiên, đề xuất mẫu chỉ nhận các lệnh tiếp theo từ cùng sổ. Mở một sổ trống khác cho đề xuất đang xử lý sẽ bị chặn. Đối soát vẫn phải dùng sổ ban đầu. Khi lưu bền cần bảo toàn liên kết này cùng định danh giao dịch qua từng lần khởi động.

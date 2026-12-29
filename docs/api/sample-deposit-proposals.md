@@ -12,7 +12,7 @@ Gửi `Authorization: Bearer <token>`. Dùng UUID hợp đồng làm `id`. Khôn
 | `GET /api/landlord/contracts/{id:guid}/sample-deposit-proposals` | Cùng chủ trọ có quyền quản lý |
 | `GET /api/contracts/{id:guid}/sample-deposit-proposals` | Người thuê có quyền `Tenant` đang đứng tên hợp đồng (`Current`) |
 
-Khách cũ (`Former`) không được xem đề xuất. Chỉ dùng hợp đồng mẫu có một chủ, một khách, không có phụ lục và chưa có dòng chi. Cọc phải ở trạng thái `Held` với chứng cứ gốc. Hợp đồng phải có [mốc trả phòng](sample-return.md) và đã phát hành đầy đủ hóa đơn, kể cả hóa đơn cuối. Phát hành hóa đơn không đồng nghĩa với đã thu tiền.
+Khách cũ (`Former`) không được xem đề xuất. Chỉ dùng hợp đồng mẫu có một chủ, một khách, không có phụ lục và không có dòng ngân hàng đi. Cọc phải ở trạng thái `Held` với chứng cứ gốc. Hợp đồng phải có [mốc trả phòng](sample-return.md) và đã phát hành đầy đủ hóa đơn, kể cả hóa đơn cuối. Phát hành hóa đơn không đồng nghĩa với đã thu tiền.
 
 ## Chủ gửi đề xuất
 
@@ -31,10 +31,10 @@ Gửi POST với `Content-Type: application/json`. Body là một đối tượn
 |---|---|
 | `requestId` | UUID khác UUID toàn số 0. Tạo một lần cho mỗi yêu cầu mới và giữ lại để thử lại. |
 | `expectedRevision` | Số nguyên từ 0. Gửi 0 khi lập bản đầu tiên. Khi sửa, gửi đúng `revision` của bản đã đọc. |
-| `landlordAmount` | Số thập phân không âm, tối đa hai chữ số sau dấu thập phân. Phần của chủ không được vượt số cọc đang giữ. Máy chủ tính `tenantAmount` bằng cọc đang giữ trừ phần của chủ. |
+| `landlordAmount` | Số JSON không âm, tối đa hai chữ số sau dấu thập phân. Dạng số mũ có `e` hoặc `E` bị từ chối với HTTP 400 trước khi kiểm mức tối thiểu. Gửi tổng quyền hưởng của chủ, tối đa bằng cọc gốc. Máy chủ tính `tenantAmount` bằng cọc gốc trừ `landlordAmount`. |
 | `evidenceReference` | Khi phần của chủ bằng 0, bắt buộc gửi `null`. Khi lớn hơn 0, gửi tiền tố chính xác `fixture/` rồi 1–80 ký tự ASCII thuộc `A-Z`, `a-z`, `0-9`, `_` hoặc `-`. |
 
-Không gửi chứng từ thật, thông tin cá nhân, mã người nhận hay phần tiền của khách. Ví dụ sửa bản 1 để đề xuất trả toàn bộ cọc cho khách
+Không gửi chứng từ thật, thông tin cá nhân, mã người nhận hay phần tiền của khách. Ví dụ dưới đây sửa bản 1 để đề xuất trả toàn bộ cọc cho khách khi chủ chưa nhận khoản nào.
 
 ```json
 {
@@ -47,7 +47,7 @@ Không gửi chứng từ thật, thông tin cá nhân, mã người nhận hay 
 
 ## Đọc kết quả và thử lại
 
-POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết quả của yêu cầu đầu tiên khi đang giữ 2.000.000 đồng
+POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết quả của yêu cầu đầu tiên với cọc gốc 2.000.000 đồng
 
 ```json
 {
@@ -65,8 +65,28 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 
 - GET trả một đối tượng là bản mới nhất. Khi tải lại, dùng `revision` của bản này cho lần sửa tiếp theo. `createdAt` là thời điểm tạo bản theo UTC.
 - POST với nội dung thay đổi và phiên bản khớp tạo bản mới, tăng `revision`. Web hiển thị “Chờ tất toán” và ghi rõ đây là đề xuất mẫu. Thao tác này giữ nguyên thanh toán và cọc `Held`, không phê duyệt, khấu trừ, hoàn hay chi tiền.
-- Nếu mất phản hồi, gửi lại đúng hợp đồng và cả bốn giá trị ban đầu. Cùng `requestId` và cùng nội dung trả lại bản gốc, kể cả khi đã có bản mới hơn. Không tạo bản hay gửi thông báo lần nữa. Dùng GET để tránh ghi đè bản mới trên màn hình bằng kết quả phát lại.
+- Nếu mất phản hồi, gửi lại đúng hợp đồng và cả bốn giá trị ban đầu. Phát lại đúng `requestId`, `expectedRevision`, số tiền và tham chiếu trả lại bản gốc, kể cả khi đã có bản mới hơn hoặc mức tối thiểu đã thay đổi. Không tạo bản hay gửi thông báo lần nữa. Dùng GET để tránh ghi đè bản mới trên màn hình bằng kết quả phát lại.
 - Với `requestId` mới, nếu `expectedRevision` khớp bản mới nhất và cả số tiền lẫn tham chiếu đều giống bản đó, POST trả bản hiện hành, không tăng phiên bản và không phát lại thông báo.
+
+## Sửa đề xuất khi đã nhận một phần
+
+Trong `Testing`, POST đề xuất dùng `ISampleProposalStore` để kiểm mức tối thiểu. Để mở thêm GET `review`, bộ thử cần đăng ký cả `ISampleConfirmationStore` và `ISampleObjectionStore`. Sổ trong schema thử chỉ tính những chứng từ mẫu thành công đã ghim và đối chiếu. Không có HTTP tạo chứng từ, duyệt hay chi tiền. Xem [các ca PAY-13](sample-payout-cases.md) để đối chiếu cách tính. Bộ thử này không hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hay ngoại lệ theo quyết định của tòa.
+
+Mỗi bản mới phải chia đủ **cọc gốc**. Phần của từng bên phải lớn hơn hoặc bằng số bên đó đã nhận. Ví dụ với bản 1 ở trên, chủ đã nhận 100.000 đồng và khách đã nhận 600.000 đồng. Dù còn giữ 1.300.000 đồng, tổng đề xuất vẫn là 2.000.000 đồng. Chủ có thể nhập từ 100.000 đến 1.400.000 đồng, kể cả hai đầu mút.
+
+Nếu chủ gửi yêu cầu mới đúng phiên bản nhưng đề nghị phần mình là 1.500.000 đồng, khách chỉ được 500.000 đồng. POST trả HTTP 409 và không tạo bản mới. Ví dụ các trường liên quan trong `ProblemDetails` (lời văn của `title` chỉ để minh họa)
+
+```json
+{
+  "status": 409,
+  "code": "contract_proposal_below_minimum",
+  "title": "Phần chủ tối thiểu 100000 đồng, phần khách tối thiểu 600000 đồng.",
+  "landlordMinimum": 100000,
+  "tenantMinimum": 600000
+}
+```
+
+`title` nêu cả hai mức tối thiểu. Web dùng hai trường số để hiển thị giới hạn, không tách số từ tiêu đề. Tải lại đề xuất và [trạng thái cùng bản](sample-proposal-review.md), giữ nội dung đang sửa để chủ xem lại. Khi chủ sửa và gửi lại, dùng `requestId` mới và `expectedRevision` hiện hành. Không tự điều chỉnh phân bổ, thu hồi hoặc bù trừ.
 
 ## Mở từ thông báo Q15
 
@@ -84,7 +104,8 @@ Sau phản đối đầu tiên, GET `confirmations` giữ lịch sử xác nhậ
 | 401 | `contract_sign_in_required` | Đăng nhập lại. |
 | 403 | `contract_action_forbidden` | Kiểm tra quyền theo route. Chỉ chủ được gửi đề xuất. |
 | 404 | `contract_not_found` | Hợp đồng ngoài phạm vi. GET cũng trả 404 khi chưa có đề xuất hoặc khi mất chứng từ thu cọc gốc, kể cả khi đã có đề xuất. Không dùng 404 để suy ra quyền tạo bản đầu tiên. |
-| 409 | `contract_proposal_unavailable` | Kiểm tra điều kiện lập đề xuất, việc dùng lại `requestId` với nội dung khác hoặc `expectedRevision` đã cũ cho yêu cầu mới. Đọc lại bản mới nhất và để chủ xem lại trước khi gửi yêu cầu mới. |
+| 409 | `contract_proposal_below_minimum` | Phần của chủ hoặc khách thấp hơn số đã nhận. Hiển thị cả `landlordMinimum` và `tenantMinimum`. |
+| 409 | `contract_proposal_unavailable` | Không đủ điều kiện, chứng từ không khớp, dùng lại `requestId` với nội dung hoặc `expectedRevision` khác, hoặc yêu cầu mới sai phiên bản. Các lỗi này vẫn trả mã này dù số tiền dưới mức tối thiểu. Đọc lại bản mới nhất và để chủ xem lại trước khi gửi yêu cầu mới. |
 | 429 | `auth_rate_limited` | Chờ số giây trong `Retry-After` nếu có rồi thử lại với cùng yêu cầu. |
 
 POST dùng chung giới hạn ghi theo IP với thao tác trả phòng mẫu, tối đa 40 yêu cầu trong mỗi cửa sổ cố định một phút, không xếp hàng. Lần thử lại cũng tính vào giới hạn.
