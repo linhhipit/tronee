@@ -33,6 +33,10 @@ Ví dụ phản hồi HTTP 200 cho hóa đơn `8ac069cc-f3e2-4477-a1ea-59c7b5957
 
 Máy chủ ghi `Paid` cùng thời điểm xác nhận `paidAt` theo UTC, giữ nguyên phiên bản và các dòng hóa đơn. Gửi lại cùng yêu cầu cho phiên bản đã xác nhận mẫu trả HTTP 200 với cùng biên nhận, kể cả `paidAt`. Phiên bản cũ vẫn bị từ chối dù hóa đơn đã trả.
 
+Khi mất phản hồi, đọc lại chi tiết bằng cùng tài khoản. Nếu cần gửi lại, chỉ dùng đúng mã và phiên bản ban đầu. Khi chưa rõ kết quả, không yêu cầu khách giao tiền lần nữa.
+
+Trong [bộ mô phỏng tiền mặt](invoices.md#kiểm-thử-thanh-toán-mẫu-sau-khi-phát-hành), biên nhận mất khi khởi động lại và hai API đọc vẫn trả `Unpaid`. Với route này, khi khởi động lại máy chủ dùng cùng schema thử, chủ và khách đứng tên vẫn đọc được `Paid` và cùng `paidAt` qua API chi tiết tương ứng.
+
 ### Thông báo trong ứng dụng
 
 Lần xác nhận thành công đầu tiên ghi kết quả thanh toán và thông báo trong cùng giao dịch. Chủ đang quản lý và khách đứng tên hóa đơn nhận mỗi người một thông báo `payment-result` trong vai trò tương ứng. Không gửi email. Gửi lại yêu cầu không tạo thêm thông báo. Nếu xác nhận bị từ chối hoặc giao dịch bị hủy, hộp thư giữ nguyên.
