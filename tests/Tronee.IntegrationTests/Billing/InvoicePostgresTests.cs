@@ -198,9 +198,9 @@ public sealed partial class InvoicePostgresTests
 
         /// <summary>A signed contract for two people in a room that charges for power by meter and waste by person.</summary>
         public static async Task<InvoiceTest> StartAsync(DateOnly start, DateOnly end, decimal rent = 4_000_000, bool wasteFirst = false,
-            bool whole = false, string? at = null)
+            bool whole = false, string? at = null, Action<IServiceCollection>? configure = null)
         {
-            var test = new InvoiceTest(await RentalPostgresFixture.StartAsync());
+            var test = new InvoiceTest(await RentalPostgresFixture.StartAsync(configure: configure));
             try
             {
                 if (at is not null)
