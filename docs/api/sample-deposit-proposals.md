@@ -72,6 +72,8 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 
 Mỗi bản mới tạo một thông báo `DepositProposed` cho chủ trọ và một cho khách đang đứng tên. Khi mở [thông báo](notifications.md), dùng `workspace` từ `resolve` để chọn GET tương ứng ở trên. Với `kind` là `deposit-proposed` và `hint.type` là `deposit`, dùng `hint.id` làm mã hợp đồng. GET luôn đọc bản mới nhất, kể cả khi thông báo được tạo cho bản trước. Chỉ gửi `confirm-opened` sau khi GET thành công và đã hiển thị đề xuất.
 
+Khi cả hai dịch vụ mẫu được bật, mỗi bên có thể [xác nhận riêng](sample-deposit-confirmations.md) theo `proposalId` và `revision`. Bản mới cần hai xác nhận mới. Cọc vẫn ở `Held` ngay cả khi đã đủ xác nhận.
+
 ## Lỗi và giới hạn
 
 | HTTP | `code` | Cách xử lý trên Web |

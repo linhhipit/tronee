@@ -10,8 +10,8 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.IntegrationTests.Rentals;
 
 // Only the private rental fixture owns these tables. No payment instructions are produced here.
-internal sealed class SampleProposalStore(ContractTransactions transactions, TroneeDbContext db, TimeProvider clock,
-    SampleDepositFund fund, CreditBindingKey key, CreditSourceHistory history) : ISampleProposalStore
+internal sealed partial class SampleProposalStore(ContractTransactions transactions, TroneeDbContext db, TimeProvider clock,
+    SampleDepositFund fund, CreditBindingKey key, CreditSourceHistory history) : ISampleProposalStore, ISampleConfirmationStore
 {
     internal const string Schema = """
         CREATE TABLE "SampleProposals" (
@@ -40,13 +40,20 @@ internal sealed class SampleProposalStore(ContractTransactions transactions, Tro
         );
         """;
 
-    public async Task<SampleProposalView?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
-        SampleProposalInput? input, CancellationToken token)
+    public Task<SampleProposalView?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
+        SampleProposalInput? input, CancellationToken token) =>
+        WithContractAsync<SampleProposalView>(id, actor, side, (tx, contract, held) =>
+            input is not null && (side != ContractSide.Landlord || input.LandlordAmount > held)
+                ? Task.FromResult<SampleProposalView?>(null)
+                : ReadOrProposeAsync(tx, contract, held, input, token), token);
+
+    private async Task<T?> WithContractAsync<T>(Guid id, Guid actor, ContractSide side,
+        Func<IContractTransaction, RentalContract, decimal, Task<T?>> action, CancellationToken token) where T : class
     {
-        if (id != key.DepositId || actor == Guid.Empty || (input is not null && side != ContractSide.Landlord))
+        if (id != key.DepositId || actor == Guid.Empty)
             return null;
 
-        return await transactions.TransactLockedAsync<SampleProposalView?>(id, async (tx, request) =>
+        return await transactions.TransactLockedAsync<T?>(id, async (tx, request) =>
         {
             if (request.Status != RentalRequestStatus.Accepted ||
                 tx.Contract is not { Session.Stage: SigningStage.Completed, PhysicalReturn: not null } contract ||
@@ -58,12 +65,12 @@ internal sealed class SampleProposalStore(ContractTransactions transactions, Tro
                 return null;
 
             var held = contract.ExpectedHeldDepositAmount;
-            if (held <= 0 || input?.LandlordAmount > held || !await HasCreditAsync(tx, held, token) ||
+            if (held <= 0 || !await HasCreditAsync(tx, held, token) ||
                 !await HasInvoicesAsync(contract, token))
                 return null;
 
-            return await ReadOrProposeAsync(tx, contract, held, input, token);
-        }, token, onHistoryMismatch: _ => Task.FromResult<SampleProposalView?>(null), requireMatchingDeadline: true);
+            return await action(tx, contract, held);
+        }, token, onHistoryMismatch: _ => Task.FromResult<T?>(null), requireMatchingDeadline: true);
     }
 
     private async Task<bool> HasCreditAsync(IContractTransaction tx, decimal held, CancellationToken token)

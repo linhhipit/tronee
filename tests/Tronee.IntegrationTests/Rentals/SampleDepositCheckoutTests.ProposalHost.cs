@@ -17,6 +17,7 @@ public sealed partial class SampleDepositCheckoutTests
         SampleDepositFund fund, string owner, string tenant)
     {
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ConfirmationSchema));
         WebApplication? host = null;
 
         async Task<HttpClient> RestartAsync()
@@ -27,8 +28,10 @@ public sealed partial class SampleDepositCheckoutTests
             {
                 services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
                 services.AddScoped<INotificationTargetAccess, SampleProposalTargets>();
-                services.AddScoped<ISampleProposalStore>(provider =>
+                services.AddScoped(provider =>
                     ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History));
+                services.AddScoped<ISampleProposalStore>(provider => provider.GetRequiredService<SampleProposalStore>());
+                services.AddScoped<ISampleConfirmationStore>(provider => provider.GetRequiredService<SampleProposalStore>());
             });
             await host.StartAsync();
             var options = host.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>();
@@ -45,7 +48,7 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckProposalsAsync(fixture, sample, RestartAsync, owner, tenant);
         using (var client = await RestartAsync())
         {
-            await CheckProposalRaceAsync(fixture, sample, client, owner);
+            await CheckConfirmationResetAsync(fixture, sample, client, owner, tenant);
             await CheckProposalHistoryAsync(fixture, sample, client, owner, tenant);
         }
         using (var client = await RestartAsync())
@@ -57,6 +60,10 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(6, recipients.Count);
         Assert.Equal(3, recipients.Count(id => id == sample.Owner.Id));
         Assert.Equal(3, recipients.Count(id => id == sample.Tenant.Id));
+
+        using (var client = await RestartAsync())
+            await CheckConfirmationGuardAsync(fixture, sample, client, owner);
+        await CheckConfirmationsAsync(fixture, sample, RestartAsync, owner, tenant);
 
         var key = sample.Key;
         var id = key.DepositId;
