@@ -20,6 +20,8 @@ public sealed partial class HandoverApprovalTests
         Assert.Null(await service.DisputeAsync(f.Id, Guid.NewGuid(), actor, "Incorrect deduction"));
         AssertStage(SettlementStage.Processing, await service.EvaluateAsync(f.Id));
 
+        // A historical approver does not represent either current party.
+        Assert.Null(await service.DisputeAsync(f.Id, id, f.Other, "Incorrect deduction"));
         Assert.Null(await service.DisputeAsync(f.Id, id, actor));
         Assert.Null(await service.DisputeAsync(f.Id, id, actor, "  "));
         AssertStage(SettlementStage.Processing, await service.EvaluateAsync(f.Id));

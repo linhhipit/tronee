@@ -219,7 +219,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
         {
             var proposal = contract.CurrentProposal;
             if (proposal?.Id != proposalId || proposal.ReconciledReference is not null ||
-                !proposal.RequiredApprovers.Contains(actor))
+                !proposal.RequiredApprovers.Contains(actor) || (proposal.Processing && !contract.IsCurrentParty(actor)))
             {
                 return false;
             }

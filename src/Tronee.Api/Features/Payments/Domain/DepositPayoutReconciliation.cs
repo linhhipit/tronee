@@ -31,6 +31,7 @@ internal sealed class DepositPayoutReconciliation
     private DepositPayoutReconciliation(Guid depositId, Guid proposalId) =>
         (this.depositId, this.proposalId) = (depositId, proposalId);
 
+    internal bool RequiresContract { get; private set; }
     private bool newAttemptsSuspended;
 
     // PAY-27 keeps existing attempts available for lookup, including after an inconclusive report.
@@ -43,6 +44,14 @@ internal sealed class DepositPayoutReconciliation
     // Even a complete PAY-13 allocation says nothing about the disputed remainder.
     internal bool AllocationComplete => !RequiresReview &&
         Attempts.Count(x => x.Status == PayoutStatus.Succeeded) == approved.Count;
+
+    internal static DepositPayoutReconciliation? OpenForContract(Guid depositId, Guid proposalId, decimal reserved,
+        IReadOnlyList<ApprovedPayout>? parts, bool financiallyBlocked)
+    {
+        var ledger = Open(depositId, proposalId, reserved, parts, financiallyBlocked);
+        if (ledger is not null) ledger.RequiresContract = true;
+        return ledger;
+    }
 
     internal static DepositPayoutReconciliation? Open(Guid depositId, Guid proposalId, decimal reserved,
         IReadOnlyList<ApprovedPayout>? parts, bool financiallyBlocked)
@@ -68,7 +77,7 @@ internal sealed class DepositPayoutReconciliation
     // contract lock. A separate PAY-13 share is not a full contract payout.
     internal PayoutChange RecordContractAttempt(RentalContract contract, PayoutAttempt attempt, bool financiallyBlocked)
     {
-        if (contract.Source.DepositId != depositId || contract.Status != RentalContractStatus.Completed ||
+        if (!RequiresContract || contract.Source.DepositId != depositId || contract.Status != RentalContractStatus.Completed ||
             contract.CurrentProposal is not { Processing: true } proposal || proposal.Id != proposalId ||
             proposal.Allocations.Count != approved.Count ||
             !approved.Values.Select(p => new DepositAllocation(p.RecipientId, p.Amount)).ToHashSet()
@@ -78,10 +87,13 @@ internal sealed class DepositPayoutReconciliation
         if (proposal.IsDisputed || proposal.ReconciledReference is not null)
             SuspendNewAttempts();
 
-        return RecordAttempt(attempt, financiallyBlocked);
+        return Register(attempt, financiallyBlocked);
     }
 
-    internal PayoutChange RecordAttempt(PayoutAttempt attempt, bool financiallyBlocked)
+    internal PayoutChange RecordAttempt(PayoutAttempt attempt, bool financiallyBlocked) =>
+        RequiresContract ? PayoutChange.Blocked : Register(attempt, financiallyBlocked);
+
+    private PayoutChange Register(PayoutAttempt attempt, bool financiallyBlocked)
     {
         if (financiallyBlocked || RequiresReview)
             return PayoutChange.Blocked;

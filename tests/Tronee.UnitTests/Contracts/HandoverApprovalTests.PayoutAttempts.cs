@@ -12,7 +12,7 @@ public sealed partial class HandoverApprovalTests
     {
         var (f, service, _, id) = await ApprovedAsync(split: true);
         var parts = await StartSplitPayoutAsync(f, service, id);
-        var ledger = Assert.IsType<DepositPayoutReconciliation>(DepositPayoutReconciliation.Open(
+        var ledger = Assert.IsType<DepositPayoutReconciliation>(DepositPayoutReconciliation.OpenForContract(
             f.Input.DepositId, id, f.Input.DepositAmount, parts, financiallyBlocked: false));
         var sent = new PayoutAttempt(f.Input.DepositId, id, parts[0], Guid.NewGuid());
         var next = new PayoutAttempt(f.Input.DepositId, id, parts[1], Guid.NewGuid());
@@ -22,6 +22,7 @@ public sealed partial class HandoverApprovalTests
         var disputed = Assert.IsType<HandoverView>(await service.DisputeAsync(f.Id, id, actor, "Incorrect deduction"));
         Assert.Equal(SettlementStage.Disputed, disputed.Settlement);
         Assert.Equal(RentalContractStatus.Completed, disputed.ContractStatus);
+        Assert.Equal(PayoutChange.Blocked, ledger.RecordAttempt(next, financiallyBlocked: false));
         Assert.Equal(PayoutChange.Blocked, await RecordLockedAsync(f, ledger, next));
         Assert.Equal(PayoutChange.Replay, await RecordLockedAsync(f, ledger, sent));
         Assert.Equal(new PayoutObservation(sent, PayoutStatus.Pending, null), Assert.Single(ledger.Attempts));
@@ -51,7 +52,7 @@ public sealed partial class HandoverApprovalTests
         var parts = await StartSplitPayoutAsync(f, service, id);
         var depositId = differentDeposit ? Guid.NewGuid() : f.Input.DepositId;
         var proposalId = differentDeposit ? id : Guid.NewGuid();
-        var other = Assert.IsType<DepositPayoutReconciliation>(DepositPayoutReconciliation.Open(
+        var other = Assert.IsType<DepositPayoutReconciliation>(DepositPayoutReconciliation.OpenForContract(
             depositId, proposalId, f.Input.DepositAmount, parts, financiallyBlocked: false));
         var attempt = new PayoutAttempt(depositId, proposalId, parts[0], Guid.NewGuid());
 
