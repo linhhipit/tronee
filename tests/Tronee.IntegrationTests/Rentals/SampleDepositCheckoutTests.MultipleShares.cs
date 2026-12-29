@@ -6,7 +6,7 @@ public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task CheckMultipleSharesAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
         string owner, string tenant, SamplePayoutHistory history, Func<SamplePayoutHistory, Task<HttpClient>> restart,
-        Func<Func<SampleProposalStore, Task<bool>>, Task<bool>> run)
+        Func<Func<SampleProposalStore, Task<bool>>, Task<bool>> run, PayoutPath path)
     {
         using var setup = await restart(history);
         var id = sample.Key.DepositId;
@@ -91,6 +91,6 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckMultiReadAsync(fixture, sample, restored, owner, tenant, proposal, 750_000m, 1_500_000m, null, 0m);
         await CheckMultiClockAsync(fixture, sample, restored, owner, tenant, now, () => Register(second));
         await CheckMultiLedgerAsync(fixture, sample, proposal, first.AttemptId, second.AttemptId);
-        await CheckSettlementAsync(fixture, sample, owner, tenant, proposal, history, restart, run);
+        await CheckSettlementAsync(fixture, sample, owner, tenant, proposal, history, restart, run, path);
     }
 }

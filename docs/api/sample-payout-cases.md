@@ -50,6 +50,16 @@ Khi khởi động lại mà thiếu báo cáo độc lập của lệnh cuối,
 
 [Đối chiếu sổ cuối](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.FinalLedger.cs) phải có 5 lần thử gồm 1 lần thất bại trên bản 6 và 4 lần thành công trên bản 8. Tổng phí Tronee chịu là 1.000 đồng, kể cả 300 đồng của lần thất bại. Tính cả chứng từ từ các bản trước, có đúng 7 chứng từ tổng cộng 8.000.000 đồng và không có dòng ngân hàng đi.
 
+### Chia lại ở bản 9 sau khi khách phản đối
+
+Ca `FinalRetryCanResplitAfterTenantObjection` chỉ chạy trong `Testing`. Tách nhánh ngay sau bước 1 của ca tất toán bản 8, khi chủ đã nhận 3.000.000 đồng và khách đã nhận 1.500.000 đồng.
+
+1. Lệnh cuối A cho khách 3.500.000 đồng được xác minh `Failed`. Thử lại bằng mã B cho cùng phần chi. Khi B còn `Pending`, [kiểm tra liên kết lệnh cuối](sample-payout-attempts.md#thử-lại-lệnh-cuối-và-chia-lại-ở-bản-9) rồi cho khách phản đối bản 8. Dừng lệnh mới và tiếp tục tra cứu B.
+2. Khi B cũng `Failed`, cả hai lần thử đều không tạo chứng từ. Hợp đồng giữ `Completed` từ lúc ghi A, cọc vẫn `Held`. Khách còn nhận 3.500.000 đồng theo bản 8.
+3. Chủ [POST lại nguyên nội dung bản 8](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Resplit.cs) với `expectedRevision = 8` và `requestId` mới. Kiểm tra HTTP 200, cùng `proposalId` và bản 8. GET `review` của khách vẫn trả `Disputed`, `tenantObjected = true` và không còn `inFlight`.
+4. Chủ đổi phân bổ thành 4.000.000 đồng mỗi bên ở bản 9. Chủ và khách lần lượt xác nhận lại. GET `review` của hai bên trả `Confirmed`, `PartiallyPaid` và cả hai cờ phản đối đều là `false`.
+5. Cấp bằng chứng đồng ý và duyệt mẫu riêng cho từng phần chi. Đối soát thành công thêm 1.000.000 đồng cho chủ rồi 2.500.000 đồng cho khách. Mỗi bên còn 0 đồng. Kiểm tra đúng 8 chứng từ tổng cộng 8.000.000 đồng, `payoutStatus = Paid`, cọc `Settled` và hợp đồng vẫn `Completed`.
+
 ## Ví dụ nghiệp vụ độc lập với cọc 5.000.000 đồng
 
 Các ca B2-01 đến B2-14 dưới đây mô tả yêu cầu nghiệp vụ cho hồ sơ đã trả phòng. Đơn vị là đồng. Ba chứng từ khác nhau đã được đối soát thành công. K1 hoàn theo phụ lục cho khách 400.000, K2 chi riêng cho khách 600.000 và C1 chi riêng cho chủ 500.000. Còn giữ **3.500.000**.

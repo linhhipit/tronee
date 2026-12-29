@@ -6,7 +6,7 @@ public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task CheckSettlementAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
         string owner, string tenant, Guid proposal, SamplePayoutHistory history,
-        Func<SamplePayoutHistory, Task<HttpClient>> restart, Func<Func<SampleProposalStore, Task<bool>>, Task<bool>> run)
+        Func<SamplePayoutHistory, Task<HttpClient>> restart, Func<Func<SampleProposalStore, Task<bool>>, Task<bool>> run, PayoutPath path)
     {
         var id = sample.Key.DepositId;
         var ticks = fixture.Clock.Now.UtcTicks;
@@ -37,6 +37,12 @@ public sealed partial class SampleDepositCheckoutTests
                 () => Register(last with { AttemptId = Guid.NewGuid() }));
             Assert.True(race.First);
             Assert.False(race.Second);
+        }
+
+        if (path == PayoutPath.Resplit)
+        {
+            await CheckFinalRetryAsync(fixture, sample, owner, tenant, history, last, restart, run);
+            return;
         }
 
         history = Paid(last, 400m);
