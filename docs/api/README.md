@@ -12,6 +12,8 @@ Khi gửi yêu cầu thuê, tạo hoặc hủy phụ lục, phát hành hoặc t
 
 ## 1. Yêu cầu thuê
 
+[Chạy ca tự động từ yêu cầu thuê đến ký mẫu trên PostgreSQL riêng](sample-deposit-confirmation.md#chạy-lại-trên-máy-thử).
+
 Ký hiệu T là `/api/rental-requests` cho Tenant, L là `/api/landlord/rental-requests` cho Landlord quản lý nơi thuê. Thay T hoặc L bằng đường dẫn đầy đủ.
 
 | Route | Dữ liệu và kết quả | Lỗi nghiệp vụ chính |

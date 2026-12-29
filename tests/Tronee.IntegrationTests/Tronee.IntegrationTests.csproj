@@ -16,5 +16,6 @@
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
     <Using Include="Xunit" />
     <Compile Include="../Tronee.UnitTests/Communication/FakeSmtpServer.cs" Link="Communication/FakeSmtpServer.cs" />
+    <Compile Include="../Tronee.UnitTests/Payments/SampleDepositEvidence.cs" Link="Payments/SampleDepositEvidence.cs" />
   </ItemGroup>
 </Project>

@@ -4,12 +4,14 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Files;
@@ -174,6 +176,15 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
             await db.SaveChangesAsync();
         }
         return new(id, email, await LoginAsync(email));
+    }
+
+    public async Task<string> LoginAtAsync(Account account, DateTimeOffset instant)
+    {
+        Clock.Now = instant.ToUniversalTime();
+        var options = apps[0].Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>();
+        options.Get(JwtBearerDefaults.AuthenticationScheme).TokenValidationParameters.LifetimeValidator =
+            (from, until, _, _) => from <= Clock.Now && Clock.Now < until;
+        return await LoginAsync(account.Email);
     }
 
     private async Task<string> LoginAsync(string email)

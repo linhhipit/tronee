@@ -53,6 +53,17 @@ internal sealed class ContractFixture : ISigningDocumentFixture
         Signing = new(Transactions, new HeldRentalRequestSource(), this, RentalService, Clock);
     }
 
+    internal RentalRequest AddHeldRequestForSameTarget()
+    {
+        var current = rentals.Requests[Id];
+        var id = Guid.NewGuid();
+        var other = new RentalRequest(id, current.Target, Other, Landlord, current.Terms,
+            current.MaxOccupantsSnapshot, Clock.Now, RentalRequestStatus.Accepted);
+        rentals.Requests[id] = other;
+        rentals.Deposits[id] = RentalDeposit.Open(id, Clock.Now).Transition(RentalDepositStatus.Held, Clock.Now);
+        return other;
+    }
+
     internal ValueTask<ContractSigningView?> Generate() => Signing.GenerateAsync(Id);
 
     internal ValueTask<ContractSigningView?> Sign(ContractSigningView view, Guid actor) =>

@@ -1,0 +1,120 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Billing.Domain;
+using Tronee.Api.Features.Billing.Persistence;
+using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Contracts.Persistence;
+
+namespace Tronee.IntegrationTests.Rentals;
+
+public sealed partial class SampleDepositCheckoutTests
+{
+    private static async Task IssueFirstInvoiceAsync(RentalPostgresFixture fixture, ObservedCheckout sample)
+    {
+        const string path = "/api/landlord/invoices";
+        var contractId = sample.Key.DepositId;
+        var contract = await fixture.QueryAsync(db => db.Set<RentalContractRow>().AsNoTracking()
+            .SingleAsync(row => row.RentalRequestId == contractId));
+        Assert.Equal(RentalContractStatus.Active, contract.Status);
+        Assert.Equal(4_000_000m, contract.MonthlyRent);
+        Assert.Equal(5, contract.PaymentDay);
+
+        var start = contract.StartDate;
+        var month = new DateOnly(start.Year, start.Month, 1);
+        var nextMonth = month.AddMonths(1);
+        var cutoff = contract.EndDate < nextMonth ? contract.EndDate : nextMonth;
+        var instant = new DateTimeOffset(cutoff.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7)).ToUniversalTime();
+        var due = new DateOnly(cutoff.Year, cutoff.Month, contract.PaymentDay);
+        var days = cutoff.DayNumber - start.DayNumber;
+        var rent = decimal.Round(contract.MonthlyRent * days / DateTime.DaysInMonth(start.Year, start.Month),
+            MidpointRounding.AwayFromZero);
+
+        var billingMonth = month.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        var preview = new { contractId, billingMonth, readings = Array.Empty<object>(), adjustments = Array.Empty<object>() };
+        var id = Guid.NewGuid();
+        var issue = new { id, contractId, billingMonth, preview.readings, preview.adjustments };
+        var owner = await fixture.LoginAtAsync(sample.Owner, instant.AddSeconds(-1));
+        var early = await PostAsync("/preview", preview, HttpStatusCode.OK);
+        Assert.False(early.GetProperty("canIssue").GetBoolean());
+        Assert.Equal(cutoff, early.GetProperty("issuableFrom").Deserialize<DateOnly>());
+        var problem = Assert.Single(early.GetProperty("issues").EnumerateArray());
+        Assert.Equal("not_yet_issuable", problem.GetProperty("code").GetString());
+        var refused = await PostAsync("", issue, HttpStatusCode.Conflict);
+        Assert.Equal("invoice_too_early", refused.GetProperty("code").GetString());
+        Assert.Equal(cutoff, refused.GetProperty("issuableFrom").Deserialize<DateOnly>());
+        Assert.False(await fixture.QueryAsync(db => db.Set<InvoiceRow>().AnyAsync(row => row.RentalContractId == contractId)));
+
+        owner = await fixture.LoginAtAsync(sample.Owner, instant);
+        var tenant = await fixture.LoginAtAsync(sample.Tenant, instant);
+        using (var forbidden = await fixture.SendAsync(path, tenant, issue))
+            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        var ready = await PostAsync("/preview", preview, HttpStatusCode.OK);
+        Assert.True(ready.GetProperty("canIssue").GetBoolean());
+        Assert.Empty(ready.GetProperty("issues").EnumerateArray());
+        Assert.Equal(cutoff, ready.GetProperty("issuableFrom").Deserialize<DateOnly>());
+        AssertRent(ready);
+        AssertInvoice(await PostAsync("", issue, HttpStatusCode.Created));
+        AssertInvoice(await PostAsync("", issue, HttpStatusCode.OK));
+        AssertInvoice(await fixture.ReadAsync($"/api/invoices/{id}", tenant));
+        AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
+
+        await fixture.QueryAsync(async db =>
+        {
+            var invoice = await db.Set<InvoiceRow>().AsNoTracking()
+                .SingleAsync(row => row.RentalContractId == contractId && row.BillingMonth == month);
+            Assert.Equal(id, invoice.Id);
+            Assert.Equal(sample.Tenant.Id, invoice.BillToUserId);
+            Assert.Equal(InvoiceStatus.Unpaid, invoice.Status);
+            Assert.Equal(1, invoice.Revision);
+            Assert.Equal(due, invoice.DueDate);
+            Assert.Null(invoice.PaidAt);
+            var revision = await db.Set<InvoiceRevisionRow>().AsNoTracking().SingleAsync(row => row.InvoiceId == id);
+            Assert.Equal(invoice.Revision, revision.Revision);
+            Assert.Equal(sample.Owner.Id, revision.IssuedByUserId);
+            Assert.Equal(instant, revision.IssuedAt);
+            Assert.Equal(due, revision.DueDate);
+            var item = await db.Set<InvoiceItemRow>().AsNoTracking().SingleAsync(row => row.InvoiceId == id);
+            Assert.Equal(revision.Revision, item.Revision);
+            Assert.Equal((InvoiceItemType.Rent, start, cutoff, rent), (item.ItemType, item.PeriodStart, item.PeriodEnd, item.Amount));
+            var notice = await db.Set<NotificationRow>().AsNoTracking()
+                .SingleAsync(row => row.Type == NotificationKind.InvoiceIssued && row.TargetId == id);
+            Assert.Equal(sample.Tenant.Id, notice.RecipientUserId);
+            return true;
+        });
+
+        async Task<JsonElement> PostAsync(string suffix, object body, HttpStatusCode status)
+        {
+            using var response = await fixture.SendAsync(path + suffix, owner, body);
+            Assert.Equal(status, response.StatusCode);
+            if (status == HttpStatusCode.Created)
+                Assert.Equal($"{path}/{id}", response.Headers.Location?.OriginalString);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        void AssertInvoice(JsonElement invoice)
+        {
+            Assert.Equal(id, invoice.GetProperty("id").GetGuid());
+            Assert.Equal(contractId, invoice.GetProperty("contractId").GetGuid());
+            Assert.Equal("Active", invoice.GetProperty("contractStatus").GetString());
+            Assert.Equal(billingMonth, invoice.GetProperty("billingMonth").GetString());
+            Assert.Equal("Unpaid", invoice.GetProperty("status").GetString());
+            Assert.Equal(1, invoice.GetProperty("revision").GetInt32());
+            AssertRent(invoice);
+        }
+
+        void AssertRent(JsonElement invoice)
+        {
+            Assert.Equal(start, invoice.GetProperty("periodStart").Deserialize<DateOnly>());
+            Assert.Equal(cutoff, invoice.GetProperty("periodEnd").Deserialize<DateOnly>());
+            Assert.Equal(due, invoice.GetProperty("dueDate").Deserialize<DateOnly>());
+            Assert.Equal(rent, invoice.GetProperty("total").GetDecimal());
+            var line = Assert.Single(invoice.GetProperty("items").EnumerateArray());
+            Assert.Equal("Rent", line.GetProperty("type").GetString());
+            Assert.Equal(rent, line.GetProperty("amount").GetDecimal());
+        }
+    }
+}
