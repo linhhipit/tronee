@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Payments.Domain;
 
 namespace Tronee.IntegrationTests.Rentals;
@@ -29,6 +30,45 @@ public sealed partial class SampleDepositCheckoutTests
             history with { Reports = history.Reports.Add(attempt.AttemptId, new(new(attempt, PayoutStatus.Succeeded, fee), Guid.NewGuid())) };
 
         history = history with { AdditionalShares = [landlord, renter] };
+        // Approval at proposal creation passes Fits. Only the tenant confirms one microsecond later.
+        var originalClock = fixture.Clock.Now;
+        var confirmedAt = landlord.ApprovedAt.AddTicks(TimeSpan.TicksPerMicrosecond);
+        const string moveConfirmation = """
+            DO $guard$
+            BEGIN
+                IF current_schema IS NULL OR length(current_schema) <> 39 OR current_schema !~ '^rental_[0-9a-f]+$'
+                    OR current_setting('search_path') <> current_schema::text THEN
+                    RAISE EXCEPTION 'Expected a private rental fixture schema';
+                END IF;
+            END;
+            $guard$;
+
+            UPDATE "SampleConfirmations" SET "ConfirmedAt" = {0}
+            WHERE "ContractId" = {1} AND "Revision" = 8 AND "ProposalId" = {2}
+                AND "Side" = 'Tenant' AND "ConfirmedAt" = {3}
+            """;
+        Task<int> MoveConfirmationAsync(DateTimeOffset from, DateTimeOffset to) =>
+            fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(moveConfirmation, to, id, proposal, from));
+
+        Assert.Equal(1, await MoveConfirmationAsync(now, confirmedAt));
+        try
+        {
+            fixture.Clock.Now = confirmedAt;
+            using var client = await restart(history);
+            Assert.False(await Register(first));
+            Assert.False(await fixture.QueryAsync(db => db.Database.SqlQuery<bool>($"""
+                SELECT EXISTS (SELECT 1 FROM "SamplePayoutAttempts" WHERE "DepositId" = {id} AND "Revision" = 8)
+                    OR EXISTS (SELECT 1 FROM "SamplePayoutAudit" WHERE "AttemptId" = {first.AttemptId})
+                    OR EXISTS (SELECT 1 FROM "SampleReceipts" WHERE "DepositId" = {id} AND "Revision" = 8) AS "Value"
+                """).SingleAsync()));
+            await CheckMultiReadAsync(fixture, sample, client, owner, tenant, proposal, 500_000m, 1_000_000m, null, 0m);
+        }
+        finally
+        {
+            fixture.Clock.Now = originalClock;
+            Assert.Equal(1, await MoveConfirmationAsync(confirmedAt, now));
+        }
+
         using (var client = await restart(history))
         {
             var race = await fixture.RaceAsync("INSERT INTO \"SamplePayoutAttempts\"", () => Register(first), () => Register(second));
