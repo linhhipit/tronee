@@ -23,7 +23,10 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     [FixtureFact(OptIn)]
-    public async Task SampleAcceptanceCommitsWithContractAndReplaysAfterRestart()
+    public Task SampleAcceptanceCommitsWithContractAndReplaysAfterRestart() =>
+        CheckAcceptanceAsync(failedAfterObjection: false);
+
+    private static async Task CheckAcceptanceAsync(bool failedAfterObjection)
     {
         var fund = new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid());
         await using var fixture = await StartAsync(fund, sampleCash: true);
@@ -87,7 +90,7 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckReturnGuardAsync(fixture, sample);
         var (owner, tenant) = await ReturnRoomAsync(fixture, sample);
         await CheckReturnAvailabilityAsync(fixture, sample);
-        await ExerciseProposalsAsync(fixture, sample, fund, owner, tenant);
+        await ExerciseProposalsAsync(fixture, sample, fund, owner, tenant, failedAfterObjection);
 
         Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await ApplyAsync(key)).Outcome);
         Assert.Equal(0, await fixture.QueryAsync(db => db.Database.SqlQueryRaw<int>(

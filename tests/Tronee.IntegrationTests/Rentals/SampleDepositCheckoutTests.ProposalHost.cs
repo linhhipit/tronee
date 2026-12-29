@@ -15,7 +15,7 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task ExerciseProposalsAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
-        SampleDepositFund fund, string owner, string tenant)
+        SampleDepositFund fund, string owner, string tenant, bool failedAfterObjection)
     {
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ConfirmationSchema));
@@ -109,11 +109,16 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckReceiptFloorsAsync(fixture, sample, RestartAsync, owner, tenant);
         using (var client = await RestartAsync())
             await CheckReceiptGuardAsync(fixture, sample, client, owner, tenant);
-        await CheckAttemptsAsync(fixture, sample, owner, tenant, history, snapshot =>
+        Task<HttpClient> RestartWithAsync(SamplePayoutHistory snapshot)
         {
             history = snapshot;
             return RestartAsync();
-        }, RunAsync);
+        }
+
+        if (failedAfterObjection)
+            await CheckFailedPayoutAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync);
+        else
+            await CheckAttemptsAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync);
 
         Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
             $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
