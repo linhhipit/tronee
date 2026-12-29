@@ -1,4 +1,5 @@
 using Tronee.Api.Features.Rental.Application;
+using Tronee.Api.Features.Rental.Domain;
 
 namespace Tronee.Api.Features.Contracts;
 
@@ -6,45 +7,55 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
     ISigningDocumentFixture documents, RentalRequestService rentalSigning, TimeProvider clock)
 {
     public ValueTask<ContractSigningView?> GenerateAsync(Guid rentalRequestId, CancellationToken cancellationToken = default) =>
-        repository.TransactLockedAsync<ContractSigningView?>(rentalRequestId, async (tx, rentalRequest) =>
+        repository.TransactLockedAsync(rentalRequestId,
+            (tx, request) => GenerateLockedAsync(tx, request, cancellationToken), cancellationToken);
+
+    // The caller holds the target and request locks and owns saving the transaction.
+    internal async Task<ContractSigningView?> GenerateLockedAsync(IContractTransaction tx, RentalRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var contract = tx.Contract;
+        if (contract is not null && contract.Source.RentalRequestId != request.Id)
         {
-            var contract = tx.Contract;
-            if (contract is null)
-            {
-                var request = await rentals.FindAsync(tx.Rental, rentalRequest, cancellationToken);
-                if (request is null || request.RentalRequestId != rentalRequestId || !request.IsValid())
-                {
-                    return null;
-                }
+            return null;
+        }
 
-                contract = new RentalContract(request);
-                tx.Create(contract);
+        if (contract is null)
+        {
+            var source = await rentals.FindAsync(tx.Rental, request, cancellationToken);
+            if (source is null || source.RentalRequestId != request.Id || !source.IsValid())
+            {
+                return null;
             }
 
-            if (contract.Session is null && !contract.DocumentIssueEscalated)
-            {
-                var now = Now();
-                if (contract.DocumentIssueAt is { } first && now >= first.AddHours(24))
-                {
-                    ObserveMissingDocument(tx, contract, now);
-                    return contract.SigningView();
-                }
+            contract = new RentalContract(source);
+            tx.Create(contract);
+        }
 
-                var original = documents.RenderOriginal(contract.Source);
-                now = Now();
-                if (original is not null && original.IsValid())
-                {
-                    contract.OpenSigning(original, now);
-                    EnqueueReady(tx, contract, isRecovery: false);
-                }
-                else
-                {
-                    ObserveMissingDocument(tx, contract, now);
-                }
+        if (contract.Session is null && !contract.DocumentIssueEscalated)
+        {
+            var now = Now();
+            if (contract.DocumentIssueAt is { } first && now >= first.AddHours(24))
+            {
+                ObserveMissingDocument(tx, contract, now);
+                return contract.SigningView();
             }
 
-            return contract.SigningView();
-        }, cancellationToken);
+            var original = documents.RenderOriginal(contract.Source);
+            now = Now();
+            if (original is not null && original.IsValid())
+            {
+                contract.OpenSigning(original, now);
+                EnqueueReady(tx, contract, isRecovery: false);
+            }
+            else
+            {
+                ObserveMissingDocument(tx, contract, now);
+            }
+        }
+
+        return contract.SigningView();
+    }
 
     public ValueTask<ContractSigningView?> GetAsync(Guid rentalRequestId, Guid actor,
         CancellationToken cancellationToken = default) =>
