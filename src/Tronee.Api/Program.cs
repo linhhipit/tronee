@@ -122,6 +122,7 @@ public static class Program
         builder.Services.AddContracts();
         builder.Services.AddScoped<IDepositPaymentSignals, DepositPaymentSignals>();
         builder.Services.AddScoped<IInvoicePaymentSource, InvoicePaymentSource>();
+        builder.Services.AddScoped<IInvoiceReconciliation, InvoiceReconciliation>();
         builder.Services.AddInvoices();
         builder.Services.AddScoped<IWorkItemSource, InvoiceWorkItems>();
         builder.AddChatApi();

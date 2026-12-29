@@ -28,7 +28,7 @@ Chỉ trên `TestServer` trong `Testing` có đăng ký `ISampleInvoiceDisputes`
 
 ## Đọc danh sách và chi tiết
 
-Hai danh sách nhận cùng bộ lọc tùy chọn. Ví dụ `GET /api/invoices?status=Unpaid&billingMonth=2027-04&overdue=false&offset=0`. Có thể thêm `contractId` để lọc theo hợp đồng. Dùng đúng chữ hoa, chữ thường của `status`. `overdue=true` chỉ chọn hóa đơn chưa trả đã quá hạn. `overdue=false` chọn tất cả hóa đơn còn lại.
+Hai danh sách nhận cùng bộ lọc tùy chọn. Ví dụ `GET /api/invoices?status=Unpaid&billingMonth=2027-04&overdue=false&offset=0`. Có thể thêm `contractId` để lọc theo hợp đồng. Dùng đúng chữ hoa, chữ thường của `status`. Với cả chủ và khách đứng tên, danh sách và chi tiết dùng cùng quy tắc tính `isOverdue`. Cả hai danh sách lọc theo giá trị này trước khi tính `total` và phân trang. `overdue=true` chọn các hóa đơn có `isOverdue=true`, `overdue=false` chọn phần còn lại.
 
 `offset` là số mục bỏ qua, mặc định 0. Mỗi trang tối đa 20 mục. Kết quả sắp giảm dần theo kỳ, ngày tạo rồi ID. `total` ở cấp trang là số hóa đơn khớp bộ lọc, còn `total` của từng hóa đơn là số tiền VND.
 
@@ -75,10 +75,12 @@ Ví dụ một dòng trong chi tiết
 
 | `status` | Hiển thị và hành động |
 |---|---|
-| `Unpaid` | Chưa trả. Chủ có thể đề nghị sửa hoặc hủy. API kiểm tra lại khóa và điều khoản. `isOverdue` chuyển thành true từ ngày sau `dueDate` theo giờ Việt Nam. |
+| `Unpaid` | Chưa trả. Chủ có thể đề nghị sửa hoặc hủy. API kiểm tra lại khóa và điều khoản. Từ 00:00 ngày sau `dueDate` theo giờ Việt Nam, `isOverdue=true` trừ khi có báo có đang chờ kết luận. |
 | `NoPaymentRequired` | Tổng bằng 0, `dueDate=null`, không thu tiền, không sửa hoặc hủy. |
 | `Cancelled` | Đã hủy, vẫn xem được lý do và các dòng cũ. |
 | `Paid` | Đã trả, khóa sửa và hủy. Chưa mở ghi Paid qua PostgreSQL. |
+
+Giữ chỗ QR mà chưa có báo có hoặc chỉ nêu ID yêu cầu trong báo có đều không làm mất dấu quá hạn. Nếu khóa ngoại `PaymentRequestId` của giao dịch hoặc biến thể trỏ tới đúng `PaymentRequest` của hóa đơn, API trả `isOverdue=false` [trong lúc chờ kết luận](sample-invoice-transfer.md), giữ nguyên `Unpaid` và `dueDate` gốc. Việc chờ không tự kết thúc sau 24 giờ.
 
 Ứng dụng mặc định chưa có route thu tiền, xuất biên nhận hay hoàn tiền. Máy chủ thử riêng có thể bật [xác nhận tiền mặt mẫu](sample-cash.md). `isBeingEdited` và `isOverdue` là hai cờ riêng, không phải giá trị của `status`.
 
