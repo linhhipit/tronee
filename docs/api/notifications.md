@@ -91,6 +91,11 @@ Máy chủ đối chiếu đích và kiểm tra lại quyền trước khi đán
 {"readAt":"2027-03-01T03:01:00Z"}
 ```
 
+Hai ca kiểm tra lại quyền và liên kết tất toán mẫu áp dụng cho cả chủ nhà và khách thuê.
+
+- Khi máy chủ thử khởi động lại mà thiếu báo cáo của lệnh chi cuối, cả `resolve` và `confirm-opened` đều trả 404. Người nhận chưa lấy được `hint` từ `resolve`.
+- Khi đề xuất bản 8 đã `Paid`, mỗi bên đã lấy `hint` từ `resolve` và xem kết quả. Ngay trước `confirm-opened`, đặt `SampleSettlements.SettledAt` trong schema thử lệch một giây so với `UpdatedAt` của khoản cọc. Giữ nguyên client, JWT và `hint` của từng bên, xác nhận trả 404 `notification_target_unavailable` và `readAt` vẫn là `null`. Khôi phục mốc cũ rồi gửi lại cùng yêu cầu, máy chủ trả 200 và ghi `readAt`.
+
 ## Lỗi
 
 Cả ba route trả 401 khi thiếu xác thực hợp lệ. Các lỗi nghiệp vụ có trường `code` trong Problem Details. Lỗi mở đích hoặc xác nhận không đánh dấu đã đọc.
