@@ -39,6 +39,10 @@ public sealed partial class SampleDepositCheckoutTests
         var (first, second) = await fixture.RaceAsync("INSERT INTO \"SampleObjections\"", PostTenantObjectionAsync, PostTenantObjectionAsync);
         Check(first, false, true);
         Check(second, false, true);
+        var disputed = await SuccessAsync(client, $"{ownerPath}/{proposalId}/review", owner);
+        Assert.Equal("Disputed", disputed.GetProperty("responseStatus").GetString());
+        Assert.False(disputed.GetProperty("landlordObjected").GetBoolean());
+        Assert.True(disputed.GetProperty("tenantObjected").GetBoolean());
         await CheckHeldAsync();
 
         using var restarted = await restart();

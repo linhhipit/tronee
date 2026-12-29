@@ -10,6 +10,8 @@ internal sealed record SampleObjectionView(Guid ContractId, Guid ProposalId, int
 
 internal interface ISampleObjectionStore
 {
+    Task<SampleProposalReview?> ReviewAsync(Guid id, Guid proposalId, Guid actor, ContractSide side, CancellationToken token);
+
     Task<SampleObjectionView?> ObjectAsync(Guid id, Guid proposalId, Guid actor, ContractSide side,
         SampleObjectionInput? input, CancellationToken token);
 }

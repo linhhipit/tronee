@@ -17,6 +17,8 @@ public sealed class FinalInvoiceSourceTests
         var earlier = Invoice(April.AddMonths(-2), InvoiceStatus.Unpaid) with { BillToUserId = Guid.NewGuid() };
         var zero = Invoice(April.AddMonths(-1), InvoiceStatus.NoPaymentRequired);
         var result = Project([final, zero, earlier with { EditingStartedAt = earlier.IssuedAt }]);
+        Assert.True(result.HasOpenEdit);
+        Assert.False(Project([final, zero, earlier]).HasOpenEdit);
         Assert.Equal(BillingState.Paid, Assert.Single(result.Facts.FinalInvoices).State);
         Assert.Equal([BillingState.Outstanding, BillingState.ValidZero], result.Facts.EarlierEffectiveInvoices);
         Assert.Equal([earlier.Id, zero.Id, final.Id], result.Evidence.Select(x => x.InvoiceId));

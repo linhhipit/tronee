@@ -44,6 +44,7 @@ public sealed partial class SampleDepositCheckoutTests
             ("Tenant", tenantPath, tenant)
         })
         {
+            await ProblemAsync(await SendAsync($"{path}/{latest.ProposalId}/review", token), 404, "contract_not_found");
             var objectionUrl = $"{path}/{latest.ProposalId}/objections";
             await ProblemAsync(await SendAsync(objectionUrl, token), 404, "contract_not_found");
             var objectionKeys = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""

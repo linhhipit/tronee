@@ -4,6 +4,8 @@
 
 Chỉ cần một bên phản đối, GET `confirmations` vẫn giữ hai cờ xác nhận đã ghi, còn POST `confirmations` của cả hai bên trả 409 `contract_confirmation_unavailable`, kể cả khi phát lại. Hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Bản mới không kế thừa xác nhận hay phản đối.
 
+Trong bộ thử trên, [GET trạng thái đề xuất mẫu](sample-proposal-review.md) trả phản hồi của hai bên và tình trạng hóa đơn cho cùng một bản. `payoutStatus` luôn là `NotStarted` vì bộ thử chưa có dòng chi.
+
 HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin, tranh chấp hóa đơn, phản đối khi đang chi, yêu cầu chi hay đọc tiến độ chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
 
 ## Web đọc được gì khi trả phòng?

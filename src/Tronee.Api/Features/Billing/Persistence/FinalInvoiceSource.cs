@@ -18,7 +18,7 @@ internal sealed record IssuedInvoiceEvidence(Guid InvoiceId, string InvoiceNumbe
 }
 
 // T06's current facts keep only the states for earlier invoices. Billing retains their references in Evidence.
-internal sealed record HandoverInvoices(FinalInvoiceFacts Facts, IReadOnlyList<IssuedInvoiceEvidence> Evidence);
+internal sealed record HandoverInvoices(FinalInvoiceFacts Facts, IReadOnlyList<IssuedInvoiceEvidence> Evidence, bool HasOpenEdit);
 
 internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSource
 {
@@ -61,9 +61,11 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
     {
         var items = lines.ToLookup(x => (x.InvoiceId, x.Revision));
         var evidence = new List<IssuedInvoiceEvidence>();
+        var hasOpenEdit = false;
         foreach (var row in invoices.Where(x => x.RentalContractId == contractId && x.Status != InvoiceStatus.Cancelled)
                      .OrderBy(x => x.BillingMonth).ThenBy(x => x.Id))
         {
+            hasOpenEdit |= row.EditingStartedAt is not null;
             var state = State(row, items[(row.Id, row.Revision)].ToArray(), month, terms);
             evidence.Add(new(row.Id, row.InvoiceNumber, row.Revision, contractId, row.BillToUserId, row.BillingMonth, state));
         }
@@ -83,7 +85,7 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
                 ? new FinalInvoiceEvidence(term, invoice.State, invoice.Reference)
                 : new FinalInvoiceEvidence(term, BillingState.Missing, string.Empty);
         }).ToArray();
-        return new(new(facts, earlier), evidence.AsReadOnly());
+        return new(new(facts, earlier), evidence.AsReadOnly(), hasOpenEdit);
     }
 
     private static BillingState State(InvoiceRow row, InvoiceLineEvidence[] lines, DateOnly month,
