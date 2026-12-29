@@ -213,3 +213,5 @@ Trạng thái Unpaid, NoPaymentRequired, Cancelled, Paid. Paid chưa mở ghi �
 ## Trả phòng
 
 Xem [ghi nhận bàn giao mẫu](sample-return.md) để đọc `returnedAt` theo quyền của mỗi bên và kiểm tra phản hồi khi chủ xác nhận lại. Thời điểm trả phòng và trạng thái quyết toán cọc được theo dõi riêng.
+
+Xem [các trạng thái bàn giao và trả cọc](deposit-settlement.md) để phân biệt hồ sơ hoàn tất với khoản chi đã được đối soát.
