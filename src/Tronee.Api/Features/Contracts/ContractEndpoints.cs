@@ -48,7 +48,8 @@ internal static class ContractEndpoints
         if (sampleSigning)
             group.MapPost("/{id:guid}/signing/{sessionId:guid}/sign", (Guid id, Guid sessionId, JsonElement body,
                 HttpContext http, ContractQueries queries, ContractSigningService signing, CancellationToken token) =>
-                SignSampleAsync(side, id, sessionId, body, http, queries, signing, token));
+                SignSampleAsync(side, id, sessionId, body, http, queries, signing, token))
+                .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         ContractAppendixEndpoints.Map(group, side);
     }
 

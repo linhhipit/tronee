@@ -22,6 +22,7 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
         Guid id) : IContractTransaction
     {
         public IRentalTransaction Rental => rental;
+        public DateTimeOffset? StoredSigningDeadline => Contract?.Session?.Deadline;
         public RentalContract? Contract => store.Contracts.GetValueOrDefault(id);
 
         public void Create(RentalContract contract) => store.Contracts.Add(id, contract);

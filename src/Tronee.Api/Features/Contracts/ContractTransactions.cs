@@ -12,7 +12,8 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
 
     public async ValueTask<TResult> TransactLockedAsync<TResult>(Guid rentalRequestId,
         Func<IContractTransaction, RentalRequest, Task<TResult>> change, CancellationToken cancellationToken,
-        TResult unavailable = default!, Func<RentalTarget, Task<TResult>>? onHistoryMismatch = null)
+        TResult unavailable = default!, Func<RentalTarget, Task<TResult>>? onHistoryMismatch = null,
+        bool requireMatchingDeadline = false)
     {
         var target = await rentals.FindTargetAsync(rentalRequestId, cancellationToken);
         if (target is null)
@@ -40,6 +41,10 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
             {
                 return await onHistoryMismatch(target);
             }
+
+            // SaveAsync projects the restored session deadline back onto the contract even for a rejected change.
+            if (requireMatchingDeadline && contract.StoredSigningDeadline != contract.Contract?.Session?.Deadline)
+                return unavailable;
 
             var result = await change(contract, request);
             await contract.SaveAsync(cancellationToken);

@@ -27,8 +27,9 @@ Hai bên có thể ký theo bất kỳ thứ tự nào, đến hết deadlineAt.
 | 401 | contract_sign_in_required |
 | 403 | contract_action_forbidden |
 | 404 | contract_not_found khi sai bên, hợp đồng hoặc phiên không tìm thấy, hoặc phiên không hiển thị |
-| 409 | contract_signing_unavailable khi quá hạn, sai trạng thái hoặc không còn đủ điều kiện. Đọc lại tiến độ |
+| 409 | contract_signing_unavailable khi quá hạn, hạn lưu trên hợp đồng khác hạn của phiên ký, sai trạng thái hoặc không còn đủ điều kiện. Đọc lại tiến độ |
 | 415 | contract_invalid_content_type |
+| 429 | auth_rate_limited. Chờ theo Retry-After trước khi thử lại |
 
 Ví dụ lỗi (trích)
 

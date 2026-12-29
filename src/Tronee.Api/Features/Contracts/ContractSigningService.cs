@@ -82,7 +82,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             }
 
             return true;
-        }, cancellationToken, requireHeld: side is not null);
+        }, cancellationToken, sampleSigning: side is not null);
 
     public ValueTask<ContractSigningView?> CheckAsync(Guid rentalRequestId, Guid sessionId,
         CancellationToken cancellationToken = default) =>
@@ -191,7 +191,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
 
     private ValueTask<ContractSigningView?> Change(Guid rentalRequestId, Guid sessionId,
         Func<RentalContract, SigningSession, DateTimeOffset, bool> change, CancellationToken cancellationToken,
-        bool allowPreviousSession = false, bool requireHeld = false) =>
+        bool allowPreviousSession = false, bool sampleSigning = false) =>
         repository.TransactLockedAsync<ContractSigningView?>(rentalRequestId, async (tx, request) =>
         {
             var contract = tx.Contract;
@@ -202,7 +202,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
 
             var session = current.Id == sessionId ? current :
                 allowPreviousSession ? contract.FindPreviousSigningSession(sessionId) : null;
-            if (session is null || (requireHeld && await rentals.FindAsync(tx.Rental, request, cancellationToken) is null))
+            if (session is null || (sampleSigning && await rentals.FindAsync(tx.Rental, request, cancellationToken) is null))
             {
                 return null;
             }
@@ -227,7 +227,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             }
 
             return contract.SigningView();
-        }, cancellationToken);
+        }, cancellationToken, requireMatchingDeadline: sampleSigning);
 
     private async Task PublishTransitionAsync(IContractTransaction tx, RentalContract contract, SigningSession session,
         DateTimeOffset now, CancellationToken cancellationToken)

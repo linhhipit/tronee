@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Contracts;
@@ -12,6 +13,46 @@ namespace Tronee.IntegrationTests.Contracts;
 
 public sealed partial class ContractPostgresTests
 {
+    [Fact]
+    public async Task BothSampleSigningRoutesUseTheWriteRateLimit()
+    {
+        await using var app = ApiTests.CreateApp(configure: builder =>
+            builder.Services.AddScoped<ContractSigningService>(_ => throw new InvalidOperationException()));
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        var signing = $"/{Guid.NewGuid()}/signing/{Guid.NewGuid()}/sign";
+        for (var used = 0; used < 40; used++)
+        {
+            using var response = await client.PostAsJsonAsync((used % 2 == 0 ? Tenants : Landlords) + signing, new { });
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+        foreach (var path in new[] { Tenants, Landlords })
+        {
+            using var response = await client.PostAsJsonAsync(path + signing, new { });
+            Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.Equal("auth_rate_limited", Text(await response.Content.ReadFromJsonAsync<JsonElement>(), "code"));
+        }
+    }
+
+    [FixtureFact(OptIn)]
+    public async Task SampleSigningRejectsInconsistentDeadlinesWithoutRewritingTheContract()
+    {
+        await using var test = await ContractTest.StartAsync();
+        var opened = (await test.GenerateAsync())!;
+        test.Clock.Now = test.Clock.Now.AddMinutes(2);
+        foreach (var deadline in new[] { test.Clock.Now.AddMinutes(-1), opened.Deadline!.Value.AddHours(1) })
+        {
+            await test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == test.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.SigningDeadlineAt, deadline)));
+            var before = await test.ContractAsync();
+            Assert.Null(await test.UseAsync(signing => signing.SignSampleAsync(test.Id, opened.SessionId!.Value,
+                test.Tenant.Id, ContractSide.Tenant)));
+            Assert.Equal(before, await test.ContractAsync());
+            Assert.Empty(await test.RowsAsync<ContractSignatureRow>());
+        }
+    }
+
     [Theory]
     [InlineData("Production")]
     [InlineData("Development")]
