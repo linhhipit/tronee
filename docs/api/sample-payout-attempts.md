@@ -17,3 +17,9 @@ Trong 8 triệu đồng, chủ hưởng 7 triệu và đã nhận 500.000 đồn
 Đây là phép thử nội bộ. Chưa có HTTP cho duyệt, tạo lệnh hoặc tra cứu. Chưa kết nối ngân hàng, xử lý ngoại lệ, phê duyệt thật, giải quyết tranh chấp hóa đơn hay đóng hồ sơ. Không áp dụng schema này cho DEV.
 
 Bản 7 chỉ lập được khi phần chủ đạt tối thiểu 750.000 đồng. Phát lại đúng lần đã ghi trên bản 6 không tạo khoản mới. Khi có kết quả tra cứu mà sổ thiếu lệnh tương ứng, hệ thống chặn đọc số dư và chặn lần thử mới. Kết quả cuối của nguồn mẫu phải ghi rõ phí, kể cả khi phí bằng 0. Nếu thiếu phí, lệnh tiếp tục chờ tra cứu. Bộ thử chưa hỗ trợ sửa phí sau khi chốt.
+
+## Khách phản đối khi lệnh còn chờ trên bản 6
+
+Trong [ca lệnh thất bại sau khi khách phản đối](sample-failed-attempt.md), khách phản đối bản 6 khi lệnh chi 250.000 đồng cho chủ còn ở `Pending`. Vẫn tra cứu lệnh cũ nhưng chưa được lập bản 7. Khi nguồn mẫu xác nhận `Failed` với phí 300 đồng, khoản này hết chờ và không phát sinh chứng từ chi. Tronee chịu phí. Theo bản 6, số tiền chủ đã nhận vẫn là 500.000 đồng, còn lại 6.500.000 đồng.
+
+Phản đối vẫn chặn thử lại trên bản 6, kể cả với mã mới. Lúc này chủ có thể lập bản 7 với phần của chủ tối thiểu 500.000 đồng. Hai bên phải xác nhận lại bản mới.
