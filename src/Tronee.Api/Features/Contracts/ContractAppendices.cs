@@ -240,13 +240,21 @@ public sealed partial class RentalContract
         var agreements = earlyEndHistory.ToLookup(x => x.AppliedCount);
         if (agreements.Any(group => group.Key < 0 || group.Key > applied.Length))
             throw new ContractHistoryMismatchException();
+        DateTimeOffset earliest = DateTimeOffset.MinValue;
         foreach (var appendix in applied)
         {
-            RestoreEarlyEnds(agreements[termsHistory.Count], appendix.Id);
-            if (!appendix.Matches(Terms, PrimaryTenantUserId)) throw new ContractHistoryMismatchException();
+            earliest = RestoreEarlyEnds(agreements[termsHistory.Count], appendix.Id, earliest);
+            if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix))
+                throw new ContractHistoryMismatchException();
+            var effective = new DateTimeOffset(appendix.EffectiveDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+            var signed = appendix.Signatures.Max(x => x.SignedAt);
+            if (signed > earliest) earliest = signed;
+            if (effective > earliest) earliest = effective;
             Apply(appendix, appendix.MergeInto(Terms));
         }
-        RestoreEarlyEnds(agreements[termsHistory.Count], null);
+        RestoreEarlyEnds(agreements[termsHistory.Count], null, earliest);
+        if (HasEarlyEndHistory && occupants.Any(x => x.MoveInDate >= Terms.EndDate))
+            throw new ContractHistoryMismatchException();
 
         // The row has no rules of its own, so the replayed ones are the current ones.
         if (Terms != terms with { Rules = Terms.Rules } || PrimaryTenantUserId != tenant) throw new ContractHistoryMismatchException();

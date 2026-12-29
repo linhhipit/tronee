@@ -51,3 +51,5 @@ Khi một phụ lục có hiệu lực trong lúc đề nghị Q16 còn chờ, �
 ## Kiểm tra khi khôi phục hợp đồng mẫu
 
 Khi dựng lại hợp đồng, hệ thống đối chiếu từng đề nghị với mã hợp đồng, hai bên và điều khoản tại thời điểm đã áp dụng đúng số phụ lục. Đề nghị chỉ có một xác nhận hoặc đã bị từ chối giữ nguyên ngày kết thúc. Khi cả hai xác nhận trước ngày mới, ngày đó phải khớp với hợp đồng sau khi tính cả các phụ lục đã áp dụng tiếp theo. Nếu thiếu chứng từ hoặc dữ liệu mâu thuẫn, quá trình khôi phục dừng. Phần này mới được triển khai trong miền hợp đồng. Chưa có nguồn lưu bền cho đề nghị Q16.
+
+Lúc khôi phục, các đề nghị được xếp theo thời điểm lập. Có thể lập đề nghị mới ngay khi đề nghị trước bị từ chối. Người thuê mới chỉ được lập đề nghị từ khi chuyển giao có hiệu lực và đã ký đủ. Phụ lục chỉ được gia hạn nếu ký đủ trước ngày kết thúc đang có hiệu lực. Người ở cùng xác nhận sau khi gia hạn được đối chiếu với hạn mới.
