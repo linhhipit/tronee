@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Claims;
+using System.Text.Json;
 using Tronee.Api.Features.Billing.Domain;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Identity;
@@ -26,6 +27,10 @@ internal static class InvoiceEndpoints
         var landlord = endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord);
         MapReads(landlord, InvoiceSide.Landlord);
         landlord.MapPost("/preview", PreviewAsync);
+        if (endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing") &&
+            endpoints.ServiceProvider.GetRequiredService<IServiceProviderIsService>().IsService(typeof(ISampleCashRegister)))
+            landlord.MapPost("/{id:guid}/sample-cash", ConfirmSampleCashAsync)
+                .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         landlord.MapPost("/{id:guid}/cancel", (Guid id, InvoiceActionRequest request, ClaimsPrincipal user, InvoiceIssuing issuing,
             InvoiceQueries queries, CancellationToken token) =>
             ChangeAsync(id, InvoiceAction.Cancel, request.Revision, user, issuing, queries, token, request.Reason, editToken: request.EditToken))
@@ -104,6 +109,19 @@ internal static class InvoiceEndpoints
             return invalid!;
         var (preview, refused) = await issuing.PreviewAsync(PropertyEndpoints.ActorId(user), input, token);
         return preview is null ? Refused(refused!) : Results.Ok(preview);
+    }
+
+    private static async Task<IResult> ConfirmSampleCashAsync(Guid id, JsonElement body, HttpContext http,
+        InvoiceIssuing issuing, ISampleCashRegister register, CancellationToken token)
+    {
+        // Count every occurrence before lookup because TryGetProperty alone accepts duplicate keys.
+        if (http.Request.QueryString.HasValue || body.ValueKind != JsonValueKind.Object ||
+            body.EnumerateObject().Count() != 1 || !body.TryGetProperty("revision", out var value) ||
+            value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var revision) || revision < 1)
+            return FrameworkProblem(http.Request, 400);
+
+        var (receipt, refused) = await issuing.ConfirmSampleCashAsync(PropertyEndpoints.ActorId(http.User), id, revision, register, token);
+        return receipt is null ? Refused(refused!) : Results.Ok(receipt);
     }
 
     private static async Task<IResult> ChangeAsync(Guid id, InvoiceAction action, int? revision, ClaimsPrincipal user, InvoiceIssuing issuing,
