@@ -27,7 +27,7 @@ Gửi `Content-Type: application/json` với đúng ba khóa như sau, phân bi�
 
 - `requestId` là chuỗi UUID khác UUID toàn số 0. Tạo một lần cho mỗi yêu cầu mới.
 - `expectedRevision` là số nguyên dương bằng `revision` của bản người dùng vừa xem.
-- `reason` luôn phải có mặt. Gửi `null` nếu không nêu lý do. Nếu gửi chuỗi, máy chủ bỏ khoảng trắng ở hai đầu. Phần còn lại phải có từ 1 đến 500 giá trị vô hướng Unicode (Unicode scalar). Chuỗi rỗng, toàn khoảng trắng, chứa ký tự điều khiển (kể cả NUL) hoặc có UTF-16 lỗi đều không hợp lệ.
+- `reason` luôn phải có mặt. Gửi `null` nếu không nêu lý do. Máy chủ từ chối ký tự điều khiển ngay trên chuỗi gốc, kể cả tab ở đầu và xuống dòng ở cuối. Sau đó máy chủ bỏ khoảng trắng ở hai đầu. Phần còn lại phải có từ 1 đến 500 giá trị vô hướng Unicode (Unicode scalar). Chuỗi rỗng, toàn khoảng trắng, chứa ký tự điều khiển (kể cả NUL) hoặc có UTF-16 lỗi đều không hợp lệ.
 
 Chỉ dùng lý do giả. API không trả lý do trong kết quả hay thông báo. Không ghi lý do hoặc toàn bộ body vào nhật ký.
 
@@ -54,6 +54,8 @@ Phản đối không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn
 
 ## Thông báo Q15
 
+Bộ thử đăng ký thêm `SampleProposalTargets` cho `INotificationTargetAccess`. Khi gọi `resolve`, bộ kiểm tra này xác minh quyền đọc đề xuất hiện hành. Web vẫn cần kiểm tra đúng phiên bản khi tải phản đối.
+
 Mỗi phản đối mới tạo [thông báo](notifications.md) cho cả chủ và khách với `kind` là `deposit-objected`. Phát lại không gửi thêm thông báo. Khi mở thông báo, kể cả từ bản cũ, Web thực hiện theo thứ tự sau.
 
 1. Gọi `resolve`. Với `hint.type` là `deposit`, `hint.id` là UUID hợp đồng.
@@ -63,6 +65,8 @@ Mỗi phản đối mới tạo [thông báo](notifications.md) cho cả chủ v
 ## Thử lại và xử lý lỗi
 
 Nếu mất phản hồi, gửi lại cùng đường dẫn và cả ba giá trị ban đầu. Cùng bên, cùng bản hiện hành và cùng lý do sau khi bỏ khoảng trắng ở hai đầu được tính là phát lại, kể cả với `requestId` mới. Máy chủ giữ nguyên phản đối và thời điểm ban đầu.
+
+Máy chủ kiểm lại chứng từ cọc gốc trước mỗi lần đọc hoặc ghi. Khi thiếu chứng từ, GET trả 404 và POST hợp lệ trả 409 kể cả khi phát lại đúng khóa. Hãy tải lại đề xuất theo đúng vai. Nếu vẫn gặp 404, dừng thao tác và giữ nguyên trạng thái đọc của thông báo. Không suy ra các cờ là `false`, tự tạo bản mới hoặc đổi khóa để gửi lại.
 
 | HTTP | `code` | Cách xử lý trên Web |
 |---|---|---|
