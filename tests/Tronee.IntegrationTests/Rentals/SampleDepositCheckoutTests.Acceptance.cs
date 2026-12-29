@@ -24,9 +24,11 @@ public sealed partial class SampleDepositCheckoutTests
 {
     [FixtureFact(OptIn)]
     public Task SampleAcceptanceCommitsWithContractAndReplaysAfterRestart() =>
-        CheckAcceptanceAsync(failedAfterObjection: false);
+        CheckAcceptanceAsync(PayoutPath.LateSuccess);
 
-    private static async Task CheckAcceptanceAsync(bool failedAfterObjection)
+    private enum PayoutPath { LateSuccess, Failed, Resplit }
+
+    private static async Task CheckAcceptanceAsync(PayoutPath scenario)
     {
         var fund = new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid());
         await using var fixture = await StartAsync(fund, sampleCash: true);
@@ -90,7 +92,7 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckReturnGuardAsync(fixture, sample, owner);
         await ReturnRoomAsync(fixture, sample, owner, tenant);
         await CheckReturnAvailabilityAsync(fixture, sample);
-        await ExerciseProposalsAsync(fixture, sample, fund, owner, tenant, failedAfterObjection);
+        await ExerciseProposalsAsync(fixture, sample, fund, owner, tenant, scenario);
 
         Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await ApplyAsync(key)).Outcome);
         Assert.Equal(0, await fixture.QueryAsync(db => db.Database.SqlQueryRaw<int>(

@@ -41,3 +41,13 @@ Trên `TestServer` riêng trong `Testing`, tiếp tục nhánh `Failed` với d�
 3. Khi đối soát lệnh cuối thành công (`Succeeded`, phí 400 đồng do Tronee chịu), khách đã nhận đủ 5.000.000 đồng. Hợp đồng giữ `Completed`, cọc chuyển sang `Settled`. Cả hai bên còn 0 đồng, không lập lệnh 0 đồng.
 
 Ca này chỉ mô phỏng đối soát, không dùng tiền thật hay chữ ký thật.
+
+## Thử lại lệnh cuối và chia lại ở bản 9
+
+Trong nhánh riêng `FinalRetryCanResplitAfterTenantObjection` trên `TestServer` của `Testing`, chủ đã nhận 3.000.000 đồng và khách đã nhận 1.500.000 đồng trên bản 8. Ghi lệnh cuối A cho khách 3.500.000 đồng. Hợp đồng chuyển sang `Completed` và giữ trạng thái này đến hết ca.
+
+Sau khi nguồn mẫu xác nhận A `Failed`, kiểm lại điều kiện rồi ghi B với cùng `PartId` và `AttemptId` mới. Khi B còn `Pending`, `SampleSettlements.AttemptId` phải trỏ đến B. [Cố ý đổi liên kết về A trong schema thử riêng](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.RetryLink.cs) phải khiến hệ thống từ chối phát lại và chặn đọc đề xuất cùng `review` của cả hai bên. Khôi phục liên kết về B rồi kiểm tra phát lại thành công.
+
+Khách phản đối khi B còn `Pending`. Tiếp tục tra cứu B đến khi xác minh `Failed`. Cọc vẫn `Held`, không có chứng từ cho A hoặc B. POST cùng nội dung bản 8 với `requestId` mới vẫn giữ phản đối và chặn thử lại trên bản 8.
+
+[Chia lại ở bản 9](sample-payout-cases.md#chia-lại-ở-bản-9-sau-khi-khách-phản-đối) thành 4.000.000 đồng mỗi bên. Sau hai xác nhận mới và duyệt riêng từng phần, đối soát thêm 1.000.000 đồng cho chủ rồi 2.500.000 đồng cho khách. Lệnh cuối trên bản 9 thành công mới chuyển cọc sang `Settled`. Tổng cộng có 8 chứng từ cho 8.000.000 đồng.

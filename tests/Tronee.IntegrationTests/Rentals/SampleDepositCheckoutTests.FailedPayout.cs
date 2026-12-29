@@ -8,11 +8,11 @@ public sealed partial class SampleDepositCheckoutTests
 {
     [FixtureFact(OptIn)]
     public Task TenantObjectionStillBlocksRetryAfterFailedPayout() =>
-        CheckAcceptanceAsync(failedAfterObjection: true);
+        CheckAcceptanceAsync(PayoutPath.Failed);
 
     private static async Task CheckFailedPayoutAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
         string owner, string tenant, SamplePayoutHistory history, Func<SamplePayoutHistory, Task<HttpClient>> restart,
-        Func<Func<SampleProposalStore, Task<bool>>, Task<bool>> run)
+        Func<Func<SampleProposalStore, Task<bool>>, Task<bool>> run, PayoutPath path)
     {
         var id = sample.Key.DepositId;
         var proposal = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
@@ -80,7 +80,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.False(await Register(retry));
         await CheckFailureReadAsync(fixture, sample, restored, owner, tenant, proposal, failed: true);
         await CheckFailureFloorAsync(fixture, sample, restored, owner, tenant);
-        await CheckMultipleSharesAsync(fixture, sample, owner, tenant, failed, restart, run);
+        await CheckMultipleSharesAsync(fixture, sample, owner, tenant, failed, restart, run, path);
 
         SamplePayoutHistory Report(decimal? fee, Guid? receipt = null, PayoutStatus status = PayoutStatus.Failed) =>
             history with { Reports = history.Reports.Add(first.AttemptId, new(new(first, status, fee), receipt)) };

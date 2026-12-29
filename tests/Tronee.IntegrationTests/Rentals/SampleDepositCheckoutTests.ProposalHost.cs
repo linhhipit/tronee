@@ -15,7 +15,7 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task ExerciseProposalsAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
-        SampleDepositFund fund, string owner, string tenant, bool failedAfterObjection)
+        SampleDepositFund fund, string owner, string tenant, PayoutPath path)
     {
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ConfirmationSchema));
@@ -116,15 +116,20 @@ public sealed partial class SampleDepositCheckoutTests
             return RestartAsync();
         }
 
-        if (failedAfterObjection)
-            await CheckFailedPayoutAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync);
+        if (path != PayoutPath.LateSuccess)
+            await CheckFailedPayoutAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync, path);
         else
             await CheckAttemptsAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync);
 
         Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
             $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
         using (var client = await RestartAsync())
-            await CheckReceiptUnavailableAsync(fixture, sample, client, owner, tenant, failedAfterObjection ? 8 : 7);
+            await CheckReceiptUnavailableAsync(fixture, sample, client, owner, tenant, path switch
+            {
+                PayoutPath.Resplit => 9,
+                PayoutPath.Failed => 8,
+                _ => 7
+            });
         await host!.StopAsync();
     }
 }
