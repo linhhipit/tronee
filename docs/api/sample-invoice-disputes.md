@@ -10,7 +10,7 @@ Hai đường dẫn chỉ dùng trên `TestServer` trong môi trường `Testing
 
 Người gửi phải có quyền `Tenant` và có ID trùng `BillToUserId` của hóa đơn. Lấy `id` và `revision` từ [chi tiết hóa đơn](invoices.md) qua `GET /api/invoices/{id}`. Cho phép gửi khi hóa đơn còn hiệu lực ở trạng thái `Unpaid`, `Paid` hoặc `NoPaymentRequired`.
 
-Không gửi query. Dùng `Content-Type: application/json` và gửi đúng hai trường, mỗi trường một lần.
+Không gửi query. Gửi đúng hai trường, mỗi trường một lần. Dùng `Content-Type: application/json`. Máy chủ cũng nhận kiểu nội dung có hậu tố `+json`, ví dụ `application/vnd.tronee+json`.
 
 ```json
 {
@@ -20,7 +20,9 @@ Không gửi query. Dùng `Content-Type: application/json` và gửi đúng hai 
 ```
 
 - `revision` là số nguyên dương của bản khách vừa xem.
-- `reason` là chuỗi bắt buộc, không chứa ký tự điều khiển, kể cả tab và xuống dòng. Sau khi bỏ khoảng trắng ở hai đầu, chuỗi phải có từ 1 đến 500 giá trị vô hướng Unicode (Unicode scalar). Trên Web, dùng `Array.from(reason.trim()).length` để đếm và kiểm tra ký tự điều khiển trên chuỗi gốc.
+- `reason` là chuỗi bắt buộc, không được chứa surrogate đơn lẻ hoặc ký tự điều khiển. Máy chủ kiểm tra chuỗi gốc nên tab hay xuống dòng ở cả đầu lẫn cuối đều bị từ chối. Sau khi loại khoảng trắng hai đầu bằng `.NET String.Trim()`, lý do phải có từ 1 đến 500 giá trị vô hướng Unicode (Unicode scalar).
+
+Trên Web, `String.prototype.trim()` của JavaScript loại cả `U+FEFF` ở hai đầu, còn `.NET String.Trim()` giữ lại và tính mỗi ký tự này là một giá trị vô hướng. Gửi chuỗi gốc để tránh thay đổi lý do. Khi đếm trên Web, chỉ dùng `Array.from(...).length` sau khi kiểm tra Unicode và loại khoảng trắng theo quy tắc của máy chủ.
 
 HTTP 200 trả trực tiếp năm trường sau. `createdAt` là thời điểm mở hồ sơ theo UTC.
 
@@ -68,9 +70,12 @@ Không ghi lý do vào nhật ký. API mẫu không có thao tác duyệt hoặc
 |---|---|---|
 | 400 | `invoice_invalid_request` | Kiểm tra query và hai trường của POST. |
 | 400 | `invoice_invalid_filter` | Kiểm tra `offset` của GET. |
+| 401 | `invoice_sign_in_required` | Đăng nhập lại để tiếp tục. |
+| 403 | `invoice_action_forbidden` | Kiểm tra quyền truy cập. Với GET, kiểm tra thêm MFA của phiên và quyền `Disputes` toàn hệ thống. |
 | 404 | `invoice_not_found` | Dừng gửi nếu không tìm thấy hóa đơn hoặc hóa đơn ngoài phạm vi của khách. |
 | 409 | `invoice_dispute_unavailable` | Phiên bản đã cũ, hóa đơn đã hủy hoặc hồ sơ đã có với nội dung khác. Tải lại chi tiết và để khách xem lại. |
 | 415 | `invoice_invalid_content_type` | Gửi POST với `Content-Type: application/json`. |
+| 429 | `auth_rate_limited` | POST dùng chung hạn mức ghi theo IP (40 yêu cầu mỗi phút). Chờ trước khi thử lại, theo số giây trong `Retry-After` nếu có. |
 
 ## Ảnh hưởng đến chi cọc mẫu
 

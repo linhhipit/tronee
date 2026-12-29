@@ -43,6 +43,7 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.False(await Register(first with { Part = part with { Amount = 1 } }));
             Assert.False(await run(store => store.RegisterAsync(sample.Tenant.Id, first)));
         }
+        await CheckInvoiceDisputesAsync(fixture, sample, owner, tenant, proposal, () => restart(history), () => Register(first), false);
         using (await restart(history with { Share = share with { OwnerConsent = part with { Amount = 1 } } }))
             Assert.False(await Register(first));
         using (await restart(history with { Share = share with { ApprovedAt = share.ApprovedAt.AddTicks(-1) } }))
@@ -75,6 +76,7 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.True(await Lookup(first));
             await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, null, false, false);
             await CheckAttemptBillingAsync(fixture, sample, () => Register(retry), failures: 1);
+            await CheckInvoiceDisputesAsync(fixture, sample, owner, tenant, proposal, () => restart(history), () => Register(retry), true);
             Assert.True(await Register(retry));
         }
 
@@ -83,6 +85,8 @@ public sealed partial class SampleDepositCheckoutTests
         {
             Assert.True(await Lookup(retry));
             await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, "Unknown", false, false);
+            await CheckInvoiceDisputeLateAsync(fixture, sample, client, tenant);
+            await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, "Unknown", false, false, invoiceDisputed: true);
             using var objection = await ReceiptRequestAsync(client, $"{ownerPath}/objections", owner,
                 new { requestId = Guid.NewGuid(), expectedRevision = 6, reason = "Đề nghị kiểm tra phần còn lại" });
             Assert.Equal(HttpStatusCode.OK, objection.StatusCode);
@@ -97,7 +101,7 @@ public sealed partial class SampleDepositCheckoutTests
         history = Report(retry, PayoutStatus.Succeeded, 700m, receipt);
         using (var client = await restart(history))
         {
-            await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, "Unknown", true, false);
+            await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, "Unknown", true, false, invoiceDisputed: true);
             await CheckAttemptRollbackAsync(fixture, sample, retry.AttemptId, () => Lookup(retry));
             var race = await fixture.RaceAsync("INSERT INTO \"SampleReceipts\"", () => Lookup(retry), () => Lookup(retry));
             Assert.True(race.First);
@@ -107,7 +111,7 @@ public sealed partial class SampleDepositCheckoutTests
         using var restored = await restart(history);
         Assert.True(await Lookup(retry));
         Assert.False(await Register(retry with { AttemptId = Guid.NewGuid() }));
-        await CheckAttemptReadAsync(fixture, sample, restored, owner, tenant, proposal, null, true, true);
+        await CheckAttemptReadAsync(fixture, sample, restored, owner, tenant, proposal, null, true, true, invoiceDisputed: true);
         Assert.True(await fixture.QueryAsync(db => db.Database.SqlQuery<bool>($"""
             SELECT count(*) = 2 AND count(*) FILTER (WHERE "Status" = 'Failed' AND "Fee" = 0) = 1
                 AND count(*) FILTER (WHERE "Status" = 'Succeeded' AND "ReceiptId" = {receipt} AND "Fee" = 700) = 1
@@ -139,6 +143,7 @@ public sealed partial class SampleDepositCheckoutTests
         using var read = await ReceiptRequestAsync(restored, $"{path}/{seventh.GetProperty("proposalId").GetGuid()}/review", owner);
         Assert.Equal(HttpStatusCode.OK, read.StatusCode);
         var review = await read.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Disputed", review.GetProperty("invoiceStatus").GetString());
         Assert.Equal("AwaitingConfirmations", review.GetProperty("responseStatus").GetString());
         Assert.Equal(0m, review.GetProperty("amounts").GetProperty("landlordRemaining").GetDecimal());
 

@@ -8,7 +8,8 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task CheckAttemptReadAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
-        HttpClient client, string owner, string tenant, Guid proposal, string? status, bool disputed, bool succeeded)
+        HttpClient client, string owner, string tenant, Guid proposal, string? status, bool disputed, bool succeeded,
+        bool invoiceDisputed = false)
     {
         var id = sample.Key.DepositId;
         var ownerPath = $"/api/landlord/contracts/{id}/sample-deposit-proposals";
@@ -92,7 +93,7 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.Equal(disputed, review.GetProperty("landlordObjected").GetBoolean());
             Assert.False(review.GetProperty("tenantObjected").GetBoolean());
             Assert.Equal(disputed ? "Disputed" : "Confirmed", review.GetProperty("responseStatus").GetString());
-            Assert.Equal("Clear", review.GetProperty("invoiceStatus").GetString());
+            Assert.Equal(invoiceDisputed ? "Disputed" : "Clear", review.GetProperty("invoiceStatus").GetString());
             Assert.Equal("PartiallyPaid", review.GetProperty("payoutStatus").GetString());
             Assert.True(review.GetProperty("sampleOnly").GetBoolean());
 

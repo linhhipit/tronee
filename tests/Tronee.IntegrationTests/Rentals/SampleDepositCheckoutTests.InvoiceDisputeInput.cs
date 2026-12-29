@@ -33,17 +33,21 @@ public sealed partial class SampleDepositCheckoutTests
             new { revision, reason = false },
             input with { reason = "  \u2003 " },
             input with { reason = "\t" + input.reason },
+            input with { reason = input.reason + "\t" },
             input with { reason = "a\0b" },
             input with { reason = new string('a', 500) + "😀" }
         })
             await RejectAsync(tenant, JsonSerializer.Serialize(body), 400, invalid);
 
-        // Keep duplicate keys and the unpaired surrogate intact on the wire.
+        // Keep duplicate keys and unpaired surrogates intact on the wire.
         await RejectAsync(tenant, "[]", 400, invalid);
         await RejectAsync(tenant, valid[..^1], 400, invalid);
         await RejectAsync(tenant, valid[..^1] + ",\"reason\":\"other\"}", 400, invalid);
         await RejectAsync(tenant, valid[..^1] + $",\"revision\":{revision}}}", 400, invalid);
         await RejectAsync(tenant, valid.Replace(input.reason, @"\uD800", StringComparison.Ordinal), 400, invalid);
+        // A +json request must reach JSON validation instead of returning 415.
+        await RejectAsync(tenant, valid.Replace(input.reason, @"\uDC00", StringComparison.Ordinal), 400, invalid,
+            mediaType: "application/vnd.tronee+json");
 
         // Revision one has no positive predecessor.
         var stale = input with { revision = revision == 1 ? 2 : revision - 1 };
