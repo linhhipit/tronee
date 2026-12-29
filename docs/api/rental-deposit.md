@@ -88,3 +88,12 @@ Hiển thị “Đã mở yêu cầu mẫu, chưa thu tiền”. Không tạo QR
 | 404 | rental_request_not_found | Không tìm thấy khoản cọc thuộc tài khoản hoặc kênh mẫu không mở |
 | 409 | rental_sample_checkout_unavailable | Tải lại GET. Khi đã tới ngày nhận phòng theo giờ Việt Nam mà bên trước chưa bàn giao, hệ thống chặn cả mở mới và gọi lại, kể cả khi phải chờ khóa qua nửa đêm. Yêu cầu đã có vẫn giữ nguyên mã và giờ tạo. Không tự thử lại khi đã hết hạn, trạng thái thay đổi, có bằng chứng giao dịch hoặc cấu hình mẫu không hợp lệ |
 | 429 | | Chờ trước khi thử lại |
+
+## Kiểm thử qua Kestrel trên loopback
+
+Mỗi ca chỉ chạy Kestrel tại `127.0.0.1` trên cổng tạm trong môi trường `Testing` của bộ thử. Fixture dùng dữ liệu tổng hợp, khởi động máy chủ khi bắt đầu và dừng khi kết thúc. Không kết nối DEV, không mở cổng công khai, không thu tiền hay ký thật.
+
+Người thuê và chủ đăng nhập qua HTTP lấy token riêng. Người thuê tạo yêu cầu thuê, chủ chấp nhận, rồi người thuê mở yêu cầu cọc mẫu. Hai ca kiểm tra các mốc khác nhau.
+
+- `SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp` kiểm tra hai lần mở dùng lại cùng `paymentRequestId` và dừng ở `PendingPayment` với `AwaitResolution`. Chưa có giao dịch ngân hàng hay hợp đồng.
+- `SampleCheckoutAndSignaturesShareOneLoopbackHost` tiếp tục trên cùng máy chủ. Fixture [ghi nhận và đối soát khoản thu mẫu](sample-deposit-confirmation.md) qua dịch vụ nội bộ. Web không gửi bằng chứng hoặc xác nhận tiền vào qua HTTP. Sau khi cọc chuyển sang `Held` và hợp đồng được tạo, hai bên [ký mẫu và đọc lại cùng phiên](sample-signing.md#từ-mở-cọc-đến-hoàn-tất-phiên-trên-loopback).

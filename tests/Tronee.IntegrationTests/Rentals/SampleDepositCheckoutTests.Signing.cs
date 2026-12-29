@@ -16,21 +16,42 @@ namespace Tronee.IntegrationTests.Rentals;
 
 public sealed partial class SampleDepositCheckoutTests
 {
+    private static void RegisterSampleSigning(IServiceCollection services)
+    {
+        services.AddScoped<IHeldRentalRequestSource, HeldRentalRequestSource>();
+        services.AddSingleton<ISigningDocumentFixture>(new SampleOriginal());
+        services.AddScoped<ContractSigningService>();
+    }
+
     private static async Task CompleteSigningAsync(RentalPostgresFixture fixture, ObservedCheckout sample, Guid sessionId)
     {
-        var id = sample.Key.DepositId;
-        var tenant = $"/api/contracts/{id}/signing";
-        var landlord = $"/api/landlord/contracts/{id}/signing";
         var app = fixture.CreateApp(services =>
         {
             services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
-            services.AddScoped<IHeldRentalRequestSource, HeldRentalRequestSource>();
-            services.AddSingleton<ISigningDocumentFixture>(new SampleOriginal());
-            services.AddScoped<ContractSigningService>();
+            RegisterSampleSigning(services);
         });
         await app.StartAsync();
         using var client = app.GetTestClient();
 
+        await VerifySigningAsync(fixture, sample, sessionId, app.Services, PostAsync);
+
+        async Task<HttpResponseMessage> PostAsync(string path, string token)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path)
+            {
+                Content = JsonContent.Create(new { })
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return await client.SendAsync(request);
+        }
+    }
+
+    private static async Task VerifySigningAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
+        Guid sessionId, IServiceProvider services, Func<string, string, Task<HttpResponseMessage>> post)
+    {
+        var id = sample.Key.DepositId;
+        var tenant = $"/api/contracts/{id}/signing";
+        var landlord = $"/api/landlord/contracts/{id}/signing";
         var original = await fixture.QueryAsync(async db => (await db.Set<ContractFileRow>().SingleAsync()).ToDocument());
         // Anchor simulated receipts to the fixture clock independently of the rows being checked.
         var firstAt = sample.Time.AddMinutes(1);
@@ -89,12 +110,7 @@ public sealed partial class SampleDepositCheckoutTests
 
         async Task<JsonElement> SignAsync(string path, string token, string stage)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{path}/{sessionId}/sign")
-            {
-                Content = JsonContent.Create(new { })
-            };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var response = await client.SendAsync(request);
+            using var response = await post($"{path}/{sessionId}/sign", token);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var view = await response.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal(sessionId, view.GetProperty("sessionId").GetGuid());
@@ -104,7 +120,7 @@ public sealed partial class SampleDepositCheckoutTests
 
         async Task<ContractSigningView> ReconcileAsync(FinalSigningEvidence? evidence)
         {
-            await using var scope = app.Services.CreateAsyncScope();
+            await using var scope = services.CreateAsyncScope();
             var signing = scope.ServiceProvider.GetRequiredService<ContractSigningService>();
             return Assert.IsType<ContractSigningView>(
                 await signing.ReconcileAsync(id, sessionId, original.Id, receipts, evidence, null));

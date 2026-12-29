@@ -42,3 +42,14 @@ Ví dụ lỗi (trích)
 Trong ca `SampleSigningCompletesOnceWithFixtureEvidenceAndBothPartiesReadCompleted`, Web chỉ gửi hai yêu cầu ký với body `{}`. Khi cả hai đã ký, GET của chủ và người thuê đều phải chờ ở `Finalizing` cho tới khi bộ thử đối soát đủ hai chữ ký mẫu và tài liệu cuối đúng phiên. Gửi thêm `stage` hoặc `finalDocumentId` trong POST bị từ chối với HTTP 400. Sau đối soát, đọc lại tiến độ bằng GET với token của từng bên. Cả hai đều thấy `Completed`. Đối soát lại cùng bằng chứng giữ nguyên kết quả.
 
 Bộ thử này bắt đầu từ cọc đã giữ sẵn. Không dùng nó để kết luận rằng thao tác mở yêu cầu cọc đã tạo được hợp đồng.
+
+### Từ mở cọc đến hoàn tất phiên trên loopback
+
+Ca `SampleCheckoutAndSignaturesShareOneLoopbackHost` dùng một máy chủ Kestrel `Testing` tại `127.0.0.1` trên cổng tạm từ lúc đăng nhập và [mở yêu cầu cọc mẫu](rental-deposit.md#kiểm-thử-qua-kestrel-trên-loopback) đến lần GET cuối. Sau khi fixture ghi nhận và đối soát khoản thu mẫu nội bộ, hai bên kiểm tra phiên ký của hợp đồng vừa tạo.
+
+1. Người thuê gọi `GET /api/contracts/{id}/signing`, chủ gọi `GET /api/landlord/contracts/{id}/signing`. Hai phản hồi phải có cùng `sessionId`.
+2. Mỗi bên dùng token riêng gửi một POST theo vai trong bảng trên với cùng `sessionId` và body `{}`. Sau xác nhận thứ hai, phiên ở `Finalizing`.
+3. Fixture cung cấp tài liệu cuối mẫu và đối soát hai chữ ký mẫu đúng phiên qua dịch vụ nội bộ. Không gửi tài liệu cuối hay kết quả đối soát qua HTTP.
+4. Hai bên gọi lại GET theo vai. Cả hai phản hồi phải giữ nguyên `sessionId` ở bước 1 và trả `stage` là `Completed`.
+
+Ca này chỉ dùng dữ liệu tổng hợp, không thu tiền hay ký thật.
