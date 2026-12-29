@@ -1,4 +1,5 @@
 using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Occupancy;
 
 namespace Tronee.UnitTests.Contracts;
 
@@ -6,6 +7,36 @@ public sealed partial class ContractLifecycleTests
 {
     private static EarlyEndTerms Proposal(int day = 15) =>
         new(Guid.NewGuid(), new(2027, 3, day), "Pay the final invoice", "Settle after handover");
+
+    [Theory]
+    [InlineData(14, true)]
+    [InlineData(15, false)]
+    [InlineData(20, false)]
+    public async Task EarlyEnd_rechecks_confirmed_move_in_before_changing_end_date(int day, bool allowed)
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var original = f.Contract!.Terms;
+        var service = new ContractEarlyEndService(f.Transactions, f.Clock);
+        var proposal = Proposal();
+        await service.ProposeAsync(f.Id, f.Landlord, proposal);
+        await service.DecideAsync(f.Id, f.Tenant, proposal.ProposalId, true);
+        var occupants = new OccupancyService(f.Transactions, f.Clock);
+        var invite = (await occupants.InviteAsync(f.Id, f.Tenant, f.Other, new DateOnly(2027, 3, day)))!;
+        Assert.NotNull(await occupants.ConfirmAsync(f.Id, invite.Id, f.Other));
+
+        var decision = await service.DecideAsync(f.Id, f.Landlord, proposal.ProposalId, true);
+        Assert.Equal(allowed ? EarlyEndOutcome.Found : EarlyEndOutcome.Conflict, decision.Outcome);
+        Assert.Equal(allowed ? proposal.EndDate : original.EndDate, f.Contract.Terms.EndDate);
+        if (!allowed)
+        {
+            var pending = await service.GetAsync(f.Id, f.Tenant, proposal.ProposalId);
+            Assert.Equal(EarlyEndStatus.Pending, pending.Agreement!.Status);
+            Assert.Null(pending.Agreement.LandlordConfirmedAt);
+            await service.DecideAsync(f.Id, f.Tenant, proposal.ProposalId, false);
+            Assert.Equal(EarlyEndOutcome.Conflict, (await service.ProposeAsync(f.Id, f.Tenant, Proposal())).Outcome);
+        }
+    }
 
     [Fact]
     public async Task EarlyEnd_pending_before_transfer_does_not_block_new_parties()
