@@ -13,6 +13,7 @@ CLIENT_ENV = {"PATH": os.environ["PATH"], "PGPASSFILE": "/dev/null", "PGCONNECT_
 PAYMENTS = "20261227015548_CreatePayments"
 INSTANTS = "20261227055358_PreservePaymentInstants"
 CONFLICTS = "20261227112315_RetainBankTransactionConflicts"
+RETURN = "20261229080321_RecordPhysicalReturn"
 SEED = '''INSERT INTO "AuthUsers" ("Id","Email","NormalizedEmail","DisplayName","CreatedAt")
 VALUES (md5('u')::uuid,'a@example.invalid','A@EXAMPLE.INVALID','Fixture',now()),(md5('t')::uuid,'t@example.invalid','T@EXAMPLE.INVALID','Fixture',now());
 INSERT INTO "AdministrativeProvinces" VALUES ('x','Fixture',true);
@@ -41,6 +42,8 @@ CONFLICT = '''INSERT INTO "BankTransactionConflicts"
             '2026-01-01 00:00:00Z','2026-01-02 00:00:00Z',0,9);'''
 LIMITS = "SET statement_timeout='15s'; SET idle_in_transaction_session_timeout='25s';\n"
 HISTORY = '''SELECT "MigrationId", "ProductVersion" FROM "__EFMigrationsHistory" ORDER BY 1;'''
+COLUMNS = """SELECT table_name, column_name FROM information_schema.columns WHERE table_schema='public';"""
+RETURN_COLUMNS = {"RentalContracts|ReturnedAt", "RentalContracts|ReturnEvidenceReference"}
 ACL = """SELECT relname, relowner, relacl FROM pg_class WHERE relnamespace='public'::regnamespace
          ORDER BY relname;"""
 TICKS = """SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
@@ -80,7 +83,7 @@ def generate(start, end):
 
 
 class Fixture:
-    def __init__(self):
+    def __init__(self, return_down):
         admin, client = clients()
         self.name = "tronee_ci_down_" + secrets.token_hex(8)
         self.client = client + ["-d", self.name]
@@ -91,9 +94,11 @@ class Fixture:
                        "OWNER tronee_migrator;", text=True, capture_output=True)
         require(self.query("SELECT current_database(), current_setting('server_version_num')::int / 10000")
                 == self.name + "|17", "Unexpected database or PostgreSQL version")
-        require(self.query('''SELECT NOT EXISTS (SELECT FROM "BankTransactions")
+        require(self.query('''SELECT NOT EXISTS (SELECT FROM "RentalContracts")
+            AND NOT EXISTS (SELECT FROM "BankTransactions")
             AND NOT EXISTS (SELECT FROM "PaymentRequests")
             AND NOT EXISTS (SELECT FROM "BankTransactionConflicts");''') == "t", "Expected empty tables")
+        self.empty_down(return_down, RETURN, CONFLICTS, 3)
 
     def command(self, role):
         return dict(args=self.client + self.options + ["-U", "tronee_" + role],
@@ -107,9 +112,16 @@ class Fixture:
     def empty_down(self, sql, start, end, ticks):
         before = self.query(HISTORY).splitlines()
         require([row.split("|")[0] for row in before[-2:]] == [end, start], "Unexpected history")
+        if start == RETURN:
+            columns = set(self.query(COLUMNS).splitlines())
+            require(RETURN_COLUMNS <= columns, "Missing physical return columns before Down")
         self.query(sql)
         require(self.query(HISTORY).splitlines() == before[:-1], "Wrong history after Down")
-        require(self.query("""SELECT to_regclass('public."BankTransactionConflicts"') IS NULL;""") == "t"
+        if start == RETURN:
+            require(set(self.query(COLUMNS).splitlines()) == columns - RETURN_COLUMNS,
+                    "Unexpected column changes after physical return Down")
+        conflicts_missing = self.query("""SELECT to_regclass('public."BankTransactionConflicts"') IS NULL;""")
+        require(conflicts_missing == ("f" if end == CONFLICTS else "t")
                 and self.query(TICKS) == str(ticks), "Unexpected objects after Down")
         print(f"PASS empty Down {start} -> {end}", flush=True)
 
@@ -167,19 +179,20 @@ class Fixture:
 if __name__ == "__main__":
     require(len(sys.argv) == 1, "This CI check takes no arguments")
     clients()
+    return_down = generate(RETURN, CONFLICTS)
     conflict_down = generate(CONFLICTS, INSTANTS)
     tick_down = generate(INSTANTS, PAYMENTS)
-    empty = Fixture()
+    empty = Fixture(return_down)
     empty.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
     empty.empty_down(tick_down, INSTANTS, PAYMENTS, 0)
 
-    conflict = Fixture()
+    conflict = Fixture(return_down)
     conflict.query(SEED + REQUEST.format(created="NULL") + BANK.format(occurred="NULL", observed="NULL"))
     conflict.race("BankTransactionConflicts", CONFLICT, conflict_down,
                   "Cannot downgrade while bank transaction conflict evidence exists.")
     for value in (0, 9):
         for field in ("created", "occurred", "observed"):
-            db = Fixture()
+            db = Fixture(return_down)
             db.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
             db.query(SEED)
             ticks = dict(created="NULL", occurred="NULL", observed="NULL")

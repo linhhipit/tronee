@@ -48,7 +48,8 @@ BEGIN
             '20261225224613_AddContractAppendices',
             '20261227015548_CreatePayments',
             '20261227055358_PreservePaymentInstants',
-            '20261227112315_RetainBankTransactionConflicts'
+            '20261227112315_RetainBankTransactionConflicts',
+            '20261229080321_RecordPhysicalReturn'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -150,6 +151,7 @@ BEGIN
         ('OutboxMessages', 'CK_OutboxMessages_Outcome', 'c'),
         ('OutboxMessages', 'FK_OutboxMessages_AuthUsers_RecipientUserId', 'f'),
         ('RefreshCredentials', 'FK_RefreshCredentials_AuthSessions_SessionId', 'f'),
+        ('RentalContracts', 'CK_RentalContracts_PhysicalReturn', 'c'),
         ('RentalContracts', 'CK_RentalContracts_Status', 'c'),
         ('RentalContracts', 'CK_RentalContracts_Terms', 'c'),
         ('RentalContracts', 'FK_RentalContracts_AuthUsers_PrimaryTenantUserId', 'f'),

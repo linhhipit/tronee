@@ -59,7 +59,12 @@ public sealed partial class PropertyPostgresTests
         var payments = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_CreatePayments", StringComparison.Ordinal));
         var instants = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_PreservePaymentInstants", StringComparison.Ordinal));
         var conflicts = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RetainBankTransactionConflicts", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts], db.Database.GetMigrations());
+        var returns = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RecordPhysicalReturn", StringComparison.Ordinal));
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts, returns], db.Database.GetMigrations());
+        var returnSql = db.GetService<IMigrator>().GenerateScript(conflicts, returns);
+        Assert.Contains("CK_RentalContracts_PhysicalReturn", returnSql, StringComparison.Ordinal);
+        Assert.Contains("ReturnEvidenceReference", returnSql, StringComparison.Ordinal);
+        Assert.Contains("ReturnedAt", returnSql, StringComparison.Ordinal);
         var paymentSql = db.GetService<IMigrator>().GenerateScript(appendices, payments);
         Assert.Contains("CREATE TABLE \"BankAccounts\"", paymentSql, StringComparison.Ordinal);
         Assert.Contains("CREATE TABLE \"BankAccountConnections\"", paymentSql, StringComparison.Ordinal);

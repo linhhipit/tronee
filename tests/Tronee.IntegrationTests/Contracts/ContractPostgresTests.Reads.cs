@@ -28,8 +28,10 @@ public sealed partial class ContractPostgresTests
 
             var tenant = await test.Rentals.ReadAsync($"{Tenants}/{test.Id}", test.Tenant.Token);
             var landlord = await test.Rentals.ReadAsync($"{Landlords}/{test.Id}", test.Landlord.Token);
-            AssertFields(tenant, "id", "status", "relationship", "landlordDisplayName", "place", "terms", "depositAmount", "signing", "documents", "createdAt", "updatedAt");
-            AssertFields(landlord, "id", "status", "tenantDisplayName", "place", "terms", "depositAmount", "signing", "documents", "createdAt", "updatedAt");
+            AssertFields(tenant, "id", "status", "relationship", "landlordDisplayName", "place", "terms", "depositAmount", "signing", "documents", "returnedAt", "createdAt", "updatedAt");
+            AssertFields(landlord, "id", "status", "tenantDisplayName", "place", "terms", "depositAmount", "signing", "documents", "returnedAt", "createdAt", "updatedAt");
+            Assert.Equal(JsonValueKind.Null, tenant.GetProperty("returnedAt").ValueKind);
+            Assert.Equal(JsonValueKind.Null, landlord.GetProperty("returnedAt").ValueKind);
             AssertFields(Assert.Single(tenant.GetProperty("documents").EnumerateArray()), "id", "kind", "createdAt");
             Assert.Equal(("PendingSignatures", "Current"), (Text(tenant, "status"), Text(tenant, "relationship")));
             Assert.Equal(("Chủ trọ mẫu", "Người thuê mẫu"), (Text(tenant, "landlordDisplayName"), Text(landlord, "tenantDisplayName")));
