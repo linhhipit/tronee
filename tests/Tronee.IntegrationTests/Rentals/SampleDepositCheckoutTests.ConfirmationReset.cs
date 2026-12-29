@@ -18,8 +18,8 @@ public sealed partial class SampleDepositCheckoutTests
         var tenantRequest = ownerRequest with { requestId = Guid.NewGuid() };
         var ownerUrl = $"{ownerPath}/{secondId}/confirmations";
         var tenantUrl = $"{tenantPath}/{secondId}/confirmations";
-        Check(await SuccessAsync(ownerUrl, owner, ownerRequest), secondId, 2, true, false);
-        Check(await SuccessAsync(tenantUrl, tenant, tenantRequest), secondId, 2, true, true);
+        Check(await SuccessAsync(tenantUrl, tenant, tenantRequest), secondId, 2, false, true);
+        Check(await SuccessAsync(ownerUrl, owner, ownerRequest), secondId, 2, true, true);
 
         await CheckProposalRaceAsync(fixture, sample, client, owner);
 
