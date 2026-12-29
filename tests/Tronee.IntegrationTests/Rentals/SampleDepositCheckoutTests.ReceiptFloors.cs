@@ -66,6 +66,43 @@ public sealed partial class SampleDepositCheckoutTests
         var latest = await SuccessAsync(restarted, ownerPath, owner, sixth);
         await CheckBothAsync(restarted, latest, 6, sixth.landlordAmount, false);
         var count = await RequestCountAsync();
+
+        var refund = new
+        {
+            requestId = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
+                SELECT "RequestId" AS "Value" FROM "SampleProposalRequests"
+                WHERE "ContractId" = {id} AND "Revision" = 1 AND "ExpectedRevision" = 0
+                """).SingleAsync()),
+            expectedRevision = 0,
+            landlordAmount = 0m,
+            evidenceReference = (string?)null
+        };
+        var firstId = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
+            SELECT "ProposalId" AS "Value" FROM "SampleProposals" WHERE "ContractId" = {id} AND "Revision" = 1
+            """).SingleAsync());
+        var replay = await SuccessAsync(restarted, ownerPath, owner, refund);
+        Assert.Equal(firstId, replay.GetProperty("proposalId").GetGuid());
+        Assert.Equal(id, replay.GetProperty("contractId").GetGuid());
+        Assert.Equal(1, replay.GetProperty("revision").GetInt32());
+        Assert.Equal(0m, replay.GetProperty("landlordAmount").GetDecimal());
+        Assert.Equal(total, replay.GetProperty("tenantAmount").GetDecimal());
+        Assert.Null(replay.GetProperty("evidenceReference").GetString());
+        Assert.True(replay.GetProperty("sampleOnly").GetBoolean());
+        Assert.Equal(count, await RequestCountAsync());
+        await CheckBothAsync(restarted, latest, 6, sixth.landlordAmount, false);
+
+        var fresh = refund with { requestId = Guid.NewGuid(), expectedRevision = 6 };
+        using (var response = await SendAsync(restarted, ownerPath, owner, fresh))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("contract_proposal_below_minimum", problem.GetProperty("code").GetString());
+            Assert.Equal(landlordReceived, problem.GetProperty("landlordMinimum").GetDecimal());
+            Assert.Equal(tenantReceived, problem.GetProperty("tenantMinimum").GetDecimal());
+        }
+        Assert.Equal(count, await RequestCountAsync());
+        await CheckBothAsync(restarted, latest, 6, sixth.landlordAmount, false);
+
         Assert.True(JsonElement.DeepEquals(saved, await SuccessAsync(restarted, ownerPath, owner, fifth)));
         foreach (var conflict in new[]
         {
