@@ -23,6 +23,7 @@ internal static class InvoiceEndpoints
 
     public static void MapInvoiceEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapSampleDisputes();
         MapReads(endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant), InvoiceSide.Tenant);
         var landlord = endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord);
         MapReads(landlord, InvoiceSide.Landlord);
@@ -51,7 +52,8 @@ internal static class InvoiceEndpoints
     }
 
     internal static bool OwnsPath(PathString path) =>
-        path.StartsWithSegments(TenantPath) || path.StartsWithSegments(LandlordPath);
+        path.StartsWithSegments(TenantPath) || path.StartsWithSegments(LandlordPath) ||
+        path.StartsWithSegments("/api/admin/sample-invoice-disputes");
 
     internal static IResult FrameworkProblem(HttpRequest request, int status) => status switch
     {
