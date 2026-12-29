@@ -44,9 +44,21 @@ public sealed partial class SampleDepositCheckoutTests
         using var restarted = await restart();
         Check(await SuccessAsync(restarted, ownerUrl, owner), false, true);
         Check(await SuccessAsync(restarted, tenantUrl, tenant), false, true);
-        Check(await SuccessAsync(restarted, tenantUrl, tenant, objection), false, true);
-        var replay = objection with { requestId = Guid.NewGuid(), reason = reason };
-        Check(await SuccessAsync(restarted, tenantUrl, tenant, replay), false, true);
+        var firstAt = await TenantObjectionTimeAsync();
+        var now = fixture.Clock.Now;
+        Assert.Equal(now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond)), firstAt);
+        try
+        {
+            fixture.Clock.Now = now.AddSeconds(1);
+            Check(await SuccessAsync(restarted, tenantUrl, tenant, objection), false, true);
+            var replay = objection with { requestId = Guid.NewGuid(), reason = reason };
+            Check(await SuccessAsync(restarted, tenantUrl, tenant, replay), false, true);
+            Assert.Equal(firstAt, await TenantObjectionTimeAsync());
+        }
+        finally
+        {
+            fixture.Clock.Now = now;
+        }
         foreach (var key in new[] { objection.requestId, Guid.NewGuid() })
         {
             var changed = objection with { requestId = key, reason = "Ý kiến mẫu khác" };
@@ -94,6 +106,11 @@ public sealed partial class SampleDepositCheckoutTests
             ORDER BY "Side"
             """).ToListAsync());
         Assert.Equal(new[] { nameof(ContractSide.Landlord), nameof(ContractSide.Tenant) }, sides);
+
+        Task<DateTimeOffset> TenantObjectionTimeAsync() => fixture.QueryAsync(db => db.Database.SqlQuery<DateTimeOffset>($"""
+            SELECT "ObjectedAt" AS "Value" FROM "SampleObjections"
+            WHERE "ContractId" = {id} AND "Revision" = {revision} AND "Side" = 'Tenant'
+            """).SingleAsync());
 
         void Check(JsonElement result, bool landlordObjected, bool tenantObjected)
         {
