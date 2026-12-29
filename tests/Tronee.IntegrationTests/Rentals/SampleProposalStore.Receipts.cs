@@ -39,7 +39,7 @@ internal sealed partial class SampleProposalStore
         var approvals = payouts.Share is { } original ? payouts.AdditionalShares.Add(original) : payouts.AdditionalShares;
         foreach (var approval in approvals)
         {
-            if (approval is null || !ValidShare(approval) || !shares.TryAdd(approval.Part.PartId, approval))
+            if (approval is null || !shares.TryAdd(approval.Part.PartId, approval))
                 return null;
         }
 
@@ -56,7 +56,7 @@ internal sealed partial class SampleProposalStore
         SampleInFlight? pending = null;
         foreach (var row in rows)
         {
-            if (!shares.TryGetValue(row.PartId, out var share) || !MatchesAttempt(row, share))
+            if (!shares.TryGetValue(row.PartId, out var share) || !ValidShare(share) || !MatchesAttempt(row, share))
                 return null;
             if (row.Status == "Succeeded")
                 expected = expected.Add(new(id, row.ProposalId, row.PartId, row.AttemptId, row.RecipientId, row.Amount,
@@ -93,7 +93,8 @@ internal sealed partial class SampleProposalStore
             if (receipts.Contains(version.ProposalId) || ledger.Rows.Any(row => row.ProposalId == version.ProposalId))
             {
                 var state = await ReadResponsesAsync(contract, version, null, token);
-                if (state is null || state.Confirmed.Count != 2)
+                if (state is null || state.Confirmed.Count != 2 || state.LastConfirmation is not { } confirmed ||
+                    ledger.Rows.Any(row => row.ProposalId == version.ProposalId && row.ApprovedAt < confirmed))
                     return false;
                 foreach (var receipt in receipts[version.ProposalId])
                 {

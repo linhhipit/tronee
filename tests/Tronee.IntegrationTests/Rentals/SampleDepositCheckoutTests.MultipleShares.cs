@@ -38,7 +38,21 @@ public sealed partial class SampleDepositCheckoutTests
             await CheckMultiReadAsync(fixture, sample, client, owner, tenant, proposal, 500_000m, 1_000_000m, "Landlord", 250_000m);
         }
 
+        var unknown = new SampleLookup(new(first, PayoutStatus.Unknown, null), null);
+        using (var client = await restart(history with { Reports = history.Reports.Add(first.AttemptId, unknown) }))
+        {
+            Assert.True(await Lookup(first));
+            Assert.False(await Register(second));
+            await CheckMultiReadAsync(fixture, sample, client, owner, tenant, proposal, 500_000m, 1_000_000m, "Landlord", 250_000m, "Unknown");
+        }
+
         history = Paid(first, 100m);
+        // A defective unused grant must not prevent lookup of an unrelated registered transfer.
+        using (await restart(history with { AdditionalShares = [landlord, renter with { ApproverId = Guid.Empty }] }))
+        {
+            Assert.True(await Lookup(first));
+            Assert.False(await Register(second));
+        }
         using (var client = await restart(history))
         {
             Assert.False(await Register(second));
@@ -72,6 +86,7 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.False(await Register(attempt with { AttemptId = Guid.NewGuid() }));
         }
         await CheckMultiReadAsync(fixture, sample, restored, owner, tenant, proposal, 750_000m, 1_500_000m, null, 0m);
+        await CheckMultiClockAsync(fixture, sample, restored, owner, tenant, now, () => Register(second));
         await CheckMultiLedgerAsync(fixture, sample, proposal, first.AttemptId, second.AttemptId);
     }
 }

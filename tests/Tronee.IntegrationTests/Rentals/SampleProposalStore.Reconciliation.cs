@@ -11,7 +11,8 @@ internal sealed partial class SampleProposalStore
         await WithContractAsync<AttemptRow>(attempt.DepositId, owner, ContractSide.Landlord,
             async (tx, contract, ledger, invoices) =>
             {
-                if (!ledger.Shares.TryGetValue(attempt.Part.PartId, out var share) || attempt.Part != share.Part ||
+                if (!ledger.Shares.TryGetValue(attempt.Part.PartId, out var share) ||
+                    !ValidShare(share) || attempt.Part != share.Part ||
                     attempt.ProposalId != share.ProposalId || attempt.AttemptId == Guid.Empty)
                     return null;
                 var latest = (await ReadOrProposeAsync(tx, contract, ledger, null, token))?.Proposal;
@@ -27,10 +28,7 @@ internal sealed partial class SampleProposalStore
                     return null;
                 var state = await ReadResponsesAsync(contract, latest, null, token);
                 if (state is null || state.Confirmed.Count != 2 || state.Objections.Count != 0 ||
-                    await db.Database.SqlQuery<bool>($"""
-                        SELECT EXISTS (SELECT 1 FROM "SampleConfirmations" WHERE "ContractId" = {attempt.DepositId}
-                            AND "Revision" = {latest.Revision} AND "ConfirmedAt" > {share.ApprovedAt}) AS "Value"
-                        """).SingleAsync(token))
+                    state.LastConfirmation is not { } confirmed || confirmed > share.ApprovedAt)
                     return null;
 
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
