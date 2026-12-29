@@ -6,9 +6,9 @@ internal sealed partial class SampleProposalStore
 {
     public Task<SampleProposalReview?> ReviewAsync(Guid id, Guid proposalId, Guid actor, ContractSide side,
         CancellationToken token) =>
-        WithContractAsync<SampleProposalReview>(id, actor, side, async (tx, contract, balance, invoiceStatus) =>
+        WithContractAsync<SampleProposalReview>(id, actor, side, async (tx, contract, ledger, invoiceStatus) =>
         {
-            var latest = (await ReadOrProposeAsync(tx, contract, balance, null, token))?.Proposal;
+            var latest = (await ReadOrProposeAsync(tx, contract, ledger, null, token))?.Proposal;
             if (latest is null || latest.ProposalId != proposalId)
                 return null;
 
@@ -23,12 +23,13 @@ internal sealed partial class SampleProposalStore
                 owner && tenant ? "Confirmed" : "AwaitingConfirmations";
 
             // Only receipts independently pinned to this fixture affect the displayed balance.
+            var balance = ledger.Balance;
             var amounts = balance.LandlordReceived + balance.TenantReceived == 0 ? null : new SamplePayoutAmounts(
                 balance.LandlordReceived, balance.TenantReceived, latest.LandlordAmount - balance.LandlordReceived,
                 latest.TenantAmount - balance.TenantReceived);
             // Never infer authorization to pay from either the responses or the invoice snapshot.
             return new SampleProposalReview(id, proposalId, latest.Revision, owner, tenant,
                 objections.ContainsKey(nameof(ContractSide.Landlord)), objections.ContainsKey(nameof(ContractSide.Tenant)),
-                responseStatus, invoiceStatus, amounts is null ? "NotStarted" : "PartiallyPaid", true, amounts);
+                responseStatus, invoiceStatus, amounts is null ? "NotStarted" : "PartiallyPaid", true, amounts, ledger.InFlight);
         }, token);
 }
