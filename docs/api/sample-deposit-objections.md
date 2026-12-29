@@ -1,0 +1,76 @@
+# Phản đối đề xuất chia cọc mẫu
+
+Chỉ dùng dữ liệu giả trên `TestServer` riêng trong môi trường `Testing`, với đủ ba dịch vụ đăng ký qua DI gồm `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore`. Cấu hình mặc định và DEV không mở các route này. Không dùng tiền thật hay chữ ký thật.
+
+## Quyền và đường dẫn
+
+Gửi `Authorization: Bearer <token>`. Cả GET và POST đều không nhận query. GET không cần body. Mỗi bên chỉ gửi phản đối cho chính mình.
+
+| Người có quyền | Phương thức | Đường dẫn |
+|---|---|---|
+| Khách có quyền `Tenant` đang đứng tên hợp đồng (`Current`) | GET, POST | `/api/contracts/{id:guid}/sample-deposit-proposals/{proposalId:guid}/objections` |
+| Chủ có quyền `Landlord` đang quản lý nơi thuê | GET, POST | `/api/landlord/contracts/{id:guid}/sample-deposit-proposals/{proposalId:guid}/objections` |
+
+Luôn GET [đề xuất hiện hành](sample-deposit-proposals.md) theo đúng vai trước khi GET phản đối. Dùng `contractId` làm `id`, lấy `proposalId` từ bản vừa đọc và giữ `revision` cho POST. Chỉ hiển thị trạng thái khớp cả ba giá trị. Nếu đề xuất thay đổi, tải lại bản hiện hành để người dùng xem và quyết định lại.
+
+## POST phản đối
+
+Gửi `Content-Type: application/json` với đúng ba khóa như sau, phân biệt hoa thường, không lặp khóa.
+
+```json
+{
+  "requestId": "510ba218-e247-489b-8868-c1eacf00857d",
+  "expectedRevision": 1,
+  "reason": null
+}
+```
+
+- `requestId` là chuỗi UUID khác UUID toàn số 0. Tạo một lần cho mỗi yêu cầu mới.
+- `expectedRevision` là số nguyên dương bằng `revision` của bản người dùng vừa xem.
+- `reason` luôn phải có mặt. Gửi `null` nếu không nêu lý do. Nếu gửi chuỗi, máy chủ bỏ khoảng trắng ở hai đầu. Phần còn lại phải có từ 1 đến 500 giá trị vô hướng Unicode (Unicode scalar). Chuỗi rỗng, toàn khoảng trắng, chứa ký tự điều khiển (kể cả NUL) hoặc có UTF-16 lỗi đều không hợp lệ.
+
+Chỉ dùng lý do giả. API không trả lý do trong kết quả hay thông báo. Không ghi lý do hoặc toàn bộ body vào nhật ký.
+
+## Kết quả và trạng thái xác nhận
+
+GET và POST thành công trả HTTP 200 với đúng sáu khóa. Ví dụ khi chỉ khách đã phản đối bản 1
+
+```json
+{
+  "contractId": "4c91dbff-440d-4a6e-8057-803de96c7fd7",
+  "proposalId": "02be8db2-5fee-4be8-ad50-443407d04c7a",
+  "revision": 1,
+  "landlordObjected": false,
+  "tenantObjected": true,
+  "sampleOnly": true
+}
+```
+
+Lần đầu mỗi bên phản đối một bản, máy chủ ghi một phản đối cùng thời điểm UTC. `sampleOnly` luôn là `true`.
+
+Khi một trong hai cờ phản đối là `true`, Web tắt thao tác [xác nhận](sample-deposit-confirmations.md) cho cả hai bên trên bản đó. GET `confirmations` vẫn trả hai cờ lịch sử `landlordConfirmed` và `tenantConfirmed`. POST `confirmations`, kể cả phát lại yêu cầu từng thành công, trả 409 `contract_confirmation_unavailable`. Bản mới bắt đầu với cả bốn cờ bằng `false`.
+
+Phản đối không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn ở `AwaitingSettlement`. HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin, tranh chấp hóa đơn hoặc phản đối khi đang chi.
+
+## Thông báo Q15
+
+Mỗi phản đối mới tạo [thông báo](notifications.md) cho cả chủ và khách với `kind` là `deposit-objected`. Phát lại không gửi thêm thông báo. Khi mở thông báo, kể cả từ bản cũ, Web thực hiện theo thứ tự sau.
+
+1. Gọi `resolve`. Với `hint.type` là `deposit`, `hint.id` là UUID hợp đồng.
+2. Theo `workspace` trả về, gọi `GET /api/contracts/{hint.id}/sample-deposit-proposals` cho `tenant` hoặc `GET /api/landlord/contracts/{hint.id}/sample-deposit-proposals` cho `landlord`.
+3. GET `objections` theo `proposalId` hiện hành trên đúng đường dẫn của vai đó. Chỉ gọi `confirm-opened` với nguyên `hint` sau khi mở và hiển thị thành công.
+
+## Thử lại và xử lý lỗi
+
+Nếu mất phản hồi, gửi lại cùng đường dẫn và cả ba giá trị ban đầu. Cùng bên, cùng bản hiện hành và cùng lý do sau khi bỏ khoảng trắng ở hai đầu được tính là phát lại, kể cả với `requestId` mới. Máy chủ giữ nguyên phản đối và thời điểm ban đầu.
+
+| HTTP | `code` | Cách xử lý trên Web |
+|---|---|---|
+| 400 | `contract_invalid_objection_request` | Bỏ query. Với POST, kiểm tra kiểu nội dung, ba khóa JSON và từng giá trị. |
+| 401 | `contract_sign_in_required` | Đăng nhập lại. |
+| 403 | `contract_action_forbidden` | Kiểm tra quyền theo đường dẫn. |
+| 404 | `contract_not_found` | Hợp đồng ngoài phạm vi truy cập hoặc GET dùng bản cũ. Đọc lại đề xuất, dừng nếu không còn quyền. |
+| 409 | `contract_objection_unavailable` | POST sai `proposalId` hoặc `expectedRevision`, cùng bên dùng lại `requestId` cho bản khác hoặc đổi lý do đã gửi. Đọc lại đề xuất và trạng thái phản đối. |
+| 429 | `auth_rate_limited` | Chờ theo `Retry-After` nếu có rồi thử lại cùng yêu cầu. |
+
+Không tự chuyển phản đối sang bản mới. Chỉ gửi POST với `proposalId`, `expectedRevision` của bản mới và `requestId` mới khi người dùng chủ động phản đối bản đó.
