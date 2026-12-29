@@ -133,6 +133,8 @@ Chỉ trên `TestServer` riêng trong `Testing` có đủ `ISampleProposalStore`
 
 Xem [10 API hóa đơn, quyền, dữ liệu và mã lỗi](invoices.md).
 
+Riêng trên `TestServer` trong `Testing` có đăng ký `ISampleInvoiceDisputes`, khách đứng tên có thể [mở tranh chấp hóa đơn mẫu](sample-invoice-disputes.md) và Admin có quyền chỉ xem danh sách. Chỉ dùng dữ liệu giả.
+
 Máy chủ thử riêng còn có [POST L/{id}/sample-cash](sample-cash.md) để kiểm xác nhận toàn bộ tiền mặt mẫu theo phiên bản. Ứng dụng mặc định không mở route này.
 
 T là `/api/invoices` cho người đứng tên, L là `/api/landlord/invoices` cho chủ quản lý. Chỉ chủ có quyền ghi.

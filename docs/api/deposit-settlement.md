@@ -19,7 +19,9 @@ Khi một bên phản đối sau khi đã nhận một phần, GET `review` củ
 
 Chủ chia **tổng cọc gốc**, kể cả phần đã nhận. Khi không có lệnh đang chờ, máy chủ xét mức tối thiểu cho yêu cầu hợp lệ. Nếu phần của một bên thấp hơn số đã nhận, POST trả 409 `contract_proposal_below_minimum`. Phản hồi lỗi trả cả `landlordMinimum` và `tenantMinimum`. Đúng bằng mức tối thiểu là hợp lệ. [Các ca PAY-13](sample-payout-cases.md) mô tả cả luồng đầy đủ. Bộ thử này chưa hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hoặc quyết định của tòa.
 
-HTTP mẫu không cho tạo chứng từ, ghi lệnh, duyệt chi, tra cứu kết quả lệnh, xử lý qua Admin hay tranh chấp hóa đơn. Bộ thử không giải ngân thật. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
+Khi có thêm `ISampleInvoiceDisputes`, khách đứng tên được [mở tranh chấp hóa đơn mẫu](sample-invoice-disputes.md). Admin có quyền chỉ xem danh sách. Khi đủ mọi kỳ, kể cả kỳ cuối, GET `review` ưu tiên `invoiceStatus` theo thứ tự `Disputed`, `Editing`, `Outstanding`, `Clear`. Tranh chấp đang mở chỉ chặn lệnh chi mới và lần thử lại của hợp đồng liên quan. Bộ thử vẫn tra cứu được lệnh đã ghi.
+
+HTTP mẫu không cho tạo chứng từ, ghi lệnh, duyệt chi, tra cứu kết quả lệnh hay xử lý qua Admin. Bộ thử không giải ngân thật. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
 
 ## Web đọc được gì khi trả phòng?
 
