@@ -80,7 +80,7 @@ internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation>
         return true;
     }
     internal bool Processing { get; set; }
-    internal Guid? SimulatedLedgerId { get; set; }
+    internal ISimulatedPayoutLedger? SimulatedLedger { get; set; }
     // Replay protection lasts only for the lifetime of this simulated proposal.
     private ImmutableHashSet<SimulatedCredit>? reconciledCredits;
     internal string? ReconciledReference { get; private set; }
@@ -88,6 +88,7 @@ internal sealed record DepositProposal(Guid Id, IReadOnlyList<DepositAllocation>
     internal bool Reconcile(Guid contractId, Guid depositId, SimulatedPayoutEvidence evidence)
     {
         if (evidence.ValidateCredits(contractId, depositId, this) is not { } credits) return false;
+        if (SimulatedLedger is { } ledger && !ledger.Confirms(depositId, Id, credits)) return false;
         if (reconciledCredits is not null)
         {
             return ReconciledReference == evidence.AggregateReference && reconciledCredits.SetEquals(credits);
