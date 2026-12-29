@@ -55,7 +55,7 @@ Nếu chưa có phản đối và đã phát hành đủ hóa đơn cho mọi k�
 
 Nếu mất phản hồi, gửi lại cùng đường dẫn và cùng hai giá trị ban đầu. Với bản hiện hành chưa có phản đối và cọc chưa tất toán, cùng một bên gửi lại sẽ không tạo thêm xác nhận, kể cả khi dùng `requestId` mới. Máy chủ lưu khóa `requestId` riêng theo hợp đồng và vai. Trong cùng phạm vi đó, dùng lại khóa cho bản khác trả 409.
 
-Sau khi cọc đã `Settled`, mọi POST xác nhận hợp lệ, kể cả gửi lại đúng khóa cũ, đều trả 409 `contract_confirmation_unavailable`. Bộ thử chưa phát thông báo kết quả tất toán cho hai bên.
+Sau khi cọc đã `Settled`, mọi POST xác nhận hợp lệ, kể cả gửi lại đúng khóa cũ, đều trả 409 `contract_confirmation_unavailable`. Bộ thử phát [thông báo tất toán](notifications.md) cho cả hai bên khi đối soát đủ.
 
 Máy chủ kiểm lại chứng từ cọc gốc trước mỗi lần đọc hoặc ghi. Khi thiếu chứng từ, GET trả 404 và POST hợp lệ trả 409 kể cả khi phát lại đúng khóa. Hãy tải lại đề xuất theo đúng vai. Nếu vẫn gặp 404, dừng thao tác và giữ nguyên trạng thái đọc của thông báo. Không suy ra các cờ là `false`, tự tạo bản mới hoặc đổi khóa để gửi lại.
 
