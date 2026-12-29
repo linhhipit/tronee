@@ -58,11 +58,8 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(cutoff, ready.GetProperty("issuableFrom").Deserialize<DateOnly>());
         AssertRent(ready);
         AssertInvoice(await PostAsync("", issue, HttpStatusCode.Created));
-        AssertInvoice(await PostAsync("", issue, HttpStatusCode.OK));
-        AssertInvoice(await fixture.ReadAsync($"/api/invoices/{id}", tenant));
-        AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
 
-        await fixture.QueryAsync(async db =>
+        var issued = await fixture.QueryAsync(async db =>
         {
             var invoice = await db.Set<InvoiceRow>().AsNoTracking()
                 .SingleAsync(row => row.RentalContractId == contractId && row.BillingMonth == month);
@@ -83,8 +80,19 @@ public sealed partial class SampleDepositCheckoutTests
             var notice = await db.Set<NotificationRow>().AsNoTracking()
                 .SingleAsync(row => row.Type == NotificationKind.InvoiceIssued && row.TargetId == id);
             Assert.Equal(sample.Tenant.Id, notice.RecipientUserId);
-            return true;
+            return Assert.IsType<InvoiceBasis.IssueSnapshot>(InvoiceBasis.IssueSnapshot.Capture(invoice, revision, [item]));
         });
+
+        AssertInvoice(await PostAsync("", issue, HttpStatusCode.OK));
+        var tenantInvoice = await fixture.ReadAsync($"/api/invoices/{id}", tenant);
+        AssertInvoice(tenantInvoice);
+        AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
+
+        Assert.Equal(1, await fixture.QueryAsync(db => db.Set<NotificationRow>()
+            .CountAsync(row => row.Type == NotificationKind.InvoiceIssued && row.TargetId == id)));
+        await CheckSamplePaymentsAsync(fixture, sample, id, issued, checked((long)tenantInvoice.GetProperty("total").GetDecimal()));
+        AssertInvoice(await fixture.ReadAsync($"/api/invoices/{id}", tenant));
+        AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
 
         async Task<JsonElement> PostAsync(string suffix, object body, HttpStatusCode status)
         {
@@ -102,6 +110,7 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.Equal("Active", invoice.GetProperty("contractStatus").GetString());
             Assert.Equal(billingMonth, invoice.GetProperty("billingMonth").GetString());
             Assert.Equal("Unpaid", invoice.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, invoice.GetProperty("paidAt").ValueKind);
             Assert.Equal(1, invoice.GetProperty("revision").GetInt32());
             AssertRent(invoice);
         }

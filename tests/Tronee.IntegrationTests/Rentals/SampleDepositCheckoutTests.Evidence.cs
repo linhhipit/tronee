@@ -1,4 +1,5 @@
 using System.Data;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -78,17 +79,29 @@ public sealed partial class SampleDepositCheckoutTests
     {
         var tenant = await fixture.AccountAsync();
         var owner = await fixture.AccountAsync(AuthRoles.Landlord);
-        var id = await fixture.SendRequestAsync(tenant, await fixture.PlaceAsync(owner));
-        using var accepted = await fixture.AcceptAsync(owner, id);
-        accepted.EnsureSuccessStatusCode();
-
+        var place = await fixture.PlaceAsync(owner);
+        var (id, amount) = await AcceptFromTermsAsync(fixture, tenant, owner, place);
         var path = $"/api/rental-requests/{id}/deposit";
         var time = fixture.Clock.Now.AddMinutes(1);
         fixture.Clock.Now = time.AddTicks(1);
-        using var response = await fixture.SendAsync(path + "/sample-checkout", tenant.Token, new { });
-        response.EnsureSuccessStatusCode();
-        var checkout = await response.Content.ReadFromJsonAsync<JsonElement>();
-        var requestId = checkout.GetProperty("paymentRequestId").GetGuid();
+        async Task<Guid> OpenAsync()
+        {
+            using var response = await fixture.SendAsync(path + "/sample-checkout", tenant.Token, new { });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var checkout = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(checkout.GetProperty("sampleOnly").GetBoolean());
+            Assert.Equal(amount, checkout.GetProperty("amount").GetDecimal());
+            return checkout.GetProperty("paymentRequestId").GetGuid();
+        }
+
+        var attempts = await fixture.RaceAsync("INSERT INTO \"PaymentRequests\"", OpenAsync, OpenAsync);
+        var requestId = attempts.First;
+        Assert.NotEqual(Guid.Empty, requestId);
+        Assert.Equal(requestId, attempts.Second);
+        Assert.Equal(requestId, await fixture.QueryAsync(db => db.Set<PaymentRequestRow>()
+            .Where(row => row.RentalDepositId == id).Select(row => row.Id).SingleAsync()));
+        var waiting = await fixture.ReadAsync(path, tenant.Token);
+        Assert.Equal("AwaitResolution", waiting.GetProperty("nextAction").GetString());
 
         const string externalId = "sample-original";
         var reference = fund.Destination(id).ReferenceCode;
