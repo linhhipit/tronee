@@ -247,7 +247,7 @@ import xml.etree.ElementTree as ET
 
 groups = (
     ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 60),
-    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 63),
+    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 65),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 65),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
@@ -255,7 +255,7 @@ groups = (
     ("Payments", "Tronee.IntegrationTests.Payments.PaymentPostgresTests", 140),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 92),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
-    ("Sample checkout", "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests", 10),
+    ("Sample checkout", "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests", 12),
     ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 3),
     ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 19),
 )
