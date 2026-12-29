@@ -176,6 +176,18 @@ public sealed partial class ContractPostgresTests
             Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
         Assert.Equal(RentalRequestStatus.Pending, await test.RequestStatusAsync(pending));
 
+        // Physical return alone does not release the room while handover is still pending.
+        var returnedAt = test.Rentals.Clock.Now;
+        Assert.Equal(1, await test.Rentals.QueryAsync(db => db.Set<RentalContractRow>()
+            .Where(row => row.RentalRequestId == test.Id && row.Status == RentalContractStatus.AwaitingHandover)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.ReturnedAt, returnedAt)
+                .SetProperty(row => row.ReturnEvidenceReference, "fixture/hand04-return"))));
+        Assert.Equal("Occupied", await test.PublicStatusAsync());
+        Assert.False(await test.IsFoundAsAvailableAsync());
+        using (var refused = await test.Rentals.AcceptAsync(test.Landlord, pending))
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Equal(RentalRequestStatus.Pending, await test.RequestStatusAsync(pending));
+
         await test.MoveAsync(RentalContractStatus.AwaitingSettlement, today.AddDays(-90), today);
         using (var accepted = await test.Rentals.AcceptAsync(test.Landlord, pending))
             Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
