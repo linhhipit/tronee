@@ -102,7 +102,7 @@ Ca kiểm tra chứng cứ riêng đối chiếu cả phần thời gian nhỏ h
 
 ## Chạy lại trên máy thử
 
-Chạy chín ca trong môi trường thử cô lập với dữ liệu tổng hợp. Hai ca dùng Kestrel trên loopback, bảy ca còn lại dùng TestServer trong tiến trình.
+Chạy mười ca trong môi trường thử cô lập với dữ liệu tổng hợp. Hai ca dùng Kestrel trên loopback, tám ca còn lại dùng TestServer trong tiến trình.
 
 - [Ca HTTP qua Kestrel](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Loopback.cs) tự cấp tài khoản, phòng và tài khoản nhận cọc mẫu. Máy chủ chỉ nghe tại `127.0.0.1` trên cổng tạm trong lúc chạy. Bộ thử đăng nhập qua HTTP, thực hiện các bước 1–3, kiểm 401 khi thiếu đăng nhập, 403 với Admin, 404 với khách khác và 400 khi gửi thêm `approved`. Hai lần mở hợp lệ phải dùng lại một mã. Khi kết thúc vẫn là `PendingPayment` và `AwaitResolution`, chưa có giao dịch ngân hàng hay hợp đồng.
 - Ca [SampleCheckoutAndSignaturesShareOneLoopbackHost](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.LoopbackSigning.cs) dùng một máy chủ Kestrel duy nhất tại `127.0.0.1` trên cổng tạm từ lúc đăng nhập và mở cọc đến khi cả hai bên kiểm tra thông báo tất toán mẫu. Chỉ fixture cung cấp chứng cứ tiền vào và tài liệu cuối qua dịch vụ nội bộ. Hai lần đối soát khoản thu đều phải trả `Held`. Khách và chủ ký qua HTTP rồi đọc lại cùng `sessionId`, từ `AwaitingSignatures` đến `Completed`.
@@ -128,7 +128,9 @@ Ba [ca chi cọc mẫu](sample-payout-cases.md) chạy độc lập trên TestSe
 | `CleanRefundPaysOnlyTenant` | 0 | 8.000.000 | 1 |
 | `CleanAllocationPaysOnlyLandlord` | 8.000.000 | 0 | 1 |
 
-Không có địa chỉ máy chủ thường trực cho trình duyệt. Chín ca kiểm tra API, chưa kiểm giao diện Web. Kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
+Ca thứ mười dùng TestServer. `CompletedDisputesPreserveBothFinalOutcomes` kiểm tra [hai lệnh cuối trên hai bản chia](sample-payout-cases.md#phản-đối-hai-bản-chia-khi-lệnh-cuối-đang-xử-lý). Ở bản 1, chủ nhận 3.000.000 đồng rồi phản đối khi lệnh trả khách 5.000.000 đồng còn `Pending`. Lệnh chuyển qua `Unknown` rồi `Failed` với phí 300 đồng. Ở bản 2, chủ nhận thêm 1.000.000 đồng. Khách phản đối khi lệnh trả khách 4.000.000 đồng còn `Pending`. Lệnh chuyển qua `Unknown` rồi `Succeeded` với phí 400 đồng. Cả hai lệnh cho chủ đều thành công với phí 0 đồng.
+
+Không có địa chỉ máy chủ thường trực cho trình duyệt. Mười ca kiểm tra API, chưa kiểm giao diện Web. Kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
 
 Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`global.json` tắt roll-forward), có nguồn gói theo lockfile. Máy thử phải cấp riêng biến `TroneeFixtures__IdentityPostgres` qua môi trường cho DB trống dùng một lần, đã xác minh đích, không có dữ liệu thật. Không ghi chuỗi kết nối vào lệnh, log hoặc repo. Tên biến và việc đặt Testing **không kiểm được đích DB**. Nếu chưa xác minh cô lập thì dừng. Chỉ cần role thử có CONNECT, CREATE trên DB đó để sở hữu schema tạm và chạy migration trong đó. Không dùng superuser cho test, không nới quyền runtime ở môi trường khác.
 
@@ -145,7 +147,7 @@ Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`
   dotnet restore Tronee.slnx --locked-mode
   dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj \
     -c Release --no-restore -m:1 -p:UseSharedCompilation=false \
-    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutAndSignaturesShareOneLoopbackHost|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.TenantObjectionStillBlocksRetryAfterFailedPayout|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.FinalRetryCanResplitAfterTenantObjection|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.InvoiceDisputeAfterPendingAllowsLookupAndBlocksRetryAfterFailure|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanSplitPaysBothParties|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanRefundPaysOnlyTenant|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanAllocationPaysOnlyLandlord' \
+    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutAndSignaturesShareOneLoopbackHost|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.TenantObjectionStillBlocksRetryAfterFailedPayout|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.FinalRetryCanResplitAfterTenantObjection|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.InvoiceDisputeAfterPendingAllowsLookupAndBlocksRetryAfterFailure|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanSplitPaysBothParties|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanRefundPaysOnlyTenant|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanAllocationPaysOnlyLandlord|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CompletedDisputesPreserveBothFinalOutcomes' \
     --results-directory "$results" --logger 'trx;LogFileName=journey.trx'
   python3 - "$results/journey.trx" <<'PYTHON'
 import sys
@@ -162,13 +164,14 @@ names = [
     prefix + "CleanSplitPaysBothParties",
     prefix + "CleanRefundPaysOnlyTenant",
     prefix + "CleanAllocationPaysOnlyLandlord",
+    prefix + "CompletedDisputesPreserveBothFinalOutcomes",
 ]
 root = ElementTree.parse(sys.argv[1])
 rows = root.findall("./{*}Results/{*}UnitTestResult")
 counts = root.find("./{*}ResultSummary/{*}Counters")
 if sorted((row.get("testName"), row.get("outcome")) for row in rows) != sorted((n, "Passed") for n in names):
-    sys.exit("Expected all nine tests to pass once")
-if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["9", "9", "9", "0", "0"]:
+    sys.exit("Expected all ten tests to pass once")
+if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["10", "10", "10", "0", "0"]:
     sys.exit("Unexpected TRX counts")
 print("PASS", *names)
 PYTHON
