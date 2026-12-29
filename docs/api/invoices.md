@@ -148,7 +148,7 @@ Bộ thử lấy `total` từ GET của khách đứng tên, đối chiếu vớ
 - **Tiền mặt.** `RentPaymentSimulator.ConfirmCash` kiểm quyền chủ và số tiền VND. Biên nhận ghi `PaidAt` lúc chủ xác nhận. Gửi lại cùng `RequestId` và nội dung vẫn phải qua kiểm tra quyền và trả lại biên nhận cũ. Đổi số tiền với cùng mã gây xung đột. Gửi mã khác sau khi đã ghi nhận thì phải đối soát.
 - **Chuyển khoản mẫu.** Khách đứng tên yêu cầu QR mô phỏng. Khi báo có đã xác minh khớp đích nhận, phiên bản và số tiền, biên nhận ghi `PaidAt` theo giờ tiền vào. Phát lại báo có giữ nguyên biên nhận. Nếu chủ tiếp tục xác nhận tiền mặt, bộ mô phỏng trả `ReviewRequired` với lý do `CashAfterTransfer`, không tạo biên nhận thứ hai.
 
-Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Sau khi thử, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`.
+Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Ngay sau hai kịch bản mô phỏng, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`. Bộ thử tiếp tục bằng [POST xác nhận tiền mặt mẫu](sample-cash.md) trong schema thử riêng. Chỉ sau khi POST này thành công, cả hai GET mới trả `Paid`.
 
 ## Sửa, bỏ sửa và hủy
 
