@@ -21,6 +21,24 @@ Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán c�
 
 Trong cả hai trạng thái có `inFlight`, POST [đề xuất](sample-deposit-proposals.md) với `requestId` mới trả 409 `contract_proposal_unavailable` trước khi xét mức tối thiểu, kể cả khi nội dung không đổi hoặc phân bổ dưới mức đã nhận. Phát lại đúng yêu cầu đề xuất đã lưu với mã cũ vẫn trả 200 và bản gốc.
 
+### Bản 8 với hai phần chi tuần tự cho chủ và khách
+
+Tiếp nối [nhánh `Failed` của #238](sample-failed-attempt.md), lệnh trên bản 6 không tạo chứng từ. Chủ lập bản 7 với phần của mình bằng mức tối thiểu 500.000 đồng, rồi lập bản 8 với 3.000.000 đồng cho chủ và 5.000.000 đồng cho khách. Hai bên xác nhận bản 8. Mỗi phần chi có đủ bằng chứng đồng ý và duyệt riêng trong bộ thử.
+
+Kiểm tra `amounts` trong GET `review` của cả hai bên theo bảng sau. Đơn vị là đồng.
+
+| Thời điểm trên bản 8 | Chủ đã nhận | Chủ còn nhận | Khách đã nhận | Khách còn nhận |
+|---|---:|---:|---:|---:|
+| Trước khi chi | 500.000 | 2.500.000 | 1.000.000 | 4.000.000 |
+| Chủ nhận thêm 250.000, Tronee chịu phí 100 | 750.000 | 2.250.000 | 1.000.000 | 4.000.000 |
+| Khách nhận thêm 500.000, Tronee chịu phí 200 | 750.000 | 2.250.000 | 1.500.000 | 3.500.000 |
+
+1. Khi lệnh cho chủ còn chờ, thử ghi lệnh cho khách và kiểm tra hệ thống từ chối. Mỗi cọc chỉ có một lệnh chờ. Khoản trong `inFlight` vẫn thuộc số còn nhận cho đến khi tra cứu xác nhận `Succeeded`.
+2. Khi chủ đã nhận thêm 250.000 đồng, thử lại cùng phần chi với mã mới phải bị từ chối. Ghi lệnh cho khách và tra cứu đến khi thành công. Kiểm tra cùng quy tắc chống chi lặp cho phần của khách.
+3. Khởi động lại host với cùng sổ kiểm thử, cấp lại lịch sử, quyết định duyệt và kết quả mẫu độc lập. [Tra cứu lại từng lệnh](sample-payout-attempts.md) không làm tăng số chứng từ hoặc phí. Cả hai bên vẫn thấy số liệu ở dòng cuối, `payoutStatus = PartiallyPaid` và không còn `inFlight`.
+
+Cọc vẫn ở `Held`, hồ sơ vẫn ở `AwaitingSettlement`. Bộ thử chưa mở thao tác chi qua HTTP hay tất toán 5.750.000 đồng còn giữ.
+
 ## Ví dụ nghiệp vụ độc lập với cọc 5.000.000 đồng
 
 Các ca B2-01 đến B2-14 dưới đây mô tả yêu cầu nghiệp vụ cho hồ sơ đã trả phòng. Đơn vị là đồng. Ba chứng từ khác nhau đã được đối soát thành công. K1 hoàn theo phụ lục cho khách 400.000, K2 chi riêng cho khách 600.000 và C1 chi riêng cho chủ 500.000. Còn giữ **3.500.000**.
