@@ -53,12 +53,27 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
 
     public ValueTask<ContractSigningView?> SignAsync(Guid rentalRequestId, Guid sessionId, Guid actor,
         CancellationToken cancellationToken = default) =>
+        SignCoreAsync(rentalRequestId, sessionId, actor, null, cancellationToken);
+
+    internal ValueTask<ContractSigningView?> SignSampleAsync(Guid rentalRequestId, Guid sessionId, Guid actor,
+        ContractSide side, CancellationToken cancellationToken = default) =>
+        SignCoreAsync(rentalRequestId, sessionId, actor, side, cancellationToken);
+
+    private ValueTask<ContractSigningView?> SignCoreAsync(Guid rentalRequestId, Guid sessionId, Guid actor,
+        ContractSide? side, CancellationToken cancellationToken) =>
         Change(rentalRequestId, sessionId, (contract, session, now) =>
         {
             if (PartyFor(contract, actor) is not { } party)
             {
                 return false;
             }
+
+            if (side is not null &&
+                (party != (side == ContractSide.Tenant ? SignerParty.Tenant : SignerParty.Landlord) ||
+                 contract.Status != RentalContractStatus.PendingSignatures ||
+                 session.Stage is not (SigningStage.AwaitingSignatures or SigningStage.Finalizing) ||
+                 now < session.OpenedAt || now > session.Deadline))
+                return false;
 
             if (now > session.Deadline) session.Check(now);
             if (session.Signatures.All(s => s.Party != party))
@@ -67,7 +82,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
             }
 
             return true;
-        }, cancellationToken);
+        }, cancellationToken, requireHeld: side is not null);
 
     public ValueTask<ContractSigningView?> CheckAsync(Guid rentalRequestId, Guid sessionId,
         CancellationToken cancellationToken = default) =>
@@ -176,8 +191,8 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
 
     private ValueTask<ContractSigningView?> Change(Guid rentalRequestId, Guid sessionId,
         Func<RentalContract, SigningSession, DateTimeOffset, bool> change, CancellationToken cancellationToken,
-        bool allowPreviousSession = false) =>
-        repository.TransactLockedAsync<ContractSigningView?>(rentalRequestId, async (tx, _) =>
+        bool allowPreviousSession = false, bool requireHeld = false) =>
+        repository.TransactLockedAsync<ContractSigningView?>(rentalRequestId, async (tx, request) =>
         {
             var contract = tx.Contract;
             if (contract?.Session is not { } current)
@@ -187,7 +202,7 @@ internal sealed class ContractSigningService(ContractTransactions repository, IH
 
             var session = current.Id == sessionId ? current :
                 allowPreviousSession ? contract.FindPreviousSigningSession(sessionId) : null;
-            if (session is null)
+            if (session is null || (requireHeld && await rentals.FindAsync(tx.Rental, request, cancellationToken) is null))
             {
                 return null;
             }
