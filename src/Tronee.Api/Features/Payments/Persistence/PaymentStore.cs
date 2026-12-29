@@ -121,7 +121,6 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
                     await rental.GetRequestAsync(id, token) != request ||
                     !await rental.HasWorkspaceAccessAsync(actorId, RentalWorkspace.Tenant, token) ||
                     !SampleDepositFund.CanOpen(initial, request.Terms.DepositAmount, clock.GetUtcNow()) ||
-                    await rental.HasHandoverConflictAsync(request.Terms.Period, token) ||
                     await rental.GetListingAsync(actorId, request.Terms.Period, request.Terms.Occupants, token)
                         is not { HasRequiredContractData: true })
                     return null;
@@ -144,6 +143,10 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
         await LockAsync($"payment-account:{destination.AccountId:N}", token);
         var now = clock.GetUtcNow();
         var sampleOnly = sample is not null;
+        // The account wait can cross midnight in Vietnam. Use the opening instant for HAND-04 too.
+        if (sampleOnly && await RentalHolds.HasHandoverConflictAsync(db, request.Target, request.Terms.Period, now, token))
+            return null;
+
         if (amount <= 0 || now >= deadline || !await (
             from connection in db.Set<BankAccountConnectionRow>()
             join account in db.Set<BankAccountRow>() on connection.BankAccountId equals account.Id
