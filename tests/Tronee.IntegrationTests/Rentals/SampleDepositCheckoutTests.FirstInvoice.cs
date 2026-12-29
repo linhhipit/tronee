@@ -116,8 +116,8 @@ public sealed partial class SampleDepositCheckoutTests
         var results = await fixture.QueryAsync(db => db.Set<NotificationRow>().AsNoTracking()
             .Where(row => row.Type == NotificationKind.PaymentResult && row.TargetId == id).ToListAsync());
         Assert.Equal(2, results.Count);
-        Assert.Contains(results, row => row.RecipientUserId == tenant.Id && row.CreatedAt == paidAt);
-        Assert.Contains(results, row => row.RecipientUserId == owner.Id && row.CreatedAt == paidAt);
+        Assert.Contains(results, row => row.RecipientUserId == sample.Tenant.Id && row.CreatedAt == paidAt);
+        Assert.Contains(results, row => row.RecipientUserId == sample.Owner.Id && row.CreatedAt == paidAt);
         foreach (var detail in new[] { await fixture.ReadAsync($"/api/invoices/{id}", tenant), await fixture.ReadAsync($"{path}/{id}", owner) })
         {
             Assert.Equal(id, detail.GetProperty("id").GetGuid());
