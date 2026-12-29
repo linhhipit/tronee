@@ -97,6 +97,8 @@ public sealed partial class SampleDepositCheckoutTests
         using (var client = await RestartAsync())
             history = await SeedReceiptsAsync(fixture, sample, client, owner, tenant);
         await CheckReceiptFloorsAsync(fixture, sample, RestartAsync, owner, tenant);
+        using (var client = await RestartAsync())
+            await CheckReceiptGuardAsync(fixture, sample, client, owner, tenant);
 
         Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
             $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));

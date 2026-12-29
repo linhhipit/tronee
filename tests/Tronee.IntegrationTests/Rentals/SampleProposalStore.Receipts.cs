@@ -18,7 +18,7 @@ internal sealed partial class SampleProposalStore
             "PartId" uuid NOT NULL UNIQUE,
             "AttemptId" uuid NOT NULL UNIQUE,
             "RecipientId" uuid NOT NULL,
-            "Amount" numeric(14,2) NOT NULL CHECK ("Amount" > 0),
+            "Amount" numeric(14,2) NOT NULL CHECK ("Amount" > 0 AND "Amount" <= 999999999999.99),
             "ReceiptId" uuid PRIMARY KEY,
             FOREIGN KEY ("DepositId", "Revision", "ProposalId")
                 REFERENCES "SampleProposals" ("ContractId", "Revision", "ProposalId")

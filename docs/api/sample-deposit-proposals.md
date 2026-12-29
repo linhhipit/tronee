@@ -31,7 +31,7 @@ Gửi POST với `Content-Type: application/json`. Body là một đối tượn
 |---|---|
 | `requestId` | UUID khác UUID toàn số 0. Tạo một lần cho mỗi yêu cầu mới và giữ lại để thử lại. |
 | `expectedRevision` | Số nguyên từ 0. Gửi 0 khi lập bản đầu tiên. Khi sửa, gửi đúng `revision` của bản đã đọc. |
-| `landlordAmount` | Số thập phân không âm, tối đa hai chữ số sau dấu thập phân. Gửi tổng quyền hưởng của chủ, tối đa bằng cọc gốc. Máy chủ tính `tenantAmount` bằng cọc gốc trừ `landlordAmount`. |
+| `landlordAmount` | Số JSON không âm, tối đa hai chữ số sau dấu thập phân. Dạng số mũ có `e` hoặc `E` bị từ chối với HTTP 400 trước khi kiểm mức tối thiểu. Gửi tổng quyền hưởng của chủ, tối đa bằng cọc gốc. Máy chủ tính `tenantAmount` bằng cọc gốc trừ `landlordAmount`. |
 | `evidenceReference` | Khi phần của chủ bằng 0, bắt buộc gửi `null`. Khi lớn hơn 0, gửi tiền tố chính xác `fixture/` rồi 1–80 ký tự ASCII thuộc `A-Z`, `a-z`, `0-9`, `_` hoặc `-`. |
 
 Không gửi chứng từ thật, thông tin cá nhân, mã người nhận hay phần tiền của khách. Ví dụ dưới đây sửa bản 1 để đề xuất trả toàn bộ cọc cho khách khi chủ chưa nhận khoản nào.
@@ -70,7 +70,7 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 
 ## Sửa đề xuất khi đã nhận một phần
 
-Quy tắc này chỉ áp dụng trên `TestServer` trong `Testing` có đủ `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore`. Sổ trong schema thử chỉ tính những chứng từ mẫu thành công đã ghim và đối chiếu. Không có HTTP tạo chứng từ, duyệt hay chi tiền. Xem [các ca PAY-13](sample-payout-cases.md) để đối chiếu cách tính. Bộ thử này không hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hay ngoại lệ theo quyết định của tòa.
+Trong `Testing`, POST đề xuất dùng `ISampleProposalStore` để kiểm mức tối thiểu. Để mở thêm GET `review`, bộ thử cần đăng ký cả `ISampleConfirmationStore` và `ISampleObjectionStore`. Sổ trong schema thử chỉ tính những chứng từ mẫu thành công đã ghim và đối chiếu. Không có HTTP tạo chứng từ, duyệt hay chi tiền. Xem [các ca PAY-13](sample-payout-cases.md) để đối chiếu cách tính. Bộ thử này không hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hay ngoại lệ theo quyết định của tòa.
 
 Mỗi bản mới phải chia đủ **cọc gốc**. Phần của từng bên phải lớn hơn hoặc bằng số bên đó đã nhận. Ví dụ với bản 1 ở trên, chủ đã nhận 100.000 đồng và khách đã nhận 600.000 đồng. Dù còn giữ 1.300.000 đồng, tổng đề xuất vẫn là 2.000.000 đồng. Chủ có thể nhập từ 100.000 đến 1.400.000 đồng, kể cả hai đầu mút.
 
@@ -80,7 +80,7 @@ Nếu chủ gửi yêu cầu mới đúng phiên bản nhưng đề nghị phầ
 {
   "status": 409,
   "code": "contract_proposal_below_minimum",
-  "title": "Chủ tối thiểu 100.000 đồng, khách tối thiểu 600.000 đồng.",
+  "title": "Phần chủ tối thiểu 100000 đồng, phần khách tối thiểu 600000 đồng.",
   "landlordMinimum": 100000,
   "tenantMinimum": 600000
 }
