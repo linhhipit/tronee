@@ -216,35 +216,43 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Empty(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
     }
 
-    private static async Task<RentalPostgresFixture> StartAsync(SampleDepositFund fund, string provider = SampleDepositFund.Provider)
+    private static async Task<RentalPostgresFixture> StartAsync(SampleDepositFund fund, string provider = SampleDepositFund.Provider, bool loopback = false)
     {
         var fixture = await RentalPostgresFixture.StartAsync(configure: services =>
         {
             services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
             services.AddSingleton(fund);
-        });
-        fixture.Clock.Now = new DateTimeOffset(DateTime.UtcNow.Ticks / 10 * 10, TimeSpan.Zero);
-        await fixture.QueryAsync(db =>
+        }, loopback: loopback);
+        try
         {
-            db.Add(new BankAccountRow
+            fixture.Clock.Now = new DateTimeOffset(DateTime.UtcNow.Ticks / 10 * 10, TimeSpan.Zero);
+            await fixture.QueryAsync(db =>
             {
-                Id = fund.Account,
-                VerifiedAt = fixture.Clock.Now,
-                BankBin = SampleDepositFund.BankBin,
-                AccountHolderName = "Mẫu",
-                AccountNumberEncrypted = [1]
+                db.Add(new BankAccountRow
+                {
+                    Id = fund.Account,
+                    VerifiedAt = fixture.Clock.Now,
+                    BankBin = SampleDepositFund.BankBin,
+                    AccountHolderName = "Mẫu",
+                    AccountNumberEncrypted = [1]
+                });
+                db.Add(new BankAccountConnectionRow
+                {
+                    Id = fund.Connection,
+                    BankAccountId = fund.Account,
+                    Provider = provider,
+                    ExternalConnectionId = fund.Connection.ToString(),
+                    Status = "Active"
+                });
+                return db.SaveChangesAsync();
             });
-            db.Add(new BankAccountConnectionRow
-            {
-                Id = fund.Connection,
-                BankAccountId = fund.Account,
-                Provider = provider,
-                ExternalConnectionId = fund.Connection.ToString(),
-                Status = "Active"
-            });
-            return db.SaveChangesAsync();
-        });
-        return fixture;
+            return fixture;
+        }
+        catch
+        {
+            await fixture.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task ProblemAsync(HttpResponseMessage response, int status, string code)
