@@ -246,6 +246,7 @@ public sealed partial class RentalContract
         var change = new ContractAppendixApplied(RentalRequestId, appendix.Id, Source.Target,
             appendix.EffectiveDate, Terms, merged, PrimaryTenantUserId, appendix.AfterTenant,
             appendix.Changes.Transfer);
+        SupersedePendingEarlyEnd(appendix.Id);
         Terms = merged;
         PrimaryTenantUserId = appendix.AfterTenant;
         appendix.Status = AppendixStatus.Applied;

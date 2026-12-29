@@ -7,7 +7,7 @@ using Tronee.UnitTests.Rentals;
 
 namespace Tronee.UnitTests.Contracts;
 
-public sealed class ContractLifecycleTests
+public sealed partial class ContractLifecycleTests
 {
     [Theory]
     [InlineData(true)]

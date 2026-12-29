@@ -40,6 +40,8 @@ internal static class RentalEndpoints
             ListAsync(status, offset, (selected, start) => queries.ListForTenantAsync(ActorId(user), selected, start, token)));
         tenant.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal user, RentalRequestQueries queries, CancellationToken token) =>
             Found(await queries.FindForTenantAsync(ActorId(user), id, token)));
+        tenant.MapGet("/{id:guid}/deposit", async (Guid id, ClaimsPrincipal user, RentalRequestQueries queries, CancellationToken token) =>
+            Found(await queries.FindDepositAsync(ActorId(user), id, token)));
         tenant.MapPost("/{id:guid}/withdraw", async (Guid id, ClaimsPrincipal user, RentalRequestService rentals,
             RentalRequestQueries queries, CancellationToken token) =>
             Problem(await rentals.WithdrawAsync(id, ActorId(user), token), RentalOutcome.Cancelled) ??
