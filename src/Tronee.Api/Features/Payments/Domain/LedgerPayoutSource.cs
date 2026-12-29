@@ -13,7 +13,8 @@ internal sealed class LedgerPayoutSource(DepositPayoutReconciliation ledger, ISi
     {
         var evidence = await source.ReadAsync(transaction, contractId, depositId, proposalId, cancellationToken);
         if (evidence?.Parts is null || evidence.ContractId != contractId || evidence.DepositId != depositId ||
-            evidence.ProposalId != proposalId || !ledger.RequiresContract || !ledger.AllocationComplete)
+            evidence.ProposalId != proposalId || !ledger.RequiresContract || !ledger.AllocationComplete ||
+            (evidence.SimulatedLedgerId is { } bound && bound != ledger.LedgerId))
             return null;
 
         var expected = ledger.Attempts.Where(x => x.Status == PayoutStatus.Succeeded)

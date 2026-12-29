@@ -52,9 +52,13 @@ public sealed partial class HandoverApprovalTests
         };
         await AssertUnsettledAsync(SettlementStage.Disputed);
 
-        source.Evidence = full;
+        source.Evidence = full with { SimulatedLedgerId = Guid.NewGuid() };
+        await AssertUnsettledAsync(SettlementStage.Disputed);
+
+        source.Evidence = full with { SimulatedLedgerId = ledger.LedgerId };
         Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, adapter))!.Settlement);
         Assert.Equal(full.AggregateReference, f.Contract!.CurrentProposal!.ReconciledReference);
+        source.Evidence = full;
         Assert.Equal(SettlementStage.Completed, (await service.ConfirmSimulatedPayoutAsync(f.Id, id, adapter))!.Settlement);
         Assert.Equal(SettlementStage.Completed, (await service.StartSimulatedPayoutAsync(f.Id, id))!.Settlement);
         Assert.Equal(events, f.Events);
