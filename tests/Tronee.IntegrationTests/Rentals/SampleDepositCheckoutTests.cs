@@ -222,6 +222,19 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Empty(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
     }
 
+    private static void RegisterSampleReturn(IServiceCollection services)
+    {
+        services.AddScoped(provider =>
+        {
+            var transactions = provider.GetRequiredService<ContractTransactions>();
+            var clock = provider.GetRequiredService<TimeProvider>();
+            var appendices = new ContractAppendixService(transactions,
+                provider.GetRequiredService<IContractAppendixPolicy>(), new NoAppendixDocuments(), clock);
+            var unavailable = new NoSettlement();
+            return new ContractHandoverService(transactions, unavailable, unavailable, appendices, clock);
+        });
+    }
+
     private static async Task<RentalPostgresFixture> StartAsync(SampleDepositFund fund, string provider = SampleDepositFund.Provider,
         bool loopback = false, bool sampleCash = false)
     {
@@ -232,15 +245,7 @@ public sealed partial class SampleDepositCheckoutTests
             if (sampleCash)
             {
                 CashBook.Register(services, new CashBook());
-                services.AddScoped(provider =>
-                {
-                    var transactions = provider.GetRequiredService<ContractTransactions>();
-                    var clock = provider.GetRequiredService<TimeProvider>();
-                    var appendices = new ContractAppendixService(transactions,
-                        provider.GetRequiredService<IContractAppendixPolicy>(), new NoAppendixDocuments(), clock);
-                    var unavailable = new NoSettlement();
-                    return new ContractHandoverService(transactions, unavailable, unavailable, appendices, clock);
-                });
+                RegisterSampleReturn(services);
             }
         }, loopback: loopback);
         try

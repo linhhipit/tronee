@@ -11,7 +11,7 @@ Gửi `Authorization: Bearer <token>` theo đúng vai trò. Dùng UUID hợp đ�
 | `GET /api/landlord/contracts/{id:guid}` | Chủ trọ có quyền `Landlord` đang quản lý nơi thuê |
 | `GET /api/contracts/{id:guid}` | Người thuê có quyền `Tenant` đang đứng tên hợp đồng (`relationship` là `Current`) |
 
-Cả hai GET chi tiết trả trường `returnedAt` ở cấp ngoài cùng, kiểu thời điểm UTC hoặc `null`. Sau chuyển giao, khách cũ (`Former`) chỉ xem được phần lịch sử được phép, `returnedAt` luôn là `null`. Web phải ẩn giờ trả cho khách cũ và không dùng giá trị này để suy ra phòng chưa trả.
+Cả hai GET chi tiết trả trường `returnedAt` ở cấp ngoài cùng, kiểu thời điểm UTC hoặc `null`. Sau chuyển giao, khách cũ (`Former`) chỉ xem được phần lịch sử được phép, `returnedAt` luôn là `null`. Với khách cũ, `updatedAt` ở danh sách và chi tiết giữ mốc tạo hợp đồng để tránh tiết lộ thời điểm cập nhật sau chuyển giao. Web phải ẩn giờ trả cho khách cũ và không dùng giá trị này để suy ra phòng chưa trả.
 
 Ví dụ trích từ chi tiết của chủ trước khi nhận lại phòng
 
