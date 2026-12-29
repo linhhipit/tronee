@@ -46,7 +46,7 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
             var state = await ReadResponsesAsync(contract, latest, input?.Reason, token);
             if (state is null)
                 return null;
-            var (now, _, objections) = state;
+            var (now, _, _, objections) = state;
             if (input is not null)
             {
                 var role = side.ToString();

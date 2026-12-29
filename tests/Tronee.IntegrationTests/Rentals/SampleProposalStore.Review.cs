@@ -16,7 +16,7 @@ internal sealed partial class SampleProposalStore
             if (state is null)
                 return null;
 
-            var (_, confirmed, objections) = state;
+            var (_, _, confirmed, objections) = state;
             var owner = confirmed.Contains(nameof(ContractSide.Landlord));
             var tenant = confirmed.Contains(nameof(ContractSide.Tenant));
             var responseStatus = objections.Count > 0 ? "Disputed" :
