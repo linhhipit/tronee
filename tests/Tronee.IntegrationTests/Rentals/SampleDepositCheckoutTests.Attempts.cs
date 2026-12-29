@@ -62,7 +62,12 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.False(await Lookup(first));
         }
 
-        history = Report(first, PayoutStatus.Failed, 500m);
+        using (await restart(Report(first, PayoutStatus.Failed, null)))
+        {
+            Assert.False(await Lookup(first));
+            Assert.False(await Register(retry));
+        }
+        history = Report(first, PayoutStatus.Failed, 0m);
         using (var client = await restart(history))
         {
             await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, "Pending", false, false);
@@ -87,6 +92,8 @@ public sealed partial class SampleDepositCheckoutTests
         var receipt = Guid.NewGuid();
         using (await restart(Report(retry with { Part = part with { Amount = 1 } }, PayoutStatus.Succeeded, 0m, receipt)))
             Assert.False(await Lookup(retry));
+        using (await restart(Report(retry, PayoutStatus.Succeeded, null, receipt)))
+            Assert.False(await Lookup(retry));
         history = Report(retry, PayoutStatus.Succeeded, 700m, receipt);
         using (var client = await restart(history))
         {
@@ -102,7 +109,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.False(await Register(retry with { AttemptId = Guid.NewGuid() }));
         await CheckAttemptReadAsync(fixture, sample, restored, owner, tenant, proposal, null, true, true);
         Assert.True(await fixture.QueryAsync(db => db.Database.SqlQuery<bool>($"""
-            SELECT count(*) = 2 AND count(*) FILTER (WHERE "Status" = 'Failed' AND "Fee" = 500) = 1
+            SELECT count(*) = 2 AND count(*) FILTER (WHERE "Status" = 'Failed' AND "Fee" = 0) = 1
                 AND count(*) FILTER (WHERE "Status" = 'Succeeded' AND "ReceiptId" = {receipt} AND "Fee" = 700) = 1
                 AND (SELECT count(*) FROM "SampleReceipts" WHERE "DepositId" = {id}) = 4 AS "Value"
             FROM "SamplePayoutAttempts" WHERE "DepositId" = {id}

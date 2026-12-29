@@ -56,7 +56,8 @@ internal sealed partial class SampleProposalStore
                 var observation = report.Observation;
                 if (observation.Attempt != attempt || observation.Status == PayoutStatus.Pending ||
                     (observation.Status == PayoutStatus.Succeeded) != report.ReceiptId.HasValue ||
-                    report.ReceiptId == Guid.Empty || observation.Status == PayoutStatus.Unknown && observation.Fee is not null)
+                    report.ReceiptId == Guid.Empty ||
+                    (observation.Status is PayoutStatus.Succeeded or PayoutStatus.Failed) != observation.Fee.HasValue)
                     return null;
                 var simulator = DepositPayoutReconciliation.Open(key.DepositId, row.ProposalId, row.Amount, [share.Part], false);
                 if (simulator is null || simulator.RecordAttempt(attempt, false) != PayoutChange.Applied)

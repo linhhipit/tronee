@@ -15,4 +15,4 @@ Trong 8 triệu đồng, chủ hưởng 7 triệu và đã nhận 500.000 đồn
 
 Đây là phép thử nội bộ. Chưa có HTTP cho duyệt, tạo lệnh hoặc tra cứu. Chưa kết nối ngân hàng, xử lý ngoại lệ, phê duyệt thật, tranh chấp hóa đơn hay đóng hồ sơ. Không áp dụng schema này cho DEV.
 
-Bản 7 chỉ lập được khi phần chủ đạt tối thiểu 750.000 đồng. Phát lại đúng lần đã ghi trên bản 6 không tạo khoản mới. Khi có kết quả tra cứu mà sổ thiếu lệnh tương ứng, hệ thống chặn đọc số dư và chặn lần thử mới. Mô phỏng yêu cầu phí đi cùng kết quả cuối, chưa hỗ trợ cập nhật phí muộn.
+Bản 7 chỉ lập được khi phần chủ đạt tối thiểu 750.000 đồng. Phát lại đúng lần đã ghi trên bản 6 không tạo khoản mới. Khi có kết quả tra cứu mà sổ thiếu lệnh tương ứng, hệ thống chặn đọc số dư và chặn lần thử mới. Kết quả cuối của nguồn mẫu phải ghi rõ phí, kể cả khi phí bằng 0. Nếu thiếu phí, lệnh tiếp tục chờ tra cứu. Bộ thử chưa hỗ trợ sửa phí sau khi chốt.

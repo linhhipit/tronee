@@ -27,6 +27,7 @@ internal sealed partial class SampleProposalStore
             "Status" text NOT NULL CHECK ("Status" IN ('Pending','Unknown','Failed','Succeeded')),
             "Fee" numeric(14,2) CHECK ("Fee" BETWEEN 0 AND 999999999999.99),
             "ReceiptId" uuid UNIQUE REFERENCES "SampleReceipts" ("ReceiptId"),
+            CHECK (("Status" IN ('Failed','Succeeded')) = ("Fee" IS NOT NULL)),
             CHECK (("Status" = 'Succeeded') = ("ReceiptId" IS NOT NULL)),
             FOREIGN KEY ("DepositId", "Revision", "ProposalId")
                 REFERENCES "SampleProposals" ("ContractId", "Revision", "ProposalId")
