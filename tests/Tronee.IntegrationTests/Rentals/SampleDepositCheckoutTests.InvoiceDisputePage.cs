@@ -7,7 +7,8 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task CheckInvoiceDisputePagesAsync(RentalPostgresFixture fixture, Guid invoiceId,
-        Guid disputeId, Func<string, int, int, Task<JsonElement>> pageAsync, Func<Task> checkRollback)
+        Guid disputeId, int? expectedTotal, Func<string, int, int, Task<JsonElement>> pageAsync,
+        Func<Guid, Task> checkRollback)
     {
         var invoices = await fixture.QueryAsync(db => db.Set<InvoiceRow>().AsNoTracking()
             .Where(row => row.Id != invoiceId && (row.Status == InvoiceStatus.Paid ||
@@ -39,14 +40,27 @@ public sealed partial class SampleDepositCheckoutTests
         });
         try
         {
-            await checkRollback();
             var expected = ids.Chunk(2).SelectMany(pair => Enumerable.Reverse(pair)).Prepend(disputeId).ToArray();
             var total = expected.Length;
-            foreach (var offset in new[] { 0, 1, 2, total - 1, total }.Distinct())
+            var sources = ids.Zip(invoices).ToDictionary(pair => pair.First, pair => pair.Second);
+            var initial = await fixture.QueryAsync(db => db.Set<InvoiceRow>().AsNoTracking()
+                .SingleAsync(row => row.Id == invoiceId));
+            sources.Add(disputeId, initial);
+            if (expectedTotal.HasValue)
+                Assert.Equal(expectedTotal.Value, total);
+            // Fail on the last item of the first page, so a per-item commit would leave earlier views behind.
+            await checkRollback(expected[Math.Min(total, 20) - 1]);
+            foreach (var offset in new[] { 0, 1, 2, Math.Min(19, total - 1), total - 1, total }.Distinct())
             {
                 var items = await pageAsync($"?offset={offset}", offset, total);
                 Assert.Equal(expected.Skip(offset).Take(20),
                     items.EnumerateArray().Select(item => item.GetProperty("disputeId").GetGuid()));
+                foreach (var item in items.EnumerateArray())
+                {
+                    var source = sources[item.GetProperty("disputeId").GetGuid()];
+                    Assert.Equal(source.Id, item.GetProperty("invoiceId").GetGuid());
+                    Assert.Equal(source.Revision, item.GetProperty("revision").GetInt32());
+                }
             }
         }
         finally

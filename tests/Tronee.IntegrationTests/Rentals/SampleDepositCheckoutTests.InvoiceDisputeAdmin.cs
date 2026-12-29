@@ -10,8 +10,8 @@ namespace Tronee.IntegrationTests.Rentals;
 
 public sealed partial class SampleDepositCheckoutTests
 {
-    private static async Task CheckInvoiceDisputeAdminAsync(RentalPostgresFixture fixture, HttpClient client,
-        Guid invoiceId, Guid disputeId, string reason)
+    internal static async Task CheckInvoiceDisputeAdminAsync(RentalPostgresFixture fixture, HttpClient client,
+        Guid invoiceId, Guid disputeId, string reason, int? expectedTotal = null)
     {
         const string path = "/api/admin/sample-invoice-disputes";
         var now = fixture.Clock.Now.ToUniversalTime();
@@ -42,8 +42,8 @@ public sealed partial class SampleDepositCheckoutTests
             return await db.SaveChangesAsync();
         });
 
-        await CheckInvoiceDisputePagesAsync(fixture, invoiceId, disputeId, PageAsync,
-            () => CheckInvoiceAuditRollbackAsync(fixture, client, admin.Token, disputeId, reason));
+        await CheckInvoiceDisputePagesAsync(fixture, invoiceId, disputeId, expectedTotal, PageAsync,
+            target => CheckInvoiceAuditRollbackAsync(fixture, client, admin.Token, target, reason));
 
         var revision = await fixture.QueryAsync(db => db.Set<InvoiceRow>()
             .Where(row => row.Id == invoiceId).Select(row => row.Revision).SingleAsync());

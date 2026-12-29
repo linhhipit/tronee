@@ -40,6 +40,7 @@ public sealed partial class SampleDepositCheckoutTests
                     Assert.False(await Register(first));
             }
             await CheckAttemptBillingAsync(fixture, sample, () => Register(first));
+            await CheckInvoiceDisputeUnpaidAsync(fixture, sample, client, owner, tenant, proposal);
             await CheckInvoiceDisputeEditingAsync(fixture, sample, client, owner, tenant, proposal);
             Assert.False(await Register(first with { Part = part with { Amount = 1 } }));
             Assert.False(await run(store => store.RegisterAsync(sample.Tenant.Id, first)));

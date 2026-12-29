@@ -86,3 +86,31 @@ API mẫu không có thao tác duyệt hoặc đóng hồ sơ. Web không giả 
 Khi đã có đủ hóa đơn cho mọi kỳ, kể cả kỳ cuối, [GET review](sample-proposal-review.md) ưu tiên `invoiceStatus` theo thứ tự `Disputed`, `Editing`, `Outstanding`, `Clear`. Nếu có hồ sơ tranh chấp hóa đơn đang mở, hiển thị `invoiceStatus: "Disputed"` riêng với `responseStatus` của đề xuất chia cọc.
 
 Hồ sơ đang mở chặn cả lần chi mới và lần thử chi lại cho hợp đồng liên quan. Nếu khách mở tranh chấp sau khi lệnh chi đã vào trạng thái `Pending`, hệ thống vẫn được tra cứu kết quả của lệnh đó. Nếu kết quả tra cứu là `Failed`, hệ thống vẫn không được tạo lệnh mới khi tranh chấp còn mở, kể cả khi cả hai bên đã xác nhận đề xuất và hóa đơn đã `Paid`. Không tự đảo lệnh, gửi lại lệnh hay hiển thị phần chưa chi là đã tất toán.
+
+## Kiểm thử trong fixture cô lập
+
+Chạy hai ca Billing từ thư mục gốc repo bằng Bash và .NET SDK 10.0.405. Chỉ tiếp tục khi đã xác minh biến môi trường `TroneeFixtures__IdentityPostgres` trỏ đến PostgreSQL 17 riêng với cơ sở dữ liệu trống dùng một lần. Tên biến và môi trường `Testing` không xác minh được đích kết nối. Dùng tài khoản thử có quyền `CONNECT`, `CREATE` trên cơ sở dữ liệu đó để tạo schema tạm, không dùng superuser. Không ghi chuỗi kết nối vào lệnh, log hay repo. Chỉ dùng dữ liệu giả, không dùng DEV, tiền thật hay chữ ký thật.
+
+```bash
+(
+  set -eu
+  umask 077
+  : "${TroneeFixtures__IdentityPostgres:?Missing isolated PostgreSQL 17 fixture}"
+  export DOTNET_ENVIRONMENT=Testing ASPNETCORE_ENVIRONMENT=Testing
+  export TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE=1
+  results=$(mktemp -d)
+  printf 'TRX %s/disputes.trx\n' "$results"
+  dotnet restore Tronee.slnx --locked-mode
+  dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj \
+    -c Release --no-restore -m:1 -p:UseSharedCompilation=false \
+    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Billing.InvoicePostgresTests.SampleDisputesPageAcrossTwoContracts|FullyQualifiedName=Tronee.IntegrationTests.Billing.InvoicePostgresTests.ZeroInvoiceCanBeDisputedByItsPayer' \
+    --results-directory "$results" --logger 'trx;LogFileName=disputes.trx'
+)
+```
+
+Mở tệp TRX theo đường dẫn đã in. Chỉ tính là đạt khi có đủ hai ca dưới đây và cả hai đều có kết quả `Passed`. Nếu thiếu ca hoặc fixture bị bỏ qua, kiểm tra lại bản mã và cấu hình fixture.
+
+- `SampleDisputesPageAcrossTwoContracts` dùng 21 hóa đơn thuộc hai hợp đồng. Khách mở một hồ sơ qua HTTP. Fixture thêm 20 hồ sơ qua SQL trong schema riêng, mỗi hồ sơ ứng với một hóa đơn khác. Admin phải thấy `total = 21`, với 20 hồ sơ ở `offset=0`, một hồ sơ ở `offset=20` và trang rỗng ở `offset=21`. Kiểm tra thứ tự cả khi nhiều hồ sơ trùng `createdAt`.
+- `ZeroInvoiceCanBeDisputedByItsPayer` dùng hóa đơn 0 đồng ở trạng thái `NoPaymentRequired`. Khách khác phải nhận HTTP 404. Khách đứng tên hóa đơn phải mở được hồ sơ và khi gửi lại cùng yêu cầu phải nhận HTTP 200 với cùng `disputeId` và `createdAt`.
+
+Kiểm tra riêng hóa đơn `Unpaid` khi không có phiên sửa đang mở trên `TestServer` của [luồng cọc mẫu](sample-deposit-confirmation.md). Khách đứng tên phải mở được tranh chấp. Chạy theo hướng dẫn của luồng cọc vì bộ lọc Billing ở trên chỉ chọn hai ca trong `InvoicePostgresTests`.
