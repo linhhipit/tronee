@@ -91,5 +91,6 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckMultiReadAsync(fixture, sample, restored, owner, tenant, proposal, 750_000m, 1_500_000m, null, 0m);
         await CheckMultiClockAsync(fixture, sample, restored, owner, tenant, now, () => Register(second));
         await CheckMultiLedgerAsync(fixture, sample, proposal, first.AttemptId, second.AttemptId);
+        await CheckSettlementAsync(fixture, sample, owner, tenant, proposal, history, restart, run);
     }
 }

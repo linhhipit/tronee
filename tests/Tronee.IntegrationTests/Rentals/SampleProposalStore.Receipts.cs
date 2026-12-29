@@ -70,8 +70,7 @@ internal sealed partial class SampleProposalStore
             """).ToListAsync(token);
         var balance = DepositReceiptBalance.Match(id, contract.Source.LandlordUserId, contract.PrimaryTenantUserId,
             total, expected, stored);
-        // This host only models an open deposit. It has no settlement or closing operation.
-        return balance is not null && balance.LandlordReceived + balance.TenantReceived < total
+        return balance is not null && balance.LandlordReceived + balance.TenantReceived <= total
             ? new Ledger(balance, expected, rows, pending, shares) : null;
     }
 

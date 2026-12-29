@@ -47,6 +47,8 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
             if (state is null)
                 return null;
             var (now, _, _, objections) = state;
+            if (input is not null && FullyPaid(balance))
+                return null;
             if (input is not null)
             {
                 var role = side.ToString();

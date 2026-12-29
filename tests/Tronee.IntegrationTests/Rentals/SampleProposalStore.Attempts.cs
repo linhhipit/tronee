@@ -84,6 +84,6 @@ internal sealed partial class SampleProposalStore
                 ? proposal.TenantAmount - balance.TenantReceived : 0;
         return proposal.ProposalId == share.ProposalId && proposal.Revision == share.Revision &&
             share.ApprovedAt >= proposal.CreatedAt && share.Part.Amount <= remaining &&
-            share.Part.Amount < balance.Total - balance.LandlordReceived - balance.TenantReceived;
+            share.Part.Amount <= balance.Total - balance.LandlordReceived - balance.TenantReceived;
     }
 }

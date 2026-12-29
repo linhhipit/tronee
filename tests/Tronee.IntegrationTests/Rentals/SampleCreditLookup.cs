@@ -15,7 +15,13 @@ internal sealed class SampleCreditLookup(TroneeDbContext db, SampleDepositFund f
     CreditBindingKey key, CreditSourceHistory history)
 {
     // The caller holds the deposit row through acceptance or replay.
-    public async Task<ReconciledDepositTransaction?> ReadAsync(CancellationToken token)
+    public Task<ReconciledDepositTransaction?> ReadAsync(CancellationToken token) =>
+        ReadCoreAsync(settled: false, token);
+
+    internal Task<ReconciledDepositTransaction?> ReadSettledAsync(CancellationToken token) =>
+        ReadCoreAsync(settled: true, token);
+
+    private async Task<ReconciledDepositTransaction?> ReadCoreAsync(bool settled, CancellationToken token)
     {
         if (db.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("A read committed transaction is required.");
@@ -52,9 +58,10 @@ internal sealed class SampleCreditLookup(TroneeDbContext db, SampleDepositFund f
             FROM "SampleAccepted"
             WHERE "RentalRequestId" = {key.DepositId} OR "TransactionId" = {key.TransactionId}
             """).ToListAsync(token);
-        if (depositState.Status == RentalDepositStatus.Held && links is [true])
+        var linkedStatus = settled ? RentalDepositStatus.Settled : RentalDepositStatus.Held;
+        if (depositState.Status == linkedStatus && links is [true])
             depositState = depositState.Transition(RentalDepositStatus.PendingPayment, depositState.CreatedAt);
-        else if (depositState.Status != RentalDepositStatus.PendingPayment || links.Count != 0)
+        else if (settled || depositState.Status != RentalDepositStatus.PendingPayment || links.Count != 0)
             return null;
 
         if (await db.Set<BankTransactionRow>().AnyAsync(row => row.Id != key.TransactionId &&
