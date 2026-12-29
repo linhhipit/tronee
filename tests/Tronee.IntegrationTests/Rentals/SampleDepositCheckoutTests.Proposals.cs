@@ -38,7 +38,6 @@ public sealed partial class SampleDepositCheckoutTests
         {
             await ProblemAsync(await SendAsync(client, ownerPath, null, refund), 401, "contract_sign_in_required");
             await ProblemAsync(await SendAsync(client, ownerPath, tenant, refund), 403, "contract_action_forbidden");
-            await ProblemAsync(await SendAsync(client, tenantPath, owner), 403, "contract_action_forbidden");
             await ProblemAsync(await SendAsync(client, ownerPath, tenant), 403, "contract_action_forbidden");
             foreach (var invalid in new object[]
             {
@@ -59,6 +58,8 @@ public sealed partial class SampleDepositCheckoutTests
 
             first = await SuccessAsync(client, ownerPath, owner, refund);
             CheckProposal(first, 1, 0m, null);
+            // A landlord also has the tenant workspace, but is not this contract's tenant.
+            await ProblemAsync(await SendAsync(client, tenantPath, owner), 404, "contract_not_found");
             await CheckStoredAsync();
             Assert.True(JsonElement.DeepEquals(first, await SuccessAsync(client, ownerPath, owner, refund)));
             await ProblemAsync(await SendAsync(client, ownerPath, owner, split with
