@@ -8,8 +8,10 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
+using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Persistence;
 
@@ -17,6 +19,28 @@ namespace Tronee.IntegrationTests.Billing;
 
 public sealed partial class InvoicePostgresTests
 {
+    private static async Task<Guid[]> OutboxIdsAsync(InvoiceTest test) =>
+        (await test.RowsAsync<OutboxMessage>()).Select(row => row.Id).Order().ToArray();
+
+    private static async Task<NotificationRow[]> PaymentNoticesAsync(InvoiceTest test) =>
+        (await test.RowsAsync<NotificationRow>()).Where(row => row.Type == NotificationKind.PaymentResult)
+            .OrderBy(row => row.Id).ToArray();
+
+    private static async Task<NotificationRow[]> AssertPaymentNoticesAsync(InvoiceTest test, Guid id, DateTimeOffset paidAt)
+    {
+        var notices = await PaymentNoticesAsync(test);
+        Assert.Equal(2, notices.Length);
+        Assert.All(notices, row =>
+        {
+            Assert.Equal(id, row.TargetId);
+            Assert.Equal(paidAt, row.CreatedAt);
+            Assert.Null(row.ReadAt);
+        });
+        Assert.Contains(notices, row => row.RecipientUserId == test.Tenant.Id && row.Workspace == NotificationWorkspace.Tenant);
+        Assert.Contains(notices, row => row.RecipientUserId == test.Landlord.Id && row.Workspace == NotificationWorkspace.Landlord);
+        return notices;
+    }
+
     private static Task<InvoiceTest> StartCashAsync() =>
         InvoiceTest.StartAsync(new(2027, 3, 10), new(2028, 3, 10), at: Mid,
             configure: services => CashBook.Register(services, new CashBook()));
@@ -89,6 +113,8 @@ public sealed partial class InvoicePostgresTests
         var path = $"/{id}/sample-cash";
         var amount = (await test.ItemsAsync()).Sum(item => item.Amount);
         Task<JsonElement> PayAsync() => PostAsync(test, path, new { revision = 1 }, HttpStatusCode.OK);
+        var outbox = await OutboxIdsAsync(test);
+        Assert.Empty(await PaymentNoticesAsync(test));
         var (first, retry) = await test.Rentals.RaceAsync("UPDATE \"Invoices\"", PayAsync, PayAsync);
         Assert.Equal(first.GetRawText(), retry.GetRawText());
         Assert.True(first.GetProperty("sampleOnly").GetBoolean());
@@ -98,6 +124,7 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal("Paid", Text(first, "status"));
         Assert.Equal(paidAt, first.GetProperty("paidAt").GetDateTimeOffset());
         var book = await test.Rentals.ServiceAsync<CashBook, CashBook>(Task.FromResult);
+        var beforeReplay = await AssertPaymentNoticesAsync(test, id, paidAt);
         clock.Now = clock.Now.AddSeconds(1);
         var other = test.Rentals.CreateApp(services => CashBook.Register(services, book));
         other.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>().Get(JwtBearerDefaults.AuthenticationScheme)
@@ -108,14 +135,39 @@ public sealed partial class InvoicePostgresTests
         using var replay = await client.PostAsJsonAsync(Landlords + path, new { revision = 1 });
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
         Assert.Equal(first.GetRawText(), await replay.Content.ReadAsStringAsync());
-        foreach (var (prefix, token) in new[] { (Tenants, test.Tenant.Token), (Landlords, test.Landlord.Token) })
+        var notices = await AssertPaymentNoticesAsync(test, id, paidAt);
+        Assert.Equal(beforeReplay.Select(row => row.Id), notices.Select(row => row.Id));
+        Assert.Equal(outbox, await OutboxIdsAsync(test));
+        foreach (var (prefix, user, workspace) in new[] { (Tenants, test.Tenant, "tenant"), (Landlords, test.Landlord, "landlord") })
         {
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            var detail = await client.GetFromJsonAsync<JsonElement>($"{prefix}/{id}");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", user.Token);
+            var inbox = await client.GetFromJsonAsync<JsonElement>($"/api/notifications?workspace={workspace}");
+            var item = Assert.Single(inbox.GetProperty("items").EnumerateArray(), entry => Text(entry, "kind") == "payment-result");
+            var noticeId = item.GetProperty("id").GetGuid();
+            Assert.Equal(Assert.Single(notices, row => row.RecipientUserId == user.Id).Id, noticeId);
+            Assert.Equal("payment", Text(item, "context"));
+            Assert.Equal(workspace, Text(item, "workspace"));
+            Assert.False(item.TryGetProperty("hint", out _));
+            Assert.DoesNotContain(id.ToString(), item.GetRawText(), StringComparison.OrdinalIgnoreCase);
+            var foreignId = Assert.Single(notices, row => row.RecipientUserId != user.Id).Id;
+            using var foreign = await client.GetAsync($"/api/notifications/{foreignId}/resolve");
+            Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+            var noticeUrl = $"/api/notifications/{noticeId}";
+            var resolved = await client.GetFromJsonAsync<JsonElement>(noticeUrl + "/resolve");
+            Assert.Equal(workspace, Text(resolved, "workspace"));
+            var hint = resolved.GetProperty("hint");
+            Assert.Equal("invoice", Text(hint, "type"));
+            var target = hint.GetProperty("id").GetGuid();
+            Assert.Equal(id, target);
+            var detail = await client.GetFromJsonAsync<JsonElement>($"{prefix}/{target}");
             Assert.Equal("Paid", Text(detail, "status"));
             Assert.False(detail.GetProperty("isOverdue").GetBoolean());
             Assert.Equal(paidAt, detail.GetProperty("paidAt").GetDateTimeOffset());
             Assert.Equal(amount, detail.GetProperty("total").GetDecimal());
+            Assert.Null(Assert.Single(await PaymentNoticesAsync(test), row => row.Id == noticeId).ReadAt);
+            using var opened = await client.PostAsJsonAsync(noticeUrl + "/confirm-opened", new { hint });
+            Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+            Assert.NotNull(Assert.Single(await PaymentNoticesAsync(test), row => row.Id == noticeId).ReadAt);
         }
         Assert.Equal(paidAt, Assert.Single(await test.RowsAsync<InvoiceRow>()).PaidAt);
         Assert.Empty(await test.RowsAsync<PaymentRequestRow>());
