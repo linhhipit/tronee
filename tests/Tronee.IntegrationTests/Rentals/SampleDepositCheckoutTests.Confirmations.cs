@@ -58,7 +58,12 @@ public sealed partial class SampleDepositCheckoutTests
         await ProblemAsync(await SendAsync(client, ownerUrl, owner, stale), 409, unavailable);
         Check(await SuccessAsync(client, ownerUrl, owner), false, false);
         Check(await SuccessAsync(client, tenantUrl, tenant), false, false);
-        Check(await SuccessAsync(client, ownerUrl, owner, confirm), true, false);
+
+        Task<JsonElement> ConfirmOwnerAsync() => SuccessAsync(client, ownerUrl, owner, confirm);
+        var (first, second) = await fixture.RaceAsync("INSERT INTO \"SampleConfirmations\"",
+            ConfirmOwnerAsync, ConfirmOwnerAsync);
+        Check(first, true, false);
+        Check(second, true, false);
         await CheckHeldAsync();
 
         using var restarted = await restart();
@@ -76,6 +81,25 @@ public sealed partial class SampleDepositCheckoutTests
             Check(await SuccessAsync(restarted, tenantUrl, tenant, body), true, true);
         }
         await CheckHeldAsync();
+
+        await fixture.QueryAsync(async db =>
+        {
+            var sides = await db.Database.SqlQuery<string>($"""
+                SELECT "Side" AS "Value" FROM "SampleConfirmations"
+                WHERE "ContractId" = {id} AND "Revision" = {revision} AND "ProposalId" = {proposalId}
+                ORDER BY "Side"
+                """).ToListAsync();
+            Assert.Equal(new[] { nameof(ContractSide.Landlord), nameof(ContractSide.Tenant) }, sides);
+            foreach (var side in sides)
+            {
+                var requests = await db.Database.SqlQuery<Guid>($"""
+                    SELECT "RequestId" AS "Value" FROM "SampleConfirmationRequests"
+                    WHERE "ContractId" = {id} AND "Revision" = {revision} AND "Side" = {side}
+                    """).ToListAsync();
+                Assert.Equal(new[] { confirm.requestId, other.requestId }.Order(), requests.Order());
+            }
+            return true;
+        });
 
         void Check(JsonElement result, bool landlordConfirmed, bool tenantConfirmed)
         {
