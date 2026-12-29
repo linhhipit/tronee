@@ -27,7 +27,7 @@ internal sealed class SampleProposalStore(ContractTransactions transactions, Tro
             PRIMARY KEY ("ContractId", "Revision"),
             CHECK (("LandlordAmount" = 0 AND "EvidenceReference" IS NULL) OR
                 ("LandlordAmount" > 0 AND "EvidenceReference" IS NOT NULL AND
-                    "EvidenceReference" ~ '^fixture/[A-Za-z0-9_-]{1,80}$'))
+                    "EvidenceReference" ~ '^fixture/[A-Za-z0-9_-]+$' AND length("EvidenceReference") <= 88))
         );
         CREATE TABLE "SampleProposalRequests" (
             "ContractId" uuid NOT NULL,
