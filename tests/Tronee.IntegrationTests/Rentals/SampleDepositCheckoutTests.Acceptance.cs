@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
@@ -25,7 +26,7 @@ public sealed partial class SampleDepositCheckoutTests
     public async Task SampleAcceptanceCommitsWithContractAndReplaysAfterRestart()
     {
         var fund = new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid());
-        await using var fixture = await StartAsync(fund);
+        await using var fixture = await StartAsync(fund, sampleCash: true);
         var sample = await ObserveCheckoutAsync(fixture, fund);
         var key = sample.Key;
         var id = key.DepositId;
@@ -44,7 +45,10 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal("PendingPayment", pending.GetProperty("status").GetString());
         await CheckRowsAsync(false);
 
-        Assert.Equal(new RentalResult(RentalOutcome.Held, id), await ApplyAsync(key));
+        var (first, second) = await fixture.RaceAsync("INSERT INTO \"SampleAccepted\"",
+            () => ApplyAsync(key), () => ApplyAsync(key));
+        Assert.Equal(new RentalResult(RentalOutcome.Held, id), first);
+        Assert.Equal(first, second);
         var session = await CheckRowsAsync(true);
         await CheckViewsAsync(session);
         await host.StopAsync();
@@ -61,6 +65,21 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.All(results, result => Assert.Equal(new RentalResult(RentalOutcome.Held, id), result));
         Assert.Equal(session, await CheckRowsAsync(true));
         await CheckViewsAsync(session);
+
+        // Roll back the variant so the missing-link check below has only one reason to fail.
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TroneeDbContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            var variant = sample.Report with { Amount = sample.Report.Amount - 1 };
+            var conflict = await new PaymentStore(db).ObserveAsync(variant, fixture.Clock, default);
+            Assert.Equal(new Observation(key.TransactionId, ObservationResult.Conflict, TransferReview.Mismatch), conflict);
+            var lookup = new SampleCreditLookup(db, fund, key, sample.History);
+            Assert.Null(await lookup.ReadAsync(default));
+            await transaction.RollbackAsync();
+        }
+        Assert.Equal(first, await ApplyAsync(key));
+        Assert.Equal(session, await CheckRowsAsync(true));
         await CompleteSigningAsync(fixture, sample, session);
         await ActivateAsync(fixture, sample);
         await IssueFirstInvoiceAsync(fixture, sample);
@@ -122,6 +141,12 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.Equal(expected, await db.Set<ContractFileRow>().CountAsync());
             Assert.Equal(expected, await db.Set<NotificationRow>().CountAsync(n => n.Type == NotificationKind.DepositReconciled));
             Assert.Equal(expected * 2, await db.Set<NotificationRow>().CountAsync(n => n.Type == NotificationKind.ContractReady));
+            var emails = await db.Set<OutboxMessage>().Where(m => m.Type == NotificationEmailQueue.Contract)
+                .Select(m => new { m.RecipientUserId, m.DeduplicationKey }).ToListAsync();
+            Assert.Equal(expected * 2, emails.Count);
+            Assert.All(emails, email => Assert.Equal($"contract-ready:{id:N}", email.DeduplicationKey));
+            Assert.Equal(expected, emails.Count(m => m.RecipientUserId == sample.Tenant.Id));
+            Assert.Equal(expected, emails.Count(m => m.RecipientUserId == sample.Owner.Id));
             Assert.False(await db.Set<ContractSignatureRow>().AnyAsync());
             var sessions = await db.Set<ContractSigningSessionRow>().ToListAsync();
             Assert.Equal(expected, sessions.Count);

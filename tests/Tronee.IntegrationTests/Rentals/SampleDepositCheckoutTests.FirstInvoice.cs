@@ -8,6 +8,7 @@ using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
+using Tronee.IntegrationTests.Billing;
 
 namespace Tronee.IntegrationTests.Rentals;
 
@@ -83,7 +84,12 @@ public sealed partial class SampleDepositCheckoutTests
             return Assert.IsType<InvoiceBasis.IssueSnapshot>(InvoiceBasis.IssueSnapshot.Capture(invoice, revision, [item]));
         });
 
+        var book = await fixture.ServiceAsync<CashBook, CashBook>(Task.FromResult);
+        book.Snapshot = issued;
         AssertInvoice(await PostAsync("", issue, HttpStatusCode.OK));
+        Assert.Equal(id, await fixture.QueryAsync(db => db.Set<InvoiceRow>()
+            .Where(row => row.RentalContractId == contractId && row.BillingMonth == month)
+            .Select(row => row.Id).SingleAsync()));
         var tenantInvoice = await fixture.ReadAsync($"/api/invoices/{id}", tenant);
         AssertInvoice(tenantInvoice);
         AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
@@ -93,6 +99,28 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckSamplePaymentsAsync(fixture, sample, id, issued, checked((long)tenantInvoice.GetProperty("total").GetDecimal()));
         AssertInvoice(await fixture.ReadAsync($"/api/invoices/{id}", tenant));
         AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
+
+        // Only now use the independent HTTP flow in this fixture's own schema.
+        await fixture.ExecuteTableAsync("Invoices", "DROP CONSTRAINT \"CK_Invoices_PaymentsClosed\"");
+        var paidAt = instant.AddMinutes(1);
+        fixture.Clock.Now = paidAt;
+        var command = new { revision = 1 };
+        var cash = await PostAsync($"/{id}/sample-cash", command, HttpStatusCode.OK);
+        Assert.Equal(id, cash.GetProperty("invoiceId").GetGuid());
+        Assert.True(cash.GetProperty("sampleOnly").GetBoolean());
+        Assert.Equal(paidAt, cash.GetProperty("paidAt").GetDateTimeOffset());
+        Assert.Equal(rent, cash.GetProperty("total").GetDecimal());
+        fixture.Clock.Now = paidAt.AddSeconds(1);
+        var replay = await PostAsync($"/{id}/sample-cash", command, HttpStatusCode.OK);
+        Assert.Equal(cash.GetRawText(), replay.GetRawText());
+        foreach (var detail in new[] { await fixture.ReadAsync($"/api/invoices/{id}", tenant), await fixture.ReadAsync($"{path}/{id}", owner) })
+        {
+            Assert.Equal(id, detail.GetProperty("id").GetGuid());
+            Assert.Equal(1, detail.GetProperty("revision").GetInt32());
+            Assert.Equal("Paid", detail.GetProperty("status").GetString());
+            Assert.Equal(paidAt, detail.GetProperty("paidAt").GetDateTimeOffset());
+            AssertRent(detail);
+        }
 
         async Task<JsonElement> PostAsync(string suffix, object body, HttpStatusCode status)
         {

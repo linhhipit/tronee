@@ -131,6 +131,8 @@ Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, A
 
 Xem [10 API hóa đơn, quyền, dữ liệu và mã lỗi](invoices.md).
 
+Máy chủ thử riêng còn có [POST L/{id}/sample-cash](sample-cash.md) để kiểm xác nhận toàn bộ tiền mặt mẫu theo phiên bản. Ứng dụng mặc định không mở route này.
+
 T là `/api/invoices` cho người đứng tên, L là `/api/landlord/invoices` cho chủ quản lý. Chỉ chủ có quyền ghi.
 
 | Route | Dữ liệu và kết quả | Lỗi chính |

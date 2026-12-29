@@ -73,7 +73,7 @@ Ví dụ một dòng trong chi tiết
 | `Cancelled` | Đã hủy, vẫn xem được lý do và các dòng cũ. |
 | `Paid` | Đã trả, khóa sửa và hủy. Chưa mở ghi Paid qua PostgreSQL. |
 
-Không có route thu tiền, xuất biên nhận hay hoàn tiền trong nhóm này. `isBeingEdited` và `isOverdue` là hai cờ riêng, không phải giá trị của `status`.
+Ứng dụng mặc định chưa có route thu tiền, xuất biên nhận hay hoàn tiền. Máy chủ thử riêng có thể bật [xác nhận tiền mặt mẫu](sample-cash.md). `isBeingEdited` và `isOverdue` là hai cờ riêng, không phải giá trị của `status`.
 
 ## Xem trước và phát hành
 
@@ -141,14 +141,14 @@ Trong ví dụ, hợp đồng chuyển từ `Signed` sang `Active` lúc 00:00 gi
 
 ### Kiểm thử thanh toán mẫu sau khi phát hành
 
-Web chỉ đọc hóa đơn qua hai GET ở bước 3. Chưa có API HTTP thu tiền hóa đơn, tạo QR hay đọc biên nhận. Không hiển thị trạng thái đã trả dựa trên kết quả của bộ thử.
+Web chỉ đọc hóa đơn qua hai GET ở bước 3. Ứng dụng mặc định chưa có API HTTP thu tiền hóa đơn, tạo QR hay đọc biên nhận. Không hiển thị trạng thái đã trả dựa trên kết quả của bộ thử.
 
 Bộ thử lấy `total` từ GET của khách đứng tên, đối chiếu với các dòng và phiên bản đã lưu. Hai kịch bản độc lập cùng bắt đầu từ bản `Unpaid` đó.
 
 - **Tiền mặt.** `RentPaymentSimulator.ConfirmCash` kiểm quyền chủ và số tiền VND. Biên nhận ghi `PaidAt` lúc chủ xác nhận. Gửi lại cùng `RequestId` và nội dung vẫn phải qua kiểm tra quyền và trả lại biên nhận cũ. Đổi số tiền với cùng mã gây xung đột. Gửi mã khác sau khi đã ghi nhận thì phải đối soát.
 - **Chuyển khoản mẫu.** Khách đứng tên yêu cầu QR mô phỏng. Khi báo có đã xác minh khớp đích nhận, phiên bản và số tiền, biên nhận ghi `PaidAt` theo giờ tiền vào. Phát lại báo có giữ nguyên biên nhận. Nếu chủ tiếp tục xác nhận tiền mặt, bộ mô phỏng trả `ReviewRequired` với lý do `CashAfterTransfer`, không tạo biên nhận thứ hai.
 
-Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Sau khi thử, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`.
+Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Ngay sau hai kịch bản mô phỏng, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`. Bộ thử tiếp tục bằng [POST xác nhận tiền mặt mẫu](sample-cash.md) trong schema thử riêng. Chỉ sau khi POST này thành công, cả hai GET mới trả `Paid`.
 
 ## Sửa, bỏ sửa và hủy
 
