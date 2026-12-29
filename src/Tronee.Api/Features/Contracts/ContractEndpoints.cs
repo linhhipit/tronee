@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Tronee.Api.Features.Files;
 using Tronee.Api.Features.Identity;
 using Tronee.Api.Features.Property;
@@ -10,10 +11,13 @@ internal static class ContractEndpoints
     private const string TenantPath = "/api/contracts";
     private const string LandlordPath = "/api/landlord/contracts";
 
-    public static void MapContractEndpoints(this IEndpointRouteBuilder endpoints)
+    public static void MapContractEndpoints(this WebApplication endpoints)
     {
-        Map(endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant), ContractSide.Tenant);
-        Map(endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord), ContractSide.Landlord);
+        // Only a test host can inject the synthetic signing service. The product never registers it.
+        var sampleSigning = endpoints.Environment.IsEnvironment("Testing") &&
+            endpoints.Services.GetRequiredService<IServiceProviderIsService>().IsService(typeof(ContractSigningService));
+        Map(endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant), ContractSide.Tenant, sampleSigning);
+        Map(endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord), ContractSide.Landlord, sampleSigning);
     }
 
     internal static bool OwnsPath(PathString path) =>
@@ -29,7 +33,7 @@ internal static class ContractEndpoints
         _ => IdentityEndpoints.Problem(status, "contract_request_failed", "Không thể xử lý yêu cầu. Vui lòng thử lại.")
     };
 
-    private static void Map(RouteGroupBuilder group, ContractSide side)
+    private static void Map(RouteGroupBuilder group, ContractSide side, bool sampleSigning)
     {
         group.WithTags("Contracts");
         group.MapGet("", (string? status, int? offset, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
@@ -41,7 +45,32 @@ internal static class ContractEndpoints
         group.MapGet("/{id:guid}/documents/{documentId:guid}", (Guid id, Guid documentId, ClaimsPrincipal user, ContractQueries queries,
             StoredFiles files, HttpContext context, ILogger<ContractQueries> logger, CancellationToken token) =>
             DownloadAsync(side, id, documentId, user, queries, files, context.Response, logger, token));
+        if (sampleSigning)
+            group.MapPost("/{id:guid}/signing/{sessionId:guid}/sign", (Guid id, Guid sessionId, JsonElement body,
+                HttpContext http, ContractQueries queries, ContractSigningService signing, CancellationToken token) =>
+                SignSampleAsync(side, id, sessionId, body, http, queries, signing, token))
+                .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         ContractAppendixEndpoints.Map(group, side);
+    }
+
+    private static async Task<IResult> SignSampleAsync(ContractSide side, Guid id, Guid sessionId, JsonElement body,
+        HttpContext http, ContractQueries queries, ContractSigningService signing, CancellationToken token)
+    {
+        if (http.Request.QueryString.HasValue || body.ValueKind != JsonValueKind.Object || body.EnumerateObject().Any())
+            return IdentityEndpoints.Problem(400, "contract_invalid_signature_request", "Dữ liệu xác nhận ký không hợp lệ.");
+
+        var actor = PropertyEndpoints.ActorId(http.User);
+        var visible = await queries.FindSigningAsync(side, actor, id, token);
+        if (visible?.SessionId != sessionId)
+            return NotFound();
+
+        var result = await signing.SignSampleAsync(id, sessionId, actor, side, token);
+        if (result is null || !result.Signatures.Any(signature => signature.SignerUserId == actor))
+            return IdentityEndpoints.Problem(409, "contract_signing_unavailable", "Không thể xác nhận ký vào lúc này.");
+
+        DateTimeOffset? At(SignerParty party) => result.Signatures.SingleOrDefault(signature => signature.Party == party)?.SignedAt;
+        return Results.Ok(new ContractSigningProgress(result.SessionId, result.Stage.ToString(), result.Deadline,
+            At(SignerParty.Tenant), At(SignerParty.Landlord), result.StatusMessage, result.RecoveryActions));
     }
 
     private static async Task<IResult> ListAsync(ContractSide side, string? status, int? offset, ClaimsPrincipal user,
