@@ -155,7 +155,7 @@ Ví dụ xem trước kỳ mới và kết quả. Khi canIssue là false, xem is
 {"canIssue":true,"periodStart":"2027-02-01","periodEnd":"2027-03-01","issuableFrom":"2027-03-01","total":4015000,"issues":[]}
 ```
 
-Ví dụ phát hành và kết quả. Gửi chỉ số dạng chuỗi. Mỗi mảng tối đa 100 dòng. Ví dụ một phần tử adjustments là `{"type":"Deduction","description":"Giảm giá","amount":50000}`. Dùng Surcharge cho phụ thu. Gửi số nguyên đồng không âm trong cả hai trường hợp.
+Ví dụ phát hành và kết quả. Gửi chỉ số dạng chuỗi. Mỗi mảng tối đa 100 dòng. Ví dụ một phần tử adjustments là `{"type":"Deduction","description":"Giảm giá","amount":50000}`. Dùng Surcharge cho phụ thu. Gửi số nguyên đồng dương trong cả hai trường hợp.
 
 ```json
 {"id":"8ac069cc-f3e2-4477-a1ea-59c7b59571ec","contractId":"fee1abe5-3eca-45de-aec8-16d817a57c12","billingMonth":"2027-02","readings":[{"serviceTypeId":"875cb238-3436-48d9-9321-c37d04897485","startReading":"10","endReading":"15"}],"adjustments":[]}

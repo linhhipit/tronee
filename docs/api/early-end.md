@@ -42,6 +42,7 @@ Mỗi phần hướng dẫn xử lý tiền bắt buộc có nội dung, tối �
 
 - Xác nhận lần lượt và đồng thời, lặp cùng người, sai mã, sai tài khoản, thay nội dung cùng mã. Chỉ đúng hai bên trên một tài liệu mới thay ngày.
 - Hợp đồng chưa hoạt động, đề nghị bị từ chối, xác nhận quá mốc hoặc khi điều khoản thay đổi đều không rút ngắn kỳ.
+- Từ chối nếu người ở cùng đã xác nhận vào ở đúng ngày kết thúc mới hoặc sau đó, kể cả khi họ xác nhận trong lúc đề nghị còn chờ.
 - Kiểm trước và đúng 00:00 giờ Việt Nam, ngày đầu tháng, ngày giữa tháng, hóa đơn cũ còn nợ, không tự đóng cọc hoặc giải phóng phòng.
 - Kiểm thêm sau khởi động lại, giao dịch ghi dở, tranh chấp và lỗi nhà cung cấp mẫu trước khi kết nối Web.
 
