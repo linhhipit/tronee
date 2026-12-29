@@ -72,7 +72,9 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 
 Mỗi bản mới tạo một thông báo `DepositProposed` cho chủ trọ và một cho khách đang đứng tên. Khi mở [thông báo](notifications.md), dùng `workspace` từ `resolve` để chọn GET tương ứng ở trên. Với `kind` là `deposit-proposed` và `hint.type` là `deposit`, dùng `hint.id` làm mã hợp đồng. GET luôn đọc bản mới nhất, kể cả khi thông báo được tạo cho bản trước. Chỉ gửi `confirm-opened` sau khi GET thành công và đã hiển thị đề xuất.
 
-Khi cả hai dịch vụ mẫu được bật, mỗi bên có thể [xác nhận riêng](sample-deposit-confirmations.md) theo `proposalId` và `revision`. Bản mới cần hai xác nhận mới. Cọc vẫn ở `Held` ngay cả khi đã đủ xác nhận.
+Khi bật thêm `ISampleConfirmationStore`, mỗi bên có thể [xác nhận riêng](sample-deposit-confirmations.md) theo `proposalId` và `revision`. Nếu đăng ký thêm cả `ISampleObjectionStore`, mỗi bên còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả sau khi cả hai đã xác nhận.
+
+Sau phản đối đầu tiên, GET `confirmations` giữ lịch sử xác nhận. POST `confirmations` bị chặn cho cả hai bên, kể cả khi phát lại. Khi chủ lập bản mới, cả hai cờ xác nhận và hai cờ phản đối đều trở về `false`. Không tự gửi lại ý kiến của bản cũ. Các thao tác này không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn ở `AwaitingSettlement`.
 
 ## Lỗi và giới hạn
 
