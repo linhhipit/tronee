@@ -1,5 +1,7 @@
 # Từ trả phòng đến tất toán cọc
 
+[Đối soát một phần đang chờ trong bộ thử](sample-payout-attempts.md)
+
 **Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trên `TestServer` riêng trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Trên `TestServer` riêng có đủ ba dịch vụ mẫu, chủ và khách còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả khi sổ mẫu đã ghi nhận một phần cọc.
 
 Chỉ cần một bên phản đối, GET `confirmations` vẫn giữ hai cờ xác nhận đã ghi, còn POST `confirmations` của cả hai bên trả 409 `contract_confirmation_unavailable`, kể cả khi phát lại. Hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Bản mới không kế thừa xác nhận hay phản đối.

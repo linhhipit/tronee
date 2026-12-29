@@ -7,10 +7,13 @@ namespace Tronee.Api.Features.Contracts;
 internal sealed record SamplePayoutAmounts(decimal LandlordReceived, decimal TenantReceived,
     decimal LandlordRemaining, decimal TenantRemaining);
 
+internal sealed record SampleInFlight(string Side, decimal Amount, string Status);
+
 internal sealed record SampleProposalReview(Guid ContractId, Guid ProposalId, int Revision,
     bool LandlordConfirmed, bool TenantConfirmed, bool LandlordObjected, bool TenantObjected,
     string ResponseStatus, string InvoiceStatus, string PayoutStatus, bool SampleOnly,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SamplePayoutAmounts? Amounts);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SamplePayoutAmounts? Amounts,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SampleInFlight? InFlight);
 
 internal static partial class ContractEndpoints
 {

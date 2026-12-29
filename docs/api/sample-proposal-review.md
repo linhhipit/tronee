@@ -17,7 +17,7 @@ Bộ thử chỉ hỗ trợ hợp đồng một chủ, một khách, không có 
 
 ## Kết quả
 
-Khi chưa có chứng từ chi mẫu, HTTP 200 trả đúng 11 trường với `payoutStatus` là `NotStarted` và bỏ hẳn `amounts`. Ví dụ dưới đây cho thấy khách phản đối sau khi cả hai bên đã xác nhận bản 1.
+Khi chưa có chứng từ chi mẫu và không có lệnh đang chờ kết quả, HTTP 200 trả đúng 11 trường với `payoutStatus` là `NotStarted` và bỏ hẳn `amounts`. Ví dụ dưới đây cho thấy khách phản đối sau khi cả hai bên đã xác nhận bản 1.
 
 ```json
 {
@@ -35,7 +35,7 @@ Khi chưa có chứng từ chi mẫu, HTTP 200 trả đúng 11 trường với `
 }
 ```
 
-Khi đã có chứng từ chi một phần, HTTP 200 giữ 11 trường trên, đổi `payoutStatus` thành `PartiallyPaid` và thêm đúng một trường `amounts` gồm bốn số. Ví dụ độc lập với cùng phân bổ của [đề xuất mẫu](sample-deposit-proposals.md), chủ hưởng 250.000 đồng và khách hưởng 1.750.000 đồng.
+Khi đã có chứng từ chi một phần và không có lệnh đang chờ kết quả, HTTP 200 giữ 11 trường trên, đổi `payoutStatus` thành `PartiallyPaid` và thêm đúng một trường `amounts` gồm bốn số. Ví dụ độc lập với cùng phân bổ của [đề xuất mẫu](sample-deposit-proposals.md), chủ hưởng 250.000 đồng và khách hưởng 1.750.000 đồng.
 
 ```json
 {
@@ -60,6 +60,51 @@ Khi đã có chứng từ chi một phần, HTTP 200 giữ 11 trường trên, �
 ```
 
 Sổ trong schema thử chỉ tính mỗi chứng từ mẫu thành công đã ghim và đối chiếu một lần, kể cả khi đổi phiên bản. Xem [các ca tính số còn lại](sample-payout-cases.md). Bộ thử không hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hay quyết định của tòa.
+
+### Bản 6 có lệnh chưa rõ kết quả
+
+Với cọc gốc 8.000.000 đồng, ở bản 4 chủ đã nhận 500.000 đồng và khách đã nhận 1.000.000 đồng. Đến bản 6, chủ hưởng 7.000.000 đồng, khách hưởng 1.000.000 đồng. Trong ví dụ này, hai bên đã xác nhận lại bản 6. Dịch vụ nội bộ trong `Testing` mô phỏng lệnh 250.000 đồng cho phần đã được duyệt sẵn của chủ.
+
+```json
+{
+  "contractId": "b24b9848-a9cd-4e33-aeed-36d43effd254",
+  "proposalId": "2168f851-22ef-4db3-a131-8479182ddfa2",
+  "revision": 6,
+  "landlordConfirmed": true,
+  "tenantConfirmed": true,
+  "landlordObjected": false,
+  "tenantObjected": false,
+  "responseStatus": "Confirmed",
+  "invoiceStatus": "Clear",
+  "payoutStatus": "PartiallyPaid",
+  "sampleOnly": true,
+  "amounts": {
+    "landlordReceived": 500000,
+    "tenantReceived": 1000000,
+    "landlordRemaining": 6500000,
+    "tenantRemaining": 0
+  },
+  "inFlight": {
+    "side": "Landlord",
+    "amount": 250000,
+    "status": "Unknown"
+  }
+}
+```
+
+GET `review` của cả hai bên chỉ thêm `inFlight` khi có lệnh chưa rõ kết quả. Nếu không có, bỏ hẳn trường này. Đối tượng có đúng ba trường, không có ID.
+
+| Trường | Giá trị |
+|---|---|
+| `side` | Bên nhận, `Landlord` hoặc `Tenant`. |
+| `amount` | Số tiền của lệnh, tính bằng đồng. |
+| `status` | `Pending` (đang xử lý) hoặc `Unknown` (chưa xác định được kết quả). |
+
+`payoutStatus` và `amounts` vẫn chỉ tính khoản đã nhận theo chứng từ thành công. Hiển thị lệnh riêng, không trừ `inFlight.amount` khỏi số còn lại. Trong 6.500.000 đồng chủ còn được nhận đã có 250.000 đồng của lệnh này.
+
+Khi có `inFlight`, Web dừng gửi [đề xuất mới](sample-deposit-proposals.md). Hai bên vẫn có thể phản đối bản hiện hành. Khi có phản đối, `responseStatus` chuyển thành `Disputed`. Không tự đảo hay gửi lại lệnh. Không có HTTP ghi lệnh, duyệt hoặc tra cứu kết quả lệnh. Không giải ngân thật.
+
+### Trạng thái phản hồi và hóa đơn
 
 Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiên thỏa điều kiện.
 

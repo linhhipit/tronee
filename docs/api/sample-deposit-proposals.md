@@ -64,9 +64,17 @@ POST và cả hai GET trả HTTP 200 với đúng chín khóa. Ví dụ kết qu
 ```
 
 - GET trả một đối tượng là bản mới nhất. Khi tải lại, dùng `revision` của bản này cho lần sửa tiếp theo. `createdAt` là thời điểm tạo bản theo UTC.
-- POST với nội dung thay đổi và phiên bản khớp tạo bản mới, tăng `revision`. Web hiển thị “Chờ tất toán” và ghi rõ đây là đề xuất mẫu. Thao tác này giữ nguyên thanh toán và cọc `Held`, không phê duyệt, khấu trừ, hoàn hay chi tiền.
+- Khi không có lệnh chưa rõ kết quả, POST với nội dung thay đổi và phiên bản khớp tạo bản mới, tăng `revision`. Web hiển thị “Chờ tất toán” và ghi rõ đây là đề xuất mẫu. Thao tác này giữ nguyên thanh toán và cọc `Held`, không phê duyệt, khấu trừ, hoàn hay chi tiền.
 - Nếu mất phản hồi, gửi lại đúng hợp đồng và cả bốn giá trị ban đầu. Phát lại đúng `requestId`, `expectedRevision`, số tiền và tham chiếu trả lại bản gốc, kể cả khi đã có bản mới hơn hoặc mức tối thiểu đã thay đổi. Không tạo bản hay gửi thông báo lần nữa. Dùng GET để tránh ghi đè bản mới trên màn hình bằng kết quả phát lại.
-- Với `requestId` mới, nếu `expectedRevision` khớp bản mới nhất và cả số tiền lẫn tham chiếu đều giống bản đó, POST trả bản hiện hành, không tăng phiên bản và không phát lại thông báo.
+- Khi không có lệnh chờ kết quả và chủ dùng `requestId` mới, nếu `expectedRevision` khớp bản mới nhất và cả số tiền lẫn tham chiếu đều giống bản đó, POST trả bản hiện hành, không tăng phiên bản và không phát lại thông báo.
+
+## Khi có lệnh chưa rõ kết quả
+
+Chỉ GET [`review` của bản hiện hành](sample-proposal-review.md) trả thêm `inFlight` khi lệnh ở trạng thái `Pending` hoặc `Unknown`. Kết quả đề xuất vẫn có chín khóa.
+
+- POST đề xuất với mọi `requestId` mới đều trả HTTP 409 `contract_proposal_unavailable`, kể cả khi gửi đúng phiên bản và giữ nguyên nội dung hoặc khi phân bổ dưới mức tối thiểu.
+- Phát lại đúng yêu cầu đề xuất đã lưu với `requestId` cũ vẫn trả HTTP 200 và bản gốc. Hai bên vẫn có thể [phản đối bản hiện hành](sample-deposit-objections.md).
+- Web hiển thị riêng số tiền của lệnh trong số còn phải chi. Ở ví dụ bản 6, chủ còn được nhận 6.500.000 đồng, bao gồm 250.000 đồng đang chờ kết quả. Dịch vụ nội bộ `Testing` chỉ mô phỏng lệnh cho phần đã duyệt sẵn. Không có HTTP ghi lệnh, duyệt hoặc tra cứu lệnh và không giải ngân thật.
 
 ## Sửa đề xuất khi đã nhận một phần
 
@@ -105,7 +113,7 @@ Sau phản đối đầu tiên, GET `confirmations` giữ lịch sử xác nhậ
 | 403 | `contract_action_forbidden` | Kiểm tra quyền theo route. Chỉ chủ được gửi đề xuất. |
 | 404 | `contract_not_found` | Hợp đồng ngoài phạm vi. GET cũng trả 404 khi chưa có đề xuất hoặc khi mất chứng từ thu cọc gốc, kể cả khi đã có đề xuất. Không dùng 404 để suy ra quyền tạo bản đầu tiên. |
 | 409 | `contract_proposal_below_minimum` | Phần của chủ hoặc khách thấp hơn số đã nhận. Hiển thị cả `landlordMinimum` và `tenantMinimum`. |
-| 409 | `contract_proposal_unavailable` | Không đủ điều kiện, chứng từ không khớp, dùng lại `requestId` với nội dung hoặc `expectedRevision` khác, hoặc yêu cầu mới sai phiên bản. Các lỗi này vẫn trả mã này dù số tiền dưới mức tối thiểu. Đọc lại bản mới nhất và để chủ xem lại trước khi gửi yêu cầu mới. |
+| 409 | `contract_proposal_unavailable` | Yêu cầu mới khi có lệnh chưa rõ kết quả, không đủ điều kiện, chứng từ không khớp, dùng lại `requestId` với nội dung hoặc `expectedRevision` khác, hoặc yêu cầu mới sai phiên bản. Các lỗi này vẫn trả mã này dù số tiền dưới mức tối thiểu. Đọc lại bản mới nhất và để chủ xem lại trước khi gửi yêu cầu mới. |
 | 429 | `auth_rate_limited` | Chờ số giây trong `Retry-After` nếu có rồi thử lại với cùng yêu cầu. |
 
 POST dùng chung giới hạn ghi theo IP với thao tác trả phòng mẫu, tối đa 40 yêu cầu trong mỗi cửa sổ cố định một phút, không xếp hàng. Lần thử lại cũng tính vào giới hạn.
