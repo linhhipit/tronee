@@ -1,29 +1,34 @@
-# Kế hoạch kiểm thử giữ cọc mẫu và tạo hợp đồng
+# Giữ cọc mẫu và tạo hợp đồng
 
-**Chưa có API xác nhận tiền vào.** [Mở yêu cầu cọc mẫu](rental-deposit.md) hiện dừng ở `PendingPayment` với `AwaitResolution`. Các bước từ đối soát đến tạo hợp đồng dưới đây là tiêu chí nghiệm thu cho phần sắp làm. Web chỉ dùng các route đã có. Không hiển thị nút “Tôi đã chuyển tiền” để đổi trạng thái.
+**Web không có API xác nhận tiền vào.** [Mở yêu cầu cọc mẫu](rental-deposit.md) chỉ dùng trong Testing. Sau khi mở, khách đọc `GET /api/rental-requests/{id}/deposit`. Với `PendingPayment` và `AwaitResolution`, tiếp tục chờ, không nhắc đóng cọc lần nữa. Chỉ chuyển sang xem hợp đồng khi GET trả `Held` và `ViewContract`. Không có nút “Tôi đã chuyển tiền”.
 
-## Phân quyền và dữ liệu thử
+- `DepositDue` nhắc đóng cọc. `DepositReconciled` có thể là đang kiểm tra, đã giữ, hết hạn hoặc ngoại lệ. Khi nhận thông báo, Web đọc lại GET. Dòng ngân hàng `Candidate` cũng chưa xác nhận cọc.
+- Chỉ bộ thử được đưa chứng cứ mẫu độc lập vào dịch vụ nội bộ. Khách, chủ và JavaScript không được cung cấp chứng cứ để đổi trạng thái. Không cấp thêm quyền ghi hợp đồng cho tài khoản runtime mặc định.
+- Mỗi ca dùng PostgreSQL 17 cô lập, máy chủ `Testing`, một `SampleDepositFund`, kết nối và tài liệu mẫu, đồng hồ điều khiển được. Không dùng DEV, tiền thật, khóa nhà cung cấp hay chữ ký thật.
 
-- Dùng máy chủ `Testing` riêng có đúng một `SampleDepositFund`, một kết nối mẫu, đồng hồ điều khiển được, tài liệu ký mẫu và PostgreSQL 17 cô lập. Bộ chạy kiểm thử tạo dữ liệu mới cho từng ca. Không dùng DEV, tiền thật, khóa nhà cung cấp hoặc chữ ký thật.
-- Tạo một khách có KYC hợp lệ, một chủ quản lý phòng, một khách khác và một phòng trống. Dùng Bearer token của từng người. Ví dụ tiền thuê 4.000.000 đồng, cọc 8.000.000 đồng, hai người ở, thuê từ 01/02 đến trước 01/05/2027. Chủ chấp nhận lúc `2027-01-04T02:00:00Z`.
-- Chỉ bộ chạy kiểm thử được đưa chứng cứ ngân hàng mẫu vào dịch vụ nội bộ. Nguồn mẫu độc lập xác nhận mã giao dịch, kết nối, tài khoản nhận, mã tham chiếu, chiều tiền vào, số tiền, tiền tệ và thời điểm. Đối chiếu với yêu cầu đã lưu. Không để khách, chủ hoặc JavaScript truyền các giá trị này để xác nhận. Không cấp thêm quyền ghi hợp đồng cho tài khoản runtime mặc định.
-- `DepositDue` nhắc đóng cọc. `DepositReconciled` dùng chung cho đang kiểm tra, đã giữ, hết hạn và ngoại lệ. Nhận một trong các thông báo này chỉ làm Web đọc lại khoản cọc. Ngay cả dòng ngân hàng có `Review = Candidate` cũng cần đối soát. Nếu thông báo đến muộn, trùng hoặc bị mất, kết quả đọc và số lần ghi tiền phải giữ nguyên.
+## Luồng dự kiến và cách bộ thử gọi
 
-## Ca thành công từ HTTP đến PostgreSQL
+Ca [SampleAcceptanceCommitsWithContractAndReplaysAfterRestart](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Acceptance.cs) dùng Bearer token riêng của khách và chủ. Bảng mô tả các điều kiện cần kiểm, không phải kết quả chạy. `{id}` là ID yêu cầu thuê, cũng là ID cọc và hợp đồng.
 
-Dùng mẫu dữ liệu ở [Yêu cầu thuê](README.md#1-yêu-cầu-thuê). Lấy `id` từ phản hồi thật. Lưu hạn trả về và so sánh theo cùng thời điểm UTC. Đọc lại bằng phiên DB mới sau mỗi bước đã commit.
-
-| Bước | Thao tác | Khẳng định |
+| Bước | Luồng dự kiến | Cách ca xuyên suốt thực hiện |
 |---|---|---|
-| 1 | Khách gọi `GET /api/rental-requests/terms?roomId={roomId}` rồi `POST /api/rental-requests` với điều khoản vừa đọc | 200 rồi 201, yêu cầu `Pending` |
-| 2 | Chủ gọi `POST /api/landlord/rental-requests/{id}/accept` không body. Khách gọi `GET /api/rental-requests/{id}/deposit` | Cả hai 200. Yêu cầu `Accepted`, cọc `PendingPayment`, hành động `PaymentUnavailable` |
-| 3 | Khách gửi song song hai `POST /api/rental-requests/{id}/deposit/sample-checkout` với JSON `{}`, sau đó GET khoản cọc | Hai phản hồi 200 cùng `paymentRequestId`, `sampleOnly = true`. GET trả mẫu chờ bên dưới. Một yêu cầu thanh toán, chưa có giao dịch hay hợp đồng |
-| 4 | Bộ chạy ghi nhận một giao dịch mẫu đúng mã, đúng tài khoản và đủ 8.000.000 VND sau khi mở, trước hạn. Dừng trước bước chấp nhận giao dịch | Một dòng ngân hàng gắn với `paymentRequestId`. GET vẫn trả mẫu chờ. Không có hợp đồng |
-| 5 | Bộ chạy đối soát độc lập và chấp nhận đúng giao dịch một lần. Trong ca này tài liệu mẫu sẵn sàng | Sau commit, GET trả mẫu đã giữ. Một chứng từ được chấp nhận, một hợp đồng `PendingSignatures`, một bản gốc và một phiên `AwaitingSignatures` |
-| 6 | Khách gọi `GET /api/contracts/{id}` và `GET /api/contracts/{id}/signing`. Chủ đọc cùng hai đường dẫn dưới `/api/landlord/contracts` | Đều 200, trùng ID hợp đồng, cùng phiên ký, chưa có chữ ký. Chuyển sang [ca ký mẫu](sample-signing.md) |
-| 7 | Trước khi ký, khởi động lại máy chủ thử với cùng DB, phát lại cùng giao dịch và chạy lại đối soát hai lần song song | Kết quả bước 5 và 6 giữ nguyên, kể cả ID giao dịch và phiên. Không phát sinh khoản thu, hợp đồng hoặc thông báo giữ cọc thứ hai |
+| 1 | Khách đọc `GET /api/rental-requests/terms?roomId={roomId}` rồi [gửi yêu cầu thuê](README.md#1-yêu-cầu-thuê) | Dùng sẵn `seenTerms`, bỏ qua GET điều khoản. `POST /api/rental-requests` phải trả 201, lấy `id` từ phản hồi |
+| 2 | Chủ gọi `POST /api/landlord/rental-requests/{id}/accept` không body. Khách đọc cọc, dự kiến `PendingPayment` và `PaymentUnavailable` | Hàm `AcceptAsync` gửi JSON `{}`, kiểm tra HTTP thành công, không đọc cọc ở bước này |
+| 3 | Khách mở `POST /api/rental-requests/{id}/deposit/sample-checkout` với JSON `{}`, không query | Gọi một lần, lấy `paymentRequestId`. Ca riêng kiểm tra hai POST song song trả 200 cùng ID và `sampleOnly = true` |
+| 4 | Ghi nhận tiền vào đúng mã và tài khoản trước hạn, cọc vẫn chờ | `PaymentStore.ObserveAsync` lưu riêng giao dịch 8.000.000 VND, kiểm tra `Recorded` và `Candidate`. Không gọi HTTP xác nhận |
+| 5 | Đối soát, giữ cọc và tạo hợp đồng trong cùng giao dịch DB | Gọi nội bộ `ApplyReconciledTransactionAsync` qua `SampleAcceptanceRepository`. Thử sai chứng cứ, gây lỗi sau khi lưu phiên ký rồi thử lại như mô tả dưới đây |
+| 6 | Khách đọc lại cọc. Khách và chủ đọc hợp đồng và phiên ký | Kiểm tra GET 200 cho `/api/contracts/{id}`, `/api/contracts/{id}/signing` và hai đường dẫn tương ứng dưới `/api/landlord/contracts`. Cùng ID hợp đồng `PendingSignatures` và cùng phiên `AwaitingSignatures` |
+| 7 | Phát lại sau khi khởi động lại, không ghi trùng | Bộ thử giữ DB và cấp lại lịch sử chứng cứ mẫu. Máy chủ mới nhận lại cùng báo có với kết quả `Replay`, đối soát hai lần song song rồi phục vụ GET ở bước 6 |
 
-Phản hồi 200 của `GET /api/rental-requests/{id}/deposit` ở bước 3 và 4
+### Điều kiện đối soát và thử lại
+
+- Sai `EvidenceId` phải trả `ReconciliationUnavailable` nội bộ. Khi bộ thử ném lỗi sau khi lưu phiên ký nhưng trước commit, GET phải trả `PendingPayment`. Yêu cầu thanh toán và giao dịch gốc vẫn còn. Không có liên kết nhận tiền, hợp đồng, tệp, phiên, `DepositReconciled` hay `ContractReady`.
+- Thử lại với chứng cứ đúng và mỗi lần đối soát sau khởi động lại phải trả `Held`. Chỉ có một liên kết, một hợp đồng, một tệp, một phiên, một thông báo `DepositReconciled` và hai `ContractReady`. ID yêu cầu thanh toán, giao dịch và phiên ký phải giữ nguyên.
+- Sau phát lại, bộ thử dùng chính phiên đó cho [hai POST ký mẫu](sample-signing.md). Khi chưa có bản cuối, phiên vẫn ở `Finalizing`. Sau đối soát với hai xác nhận và bản cuối mẫu, cả hai bên phải đọc được `Completed`. Cuối ca, bộ thử loại bỏ liên kết mẫu trong schema riêng. Chỉ còn trạng thái `Held` thì đối soát phải dừng, không được tự tạo lại liên kết.
+
+## Ví dụ GET khoản cọc
+
+Các ngày giờ chỉ để minh họa. Với chủ chấp nhận lúc `2027-01-04T02:00:00Z`, phản hồi 200 dự kiến ở bước 3 và 4
 
 ```json
 {
@@ -53,7 +58,7 @@ Phản hồi 200 mong đợi ở bước 5 và 7
 
 ## Đối chiếu độc lập trong schema thử
 
-Đặt `search_path` vào đúng schema thử của ca này. Chạy đoạn sau trong psql với biến `rental_id` bằng ID ở bước 1. Chỉ đọc các bảng hiện có. Phải trả đúng một dòng, kể cả khi chưa có hợp đồng.
+Đặt `search_path` vào đúng schema thử của ca này. Chạy đoạn sau trong psql với biến `rental_id` bằng ID ở bước 1. Chỉ đọc các bảng hiện có. Từ bước 2, truy vấn phải trả đúng một dòng, kể cả khi chưa có hợp đồng.
 
 ```sql
 WITH payment AS (
@@ -75,9 +80,13 @@ LEFT JOIN "RentalContracts" c ON c."RentalRequestId" = r."Id"
 WHERE r."Id" = :'rental_id'::uuid;
 ```
 
-Bốn cột đếm theo thứ tự trên phải là `0/0/0/0` ở bước 2, `1/0/0/0` ở bước 3, `1/1/0/0` ở bước 4 và `1/1/1/1` ở bước 5 đến 7. Đối chiếu trạng thái, tiền và hạn với GET. Hợp đồng dùng khóa chính là ID yêu cầu thuê. Khi có nơi lưu kết quả đối soát, bổ sung kiểm chứng từ gắn đúng ID giao dịch và ID cọc, mỗi ID chỉ được chấp nhận một lần. Không suy ra điều đó từ số dòng ngân hàng.
+Bốn cột đếm theo thứ tự trên phải là `0/0/0/0` ở bước 2, `1/0/0/0` ở bước 3, `1/1/0/0` ở bước 4 và `1/1/1/1` ở bước 5 đến 7. Đối chiếu trạng thái, tiền và hạn với GET.
 
-## Ca phải chặn
+Riêng ca xuyên suốt tạo bảng `"SampleAccepted"` trong schema thử sau bước 4. Kiểm tra thêm `"RentalRequestId"` (khóa chính) và `"TransactionId"` (duy nhất) trong bảng này. Sau rollback phải có 0 dòng, sau commit và phát lại phải có đúng 1 dòng nối cọc với giao dịch gốc. Bảng này không thuộc schema mặc định.
+
+## Các tình huống cần kiểm tra riêng
+
+Chỉ người gửi yêu cầu có quyền Tenant được mở cọc mẫu. Thiếu quyền Tenant trả 403 `rental_action_forbidden`. Ca chủ mở thay khách dưới đây dùng tài khoản qua được bước kiểm tra quyền nhưng không sở hữu yêu cầu.
 
 | Dữ liệu thay đổi trên bản thử riêng | Kết quả cần kiểm |
 |---|---|
@@ -86,5 +95,47 @@ Bốn cột đếm theo thứ tự trên phải là `0/0/0/0` ở bước 2, `1/
 | Có yêu cầu thanh toán nhưng chưa có kết luận khi tới hạn | GET vẫn trả `AwaitResolution` khi cọc còn `PendingPayment`. Không nhắc trả lần nữa, không báo quá hạn |
 | Sai tài khoản, sai tham chiếu, thiếu một đồng, sai chiều hoặc tiền đến sau hạn | Mỗi ca đều không có `Held` hay hợp đồng mới. Giữ chứng cứ để xử lý riêng. Không cộng gộp để tự chấp nhận |
 | Cùng kết nối và mã giao dịch nhưng đổi số tiền trước khi đối soát | Giữ bản gốc và dấu vết mâu thuẫn. Chặn tự ghi nhận. Không chọn bản đến sau |
-| Gây lỗi ghi DB sau khi chấp nhận và trước khi lưu hợp đồng ở bước 5 | Rollback về bước 4, giao dịch gốc vẫn còn, không có thông báo đã giữ. Bỏ lỗi và chạy lại bước 5 thành công đúng một lần |
 | Thiếu đăng ký mẫu hoặc chạy ngoài Testing | Không có route checkout mẫu. Dịch vụ mặc định vẫn từ chối ghi `Held` và tạo hợp đồng từ cọc |
+
+Ca kiểm tra chứng cứ riêng đối chiếu cả phần thời gian nhỏ hơn một micro giây. Thiếu lịch sử, sai mã giao dịch hoặc có báo mâu thuẫn đều không đủ căn cứ. Chỉ đối chiếu chứng cứ không làm thay đổi `PendingPayment` và `AwaitResolution`.
+
+
+## Chạy lại trên máy thử
+
+Ca này dùng TestServer trong tiến trình kiểm thử. Không có địa chỉ cho trình duyệt kết nối. Dùng mã nguồn đúng phiên bản, kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
+
+Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`global.json` tắt roll-forward), có nguồn gói theo lockfile. Máy thử phải cấp riêng biến `TroneeFixtures__IdentityPostgres` qua môi trường cho DB trống dùng một lần, đã xác minh đích, không có dữ liệu thật. Không ghi chuỗi kết nối vào lệnh, log hoặc repo. Tên biến và việc đặt Testing **không kiểm được đích DB**. Nếu chưa xác minh cô lập thì dừng. Chỉ cần role thử có CONNECT, CREATE trên DB đó để sở hữu schema tạm và chạy migration trong đó. Không dùng superuser cho test, không nới quyền runtime ở môi trường khác.
+
+```bash
+(
+  set -eu
+  umask 077
+  : "${TroneeFixtures__IdentityPostgres:?Missing isolated PostgreSQL 17 fixture}"
+  export DOTNET_ENVIRONMENT=Testing ASPNETCORE_ENVIRONMENT=Testing
+  export TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE=1
+  results=$(mktemp -d)
+  printf 'TRX %s/journey.trx\n' "$results"
+  git rev-parse HEAD
+  dotnet restore Tronee.slnx --locked-mode
+  dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj \
+    -c Release --no-restore -m:1 -p:UseSharedCompilation=false \
+    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart' \
+    --results-directory "$results" --logger 'trx;LogFileName=journey.trx'
+  python3 - "$results/journey.trx" <<'PYTHON'
+import sys
+from xml.etree import ElementTree
+
+name = "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart"
+root = ElementTree.parse(sys.argv[1])
+rows = root.findall("./{*}Results/{*}UnitTestResult")
+counts = root.find("./{*}ResultSummary/{*}Counters")
+if [(row.get("testName"), row.get("outcome")) for row in rows] != [(name, "Passed")]:
+    sys.exit("Expected exactly one passing journey")
+if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["1", "1", "1", "0", "0"]:
+    sys.exit("Unexpected TRX counts")
+print("PASS", name)
+PYTHON
+)
+```
+
+Giữ TRX trên máy thử vì tệp có thể chứa nhật ký nội bộ. Khi báo kết quả, chỉ cần SHA và số ca đạt, trượt hoặc bị bỏ qua.

@@ -129,6 +129,16 @@ Ví dụ phản hồi 200 khi đủ dữ liệu, đã lược mảng dòng tiề
 
 Nếu mất phản hồi, giữ nguyên ID, chuỗi chỉ số và thứ tự điều chỉnh khi gửi lại. Lần phát hành thành công trả 201 với `Location: /api/landlord/invoices/8ac069cc-f3e2-4477-a1ea-59c7b59571ec`. Gửi lại cùng lệnh trả 200 và chi tiết **hiện tại** của hóa đơn, kể cả khi đã sửa hoặc hủy. Cùng ID mà đổi nội dung gây `invoice_request_conflict`. Muốn thay hóa đơn đã hủy, xem trước lại và dùng ID mới nếu đủ điều kiện.
 
+## Kỳ đầu từ hợp đồng ký mẫu
+
+Trong `Testing`, sau khi hai bên [ký mẫu](sample-signing.md), chờ phiên ký chuyển sang `Completed`. [Xác nhận cọc](sample-deposit-confirmation.md) và đối soát bản ký cuối là việc nội bộ. Chỉ bộ thử chỉnh đồng hồ và gọi xử lý vòng đời hợp đồng. Web không có API cho các bước này.
+
+Trong ví dụ, hợp đồng chuyển từ `Signed` sang `Active` lúc 00:00 giờ Việt Nam ngày bắt đầu thuê. Cọc vẫn là `Held`. Tiền thuê **trả sau**. Kỳ đầu tính từ ngày bắt đầu thuê đến trước ngày đầu tháng sau hoặc ngày kết thúc hợp đồng nếu sớm hơn.
+
+1. Chủ gọi `POST /api/landlord/invoices/preview` với `contractId` của hợp đồng và `billingMonth` là tháng bắt đầu thuê. Mẫu chỉ có tiền thuê nên gửi `readings: []` và `adjustments: []`. Trước 00:00 giờ Việt Nam ngày `issuableFrom`, xem trước trả 200 với `canIssue=false` và `not_yet_issuable`. Phát hành sớm trả 409 `invoice_too_early`, chưa tạo hóa đơn.
+2. Đến mốc đó, chủ xem trước lại. Khi `canIssue=true`, thêm `id` và gọi `POST /api/landlord/invoices`. Lần đầu trả 201, gửi lại cùng lệnh trả 200. Khách gọi phát hành nhận 403.
+3. Chủ đọc `GET /api/landlord/invoices/{id}`, khách đứng tên đọc `GET /api/invoices/{id}` bằng cùng ID hóa đơn. Mẫu có `status=Unpaid`, `revision=1` và một dòng `Rent` tính theo số ngày thuê trong tháng. Hiển thị `total` và `dueDate` từ API.
+
 ## Sửa, bỏ sửa và hủy
 
 **Mở hoặc lấy lại phiên** bằng `POST /api/landlord/invoices/{id}/edit` với `{"revision":1}`. Lấy phiên bản đang xem từ chi tiết. Chỉ phản hồi mở phiên trả `editToken`. Giữ mã trong phiên làm việc, tránh ghi mã vào log. Nếu tải lại trang khi đang sửa, gọi lại thao tác mở với phiên bản hiện tại để lấy mã.
