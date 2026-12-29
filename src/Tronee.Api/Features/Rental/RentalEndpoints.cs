@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Tronee.Api.Features.Identity;
+using Tronee.Api.Features.Payments.Persistence;
 using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
@@ -13,7 +14,7 @@ internal sealed record SendRentalRequest(Guid? PropertyId, Guid? RoomId, DateOnl
     SeenRentalTerms? SeenTerms);
 internal sealed record RejectRentalRequest(string? Reason);
 
-internal static class RentalEndpoints
+internal static partial class RentalEndpoints
 {
     private const string TenantPath = "/api/rental-requests";
     private const string LandlordPath = "/api/landlord/rental-requests";
@@ -42,6 +43,12 @@ internal static class RentalEndpoints
             Found(await queries.FindForTenantAsync(ActorId(user), id, token)));
         tenant.MapGet("/{id:guid}/deposit", async (Guid id, ClaimsPrincipal user, RentalRequestQueries queries, CancellationToken token) =>
             Found(await queries.FindDepositAsync(ActorId(user), id, token)));
+        if (endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing") &&
+            endpoints.ServiceProvider.GetServices<SampleDepositFund>().ToArray() is [_])
+        {
+            tenant.MapPost("/{id:guid}/deposit/sample-checkout", OpenSampleDepositAsync)
+                .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
+        }
         tenant.MapPost("/{id:guid}/withdraw", async (Guid id, ClaimsPrincipal user, RentalRequestService rentals,
             RentalRequestQueries queries, CancellationToken token) =>
             Problem(await rentals.WithdrawAsync(id, ActorId(user), token), RentalOutcome.Cancelled) ??
