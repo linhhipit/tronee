@@ -126,11 +126,8 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
                 cancellationToken);
 
         // A later start is still accepted, because the earlier tenant may hand the place over before that day.
-        public async Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken)
-        {
-            var today = VietnamCalendar.Today(clock.GetUtcNow());
-            return period.Start <= today && await RentalHolds.NotReturned(Holds(), today).AnyAsync(cancellationToken);
-        }
+        public Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken cancellationToken) =>
+            RentalHolds.HasHandoverConflictAsync(db, target, period, clock.GetUtcNow(), cancellationToken);
 
         public Task StageNotificationOnceAsync(RentalNotification notice, CancellationToken cancellationToken) =>
             notifications.PublishAsync(notice, cancellationToken);
@@ -152,7 +149,7 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
         }
 
         public async Task<IReadOnlyList<RentalPeriod>> GetUnavailablePeriodsAsync(CancellationToken cancellationToken) =>
-            [.. (await Holds().ToListAsync(cancellationToken)).Select(hold => new RentalPeriod(hold.Start, hold.End))];
+            [.. (await RentalHolds.ForTarget(db, target).ToListAsync(cancellationToken)).Select(hold => new RentalPeriod(hold.Start, hold.End))];
 
         public async Task<RentalRequest?> GetRequestAsync(Guid id, CancellationToken cancellationToken) =>
             (await ReadAsync(row => row.Id == id, cancellationToken)).SingleOrDefault();
@@ -227,12 +224,6 @@ internal sealed class PostgresRentalRepository(TroneeDbContext db, RentalPlaces 
             throw DepositPaymentsAreClosed();
 
         private static NotSupportedException DepositPaymentsAreClosed() => new("Deposit payments are not open.");
-
-        private IQueryable<RentalHold> Holds()
-        {
-            var (roomId, propertyId) = (target.RoomId, target.RentalPropertyId);
-            return RentalHolds.Committed(db).Where(hold => hold.RoomId == roomId && hold.RentalPropertyId == propertyId);
-        }
 
         private async Task<IReadOnlyList<RentalRequest>> ReadAsync(
             Expression<Func<RentalRequestRow, bool>> filter, CancellationToken cancellationToken)
