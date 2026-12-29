@@ -138,10 +138,14 @@ public sealed class RentalPostgresTests
             (deposit.RentalRequestId, deposit.Status, deposit.PaymentDeadlineAt - deposit.CreatedAt));
 
         await AssertProblemAsync(await fixture.SendAsync(url), 401, "rental_sign_in_required");
-        await AssertProblemAsync(await fixture.SendAsync(url, rival.Token), 404, "rental_request_not_found");
+        var concealed = await fixture.SendAsync(url, rival.Token);
+        Assert.True(concealed.Headers.CacheControl?.Private);
+        Assert.True(concealed.Headers.CacheControl?.NoStore);
+        await AssertProblemAsync(concealed, 404, "rental_request_not_found");
         await AssertProblemAsync(await fixture.SendAsync(url, owner.Token), 404, "rental_request_not_found");
         using var response = await fixture.SendAsync(url, tenant.Token);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.Private);
         Assert.True(response.Headers.CacheControl?.NoStore);
         var view = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(id, view.GetProperty("rentalRequestId").GetGuid());
@@ -592,9 +596,19 @@ public sealed class RentalPostgresTests
         using var accepted = await fixture.AcceptAsync(owner, id);
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
 
-        fixture.Clock.Now = fixture.Clock.Now.AddHours(24).AddSeconds(-1);
+        // Use the stored timestamp so sub-microsecond truncation cannot move the read past the deadline.
+        var deadline = await fixture.QueryAsync(db => db.Set<RentalDepositRow>().Where(row => row.RentalRequestId == id)
+            .Select(row => row.PaymentDeadlineAt).SingleAsync());
+        fixture.Clock.Now = deadline.AddSeconds(-1);
         Assert.Equal(0, await fixture.SweepAsync());
-        fixture.Clock.Now = fixture.Clock.Now.AddSeconds(1);
+        fixture.Clock.Now = deadline;
+        var due = await fixture.ReadAsync($"{Mine}/{id}/deposit", tenant.Token);
+        Assert.Equal(deadline, due.GetProperty("paymentDeadlineAt").GetDateTimeOffset());
+        Assert.Equal("DeadlineReached", due.GetProperty("nextAction").GetString());
+        Assert.Equal("PendingPayment", due.GetProperty("status").GetString());
+        Assert.Equal((RentalRequestStatus.Accepted, RentalDepositStatus.PendingPayment),
+            (await StatusAsync(fixture, id), await DepositAsync(fixture, id)));
+
         var other = fixture.CreateApp();
         await fixture.RaceAsync("UPDATE \"RentalDeposits\"", () => fixture.SweepAsync(), () => fixture.SweepAsync(other));
         Assert.Equal((RentalRequestStatus.Expired, RentalDepositStatus.Expired), (await StatusAsync(fixture, id), await DepositAsync(fixture, id)));
