@@ -42,13 +42,13 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
 
     public Task<SampleProposalView?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
         SampleProposalInput? input, CancellationToken token) =>
-        WithContractAsync<SampleProposalView>(id, actor, side, (tx, contract, held) =>
+        WithContractAsync<SampleProposalView>(id, actor, side, (tx, contract, held, _) =>
             input is not null && (side != ContractSide.Landlord || input.LandlordAmount > held)
                 ? Task.FromResult<SampleProposalView?>(null)
                 : ReadOrProposeAsync(tx, contract, held, input, token), token);
 
     private async Task<T?> WithContractAsync<T>(Guid id, Guid actor, ContractSide side,
-        Func<IContractTransaction, RentalContract, decimal, Task<T?>> action, CancellationToken token) where T : class
+        Func<IContractTransaction, RentalContract, decimal, string, Task<T?>> action, CancellationToken token) where T : class
     {
         if (id != key.DepositId || actor == Guid.Empty)
             return null;
@@ -65,11 +65,11 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
                 return null;
 
             var held = contract.ExpectedHeldDepositAmount;
-            if (held <= 0 || !await HasCreditAsync(tx, held, token) ||
-                !await HasInvoicesAsync(contract, token))
+            if (held <= 0 || !await HasCreditAsync(tx, held, token))
                 return null;
 
-            return await action(tx, contract, held);
+            var invoiceStatus = await ReadInvoiceStatusAsync(contract, token);
+            return invoiceStatus is null ? null : await action(tx, contract, held, invoiceStatus);
         }, token, onHistoryMismatch: _ => Task.FromResult<T?>(null), requireMatchingDeadline: true);
     }
 
@@ -89,22 +89,26 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             credit.Amount == held;
     }
 
-    private async Task<bool> HasInvoicesAsync(RentalContract contract, CancellationToken token)
+    private async Task<string?> ReadInvoiceStatusAsync(RentalContract contract, CancellationToken token)
     {
         // A proposal requires issuance, not collection. Never use this check to authorize a payout.
         var invoices = await new FinalInvoiceSource(db).ReadAsync(contract, token);
         if (invoices.Facts.FinalInvoices is not [{ State: BillingState.Paid or BillingState.ValidZero or BillingState.Outstanding }])
-            return false;
+            return null;
         var terms = contract.Terms;
         var month = new DateOnly(terms.StartDate.Year, terms.StartDate.Month, 1);
         foreach (var invoice in invoices.Evidence)
         {
             if (month >= terms.EndDate || invoice.BillingMonth != month || invoice.BillToUserId != contract.PrimaryTenantUserId ||
                 invoice.State is not (BillingState.Paid or BillingState.ValidZero or BillingState.Outstanding))
-                return false;
+                return null;
             month = month.AddMonths(1);
         }
-        return month >= terms.EndDate;
+        if (month < terms.EndDate)
+            return null;
+        if (invoices.HasOpenEdit)
+            return "Editing";
+        return invoices.Evidence.Any(row => row.State == BillingState.Outstanding) ? "Outstanding" : "Clear";
     }
 
     private async Task<SampleProposalView?> ReadOrProposeAsync(IContractTransaction tx, RentalContract contract,

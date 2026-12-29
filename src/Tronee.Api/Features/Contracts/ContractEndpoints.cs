@@ -32,6 +32,8 @@ internal static partial class ContractEndpoints
                 {
                     MapSampleObjections(tenant, ContractSide.Tenant);
                     MapSampleObjections(landlord, ContractSide.Landlord);
+                    MapSampleReview(tenant, ContractSide.Tenant);
+                    MapSampleReview(landlord, ContractSide.Landlord);
                 }
             }
         }

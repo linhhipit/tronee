@@ -52,6 +52,7 @@ public sealed partial class SampleDepositCheckoutTests
         {
             await CheckConfirmationResetAsync(fixture, sample, client, owner, tenant);
             await CheckProposalHistoryAsync(fixture, sample, client, owner, tenant);
+            await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, false, false);
         }
         using (var client = await RestartAsync())
             await CheckProposalInboxAsync(fixture, sample, client, owner, tenant);
@@ -68,12 +69,17 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckConfirmationsAsync(fixture, sample, RestartAsync, owner, tenant);
         using (var client = await RestartAsync())
         {
+            await CheckReviewBillingAsync(fixture, sample, client, owner, tenant);
             await CheckObjectionInputAsync(fixture, sample, client, owner, tenant);
             await CheckObjectionGuardAsync(fixture, sample, client, owner, tenant);
+            await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, true, false);
         }
         await CheckObjectionsAsync(fixture, sample, RestartAsync, owner, tenant);
         using (var client = await RestartAsync())
+        {
+            await CheckProposalReviewAsync(fixture, sample, client, owner, tenant, true, true);
             await CheckObjectionInboxAsync(fixture, sample, client, owner, tenant);
+        }
 
         var key = sample.Key;
         var id = key.DepositId;

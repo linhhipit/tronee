@@ -36,7 +36,7 @@ internal sealed partial class SampleProposalStore
 
     public Task<SampleConfirmationView?> ConfirmAsync(Guid id, Guid proposalId, Guid actor, ContractSide side,
         SampleConfirmationInput? input, CancellationToken token) =>
-        WithContractAsync<SampleConfirmationView>(id, actor, side, async (tx, contract, held) =>
+        WithContractAsync<SampleConfirmationView>(id, actor, side, async (tx, contract, held, _) =>
         {
             var latest = await ReadOrProposeAsync(tx, contract, held, null, token);
             if (latest is null || latest.ProposalId != proposalId ||
