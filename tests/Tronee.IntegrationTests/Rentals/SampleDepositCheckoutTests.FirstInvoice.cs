@@ -87,6 +87,9 @@ public sealed partial class SampleDepositCheckoutTests
         var book = await fixture.ServiceAsync<CashBook, CashBook>(Task.FromResult);
         book.Snapshot = issued;
         AssertInvoice(await PostAsync("", issue, HttpStatusCode.OK));
+        Assert.Equal(id, await fixture.QueryAsync(db => db.Set<InvoiceRow>()
+            .Where(row => row.RentalContractId == contractId && row.BillingMonth == month)
+            .Select(row => row.Id).SingleAsync()));
         var tenantInvoice = await fixture.ReadAsync($"/api/invoices/{id}", tenant);
         AssertInvoice(tenantInvoice);
         AssertInvoice(await fixture.ReadAsync($"{path}/{id}", owner));
