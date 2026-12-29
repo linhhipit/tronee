@@ -19,6 +19,8 @@ public sealed partial class SampleDepositCheckoutTests
         var actor = new SimulatedCashActor(sample.Owner.Id, MayConfirmCash: true);
         var invoice = new SimulatedRentInvoice(key, sample.Owner.Id, SimulatedInvoiceStatus.Unpaid,
             tenantTotal, basis.Lines.Length, basis.Invoice.IssuedAt, Destination: null, BillToUserId: basis.Invoice.BillToUserId);
+        // Independent scenarios start from the same unpaid revision.
+        CheckSampleTransfer(invoice, tenantTotal);
         var simulator = new RentPaymentSimulator([invoice]);
         var request = new SimulatedCashConfirmation(Guid.NewGuid(), key, tenantTotal);
         var confirmedAt = basis.Invoice.IssuedAt.AddMinutes(1);
