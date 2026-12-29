@@ -155,12 +155,13 @@ public static class Program
             {
                 context.Response.Headers["X-Trace-Id"] = traceId;
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-                if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
+                if (RentalEndpoints.OwnsPath(context.Request.Path))
+                    context.Response.Headers.CacheControl = "private, no-store";
+                else if (context.Request.Path.StartsWithSegments(NotificationEndpoints.Path) ||
                     context.Request.Path.StartsWithSegments(ChatEndpoints.Path) ||
                     context.Request.Path.StartsWithSegments(AdminBillingServiceTypes.Path) ||
                     SupportEndpoints.OwnsPath(context.Request.Path) ||
                     KycEndpoints.OwnsPath(context.Request.Path) ||
-                    RentalEndpoints.OwnsPath(context.Request.Path) ||
                     ContractEndpoints.OwnsPath(context.Request.Path) ||
                     WorkItemEndpoints.OwnsPath(context.Request.Path) ||
                     InvoiceEndpoints.OwnsPath(context.Request.Path))
