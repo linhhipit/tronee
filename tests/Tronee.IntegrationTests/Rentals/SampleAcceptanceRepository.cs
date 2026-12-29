@@ -1,3 +1,4 @@
+using Tronee.Api.Features.Payments.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Features.Rental.Domain;
@@ -7,7 +8,7 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.IntegrationTests.Rentals;
 
 internal sealed class SampleAcceptanceRepository(
-    IRentalRepository inner, TroneeDbContext db, Guid rentalId,
+    IRentalRepository inner, TroneeDbContext db, Guid rentalId, Guid transactionId,
     Func<CancellationToken, Task<ReconciledDepositTransaction?>> read,
     Func<IRentalTransaction, GenerateRentalContract, CancellationToken, Task> generate) : IRentalRepository
 {
@@ -18,14 +19,14 @@ internal sealed class SampleAcceptanceRepository(
         RentalTarget target, Func<IRentalTransaction, Task<TResult>> operation, CancellationToken token) =>
         inner.ForTargetAsync(target, async tx =>
         {
-            var sample = new Transaction(tx, db, target, rentalId, read, generate);
+            var sample = new Transaction(tx, db, target, rentalId, transactionId, read, generate);
             var result = await operation(sample);
             sample.CheckComplete();
             return result;
         }, token);
 
     private sealed class Transaction(
-        IRentalTransaction tx, TroneeDbContext db, RentalTarget target, Guid rentalId,
+        IRentalTransaction tx, TroneeDbContext db, RentalTarget target, Guid rentalId, Guid transactionId,
         Func<CancellationToken, Task<ReconciledDepositTransaction?>> read,
         Func<IRentalTransaction, GenerateRentalContract, CancellationToken, Task> generate)
         : IRentalTransaction, IDepositDecisionLock
@@ -62,6 +63,7 @@ internal sealed class SampleAcceptanceRepository(
         public async Task<(RentalDeposit? Deposit, bool HasContract)> LockDepositAsync(Guid id, CancellationToken token)
         {
             Require(step == Step.Request && id == rentalId);
+            await new PaymentStore(db).LockClassifiedHistoryAsync(transactionId, token);
             var decision = await ((IDepositDecisionLock)tx).LockDepositAsync(id, token);
             locked = decision.Deposit;
             step = Step.Locked;
@@ -74,7 +76,7 @@ internal sealed class SampleAcceptanceRepository(
                 return null;
 
             step = Step.Read;
-            if (await read(token) is not { } receipt || receipt.RentalRequestId != id || receipt.Id == Guid.Empty)
+            if (await read(token) is not { } receipt || receipt.RentalRequestId != id || receipt.Id != transactionId || receipt.Id == Guid.Empty)
                 return null;
 
             // Both unique keys must identify the same row on replay.
