@@ -44,6 +44,7 @@ public sealed partial class SampleDepositCheckoutTests
             ("Tenant", tenantPath, tenant)
         })
         {
+            await ProblemAsync(await SendAsync($"{path}/{latest.ProposalId}/review", token), 404, "contract_not_found");
             var objectionUrl = $"{path}/{latest.ProposalId}/objections";
             await ProblemAsync(await SendAsync(objectionUrl, token), 404, "contract_not_found");
             var objectionKeys = await fixture.QueryAsync(db => db.Database.SqlQuery<Guid>($"""
@@ -77,7 +78,8 @@ public sealed partial class SampleDepositCheckoutTests
         {
             Assert.Equal(3, await db.Database.SqlQueryRaw<int>(
                 """SELECT count(*)::int AS "Value" FROM "SampleProposals" """).SingleAsync());
-            Assert.Equal(4, await db.Database.SqlQueryRaw<int>(
+            // Four original keys plus the unchanged proposal sent after the tenant objected.
+            Assert.Equal(5, await db.Database.SqlQueryRaw<int>(
                 """SELECT count(*)::int AS "Value" FROM "SampleProposalRequests" """).SingleAsync());
             Assert.Equal(2, await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::int AS "Value" FROM "SampleConfirmations"

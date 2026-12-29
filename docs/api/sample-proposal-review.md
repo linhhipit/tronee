@@ -1,0 +1,66 @@
+# Xem trạng thái đề xuất chia cọc mẫu
+
+Web dùng GET `review` để đọc phản hồi của hai bên và tình trạng hóa đơn của cùng một bản đề xuất. Máy chủ đọc trong một giao dịch dưới khóa hợp đồng. Thao tác này không cấp phép chi.
+
+Chỉ dùng dữ liệu giả trên `TestServer` riêng trong môi trường `Testing` có đăng ký đủ `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI. Cấu hình mặc định và DEV không mở các đường dẫn này. Không dùng tiền thật hoặc chữ ký thật.
+
+## Yêu cầu
+
+Gửi `Authorization: Bearer <token>`. Không gửi query hoặc body. Không có POST cho `review`.
+
+| Người có quyền | Phương thức và đường dẫn |
+|---|---|
+| Khách có quyền `Tenant` đang đứng tên hợp đồng (`Current`) | `GET /api/contracts/{id:guid}/sample-deposit-proposals/{proposalId:guid}/review` |
+| Chủ có quyền `Landlord` đang quản lý nơi thuê | `GET /api/landlord/contracts/{id:guid}/sample-deposit-proposals/{proposalId:guid}/review` |
+
+Bộ thử chỉ hỗ trợ hợp đồng một chủ, một khách, không có phụ lục và chưa có dòng chi. Hợp đồng phải có mốc trả phòng, đang ở `AwaitingSettlement` và có đủ hóa đơn đã phát hành cho mọi kỳ, kể cả kỳ cuối. Cọc phải ở `Held` và còn chứng từ gốc.
+
+## Kết quả
+
+HTTP 200 trả đúng 11 trường. Ví dụ dưới đây cho thấy khách phản đối sau khi cả hai bên đã xác nhận bản 1.
+
+```json
+{
+  "contractId": "4c91dbff-440d-4a6e-8057-803de96c7fd7",
+  "proposalId": "02be8db2-5fee-4be8-ad50-443407d04c7a",
+  "revision": 1,
+  "landlordConfirmed": true,
+  "tenantConfirmed": true,
+  "landlordObjected": false,
+  "tenantObjected": true,
+  "responseStatus": "Disputed",
+  "invoiceStatus": "Clear",
+  "payoutStatus": "NotStarted",
+  "sampleOnly": true
+}
+```
+
+Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiên thỏa điều kiện.
+
+| Trường | Giá trị | Điều kiện |
+|---|---|---|
+| `responseStatus` | `Disputed` | Ít nhất một bên đã [phản đối đề xuất](sample-deposit-objections.md), kể cả khi cả hai cờ xác nhận vẫn là `true`. |
+| | `Confirmed` | Không có phản đối và cả hai bên đã xác nhận. |
+| | `AwaitingConfirmations` | Không có phản đối và còn thiếu ít nhất một xác nhận. |
+| `invoiceStatus` | `Editing` | Có hóa đơn còn hiệu lực đang sửa, kể cả khi có hóa đơn khác chưa thanh toán. |
+| | `Outstanding` | Không có hóa đơn đang sửa và có hóa đơn còn hiệu lực chưa thanh toán. |
+| | `Clear` | Đủ kỳ và mọi hóa đơn còn hiệu lực đều là `Paid` hoặc `ValidZero`. |
+
+`sampleOnly` luôn là `true`. Trong bộ thử chưa có dòng chi, `payoutStatus` luôn là `NotStarted`. API không trả lý do phản đối hay chi tiết hóa đơn. Bộ thử chưa có nguồn dữ liệu tranh chấp hóa đơn T08 hoặc kết quả đối soát chi.
+
+## Hiển thị trên Web
+
+1. GET [đề xuất hiện hành](sample-deposit-proposals.md) theo đúng vai. Dùng `contractId` làm `id` và `proposalId` vừa nhận để GET `review`.
+2. Chỉ hiển thị kết quả khi `contractId`, `proposalId` và `revision` đều khớp bản đang xem. Nếu bản đã đổi, bỏ kết quả cũ và tải lại từ bước 1. Không chuyển ý kiến sang bản mới.
+3. Khi `responseStatus` là `Disputed`, hiển thị hai cờ xác nhận như lịch sử và tắt [xác nhận](sample-deposit-confirmations.md) cho cả hai bên. Không suy ra trạng thái cọc từ trạng thái phản hồi.
+4. Hiển thị tình trạng hóa đơn riêng. Kể cả khi nhận cả `Confirmed` và `Clear`, không bật thao tác chi hoặc hiển thị “Đã chuyển”. Xem [quy tắc tất toán cọc](deposit-settlement.md).
+
+## Lỗi
+
+| HTTP | `code` | Cách xử lý trên Web |
+|---|---|---|
+| 400 | `contract_invalid_review_request` | Bỏ toàn bộ query. |
+| 401 | `contract_sign_in_required` | Đăng nhập lại. |
+| 403 | `contract_action_forbidden` | Kiểm tra quyền theo đường dẫn. |
+| 404 | `contract_not_found` | Hợp đồng ngoài phạm vi, sai bản, thiếu kỳ hóa đơn, mất chứng từ gốc hoặc không đủ điều kiện của bộ thử. Tải lại đề xuất hiện hành. Nếu vẫn gặp 404, dừng và không tự đặt các cờ thành `false` hay hóa đơn thành `Clear`. |
+| 429 | `auth_rate_limited` | Chờ theo `Retry-After` nếu có rồi thử lại. |

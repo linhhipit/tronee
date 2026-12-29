@@ -127,7 +127,7 @@ Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument,
 
 Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Trong môi trường `Testing`, bộ thử có thể đăng ký riêng dịch vụ ký mẫu, [ghi nhận giờ trả phòng mẫu](sample-return.md) và [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi đề xuất, chủ và khách đang đứng tên đọc bản mới nhất. Khi bật [xác nhận đề xuất mẫu](sample-deposit-confirmations.md), mỗi bên được xác nhận bản hiện hành nếu chưa có phản đối.
 
-Chỉ trên `TestServer` riêng trong `Testing` có đủ `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI, hai bên mới có thể [đọc và gửi phản đối mẫu](sample-deposit-objections.md). Sau phản đối đầu tiên, cả hai bên vẫn xem được lịch sử xác nhận của bản đó nhưng không thể xác nhận thêm hoặc phát lại xác nhận. Chưa mở ký thật, chuyển giao hay chi cọc qua HTTP.
+Chỉ trên `TestServer` riêng trong `Testing` có đủ `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI, hai bên mới có thể [đọc và gửi phản đối mẫu](sample-deposit-objections.md) và [xem tổng hợp phản hồi cùng tình trạng hóa đơn](sample-proposal-review.md). Sau phản đối đầu tiên, cả hai bên vẫn xem được lịch sử xác nhận của bản đó nhưng không thể xác nhận thêm hoặc phát lại xác nhận. Chưa mở ký thật, chuyển giao hay chi cọc qua HTTP.
 
 ## 3. Hóa đơn
 
