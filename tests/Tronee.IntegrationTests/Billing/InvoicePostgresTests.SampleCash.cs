@@ -58,6 +58,34 @@ public sealed partial class InvoicePostgresTests
         return invoice.Id;
     }
 
+    [FixtureFact(OptIn)]
+    public async Task SampleCashNeverRepairsMissingEvidenceOrAContractDeadline()
+    {
+        await using var test = await StartCashAsync();
+        var id = await IssueCashAsync(test);
+        var before = Assert.Single(await test.RowsAsync<InvoiceRow>());
+        var path = $"/{id}/sample-cash";
+        var book = await test.Rentals.ServiceAsync<CashBook, CashBook>(Task.FromResult);
+        var source = book.Snapshot;
+        book.Snapshot = null;
+        var refused = await PostAsync(test, path, new { revision = 1 }, HttpStatusCode.Conflict);
+        Assert.Equal("invoice_locked", Text(refused, "code"));
+        Assert.Equal(before, Assert.Single(await test.RowsAsync<InvoiceRow>()));
+
+        book.Snapshot = source;
+        await test.Rentals.ExecuteTableUpdateAsync("RentalContracts",
+            """ "SigningDeadlineAt" = "SigningDeadlineAt" + interval '1 minute' """);
+        var inconsistent = Assert.Single(await test.RowsAsync<RentalContractRow>());
+        test.Rentals.Clock.Now = test.Rentals.Clock.Now.AddSeconds(1);
+        foreach (var revision in new[] { 2, 1 })
+        {
+            var result = await PostAsync(test, path, new { revision }, HttpStatusCode.NotFound);
+            Assert.Equal("invoice_not_found", Text(result, "code"));
+            Assert.Equal(inconsistent, Assert.Single(await test.RowsAsync<RentalContractRow>()));
+            Assert.Equal(before, Assert.Single(await test.RowsAsync<InvoiceRow>()));
+        }
+    }
+
     [Theory]
     [InlineData("Testing", false)]
     [InlineData("Development", true)]
