@@ -37,6 +37,7 @@ public sealed partial class InvoicePostgresTests
             if (editFirst)
             {
                 Assert.Equal("Unpaid", Text(winner, "status"));
+                Assert.Empty(await PaymentNoticesAsync(test));
                 Assert.True(winner.GetProperty("isBeingEdited").GetBoolean());
                 Assert.NotNull(after.EditingStartedAt);
                 Assert.Equal(before with { EditingStartedAt = after.EditingStartedAt }, after);
@@ -48,6 +49,7 @@ public sealed partial class InvoicePostgresTests
                 Assert.Equal(id, winner.GetProperty("invoiceId").GetGuid());
                 Assert.Equal("Paid", Text(winner, "status"));
                 var paidAt = winner.GetProperty("paidAt").GetDateTimeOffset();
+                await AssertPaymentNoticesAsync(test, id, paidAt);
                 Assert.Equal(before with { Status = InvoiceStatus.Paid, PaidAt = paidAt }, after);
             }
 
