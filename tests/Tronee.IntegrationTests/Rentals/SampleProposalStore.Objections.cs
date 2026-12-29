@@ -35,9 +35,9 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
 
     public Task<SampleObjectionView?> ObjectAsync(Guid id, Guid proposalId, Guid actor, ContractSide side,
         SampleObjectionInput? input, CancellationToken token) =>
-        WithContractAsync<SampleObjectionView>(id, actor, side, async (tx, contract, held, _) =>
+        WithContractAsync<SampleObjectionView>(id, actor, side, async (tx, contract, balance, _) =>
         {
-            var latest = await ReadOrProposeAsync(tx, contract, held, null, token);
+            var latest = (await ReadOrProposeAsync(tx, contract, balance, null, token))?.Proposal;
             if (latest is null || latest.ProposalId != proposalId ||
                 input is not null && latest.Revision != input.ExpectedRevision)
                 return null;

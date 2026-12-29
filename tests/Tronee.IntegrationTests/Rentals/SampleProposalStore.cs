@@ -11,7 +11,8 @@ namespace Tronee.IntegrationTests.Rentals;
 
 // Only the private rental fixture owns these tables. No payment instructions are produced here.
 internal sealed partial class SampleProposalStore(ContractTransactions transactions, TroneeDbContext db, TimeProvider clock,
-    SampleDepositFund fund, CreditBindingKey key, CreditSourceHistory history) : ISampleProposalStore, ISampleConfirmationStore
+    SampleDepositFund fund, CreditBindingKey key, CreditSourceHistory history, SamplePayoutHistory payouts)
+    : ISampleProposalStore, ISampleConfirmationStore
 {
     internal const string Schema = """
         CREATE TABLE "SampleProposals" (
@@ -40,15 +41,15 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
         );
         """;
 
-    public Task<SampleProposalView?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
+    public Task<SampleProposalResult?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
         SampleProposalInput? input, CancellationToken token) =>
-        WithContractAsync<SampleProposalView>(id, actor, side, (tx, contract, held, _) =>
-            input is not null && (side != ContractSide.Landlord || input.LandlordAmount > held)
-                ? Task.FromResult<SampleProposalView?>(null)
-                : ReadOrProposeAsync(tx, contract, held, input, token), token);
+        WithContractAsync<SampleProposalResult>(id, actor, side, (tx, contract, balance, _) =>
+            input is not null && (side != ContractSide.Landlord || input.LandlordAmount > balance.Total)
+                ? Task.FromResult<SampleProposalResult?>(null)
+                : ReadOrProposeAsync(tx, contract, balance, input, token), token);
 
     private async Task<T?> WithContractAsync<T>(Guid id, Guid actor, ContractSide side,
-        Func<IContractTransaction, RentalContract, decimal, string, Task<T?>> action, CancellationToken token) where T : class
+        Func<IContractTransaction, RentalContract, DepositReceiptBalance, string, Task<T?>> action, CancellationToken token) where T : class
     {
         if (id != key.DepositId || actor == Guid.Empty)
             return null;
@@ -69,7 +70,10 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
                 return null;
 
             var invoiceStatus = await ReadInvoiceStatusAsync(contract, token);
-            return invoiceStatus is null ? null : await action(tx, contract, held, invoiceStatus);
+            if (invoiceStatus is null)
+                return null;
+            var balance = await ReadBalanceAsync(contract, held, token);
+            return balance is null ? null : await action(tx, contract, balance, invoiceStatus);
         }, token, onHistoryMismatch: _ => Task.FromResult<T?>(null), requireMatchingDeadline: true);
     }
 
@@ -111,8 +115,8 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
         return invoices.Evidence.Any(row => row.State == BillingState.Outstanding) ? "Outstanding" : "Clear";
     }
 
-    private async Task<SampleProposalView?> ReadOrProposeAsync(IContractTransaction tx, RentalContract contract,
-        decimal held, SampleProposalInput? input, CancellationToken token)
+    private async Task<SampleProposalResult?> ReadOrProposeAsync(IContractTransaction tx, RentalContract contract,
+        DepositReceiptBalance balance, SampleProposalInput? input, CancellationToken token)
     {
         var id = contract.RentalRequestId;
         var owner = contract.Source.LandlordUserId;
@@ -130,12 +134,14 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             ORDER BY "Revision"
             """).ToListAsync(token);
         if ((versions.Count > 0) != (contract.Status == RentalContractStatus.AwaitingSettlement) ||
-            versions.Where((row, index) => row.Revision != index + 1 || row.LandlordAmount + row.TenantAmount != held).Any())
+            versions.Where((row, index) => row.Revision != index + 1 || row.LandlordAmount + row.TenantAmount != balance.Total).Any())
             return null;
 
         var latest = versions.LastOrDefault();
+        if (!await MatchesOriginsAsync(contract, versions, balance, token))
+            return null;
         if (input is null)
-            return latest;
+            return latest is null ? null : new(latest);
 
         bool Matches(SampleProposalView row) =>
             row.LandlordAmount == input.LandlordAmount && row.EvidenceReference == input.EvidenceReference;
@@ -147,10 +153,13 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             """).SingleOrDefaultAsync(token);
         if (prior is not null)
             return prior.ExpectedRevision == input.ExpectedRevision && prior.Revision <= versions.Count &&
-                Matches(versions[prior.Revision - 1]) ? versions[prior.Revision - 1] : null;
+                Matches(versions[prior.Revision - 1]) ? new(versions[prior.Revision - 1]) : null;
 
         if (input.ExpectedRevision != versions.Count)
             return null;
+
+        if (!balance.Allows(input.LandlordAmount))
+            return new(null, new(balance.LandlordReceived, balance.TenantReceived));
 
         if (latest is null || !Matches(latest))
         {
@@ -158,7 +167,7 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
             if (now < contract.PhysicalReturn!.At || now < latest?.CreatedAt)
                 return null;
-            latest = new(Guid.NewGuid(), versions.Count + 1, input.LandlordAmount, held - input.LandlordAmount,
+            latest = new(Guid.NewGuid(), versions.Count + 1, input.LandlordAmount, balance.Total - input.LandlordAmount,
                 input.EvidenceReference, now);
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO "SampleProposals" ("ContractId", "Revision", "ProposalId", "OwnerId", "TenantId",
@@ -174,7 +183,7 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             INSERT INTO "SampleProposalRequests" ("ContractId", "RequestId", "ExpectedRevision", "Revision")
             VALUES ({id}, {input.RequestId}, {input.ExpectedRevision}, {latest.Revision})
             """, token);
-        return latest;
+        return new(latest);
     }
 
     private sealed record RequestRow(int ExpectedRevision, int Revision);

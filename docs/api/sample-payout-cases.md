@@ -1,6 +1,6 @@
 # PAY-13 B2 · Ca kiểm thử chia cọc sau khi đã chi một phần
 
-Đây là các ca **cần triển khai** sau #234 theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md). Chỉ dùng dữ liệu giả trong bộ thử cô lập. Ma trận không bổ sung route HTTP hay thực hiện chi thật. Trong [bộ thử đọc đề xuất hiện hành](sample-proposal-review.md), `payoutStatus` vẫn là `NotStarted`.
+Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md) chỉ dùng dữ liệu giả. [GET review](sample-proposal-review.md) trả `NotStarted` khi sổ mẫu chưa có khoản chi và `PartiallyPaid` khi đã đối chiếu được chứng từ chi một phần. Bộ thử hiện kiểm mức tối thiểu, số dư, phát lại và đổi bản. Các ca liên quan đến phụ lục, lệnh chi, quyết định có hiệu lực và duyệt của Admin là yêu cầu cho các bước sau.
 
 ## Mốc đối chiếu
 

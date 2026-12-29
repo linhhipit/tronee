@@ -13,11 +13,11 @@ Gửi `Authorization: Bearer <token>`. Không gửi query hoặc body. Không c�
 | Khách có quyền `Tenant` đang đứng tên hợp đồng (`Current`) | `GET /api/contracts/{id:guid}/sample-deposit-proposals/{proposalId:guid}/review` |
 | Chủ có quyền `Landlord` đang quản lý nơi thuê | `GET /api/landlord/contracts/{id:guid}/sample-deposit-proposals/{proposalId:guid}/review` |
 
-Bộ thử chỉ hỗ trợ hợp đồng một chủ, một khách, không có phụ lục và chưa có dòng chi. Hợp đồng phải có mốc trả phòng, đang ở `AwaitingSettlement` và có đủ hóa đơn đã phát hành cho mọi kỳ, kể cả kỳ cuối. Cọc phải ở `Held` và còn chứng từ gốc.
+Bộ thử chỉ hỗ trợ hợp đồng một chủ, một khách, không có phụ lục và không có dòng ngân hàng đi. Hợp đồng phải có mốc trả phòng, đang ở `AwaitingSettlement` và có đủ hóa đơn đã phát hành cho mọi kỳ, kể cả kỳ cuối. Cọc phải ở `Held` và còn chứng từ gốc.
 
 ## Kết quả
 
-HTTP 200 trả đúng 11 trường. Ví dụ dưới đây cho thấy khách phản đối sau khi cả hai bên đã xác nhận bản 1.
+Khi chưa có chứng từ chi mẫu, HTTP 200 trả đúng 11 trường với `payoutStatus` là `NotStarted` và bỏ hẳn `amounts`. Ví dụ dưới đây cho thấy khách phản đối sau khi cả hai bên đã xác nhận bản 1.
 
 ```json
 {
@@ -35,6 +35,32 @@ HTTP 200 trả đúng 11 trường. Ví dụ dưới đây cho thấy khách ph�
 }
 ```
 
+Khi đã có chứng từ chi một phần, HTTP 200 giữ 11 trường trên, đổi `payoutStatus` thành `PartiallyPaid` và thêm đúng một trường `amounts` gồm bốn số. Ví dụ độc lập với cùng phân bổ của [đề xuất mẫu](sample-deposit-proposals.md), chủ hưởng 250.000 đồng và khách hưởng 1.750.000 đồng.
+
+```json
+{
+  "contractId": "4c91dbff-440d-4a6e-8057-803de96c7fd7",
+  "proposalId": "02be8db2-5fee-4be8-ad50-443407d04c7a",
+  "revision": 1,
+  "landlordConfirmed": true,
+  "tenantConfirmed": true,
+  "landlordObjected": false,
+  "tenantObjected": false,
+  "responseStatus": "Confirmed",
+  "invoiceStatus": "Clear",
+  "payoutStatus": "PartiallyPaid",
+  "sampleOnly": true,
+  "amounts": {
+    "landlordReceived": 100000,
+    "tenantReceived": 600000,
+    "landlordRemaining": 150000,
+    "tenantRemaining": 1150000
+  }
+}
+```
+
+Sổ trong schema thử chỉ tính mỗi chứng từ mẫu thành công đã ghim và đối chiếu một lần, kể cả khi đổi phiên bản. Xem [các ca tính số còn lại](sample-payout-cases.md). Bộ thử không hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hay quyết định của tòa.
+
 Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiên thỏa điều kiện.
 
 | Trường | Giá trị | Điều kiện |
@@ -46,7 +72,7 @@ Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiê
 | | `Outstanding` | Không có hóa đơn đang sửa và có hóa đơn còn hiệu lực chưa được ghi nhận là đã thanh toán. |
 | | `Clear` | Đủ kỳ và mọi hóa đơn còn hiệu lực đều là `Paid` hoặc `ValidZero`. |
 
-`sampleOnly` luôn là `true`. Trong bộ thử chưa có dòng chi, `payoutStatus` luôn là `NotStarted`. API không trả lý do phản đối hay chi tiết hóa đơn. Bộ thử chưa có nguồn dữ liệu tranh chấp hóa đơn T08 hoặc kết quả đối soát chi.
+`sampleOnly` luôn là `true`. API không trả lý do phản đối hay chi tiết hóa đơn. Bộ thử chưa có nguồn dữ liệu tranh chấp hóa đơn T08. Không có HTTP tạo chứng từ, duyệt hay chi tiền.
 
 ## Hiển thị trên Web
 
@@ -54,7 +80,8 @@ Máy chủ xét từng nhóm từ trên xuống và trả giá trị đầu tiê
 2. Chỉ hiển thị kết quả khi `contractId`, `proposalId` và `revision` đều khớp bản đang xem. Nếu bản đã đổi, bỏ kết quả cũ và tải lại từ bước 1. Không chuyển ý kiến sang bản mới.
 3. Khi `responseStatus` là `Disputed`, hiển thị hai cờ xác nhận như lịch sử và tắt [xác nhận](sample-deposit-confirmations.md) cho cả hai bên. Không suy ra trạng thái cọc từ trạng thái phản hồi.
 4. Hiển thị tình trạng hóa đơn riêng. `Outstanding` không cho biết khoản thanh toán có đang chờ đối soát hay không. Chỉ với thông tin này, Web không thể kết luận khách cần trả thêm hay đã quá hạn. Theo PAY-20, trong lúc chờ đối soát, Web không yêu cầu khách thanh toán lại và không báo quá hạn.
-5. Không suy ra quyền chi từ kết quả `review`. Kể cả khi nhận cả `Confirmed` và `Clear`, không bật thao tác chi hoặc hiển thị “Đã chuyển”. Xem [quy tắc tất toán cọc](deposit-settlement.md).
+5. Với `NotStarted`, xóa số liệu chi của lần xem trước. Với `PartiallyPaid`, hiển thị riêng tổng quyền hưởng, đã nhận và còn lại của từng bên. Chủ còn `landlordAmount - landlordReceived` (`landlordRemaining`), khách còn `tenantAmount - tenantReceived` (`tenantRemaining`). Dùng trực tiếp số còn lại, không trừ lần nữa. Một bên còn 0 không có nghĩa cả hai đã nhận đủ.
+6. Không suy ra quyền chi từ kết quả `review`. Kể cả khi nhận cả `Confirmed` và `Clear`, không bật thao tác chi hoặc hiển thị “Đã chuyển”. Xem [quy tắc tất toán cọc](deposit-settlement.md).
 
 ## Lỗi
 
