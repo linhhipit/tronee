@@ -139,6 +139,17 @@ Trong ví dụ, hợp đồng chuyển từ `Signed` sang `Active` lúc 00:00 gi
 2. Đến mốc đó, chủ xem trước lại. Khi `canIssue=true`, thêm `id` và gọi `POST /api/landlord/invoices`. Lần đầu trả 201, gửi lại cùng lệnh trả 200. Khách gọi phát hành nhận 403.
 3. Chủ đọc `GET /api/landlord/invoices/{id}`, khách đứng tên đọc `GET /api/invoices/{id}` bằng cùng ID hóa đơn. Mẫu có `status=Unpaid`, `revision=1` và một dòng `Rent` tính theo số ngày thuê trong tháng. Hiển thị `total` và `dueDate` từ API.
 
+### Kiểm thử thanh toán mẫu sau khi phát hành
+
+Web chỉ đọc hóa đơn qua hai GET ở bước 3. Chưa có API HTTP thu tiền hóa đơn, tạo QR hay đọc biên nhận. Không hiển thị trạng thái đã trả dựa trên kết quả của bộ thử.
+
+Bộ thử lấy `total` từ GET của khách đứng tên, đối chiếu với các dòng và phiên bản đã lưu. Hai kịch bản độc lập cùng bắt đầu từ bản `Unpaid` đó.
+
+- **Tiền mặt.** `RentPaymentSimulator.ConfirmCash` kiểm quyền chủ và số tiền VND. Biên nhận ghi `PaidAt` lúc chủ xác nhận. Gửi lại cùng `RequestId` và nội dung vẫn phải qua kiểm tra quyền và trả lại biên nhận cũ. Đổi số tiền với cùng mã gây xung đột. Gửi mã khác sau khi đã ghi nhận thì phải đối soát.
+- **Chuyển khoản mẫu.** Khách đứng tên yêu cầu QR mô phỏng. Khi báo có đã xác minh khớp đích nhận, phiên bản và số tiền, biên nhận ghi `PaidAt` theo giờ tiền vào. Phát lại báo có giữ nguyên biên nhận. Nếu chủ tiếp tục xác nhận tiền mặt, bộ mô phỏng trả `ReviewRequired` với lý do `CashAfterTransfer`, không tạo biên nhận thứ hai.
+
+Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Sau khi thử, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`.
+
 ## Sửa, bỏ sửa và hủy
 
 **Mở hoặc lấy lại phiên** bằng `POST /api/landlord/invoices/{id}/edit` với `{"revision":1}`. Lấy phiên bản đang xem từ chi tiết. Chỉ phản hồi mở phiên trả `editToken`. Giữ mã trong phiên làm việc, tránh ghi mã vào log. Nếu tải lại trang khi đang sửa, gọi lại thao tác mở với phiên bản hiện tại để lấy mã.
