@@ -42,7 +42,7 @@ internal sealed partial class InvoiceIssuing
                 return new(Refused: new(InvoiceRefusal.RevisionConflict));
             if (invoice.Status is not (InvoiceStatus.Unpaid or InvoiceStatus.Paid) || invoice.EditingStartedAt is not null ||
                 payments is null || await payments.ReadQrStateAsync(id, revision, token) is not
-                    { Qr: InvoiceQrState.None, Transactions: InvoiceTransactionState.Clear })
+                { Qr: InvoiceQrState.None, Transactions: InvoiceTransactionState.Clear })
                 return locked;
 
             var issued = await db.Set<InvoiceRevisionRow>().AsNoTracking()
