@@ -42,7 +42,7 @@ Nếu mất phản hồi, gửi lại cùng yêu cầu. Với cùng hóa đơn c
 
 `GET /api/admin/sample-invoice-disputes?offset=0`
 
-Cần vai trò `Admin`, xác thực đa yếu tố (MFA) và quyền `Disputes` ở phạm vi `Global`. Chỉ gửi `offset` là số nguyên từ 0 đến 10000, tính cả hai đầu. Danh sách xếp hồ sơ mới nhất trước, mỗi trang tối đa 20 hồ sơ. Mỗi mục chỉ thêm `reason` đã bỏ khoảng trắng ở hai đầu vào năm trường của kết quả POST.
+Cần vai trò `Admin`, xác thực đa yếu tố (MFA) và quyền `Disputes` ở phạm vi `Global`. Chỉ gửi `offset` là số nguyên từ 0 đến 10000, tính cả hai đầu. Máy chủ xếp theo `createdAt` giảm dần, nếu trùng thời điểm thì theo `disputeId` tăng dần. Sau đó máy chủ bỏ qua `offset` hồ sơ và lấy tối đa 20 hồ sơ tiếp theo. Mỗi mục chỉ thêm `reason` đã bỏ khoảng trắng ở hai đầu vào năm trường của kết quả POST.
 
 ```json
 {
@@ -62,7 +62,11 @@ Cần vai trò `Admin`, xác thực đa yếu tố (MFA) và quyền `Disputes` 
 }
 ```
 
-Không ghi lý do vào nhật ký. API mẫu không có thao tác duyệt hoặc đóng hồ sơ. Web không giả định việc hủy hay thay thế hóa đơn sẽ xử lý tranh chấp.
+Trước khi trả trang, máy chủ phải ghi một sự kiện vào `AdminAuditEvents` cho từng hồ sơ trong `items`, cùng giao dịch với việc đọc trang. Mỗi sự kiện có `action` là `sample-invoice-dispute-viewed`, loại đối tượng là `SampleInvoiceDispute` và ID đối tượng là `disputeId` của hồ sơ đó. Máy chủ lấy danh tính Admin từ phiên đã xác thực và dùng lý do cố định. Không ghi lý do tranh chấp hay nội dung khác do khách cung cấp vào nhật ký.
+
+Nếu ghi bất kỳ sự kiện nào thất bại, máy chủ phải hoàn tác toàn bộ giao dịch, kể cả các lượt xem đã ghi cho trang đó, và trả HTTP 500 mà không tiết lộ dữ liệu trang. Yêu cầu bị từ chối do xác thực hoặc phân quyền và trang rỗng đều không phát sinh lượt xem.
+
+API mẫu không có thao tác duyệt hoặc đóng hồ sơ. Web không giả định việc hủy hay thay thế hóa đơn sẽ xử lý tranh chấp.
 
 ## Xử lý lỗi
 
@@ -81,4 +85,4 @@ Không ghi lý do vào nhật ký. API mẫu không có thao tác duyệt hoặc
 
 Khi đã có đủ hóa đơn cho mọi kỳ, kể cả kỳ cuối, [GET review](sample-proposal-review.md) ưu tiên `invoiceStatus` theo thứ tự `Disputed`, `Editing`, `Outstanding`, `Clear`. Nếu có hồ sơ tranh chấp hóa đơn đang mở, hiển thị `invoiceStatus: "Disputed"` riêng với `responseStatus` của đề xuất chia cọc.
 
-Hồ sơ đang mở chặn cả lần chi mới và lần thử chi lại cho hợp đồng liên quan. Vẫn tiếp tục tra cứu kết quả lệnh đã có. Không tự đảo lệnh, gửi lại lệnh hay hiển thị phần chưa chi là đã tất toán.
+Hồ sơ đang mở chặn cả lần chi mới và lần thử chi lại cho hợp đồng liên quan. Nếu khách mở tranh chấp sau khi lệnh chi đã vào trạng thái `Pending`, hệ thống vẫn được tra cứu kết quả của lệnh đó. Nếu kết quả tra cứu là `Failed`, hệ thống vẫn không được tạo lệnh mới khi tranh chấp còn mở, kể cả khi cả hai bên đã xác nhận đề xuất và hóa đơn đã `Paid`. Không tự đảo lệnh, gửi lại lệnh hay hiển thị phần chưa chi là đã tất toán.

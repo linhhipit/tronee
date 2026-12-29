@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts;
@@ -67,7 +68,7 @@ internal sealed class SampleInvoiceDisputes(TroneeDbContext db, ContractTransact
         }, token, missing, _ => Task.FromResult(missing), requireMatchingDeadline: true);
     }
 
-    public async Task<IResult> ListAsync(int offset, CancellationToken token)
+    public async Task<IResult> ListAsync(Guid adminId, int offset, CancellationToken token)
     {
         const int limit = 20;
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
@@ -76,6 +77,24 @@ internal sealed class SampleInvoiceDisputes(TroneeDbContext db, ContractTransact
             .Skip(offset).Take(limit)
             .Select(row => new { row.DisputeId, row.InvoiceId, row.Revision, status = "Open", row.CreatedAt, row.Reason })
             .ToListAsync(token);
+        if (items.Count > 0)
+        {
+            var now = clock.GetUtcNow();
+            foreach (var item in items)
+            {
+                db.Add(new AdminAuditEvent
+                {
+                    Id = Guid.NewGuid(),
+                    ActorUserId = adminId,
+                    OccurredAt = now,
+                    Action = AdminAuditActions.SampleInvoiceDisputeViewed,
+                    TargetType = "SampleInvoiceDispute",
+                    TargetId = item.DisputeId,
+                    Reason = "Admin xem hồ sơ tranh chấp hóa đơn mẫu."
+                });
+            }
+            await db.SaveChangesAsync(token);
+        }
         await tx.CommitAsync(token);
         return Results.Ok(new { items, total, offset, limit });
     }

@@ -38,6 +38,12 @@ public sealed partial class SampleDepositCheckoutTests
                     new { requestId = Guid.NewGuid(), expectedRevision = 6 });
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             }
+            if (path == PayoutPath.InvoicePending)
+            {
+                await CheckPendingInvoiceAsync(fixture, sample, client, owner, tenant, proposal, first.AttemptId,
+                    () => Register(first), () => Register(retry), Lookup, () => restart(Report(0m)));
+                return;
+            }
             Assert.True(await Register(first));
             await CheckFailureObjectionAsync(fixture, sample, client, owner, tenant, proposal, requestId);
         }

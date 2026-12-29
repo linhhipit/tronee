@@ -81,12 +81,12 @@ internal static class SampleDisputeEndpoints
             offset > 10_000))
             return InvoiceEndpoints.FrameworkProblem(http.Request, 400);
 
-        return await disputes.ListAsync(offset, token);
+        return await disputes.ListAsync(PropertyEndpoints.ActorId(http.User), offset, token);
     }
 }
 
 internal interface ISampleInvoiceDisputes
 {
     Task<IResult> OpenAsync(Guid id, Guid actor, int revision, string reason, CancellationToken token);
-    Task<IResult> ListAsync(int offset, CancellationToken token);
+    Task<IResult> ListAsync(Guid adminId, int offset, CancellationToken token);
 }
