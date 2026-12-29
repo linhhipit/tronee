@@ -23,6 +23,17 @@ internal static class ContractPersistence
             table.HasCheckConstraint("CK_RentalContracts_Terms", """
                 "EndDate" > "StartDate" AND "MonthlyRent" > 0 AND "PaymentDay" BETWEEN 1 AND 28 AND "OccupantCount" > 0
                 """);
+            // Match .NET whitespace independently of the database locale, and LocalDate's fixed UTC+07.
+            table.HasCheckConstraint("CK_RentalContracts_PhysicalReturn", """
+                ("ReturnedAt" IS NULL AND "ReturnEvidenceReference" IS NULL)
+                OR ("ReturnedAt" IS NOT NULL AND "ReturnEvidenceReference" IS NOT NULL
+                    AND char_length("ReturnEvidenceReference") BETWEEN 1 AND 128
+                    AND btrim("ReturnEvidenceReference",
+                        U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') <> ''
+                    AND "Status" IN ('AwaitingHandover', 'AwaitingSettlement', 'Completed')
+                    AND isfinite("ReturnedAt")
+                    AND ("ReturnedAt" AT TIME ZONE INTERVAL '+07:00')::date >= "EndDate")
+                """);
             table.HasCheckConstraint("CK_RentalContracts_Status", """
                 "Status" IN ('Preparing', 'PendingSignatures', 'Signed', 'Active', 'AwaitingHandover', 'AwaitingSettlement',
                     'Completed', 'SigningExpired')
@@ -35,6 +46,7 @@ internal static class ContractPersistence
         contracts.Property(row => row.RentalRequestId).ValueGeneratedNever();
         contracts.Property(row => row.MonthlyRent).HasPrecision(14, 2);
         contracts.Property(row => row.Status).HasConversion<string>().HasMaxLength(20);
+        contracts.Property(row => row.ReturnEvidenceReference).HasMaxLength(128);
         contracts.HasOne<RentalRequestRow>().WithOne().HasForeignKey<RentalContractRow>(row => row.RentalRequestId)
             .OnDelete(DeleteBehavior.Restrict);
         contracts.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.PrimaryTenantUserId).OnDelete(DeleteBehavior.Restrict);

@@ -176,7 +176,7 @@ internal sealed class PropertyRooms(TroneeDbContext db, PropertyApplications app
                where request.RoomId == roomId && request.Status == RentalRequestStatus.Accepted
                join row in db.Set<RentalContractRow>() on request.Id equals row.RentalRequestId into contracts
                from contract in contracts.DefaultIfEmpty()
-               where contract == null ||
+               where contract == null || contract.ReturnedAt == null &&
                    contract.Status != RentalContractStatus.AwaitingSettlement && contract.Status != RentalContractStatus.Completed
                select (int?)(contract == null ? request.ExpectedOccupantCount : contract.OccupantCount)).MaxAsync(token) ?? 0;
 

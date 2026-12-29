@@ -33,7 +33,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             .OrderBy(occupant => occupant.CreatedAt).ThenBy(occupant => occupant.Id).ToListAsync(cancellationToken);
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
-            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants);
+            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn());
         return new Transaction(db, notifications, clock, rental, rentalRequestId, contract, row, stored, occupants);
     }
 
@@ -147,31 +147,44 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
                 PaymentDay = (short)current.Terms.PaymentDay,
                 OccupantCount = current.Terms.OccupantCount,
                 Status = current.Status,
+                ReturnedAt = current.PhysicalReturn?.At,
+                ReturnEvidenceReference = current.PhysicalReturn?.EvidenceReference,
                 SigningDeadlineAt = session?.Deadline,
                 DocumentIssueAt = current.DocumentIssueAt,
                 DocumentIssueEscalated = current.DocumentIssueEscalated,
                 CreatedAt = savedContract?.CreatedAt ?? now,
                 UpdatedAt = savedContract?.UpdatedAt ?? now
             };
+            var physicalReturn = contractRow.ReadPhysicalReturn();
+            if (savedContract?.ReadPhysicalReturn() is { } original && original != physicalReturn)
+                throw new InvalidOperationException("A recorded physical return cannot be changed or removed.");
+
             if (contractRow == savedContract && sessionRow == savedSession && signatures.Length == 0)
                 return;
 
             // Referenced rows first: the contract, its files, the session, then the signatures.
             contractRow = contractRow with { UpdatedAt = now };
-            if (savedContract is null)
+            if (savedContract is not { } previous)
                 await InsertAsync(contractRow, token);
             else
-                await db.Set<RentalContractRow>().Where(row => row.RentalRequestId == contractRow.RentalRequestId)
+            {
+                var updated = await db.Set<RentalContractRow>().Where(row => row.RentalRequestId == contractRow.RentalRequestId &&
+                        row.ReturnedAt == previous.ReturnedAt && row.ReturnEvidenceReference == previous.ReturnEvidenceReference)
                     .ExecuteUpdateAsync(update => update.SetProperty(row => row.PrimaryTenantUserId, contractRow.PrimaryTenantUserId)
                         .SetProperty(row => row.StartDate, contractRow.StartDate).SetProperty(row => row.EndDate, contractRow.EndDate)
                         .SetProperty(row => row.MonthlyRent, contractRow.MonthlyRent)
                         .SetProperty(row => row.PaymentDay, contractRow.PaymentDay)
                         .SetProperty(row => row.OccupantCount, contractRow.OccupantCount)
                         .SetProperty(row => row.Status, contractRow.Status)
+                        .SetProperty(row => row.ReturnedAt, contractRow.ReturnedAt)
+                        .SetProperty(row => row.ReturnEvidenceReference, contractRow.ReturnEvidenceReference)
                         .SetProperty(row => row.SigningDeadlineAt, contractRow.SigningDeadlineAt)
                         .SetProperty(row => row.DocumentIssueAt, contractRow.DocumentIssueAt)
                         .SetProperty(row => row.DocumentIssueEscalated, contractRow.DocumentIssueEscalated)
                         .SetProperty(row => row.UpdatedAt, contractRow.UpdatedAt), token);
+                if (updated != 1)
+                    throw new DbUpdateConcurrencyException("The rental contract or its physical return changed during the transaction.");
+            }
 
             if (sessionRow is not null)
             {

@@ -34,6 +34,7 @@ internal static class ListingHolds
             LEFT JOIN "RentalContracts" contract ON contract."RentalRequestId" = request."Id"
                 AND contract."Status" NOT IN ('Preparing', 'PendingSignatures', 'SigningExpired')
             WHERE request."Status" = 'Accepted'
+                AND contract."ReturnedAt" IS NULL
                 AND COALESCE(contract."Status" NOT IN ('AwaitingSettlement', 'Completed'), request."ExpectedEndDate" > {today})
                 AND COALESCE(contract."StartDate", request."DesiredStartDate")
                     < {today}::date + make_interval(months => policy."MinRentalMonths")
