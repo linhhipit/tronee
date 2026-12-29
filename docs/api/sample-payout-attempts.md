@@ -14,3 +14,5 @@ Trên TestServer riêng, hai bên đã xác nhận bản chia cọc. Bộ thử 
 Trong 8 triệu đồng, chủ hưởng 7 triệu và đã nhận 500.000 đồng. Khách hưởng 1 triệu và đã nhận đủ. Một phần 250.000 đồng cho chủ được cấp sẵn bằng chứng duyệt mẫu. Lần đầu thất bại. Lần tiếp theo chưa rõ kết quả. Chủ phản đối và hệ thống vẫn phải tra cứu. Khi xác minh thành công, chủ đã nhận 750.000 đồng, còn 6.250.000 đồng. Giữ nguyên phản đối, cọc đang giữ và hồ sơ chờ tất toán.
 
 Đây là phép thử nội bộ. Chưa có HTTP cho duyệt, tạo lệnh hoặc tra cứu. Chưa kết nối ngân hàng, xử lý ngoại lệ, phê duyệt thật, tranh chấp hóa đơn hay đóng hồ sơ. Không áp dụng schema này cho DEV.
+
+Bản 7 chỉ lập được khi phần chủ đạt tối thiểu 750.000 đồng. Phát lại đúng lần đã ghi trên bản 6 không tạo khoản mới. Khi có kết quả tra cứu mà sổ thiếu lệnh tương ứng, hệ thống chặn đọc số dư và chặn lần thử mới. Mô phỏng yêu cầu phí đi cùng kết quả cuối, chưa hỗ trợ cập nhật phí muộn.

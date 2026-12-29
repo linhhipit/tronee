@@ -50,7 +50,7 @@ public sealed partial class SampleDepositCheckoutTests
                 WHERE "DepositId" = {sample.Key.DepositId}
                 """).SingleAsync());
             Assert.True(await db.Database.SqlQuery<bool>($"""
-                SELECT "Status" = 'Unknown' AND "ReceiptId" IS NULL AS "Value"
+                SELECT "Status" = 'Unknown' AND "ReceiptId" IS NULL AND "Fee" IS NULL AS "Value"
                 FROM "SamplePayoutAttempts" WHERE "AttemptId" = {attemptId}
                 """).SingleAsync());
             return true;

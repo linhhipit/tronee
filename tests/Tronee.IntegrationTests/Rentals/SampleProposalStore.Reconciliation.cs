@@ -15,12 +15,12 @@ internal sealed partial class SampleProposalStore
                     attempt.ProposalId != share.ProposalId || attempt.AttemptId == Guid.Empty)
                     return null;
                 var latest = (await ReadOrProposeAsync(tx, contract, ledger, null, token))?.Proposal;
-                if (latest is null || latest.ProposalId != attempt.ProposalId)
+                if (latest is null)
                     return null;
                 var prior = ledger.Rows.SingleOrDefault(row => row.AttemptId == attempt.AttemptId);
                 if (prior is not null)
                     return prior;
-                if (invoices != "Clear" || !Fits(share, contract, latest, ledger.Balance) ||
+                if (latest.ProposalId != attempt.ProposalId || invoices != "Clear" || !Fits(share, contract, latest, ledger.Balance) ||
                     payouts.Reports.ContainsKey(attempt.AttemptId) ||
                     ledger.Receipts.Any(x => x.AttemptId == attempt.AttemptId || x.PartId == share.Part.PartId) ||
                     ledger.Rows.Any(row => row.Status != "Failed"))

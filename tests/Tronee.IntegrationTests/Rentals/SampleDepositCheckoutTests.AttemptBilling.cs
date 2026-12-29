@@ -8,7 +8,7 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     private static async Task CheckAttemptBillingAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
-        Func<Task<bool>> register)
+        Func<Task<bool>> register, int failures = 0)
     {
         const string guard = """
             DO $guard$
@@ -47,9 +47,10 @@ public sealed partial class SampleDepositCheckoutTests
                 Assert.False(await register());
                 await fixture.QueryAsync(async db =>
                 {
-                    Assert.False(await db.Database.SqlQueryRaw<int>("""
-                        SELECT 1 AS "Value" FROM "SamplePayoutAttempts"
-                        """).AnyAsync());
+                    Assert.True(await db.Database.SqlQuery<bool>($"""
+                        SELECT count(*) = {failures} AND count(*) FILTER (WHERE "Status" <> 'Failed') = 0 AS "Value"
+                        FROM "SamplePayoutAttempts" WHERE "DepositId" = {id}
+                        """).SingleAsync());
                     Assert.Equal(3, await db.Database.SqlQuery<int>($"""
                         SELECT COUNT(*)::int AS "Value" FROM "SampleReceipts" WHERE "DepositId" = {id}
                         """).SingleAsync());

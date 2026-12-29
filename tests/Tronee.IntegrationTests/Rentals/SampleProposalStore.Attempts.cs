@@ -51,6 +51,7 @@ internal sealed partial class SampleProposalStore
 
     private bool ValidShare(SampleShare share) =>
         share.DepositId == key.DepositId && share.ApproverId != Guid.Empty &&
+        share.ApprovedAt.Offset == TimeSpan.Zero && share.ApprovedAt.Ticks % TimeSpan.TicksPerMicrosecond == 0 &&
         share.ApprovedAt <= clock.GetUtcNow() && share.OwnerConsent == share.Part && share.TenantConsent == share.Part &&
         !payouts.Succeeded.Any(x => x.PartId == share.Part.PartId) &&
         DepositPayoutReconciliation.Open(share.DepositId, share.ProposalId, share.Part.Amount, [share.Part], false) is not null;

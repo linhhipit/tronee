@@ -35,6 +35,16 @@ internal sealed partial class SampleProposalStore
             return null;
         var id = contract.RentalRequestId;
         var rows = await AttemptsAsync(id, token);
+        // Reports may be ahead of reconciliation, but never of registration.
+        // An incomplete restore must not free a share for a second attempt.
+        if (payouts.Reports.Count > 0)
+        {
+            var registered = rows.Select(row => row.AttemptId).ToHashSet();
+            if (payouts.Share is not { } approved || payouts.Reports.Any(pair =>
+                !registered.Contains(pair.Key) || pair.Value.Observation.Attempt !=
+                    new PayoutAttempt(id, approved.ProposalId, approved.Part, pair.Key)))
+                return null;
+        }
         var expected = payouts.Succeeded;
         SampleInFlight? pending = null;
         foreach (var row in rows)
