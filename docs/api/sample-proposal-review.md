@@ -2,7 +2,7 @@
 
 Web dùng GET `review` để đọc phản hồi của hai bên và tình trạng hóa đơn của cùng một bản đề xuất. Máy chủ đọc trong một giao dịch dưới khóa hợp đồng. Thao tác này không cấp phép chi.
 
-Chỉ dùng dữ liệu giả trên `TestServer` riêng trong môi trường `Testing` có đăng ký đủ `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI. Cấu hình mặc định và DEV không mở các đường dẫn này. Không dùng tiền thật hoặc chữ ký thật.
+Các đường dẫn này chỉ mở trong môi trường `Testing` khi fixture đăng ký `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI. Chỉ dùng dữ liệu giả trong fixture cô lập trên `TestServer` riêng hoặc Kestrel tại `127.0.0.1` trên cổng tạm. Cấu hình mặc định và DEV không mở các đường dẫn này. Không dùng tiền thật hoặc chữ ký thật.
 
 ## Yêu cầu
 
@@ -62,6 +62,8 @@ Khi đã có chứng từ chi một phần và không có lệnh đang chờ k�
 Sổ trong schema thử chỉ tính mỗi chứng từ mẫu thành công đã ghim và đối chiếu một lần, kể cả khi đổi phiên bản. Xem [các ca tính số còn lại](sample-payout-cases.md). Bộ thử không hỗ trợ phụ lục, rút phản đối hay quyết định của tòa.
 
 ### Bản 1 với sổ chi ban đầu trống
+
+Trong ca [ký mẫu qua Kestrel](sample-signing.md), sau khi trả phòng, hai bên xác nhận bản 1 trên cùng máy chủ. Fixture mô phỏng và đối soát từng khoản chi qua dịch vụ nội bộ. Sau khi chủ nhận 3.000.000 đồng và khách nhận 5.000.000 đồng, GET `review` của cả hai bên phải trả `payoutStatus = Paid` và bỏ `inFlight`. Trong `amounts`, cả `landlordRemaining` và `tenantRemaining` đều phải bằng 0.
 
 Trong [ba ca TestServer độc lập](sample-payout-cases.md#ba-ca-độc-lập-trên-bản-1), khách xác nhận trước nên `tenantConfirmed = true`, `landlordConfirmed = false` và `responseStatus = AwaitingConfirmations`. Khi chủ xác nhận, cả hai cờ đều là `true` và `responseStatus` chuyển sang `Confirmed`. GET `review` của hai bên trả cùng trạng thái chi cho cọc mẫu 8.000.000 đồng.
 

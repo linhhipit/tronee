@@ -1,14 +1,22 @@
 # Đối soát các khoản chi cọc trong bộ thử
 
-Trên TestServer riêng, hai bên đã xác nhận bản chia cọc. Bộ thử cấp thêm dữ liệu giả cho một phần được hai bên đồng ý chi riêng và đã được duyệt. Dữ liệu này chỉ áp dụng cho đúng hợp đồng, phiên bản, người nhận, mã phần và số tiền. Hai xác nhận bản chia cọc không tự tạo quyền chi riêng. Bộ thử không có phụ lục.
+Các ca này chỉ dùng dữ liệu giả trong `Testing`, trên `TestServer` riêng hoặc Kestrel tại `127.0.0.1` với cổng tạm. Không dùng DEV, tiền thật hay chữ ký thật.
+
+Hai bên đã xác nhận bản chia cọc. Bộ thử cấp thêm dữ liệu giả cho từng phần được hai bên đồng ý chi riêng và đã được duyệt. Dữ liệu này chỉ áp dụng cho đúng hợp đồng, phiên bản, người nhận, mã phần và số tiền. Hai xác nhận bản chia cọc không tự tạo quyền chi riêng. Bộ thử không có phụ lục.
 
 ## Quy tắc ghi và tra cứu
 
 - Dưới khóa hợp đồng, kiểm tra chứng từ cọc gốc, số đã nhận, các xác nhận, phản đối, hạn mức và mọi kỳ hóa đơn trước lần ghi đầu tiên và mỗi lần thử lại. Chặn nếu còn nợ, thiếu kỳ hoặc đang sửa hóa đơn. Mỗi lệnh chỉ được chi trong phạm vi còn lại của đúng người nhận.
-- [Tranh chấp hóa đơn mẫu](sample-invoice-disputes.md) đang mở chỉ chặn lệnh mới và lần thử lại của hợp đồng liên quan. Vẫn tra cứu được lệnh đã ghi. Không tự đảo hay gửi lại lệnh.
+- Trên `TestServer` có đăng ký `ISampleInvoiceDisputes`, [tranh chấp hóa đơn mẫu](sample-invoice-disputes.md) đang mở chỉ chặn lệnh mới và lần thử lại của hợp đồng liên quan. Vẫn tra cứu được lệnh đã ghi. Không tự đảo hay gửi lại lệnh.
 - Lưu mỗi lần thử trên PostgreSQL trong schema kiểm thử. Cùng mã và nội dung chỉ trả lại kết quả đã ghi. Trạng thái `Pending` hoặc `Unknown` giữ khoản đó để tra cứu. Không tạo lệnh mới hoặc thay đổi đề xuất khi chưa có kết luận.
 - Sau phản đối vẫn tra cứu lệnh cũ. Chỉ khi nguồn mô phỏng độc lập xác nhận `Failed` mới có thể xét thử lại với mã khác và kiểm tra lại điều kiện. Khi `Succeeded`, cập nhật lần thử và lưu chứng từ trong cùng giao dịch. Phí là chi phí riêng của Tronee. Không trừ phí khỏi số người nhận được.
-- [GET review](sample-proposal-review.md) phản ánh cả lịch sử đã nhận và phần đang chờ. Không gửi mã lệnh, tài khoản, phí hay chứng từ qua API. Khi mở lại host thử phải cấp lại quyết định và kết quả tra cứu mẫu độc lập.
+- [GET review](sample-proposal-review.md) phản ánh cả lịch sử đã nhận và phần đang chờ. Không gửi mã lệnh, tài khoản, phí hay chứng từ qua API. Khi khởi động lại `TestServer`, phải cấp lại quyết định và kết quả tra cứu mẫu độc lập.
+
+## Chi đủ bản 1 trên Kestrel
+
+Trong [ca bản 1](sample-payout-cases.md#tất-toán-bản-1-trên-kestrel-loopback), bộ thử giữ nguyên máy chủ, không đăng ký `ISampleInvoiceDisputes`. Dịch vụ nội bộ ghi và đối soát lần lượt 3.000.000 đồng cho chủ và 5.000.000 đồng cho khách. Sau lệnh đầu, `payoutStatus` là `PartiallyPaid`. Sau lệnh cuối thành công, cọc chuyển sang `Settled` và GET `review` của cả hai bên phải trả `Paid` mà không có `inFlight`.
+
+Các ca kiểm tra khởi động lại và lỗi đối soát chạy riêng trên `TestServer`, gồm các nhánh từ bản 6 đến bản 9 dưới đây.
 
 ## Ca kiểm trên bản 6
 
@@ -30,7 +38,7 @@ Sau khi lập bản 7 ở mức tối thiểu 500.000 đồng cho chủ, chủ l
 
 Mỗi cọc chỉ có một lệnh đang chờ. Khi lệnh 250.000 đồng cho chủ còn `Pending` hoặc `Unknown`, chặn cả lệnh cho khách. Trong [ca kiểm bản 8](sample-payout-cases.md), chỉ sau khi tra cứu xác nhận `Succeeded` cho chủ (phí 100 đồng) mới ghi lệnh 500.000 đồng cho khách (phí 200 đồng khi thành công). Tronee chịu cả hai khoản phí. Chủ còn nhận 2.250.000 đồng và khách còn nhận 3.500.000 đồng.
 
-Không được tạo lệnh mới cho phần đã thành công, kể cả khi đổi mã lần thử. Sau khi khởi động lại host thử, cấp lại dữ liệu mẫu và tra cứu từng lệnh cũ theo mã. Tra cứu lặp không thêm chứng từ hoặc tính lại phí. Không có thao tác chi qua HTTP.
+Không được tạo lệnh mới cho phần đã thành công, kể cả khi đổi mã lần thử. Sau khi khởi động lại `TestServer`, cấp lại dữ liệu mẫu và tra cứu từng lệnh cũ theo mã. Tra cứu lặp không thêm chứng từ hoặc tính lại phí. Không có thao tác chi qua HTTP.
 
 ## Tất toán bản 8 sau hai khoản trên
 
@@ -54,8 +62,10 @@ Khách phản đối khi B còn `Pending`. Tiếp tục tra cứu B đến khi x
 
 ## Thông báo tất toán mẫu
 
-Chỉ trên `TestServer` riêng trong `Testing`, khi giao dịch đối soát lệnh cuối thành công và cọc chuyển từ `Held` sang `Settled`, mỗi bên nhận đúng một thông báo `DepositSettled` (`kind` là `deposit-settled`). Chủ nhận trong `landlord`, khách nhận trong `tenant`. Tra cứu lại hoặc phát lại cùng kết quả không tạo thêm thông báo.
+Trên cả `TestServer` và Kestrel trong `Testing`, khi giao dịch đối soát lệnh cuối thành công và cọc chuyển từ `Held` sang `Settled`, mỗi bên nhận đúng một thông báo `DepositSettled` (`kind` là `deposit-settled`). Chủ nhận trong `landlord`, khách nhận trong `tenant`. Tra cứu lại hoặc phát lại cùng kết quả không tạo thêm thông báo.
 
-Hợp đồng chuyển sang `Completed` chưa đủ để phát thông báo. Không phát khi lệnh cuối còn `Pending` hoặc `Unknown`, khi lệnh `Failed` hoặc khi giao dịch bị hoàn tác. Trong nhánh chia lại, chỉ lần tất toán thành công ở bản 9 mới tạo cặp thông báo.
+Trong [ca Q15 trên Kestrel](notifications.md#kiểm-tra-hộp-thư-trên-kestrel-loopback), chủ và khách dùng token riêng để GET danh sách thông báo và GET `resolve`. Mỗi bên theo `hint.type = deposit` để đọc lại đề xuất bản 1 và `review` qua GET. Ca này không gọi `confirm-opened`. Sau khi đọc lại, cả hai thông báo vẫn có `readAt = null`.
 
-Khi [mở thông báo](notifications.md#q15--mở-đề-xuất-chia-cọc-và-bàn-giao-mẫu), dùng `hint.type` là `deposit` để đọc đề xuất hiện hành theo đúng vai trò, rồi đọc `review` của bản đó. Chỉ xác nhận đã mở sau khi hiển thị kết quả `Paid`. Cả `resolve` và `confirm-opened` đều kiểm tra lại quyền và dữ liệu sổ cọc. Nếu kiểm tra thất bại, máy chủ trả lỗi và không đánh dấu đã đọc.
+Trên `TestServer`, các ca lỗi kiểm tra thời điểm phát thông báo. Hợp đồng chuyển sang `Completed` chưa đủ để phát thông báo. Không phát khi lệnh cuối còn `Pending` hoặc `Unknown`, khi lệnh `Failed` hoặc khi giao dịch bị hoàn tác. Trong nhánh chia lại, chỉ lần tất toán thành công ở bản 9 mới tạo cặp thông báo.
+
+Trong luồng [mở thông báo](notifications.md#q15--mở-đề-xuất-chia-cọc-và-bàn-giao-mẫu) có bước xác nhận trên `TestServer`, dùng `hint.type` là `deposit` để đọc đề xuất hiện hành theo đúng vai trò, rồi đọc `review` của bản đó. Chỉ xác nhận đã mở sau khi hiển thị kết quả `Paid`. Cả `resolve` và `confirm-opened` đều kiểm tra lại quyền và dữ liệu sổ cọc. Nếu kiểm tra thất bại, máy chủ trả lỗi và không đánh dấu đã đọc.

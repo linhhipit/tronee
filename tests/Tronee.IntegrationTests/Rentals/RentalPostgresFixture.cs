@@ -147,6 +147,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
         return app;
     }
 
+    public HttpClient NewLoopbackClient() => CreateLoopbackClient(Assert.Single(apps));
+
     private static HttpClient CreateLoopbackClient(WebApplication app)
     {
         var server = app.Services.GetRequiredService<IServer>();

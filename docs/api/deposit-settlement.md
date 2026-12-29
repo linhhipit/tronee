@@ -2,13 +2,17 @@
 
 [Đối soát một phần đang chờ trong bộ thử](sample-payout-attempts.md)
 
-**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trên `TestServer` riêng trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Trên `TestServer` riêng có đủ ba dịch vụ mẫu, chủ và khách còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả khi sổ mẫu đã ghi nhận một phần cọc.
+**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất.
+
+Các API mẫu chỉ mở trong `Testing` khi bộ thử đăng ký dịch vụ tương ứng trên `TestServer` riêng hoặc Kestrel tại `127.0.0.1` với cổng tạm. Cả hai dùng dữ liệu giả và schema PostgreSQL riêng. Cấu hình mặc định và DEV không mở các API này. Không dùng tiền thật hay chữ ký thật.
+
+Khi có dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Khi đăng ký thêm `ISampleObjectionStore` bên cạnh hai dịch vụ trên, chủ và khách còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả khi sổ mẫu đã ghi nhận một phần cọc.
 
 Chỉ cần một bên phản đối, GET `confirmations` vẫn giữ hai cờ xác nhận đã ghi, còn POST `confirmations` của cả hai bên trả 409 `contract_confirmation_unavailable`, kể cả khi phát lại. Phản đối không đổi trạng thái hồ sơ hay cọc. Trước khi đăng ký lệnh cuối, hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Bản mới không kế thừa xác nhận hay phản đối.
 
 ## Khoản đã nhận và lệnh đang chờ trong bộ thử
 
-Trên `TestServer` trong `Testing` có đủ ba dịch vụ mẫu, [GET trạng thái đề xuất mẫu](sample-proposal-review.md) trả phản hồi, tình trạng hóa đơn và `payoutStatus` cho cùng một bản. Kết quả có 11 trường nền và hai trường tùy chọn độc lập. API bỏ hẳn trường không áp dụng.
+Khi có đủ ba dịch vụ mẫu trên một trong hai máy chủ, [GET trạng thái đề xuất mẫu](sample-proposal-review.md) trả phản hồi, tình trạng hóa đơn và `payoutStatus` cho cùng một bản. Kết quả có 11 trường nền và hai trường tùy chọn độc lập. API bỏ hẳn trường không áp dụng.
 
 - Chưa có chứng từ chi thành công thì `payoutStatus` là `NotStarted` và không có `amounts`. Khi đã đối chiếu chứng từ chi một phần, trạng thái là `PartiallyPaid` và `amounts` cho biết số đã nhận và còn lại của từng bên.
 - Khi lệnh mẫu ở trạng thái `Pending` hoặc `Unknown`, `inFlight` cho biết bên nhận, số tiền và trạng thái lệnh. Khoản này vẫn nằm trong số còn phải chi. Không trừ thêm hoặc hiển thị là đã chuyển.
@@ -21,7 +25,9 @@ Chủ chia **tổng cọc gốc**, kể cả phần đã nhận. Khi không có 
 
 ### Khi nào cọc mẫu đã được chi đủ?
 
-Trên [bản 8](sample-proposal-review.md#tất-toán-bản-8), bộ thử trong `Testing` dùng một chủ, một khách, chứng từ thu cọc gốc và sổ chi mẫu trong schema riêng. Cả hai bên đều đọc được GET `review`. Trạng thái cọc trong bảng là dữ liệu kiểm tra nội bộ.
+Trong [ca Kestrel trên bản 1](sample-payout-cases.md#tất-toán-bản-1-trên-kestrel-loopback), hai bên xác nhận cùng đề xuất. Bộ thử đối soát nội bộ 3.000.000 đồng cho chủ rồi 5.000.000 đồng cho khách. Trên cùng máy chủ, chủ và khách dùng quyền riêng để GET danh sách thông báo Q15, GET `resolve`, đọc lại đề xuất và GET `review`. Cả hai phải thấy `Paid`, mỗi bên còn nhận 0 đồng. Ca này không gọi `confirm-opened`, nên cả hai thông báo vẫn có `readAt = null`.
+
+Trên `TestServer`, các ca riêng kiểm tra việc đọc lại sau khi khởi động lại máy chủ và các tình huống lỗi khi chi. Với [bản 8](sample-proposal-review.md#tất-toán-bản-8), bộ thử trong `Testing` dùng một chủ, một khách, chứng từ thu cọc gốc và sổ chi mẫu trong schema riêng. Cả hai bên đều đọc được GET `review`. Trạng thái cọc trong bảng là dữ liệu kiểm tra nội bộ.
 
 | Mốc | Hợp đồng | Cọc | `payoutStatus` | Khoản còn phải chi |
 |---|---|---|---|---|
@@ -33,7 +39,7 @@ Với `sampleOnly = true`, chỉ hiển thị kết quả mô phỏng. Khi đã 
 
 ### Giới hạn của dịch vụ mẫu
 
-Khi có thêm `ISampleInvoiceDisputes`, khách đứng tên được [mở tranh chấp hóa đơn mẫu](sample-invoice-disputes.md). Admin có quyền chỉ xem danh sách. Khi đủ mọi kỳ, kể cả kỳ cuối, GET `review` ưu tiên `invoiceStatus` theo thứ tự `Disputed`, `Editing`, `Outstanding`, `Clear`. Tranh chấp đang mở chỉ chặn lệnh chi mới và lần thử lại của hợp đồng liên quan. Bộ thử vẫn tra cứu được lệnh đã ghi.
+Ca Kestrel không đăng ký `ISampleInvoiceDisputes`. Trên `TestServer` có đăng ký thêm dịch vụ này, khách đứng tên được [mở tranh chấp hóa đơn mẫu](sample-invoice-disputes.md). Admin có quyền chỉ xem danh sách. Khi đủ mọi kỳ, kể cả kỳ cuối, GET `review` ưu tiên `invoiceStatus` theo thứ tự `Disputed`, `Editing`, `Outstanding`, `Clear`. Tranh chấp đang mở chỉ chặn lệnh chi mới và lần thử lại của hợp đồng liên quan. Bộ thử vẫn tra cứu được lệnh đã ghi.
 
 HTTP mẫu không cho tạo chứng từ, ghi lệnh, duyệt chi, tra cứu kết quả lệnh hay xử lý qua Admin. Bộ thử không giải ngân thật. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
 
@@ -82,8 +88,8 @@ Lọc [HandoverApprovalTests](../../tests/Tronee.UnitTests/Contracts/HandoverApp
 
 Với PAY-27, thử riêng chủ và khách phản đối sau khi bắt đầu chi. Hồ sơ phải giữ `Completed`, cọc giữ `Disputed` khi chưa xác minh đủ. Gọi lại thao tác bắt đầu chi không phát thêm lệnh. Chỉ sau khi xác minh đủ các khoản của lệnh gốc, cọc mới chuyển sang `Completed`. Ca này chỉ kiểm mô phỏng nội bộ.
 
-Kiểm [từng khoản chi mẫu](../../tests/Tronee.UnitTests/Payments/PayoutDisputeTests.cs) bằng `--filter FullyQualifiedName~PayoutDisputeTests`. Khi có phản đối, ngừng tạo lệnh mới và giữ dữ liệu để đối soát lệnh đã gửi. Một khoản thành công không đủ để hiển thị toàn bộ đề xuất đã tất toán. Các kiểm thử đơn vị này chỉ giữ dữ liệu trong bộ nhớ. Sổ chi của TestServer dùng schema PostgreSQL riêng.
+Kiểm [từng khoản chi mẫu](../../tests/Tronee.UnitTests/Payments/PayoutDisputeTests.cs) bằng `--filter FullyQualifiedName~PayoutDisputeTests`. Khi có phản đối, ngừng tạo lệnh mới và giữ dữ liệu để đối soát lệnh đã gửi. Một khoản thành công không đủ để hiển thị toàn bộ đề xuất đã tất toán. Các kiểm thử đơn vị này chỉ giữ dữ liệu trong bộ nhớ.
 
-Trong mô phỏng nội bộ kết hợp sổ chi với bàn giao, chủ và khách đang đứng tên có thể phản đối khi lệnh đang xử lý. Mỗi bên phải nêu lý do. Hệ thống giữ thời điểm và lý do ban đầu khi nhận lại cùng yêu cầu. Mỗi lần ghi lệnh cần đọc đề xuất hiện hành dưới khóa hợp đồng. Để xác nhận đủ tiền, từng phần của chứng từ phải khớp mã phần chi, mã lần thử thành công, người nhận và số tiền trong sổ mẫu. Chưa hỗ trợ rút phản đối, khôi phục sổ sau khi khởi động lại hay tự động tra cứu nhà cung cấp.
+Trong mô phỏng nội bộ kết hợp sổ chi trong bộ nhớ với bàn giao, chủ và khách đang đứng tên có thể phản đối khi lệnh đang xử lý. Mỗi bên phải nêu lý do. Hệ thống giữ thời điểm và lý do ban đầu khi nhận lại cùng yêu cầu. Mỗi lần ghi lệnh cần đọc đề xuất hiện hành dưới khóa hợp đồng. Để xác nhận đủ tiền, từng phần của chứng từ phải khớp mã phần chi, mã lần thử thành công, người nhận và số tiền trong sổ mẫu. Chưa hỗ trợ rút phản đối, khôi phục sổ sau khi khởi động lại hay tự động tra cứu nhà cung cấp.
 
 Sau khi ghi lệnh đầu tiên, đề xuất mẫu chỉ nhận các lệnh tiếp theo từ cùng sổ. Mở một sổ trống khác cho đề xuất đang xử lý sẽ bị chặn. Đối soát vẫn phải dùng sổ ban đầu. Khi lưu bền cần bảo toàn liên kết này cùng định danh giao dịch qua từng lần khởi động.

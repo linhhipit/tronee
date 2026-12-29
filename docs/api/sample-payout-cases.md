@@ -2,6 +2,16 @@
 
 Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md) chỉ dùng dữ liệu giả. [GET review](sample-proposal-review.md) trả `NotStarted` khi chưa có chứng từ chi thành công, `PartiallyPaid` khi mới chi một phần và `Paid` khi đã đối soát đủ cọc mẫu. Bộ thử hiện kiểm mức tối thiểu, số dư, phát lại và đổi bản. Các ca liên quan đến phụ lục, lệnh chi thật, quyết định có hiệu lực và duyệt của Admin là yêu cầu cho các bước sau.
 
+## Tất toán bản 1 trên Kestrel loopback
+
+Tiếp tục [ca trả phòng mẫu](sample-return.md) trên cùng máy chủ Kestrel `Testing` tại `127.0.0.1` với cổng tạm. Giữ nguyên hợp đồng và khoản cọc `Held` 8.000.000 đồng. Không khởi động lại máy chủ hay chuyển sang TestServer.
+
+1. Chủ lập đề xuất bản 1 qua HTTP với tổng quyền hưởng của chủ là 3.000.000 đồng và của khách là 5.000.000 đồng. Khách và chủ xác nhận cùng bản 1 qua HTTP.
+2. Với từng phần chi, bộ thử cung cấp bằng chứng đồng ý của hai bên và phê duyệt mẫu riêng. Dịch vụ nội bộ ghi và đối soát lần lượt hai lệnh với nguồn mô phỏng. Lệnh cho chủ thành công với phí 0 đồng, trạng thái chi là `PartiallyPaid`. Lệnh cho khách thành công với phí 0 đồng, trạng thái chi chuyển sang `Paid`. Cả hai bên còn nhận 0 đồng, cọc chuyển sang `Settled` và hợp đồng ở `Completed`.
+3. [Kiểm tra hộp thư của chủ và khách](notifications.md#kiểm-tra-hộp-thư-trên-kestrel-loopback) bằng GET danh sách và GET `resolve`. Giữ cả hai thông báo tất toán ở trạng thái chưa đọc.
+
+Không mở API duyệt hay chi tiền, không kết nối nhà cung cấp, không ký hay chuyển tiền thật.
+
 ## Ca kiểm trên TestServer với cọc 8.000.000 đồng
 
 ### Ba ca độc lập trên bản 1

@@ -9,8 +9,10 @@ public sealed partial class SampleDepositCheckoutTests
     public async Task SampleCheckoutAndSignaturesShareOneLoopbackHost()
     {
         var fund = new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid());
-        await using var fixture = await StartAsync(fund, loopback: true, sampleCash: true, loopbackSigning: true);
+        var payout = new LoopbackPayout();
+        await using var fixture = await StartAsync(fund, loopback: true, sampleCash: true, payout: payout);
         var sample = await ObserveCheckoutAsync(fixture, fund);
+        payout.Bind(sample);
         var id = sample.Key.DepositId;
         await CreateSampleLinkAsync(fixture);
 
@@ -39,7 +41,8 @@ public sealed partial class SampleDepositCheckoutTests
         await ActivateAsync(fixture, sample);
         await IssueFirstInvoiceAsync(fixture, sample);
         await IssueRemainingInvoicesAsync(fixture, sample, checkEarlyReturnOnSeparateHost: false);
-        await CheckLoopbackReturnAsync(fixture, sample);
+        var (ownerToken, tenantToken) = await CheckLoopbackReturnAsync(fixture, sample);
         await CheckReturnAvailabilityAsync(fixture, sample);
+        await payout.CheckAsync(fixture, ownerToken, tenantToken);
     }
 }

@@ -3,7 +3,7 @@ using Tronee.Api.Features.Contracts;
 
 namespace Tronee.IntegrationTests.Rentals;
 
-// Registered only on the proposal TestServer. The inbox checks the same target again before marking it read.
+// Registered only by the private proposal fixtures. The inbox checks the same target again before marking it read.
 internal sealed class SampleProposalTargets(IEnumerable<INotificationTargetSource> sources,
     ContractQueries queries, SampleProposalStore proposals) : INotificationTargetAccess
 {
