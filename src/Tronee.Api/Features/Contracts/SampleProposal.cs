@@ -11,3 +11,13 @@ internal interface ISampleProposalStore
 }
 
 internal sealed record SampleDepositProposed(Guid RentalRequestId, Guid ProposalId) : ContractEvent(RentalRequestId);
+
+internal sealed record SampleConfirmationInput(Guid RequestId, int ExpectedRevision);
+internal sealed record SampleConfirmationView(Guid ContractId, Guid ProposalId, int Revision,
+    bool LandlordConfirmed, bool TenantConfirmed, bool SampleOnly);
+
+internal interface ISampleConfirmationStore
+{
+    Task<SampleConfirmationView?> ConfirmAsync(Guid id, Guid proposalId, Guid actor, ContractSide side,
+        SampleConfirmationInput? input, CancellationToken token);
+}
