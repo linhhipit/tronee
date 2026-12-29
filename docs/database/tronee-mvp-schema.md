@@ -588,9 +588,9 @@ Nội quy ban đầu lấy từ `RentalRequests.RulesTextSnapshot`. File ký gi�
 | `Status` | `varchar(30)` | Vòng đời nghiệp vụ của phụ lục, khác trạng thái phiên và chữ ký từng bên. |
 | `CreatedAt` | `timestamptz` | Mốc tạo phụ lục/bản nháp để truy vết và sắp xếp. |
 
-Giá trị `Status` đang đề xuất: `Draft`, `PendingSignatures`, `Signed`, `Applied`, `Cancelled`. Không có `PartiallySigned`: tính từ `ContractSignatures`. `EffectiveDate` phải xác định trước khi phát hành ký. Không có `SigningDeadlineAt` ở phụ lục lúc này: hạn của hợp đồng gốc phục vụ quy tắc xử lý cọc, còn phụ lục chưa có hậu quả nghiệp vụ theo thời hạn ký. Phiên provider có thể hết hạn kỹ thuật; khi đó tạo phiên mới cho cùng nội dung nếu còn hợp lệ, không mặc định làm phụ lục hết hạn. Nếu một bên từ chối, cần chốt cách hiển thị/lưu lý do trước khi quyết định có thêm `Rejected` hoặc bảng sự kiện.
+Vòng đời đề xuất gồm `Draft`, `PendingSignatures`, `AwaitingDocument`, `Signed`, `Applied`, `Expired`, `Cancelled`, `Withdrawn`, `Declined`, `Conflict`. Suy ra chữ ký từng bên từ `ContractSignatures`. Với chuyển giao, bắt buộc có `EffectiveDate` khi tạo. Hạn ký loại trừ là 00:00 giờ Việt Nam ngày kế tiếp. Xét thời điểm ký thật, không dựa vào giờ nhận thông báo. Nếu hết ngày vẫn thiếu chữ ký thì chuyển `Expired`, không sửa hợp đồng hoặc cọc. Hết hạn kỹ thuật của một phiên không thay hạn ký nghiệp vụ. Giữ lịch sử và tạo phụ lục mới nếu cần.
 
-Không thêm `AppendixType` khi một phụ lục có thể đồng thời đổi nhiều điều khoản; loại thay đổi và tập người phải ký phải suy ra từ chi tiết có cấu trúc. Không thêm `AppendixNumber` nếu mã `Id`/số sinh khi lập PDF đủ để nhận diện; nếu pháp lý/sản phẩm cần số thứ tự hiển thị ổn định, đánh giá riêng. Không lặp `SignedAt`, `SigningSessionId`, `OriginalFileId` hoặc `FullySignedFileId` trên bảng này; truy qua các bảng đã chốt. Không thêm `UpdatedAt`, `AppliedAt`, `StatusReason` khi chưa có luồng cụ thể đòi hỏi chúng.
+Không thêm `AppendixType` khi một phụ lục có thể đồng thời đổi nhiều điều khoản ngoài chuyển giao; loại thay đổi và tập người phải ký phải suy ra từ chi tiết có cấu trúc. Không thêm `AppendixNumber` nếu mã `Id`/số sinh khi lập PDF đủ để nhận diện; nếu pháp lý/sản phẩm cần số thứ tự hiển thị ổn định, đánh giá riêng. Không lặp `SignedAt`, `SigningSessionId`, `OriginalFileId` hoặc `FullySignedFileId` trên bảng này; truy qua các bảng đã chốt. Không thêm `UpdatedAt`, `AppliedAt`, `StatusReason` khi chưa có luồng cụ thể đòi hỏi chúng.
 
 ### `ContractAppendixChanges` dùng JSONB có kiểm soát — 5 field đã chốt
 
@@ -616,7 +616,7 @@ Không cho cả hai value cùng null hoặc giống nhau. Giá trị scalar có 
 | `PaymentDay` | JSON integer, ví dụ `5` | Trong khoảng 2–28 (D57-188). Hợp đồng đã ký với ngày 1 giữ nguyên nếu phụ lục không đổi trường này. |
 | `EndDate` | JSON string ISO date, ví dụ `"2027-12-31"` | Parse thành date; sau `StartDate`; kiểm tra lịch thuê. |
 | `OccupantCount` | JSON integer | `> 0`, không vượt sức chứa; không suy ra danh tính từng người ở. |
-| `PrimaryTenant` | JSON UUID string | FK user được BE xác minh tồn tại/đủ điều kiện; người mới phải ký phụ lục chuyển giao. |
+| `PrimaryTenant` | Mỗi giá trị là một chuỗi UUID JSON, lần lượt là người thuê cũ và mới | Khác nhau, đủ điều kiện, chỉ một thay đổi trong phụ lục chuyển giao mới. Không kèm điều chỉnh điều khoản, danh sách nợ hoặc lệnh chia cọc. |
 
 `OldValue` và `NewValue` có cùng schema theo key khi cả hai có giá trị. SQL `NULL` có nghĩa không tồn tại ở thao tác thêm/xóa; không cho JSON literal `null` để tránh hai cách biểu diễn. DB đặt CHECK cho `ChangeKey` hợp lệ, ít nhất một value có mặt và hai value không bằng nhau; kiểm tra kiểu/range/FK cụ thể ở BE. Khi key được đổi cấu trúc trong tương lai, tạo phiên bản key/schema mới hoặc migration dữ liệu có kiểm soát, không âm thầm diễn giải lại lịch sử cũ.
 
@@ -689,7 +689,14 @@ PK `(SigningSessionId, SignerParty)` bảo đảm mỗi vai trò ký tối đa m
 - Phụ lục thông thường giữa người thuê đang đứng tên và người cho thuê: `Tenant` và `Landlord`.
 - Phụ lục chuyển giao: `Tenant` (người thuê chuyển giao), `IncomingTenant` (người nhận) và `Landlord` (ba chữ ký). Không ký lại hợp đồng gốc.
 
-`ContractSigningSessions` trỏ tới đúng file được phát hành; `ContractFiles` xác định tài liệu là hợp đồng gốc hay phụ lục. Tập người phải ký được xác định từ loại tài liệu và điều khoản phụ lục. Sau khi phụ lục chuyển giao có đủ chữ ký và đến ngày hiệu lực, mới cập nhật `RentalContracts.PrimaryTenantUserId` theo điều khoản chuyển giao; xử lý cọc, nợ và quyền liên quan theo thỏa thuận, không suy ra từ việc đổi FK.
+`ContractSigningSessions` trỏ tới đúng file được phát hành; `ContractFiles` xác định tài liệu là hợp đồng gốc hay phụ lục. Tập người phải ký được xác định từ loại tài liệu và điều khoản phụ lục.
+
+#### Điều kiện chuyển giao Q11
+
+- Lưu bất biến phiên bản nội dung ba bên xác nhận, gồm ngày hiệu lực, kỳ cuối của A, kỳ đầu của B, toàn bộ quyền hưởng cọc sang B và cảnh báo hóa đơn A có thể làm chậm trả cọc. Gắn đủ ba chữ ký với chính tài liệu này. Không ghi khoản tự thỏa thuận giữa A và B thành công nợ Tronee.
+- Khi tạo và trước chữ ký cuối, khóa theo hợp đồng và đọc lại các kỳ đã kết thúc, hóa đơn còn hiệu lực, phiên sửa và trạng thái đối soát. Không thiếu kỳ, không còn phiên sửa, không còn đối soát và mọi hóa đơn còn hiệu lực phải là `Paid` hoặc `NoPaymentRequired`. Không coi bản hủy là đã lập đủ. Chống phát sinh thay đổi xen giữa kiểm tra và ghi.
+- Chỉ áp dụng đúng một lần khi đủ chữ ký hợp lệ và tới ngày hiệu lực. Đối chiếu người cũ, ghi lịch sử người đứng hợp đồng và quyền hưởng cọc cùng lần cập nhật `PrimaryTenantUserId`. Tính ranh giới trách nhiệm theo 00:00 giờ Việt Nam. Giữ nguyên bản ghi thu cọc, số dư, giá, ngày kết thúc và hạn thanh toán. Không phát sinh chi cho A, thu thêm B hoặc sửa hóa đơn A.
+- Dữ liệu phân bổ nợ hoặc chia cọc theo chuyển giao cũ chỉ phục vụ bảo toàn chứng cứ và rà soát tương thích. Dừng sử dụng cho nghiệp vụ mới. Không xóa hoặc diễn giải lại dữ liệu cũ. Báo PO trước khi xóa mã hay dữ liệu.
 
 Thông tin provider, trạng thái phiên, mã envelope, callback, chứng cứ/biên bản ký và khả năng truy xuất sau khi phiên hết hạn thuộc thiết kế phiên ký hoặc storage chứng cứ sẽ phân tích riêng. Nếu provider thực tế cần định danh từng participant để đối soát callback, đánh giá bổ sung khi tích hợp, không suy đoán field lúc này.
 
@@ -733,7 +740,7 @@ Nguồn mẫu hợp đồng (tài liệu tham chiếu gốc: `contract-template-
 | `Id` | `uuid` PK | Khóa cho các dòng và giao dịch thanh toán sau này; nếu thiếu không có tham chiếu ổn định. |
 | `InvoiceNumber` | `varchar(50)` NOT NULL, UNIQUE | Mã hóa đơn được cấp khi tạo và phát hành. |
 | `RentalContractId` | `uuid` NOT NULL FK → `RentalContracts.RentalRequestId` | Biết hợp đồng bị tính tiền, tài sản và quyền xem; nếu chỉ gắn phòng thì không hỗ trợ Nhà nguyên căn. |
-| `BillToUserId` | `uuid` NOT NULL FK → `AuthUsers.Id` | Người chịu nghĩa vụ tại lúc phát hành; nếu chỉ đọc `RentalContracts.PrimaryTenantUserId` hiện hành, phụ lục chuyển giao làm hóa đơn cũ hiện sai người. |
+| `BillToUserId` | `uuid` NOT NULL FK → `AuthUsers.Id` | Người đứng hợp đồng ở ngày cuối thuộc kỳ tính tiền theo lịch sử Q11. Giữ bất biến qua phát hành muộn và sửa. Không lấy người thuê hiện tại để suy ra người trả của kỳ cũ. |
 | `BillingMonth` | `date` NOT NULL, ngày luôn là 1 | Lưu tháng được tính dưới dạng ngày chuẩn, ví dụ `2027-04-01`; API/FE hiển thị `04/2027`. Dùng lọc/sắp xếp/chống phát trùng, không cần chuỗi `MM/YYYY`. |
 | `DueDate` | `date` NULL | Hạn thanh toán của hóa đơn cần thanh toán. Có thể null nếu tổng tiền bằng 0. |
 | `Status` | `varchar(20)` NOT NULL | `Unpaid`, `Paid`, `Cancelled` hoặc `NoPaymentRequired` (**Không cần thanh toán**); thể hiện nghĩa vụ thanh toán và vòng đời của chứng từ. |
@@ -756,10 +763,10 @@ Nguồn mẫu hợp đồng (tài liệu tham chiếu gốc: `contract-template-
 - Phát hành bản sửa của hóa đơn `Unpaid` tính lại `DueDate` theo ngày phát hành bản sửa. Mỗi bản phát hành phải lưu bền thời điểm, người phát hành và hạn thanh toán của bản đó, để đối chiếu hạn cũ (INV-17, D57-187). Các giá trị này nằm ở `InvoiceRevisions`.
 - `Unpaid → Không cần thanh toán`: khi bản sửa đưa tổng về 0. Khóa nội dung, `DueDate` thành null, không ghi `PaidAt`, không tạo giao dịch hay nguồn doanh thu. Hạn cũ vẫn được lưu theo bản phát hành trước. Bản sửa có tổng âm bị từ chối và hóa đơn giữ nguyên (BILL-04, D57-188).
 - `Unpaid → Cancelled`: chỉ cho hủy hóa đơn chưa nhận tiền hợp lệ, giữ mã, `IssuedAt`, `DueDate` và mọi dòng cũ; `CancelledAt` và `CancellationReason` bắt buộc. Tạo hóa đơn thay thế với mã mới. `Cancelled` là trạng thái kết thúc.
-- Mỗi `(RentalContractId, BillToUserId, BillingMonth)` có tối đa một hóa đơn chưa hủy, chặn bằng unique index một phần. Một hợp đồng có thể có hai `BillToUserId` trong cùng tháng do phụ lục chuyển giao; các dòng phải chia khoảng trong tháng theo nghĩa vụ mỗi bên. Không đặt unique chỉ trên `(RentalContractId, BillingMonth)`.
-- Mọi hóa đơn có `IssuedAt` và `InvoiceNumber`. Hóa đơn `Unpaid`, `Paid` và `Cancelled` có `DueDate`. Hóa đơn `Cancelled` có `CancelledAt` và `CancellationReason`. Chỉ `Paid` có `PaidAt`. Tổng tiền lấy từ các dòng hóa đơn. Quá hạn suy từ `DueDate < today AND Status = Unpaid`.
+- Mỗi `(RentalContractId, BillingMonth)` có tối đa một hóa đơn còn hiệu lực. Khóa duy nhất có điều kiện `WHERE "Status" <> 'Cancelled'` không chứa `BillToUserId`. Trước khi đổi khóa vật lý phải kiểm các nhóm trùng và lịch sử người trả, dừng để tra soát nếu có xung đột. Không tự gộp, hủy hay xóa chứng từ. Với kỳ có ngày kết thúc loại trừ, dùng ngày liền trước mốc kết thúc kỳ để xác định người trả. Chuyển giao không tách dòng theo người hay kết thúc kỳ sớm.
+- Mọi hóa đơn có `IssuedAt` và `InvoiceNumber`. Hóa đơn `Unpaid`, `Paid` và `Cancelled` có `DueDate`. Hóa đơn `Cancelled` có `CancelledAt` và `CancellationReason`. Chỉ `Paid` có `PaidAt`. Tổng tiền lấy từ các dòng hóa đơn. Chỉ báo quá hạn khi `DueDate < today AND Status = Unpaid` và không còn chờ đối soát. Giữ ngày hạn gốc.
 
-Quyền xem theo nghĩa vụ, quan hệ hợp đồng và chứng cứ lịch sử. `BillToUserId` của hóa đơn đã phát hành giữ người trả gốc qua chuyển giao. `ContractOccupants` ghi nhận cư trú và không tự cấp quyền xem tài chính. Nếu phụ lục chuyển giao ghi rõ và được ký theo Q11, người mới chỉ xem khoản được phân bổ cho mình, quyền đối với hóa đơn gốc cần căn cứ riêng. Xem [quyền xem và lịch sử hóa đơn](../business-flow.md#quyền-xem-và-lịch-sử-hóa-đơn) (D57-151).
+Người thuê chỉ được xem hóa đơn mang `BillToUserId` của mình. Chủ trọ xem trong phạm vi quản lý. Kiểm danh sách, chi tiết, tệp và thông báo theo cùng điều kiện. Không cấp quyền theo cư trú, quyền hưởng cọc hoặc người thuê hiện tại. Xem [quyền xem hóa đơn](../business-flow.md#quyền-xem-và-lịch-sử-hóa-đơn).
 
 ### `InvoiceRevisions` — 5 field
 
@@ -976,6 +983,12 @@ Tiền thuê và dịch vụ đi từ người thuê vào ngân hàng chủ tr�
 - Khi công nhận giao dịch, khóa nghĩa vụ và kiểm tra nguyên tử giao dịch thuộc yêu cầu, đúng tài khoản, chiều vào, đủ tiền và đáp ứng điều kiện thời hạn. Hoàn tất ghi nhận và cập nhật trạng thái nghĩa vụ cùng transaction. Giao dịch đã được công nhận phải duy nhất và giữ lịch sử. Webhook trùng dùng cùng định danh giao dịch. Chỉ cần inbox `ProviderEvents` nếu xác nhận webhook trước khi ghi nghiệp vụ hoặc cần phát lại độc lập. Nếu xử lý đồng bộ, chỉ ACK sau commit và phải có cơ chế chủ động truy vấn bù sự kiện mất.
 - `AccountNumberFingerprint` chỉ cần khi có quy tắc bắt buộc kiểm tra trùng tài khoản bằng khóa đối chiếu. `CredentialRef` và `Purpose` chỉ thêm khi có bí mật riêng theo kết nối hoặc cần cấu hình quyền nhiều mục đích trên cùng tài khoản. `BankReference`/nội dung chuyển cần lưu phần thực sự dùng để ghép và đối soát theo hợp đồng tích hợp. Tránh hai bản sao của cùng thông tin tài khoản đích. `DestinationBankAccountId` trên lần chi đã đủ nếu bản ghi tài khoản bất biến và được lưu trong suốt thời hạn tra soát.
 - Cọc MVP có thể đối soát từ giao dịch được công nhận và các khoản phân bổ/chi còn hiệu lực. Khóa dòng cọc khi duyệt để tổng đã chi và đã dành chi không vượt tiền được phép giải ngân. Chỉ cho một lần chi đang xử lý hoặc chưa rõ kết quả cho mỗi phần. Lỗi cuối cho thử lại cùng nghĩa vụ. Dùng tra cứu mã cũ khi timeout. Chỉ tất toán sau khi mọi phần được xác nhận thành công. Ba bảng sổ kép chỉ xem xét khi cần đối soát quỹ và phí ngân hàng trong hệ thống, hạch toán nhiều tài khoản hoặc hỗ trợ các điều chỉnh mà sổ chi tiết hiện tại không biểu diễn được.
+
+**Dữ liệu cần bảo toàn cho PAY-13 và PAY-20/21** (thiết kế đích, chưa phải migration triển khai).
+
+- Theo từng hồ sơ và phiên bản, giữ tổng quyền hưởng mỗi bên, xác nhận, căn cứ của cơ quan có thẩm quyền nếu có, lệnh đã đối soát và phần đang chờ. Khóa cọc, kiểm toàn bộ hóa đơn hợp đồng trước chi riêng, trừ mỗi khoản đã chi đúng một lần. Từ chối quyền hưởng dưới số đã nhận, trả số tối thiểu từng bên. Lưu phản đối kèm bên, lý do, thời điểm và hóa đơn hoặc lệnh liên quan. Chặn lệnh mới có liên quan trong khi tra cứu, không đánh dấu tất toán phần chưa chi.
+- Giữ mã sự kiện riêng với cặp kết nối và mã giao dịch. Lưu nguồn, lần phát hiện đầu, các báo lặp và mâu thuẫn, giờ ghi có, xác minh và tiếp nhận độc lập đủ độ chính xác, liên kết QR và phiên bản hóa đơn, bằng chứng tra cứu và kết luận. Không xóa chứng cứ khi rút yêu cầu thuê. Theo dõi chờ theo từng giao dịch liên quan, không để kết luận một khoản gỡ chặn khoản khác. Tạo việc Admin P0 một lần khi quá 24 giờ chưa kết luận, không tự gỡ.
+- Tách biên nhận tất toán đầu tiên khỏi khoản chuyển thừa và khoản thiếu đã xác minh. Khoản thừa lưu người phải hoàn là chủ trọ, thông báo hai bên và xác nhận hoàn. Không nhân hoa hồng. Với tiền cọc thực nhận sau khi rút, Admin hoàn theo PAY-07.
 - Với ngoại lệ cọc, `AdminAuditEvents` ghi người duyệt, thời điểm và căn cứ, tham chiếu hồ sơ hoặc quyết định có khoản chi đã duyệt. Ghi audit cùng transaction của quyết định quản trị (D57-149). [Luồng Admin xử lý cọc](../business-flow.md#admin-xử-lý-ngoại-lệ-tiền-cọc).
 - Tronee chịu phí lệnh chi cọc trong MVP. `DepositPayouts.Amount` là số tiền đã duyệt người nhận được hưởng. Đối soát phí riêng theo từng lệnh chi, giữ nguyên số tiền đã duyệt và số dư tiền cọc. Cách lấy dữ liệu phí phụ thuộc đặc tả provider.
 - Khoản đến muộn, trùng hoặc sai số tiền vẫn là tiền thật. Nếu hoàn tự động, cần căn cứ trỏ tới đúng giao dịch thu bất thường và giới hạn hoàn theo giao dịch đó. Không lấy hạn mức từ khoản cọc hợp lệ.
