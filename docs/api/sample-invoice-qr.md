@@ -33,6 +33,8 @@ Khi giữ chỗ thành công, HTTP 200 trả đúng sáu trường. Ví dụ v�
 
 Nếu mất phản hồi, khách đứng tên gửi lại đúng mã hóa đơn và phiên bản đã giữ chỗ. Máy chủ trả HTTP 200 với cùng `paymentRequestId`, không tạo thêm yêu cầu. Trong thời gian giữ chỗ, máy chủ chặn sửa hóa đơn, hủy hóa đơn và [xác nhận thu tiền mặt mẫu](sample-cash.md).
 
+Trong [ca chuyển khoản mẫu](sample-invoice-transfer.md), báo có ở mức `Candidate` chưa được xác minh và không có giá trị biên nhận. Hóa đơn vẫn là `Unpaid` và `paidAt` vẫn là `null`. Khi xác minh khớp và lưu thành công, hóa đơn chuyển sang `Paid`. `PaidAt` ghi thời điểm ghi có, còn thông báo `PaymentResult` ghi thời điểm xác minh, có thể muộn hơn.
+
 ## Lỗi
 
 | HTTP | Khi nào |

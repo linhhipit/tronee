@@ -31,7 +31,9 @@ Ví dụ phản hồi HTTP 200 cho hóa đơn `8ac069cc-f3e2-4477-a1ea-59c7b5957
 }
 ```
 
-Máy chủ ghi `Paid` cùng thời điểm xác nhận `paidAt` theo UTC, giữ nguyên phiên bản và các dòng hóa đơn. Gửi lại cùng yêu cầu cho phiên bản đã xác nhận mẫu trả HTTP 200 với cùng biên nhận, kể cả `paidAt`. Phiên bản cũ vẫn bị từ chối dù hóa đơn đã trả.
+Máy chủ ghi `Paid` cùng thời điểm xác nhận `paidAt` theo UTC, giữ nguyên phiên bản và các dòng hóa đơn. Khi gửi lại cùng yêu cầu cho phiên bản đã xác nhận bằng tiền mặt mẫu, máy chủ trả HTTP 200 với cùng biên nhận, kể cả `paidAt`. Phiên bản cũ vẫn bị từ chối dù hóa đơn đã trả.
+
+Trong [ca chuyển khoản mẫu](sample-invoice-transfer.md), báo có `Candidate` không có giá trị biên nhận. Sau khi xác minh thành công, `PaidAt` là thời điểm ghi có và `PaymentResult` là thông báo tại thời điểm xác minh. Dù mã hóa đơn và phiên bản trùng khớp, máy chủ không trả lại biên nhận tiền mặt cho hóa đơn đã `Paid` bằng chuyển khoản.
 
 Khi mất phản hồi, đọc lại chi tiết bằng cùng tài khoản. Nếu cần gửi lại, chỉ dùng đúng mã và phiên bản ban đầu. Khi chưa rõ kết quả, không yêu cầu khách giao tiền lần nữa.
 
