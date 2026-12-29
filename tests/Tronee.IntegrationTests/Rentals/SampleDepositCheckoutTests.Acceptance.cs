@@ -50,6 +50,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.All(results, result => Assert.Equal(new RentalResult(RentalOutcome.Held, id), result));
         Assert.Equal(session, await CheckRowsAsync(true));
         await CheckViewsAsync(session);
+        await CompleteSigningAsync(fixture, sample, session);
 
         async Task<WebApplication> StartHostAsync()
         {

@@ -24,7 +24,7 @@ Ca [SampleAcceptanceCommitsWithContractAndReplaysAfterRestart](../../tests/Trone
 
 - Sai `EvidenceId` phải trả `ReconciliationUnavailable` nội bộ. Khi bộ thử ném lỗi sau khi lưu phiên ký nhưng trước commit, GET phải trả `PendingPayment`. Yêu cầu thanh toán và giao dịch gốc vẫn còn. Không có liên kết nhận tiền, hợp đồng, tệp, phiên, `DepositReconciled` hay `ContractReady`.
 - Thử lại với chứng cứ đúng và mỗi lần đối soát sau khởi động lại phải trả `Held`. Chỉ có một liên kết, một hợp đồng, một tệp, một phiên, một thông báo `DepositReconciled` và hai `ContractReady`. ID yêu cầu thanh toán, giao dịch và phiên ký phải giữ nguyên.
-- Ca này dừng trước khi ký, không kiểm tra khôi phục toàn bộ hệ thống. [Ca ký mẫu](sample-signing.md) bắt đầu riêng từ cọc đã giữ.
+- Sau phát lại, bộ thử dùng chính phiên đó cho [hai POST ký mẫu](sample-signing.md). Khi chưa có bản cuối, phiên vẫn ở `Finalizing`. Sau đối soát với hai xác nhận và bản cuối mẫu, cả hai bên phải đọc được `Completed`. Đây là kiểm thử khởi động lại máy chủ đối soát, chưa kiểm khôi phục toàn bộ hệ thống.
 
 ## Ví dụ GET khoản cọc
 

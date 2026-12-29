@@ -32,14 +32,20 @@ public sealed partial class SampleDepositCheckoutTests
         using var client = app.GetTestClient();
 
         var original = await fixture.QueryAsync(async db => (await db.Set<ContractFileRow>().SingleAsync()).ToDocument());
+        // Anchor simulated receipts to the fixture clock independently of the rows being checked.
+        var firstAt = sample.Time.AddMinutes(1);
+        var secondAt = firstAt.AddMinutes(1);
+        fixture.Clock.Now = firstAt;
         await SignAsync(landlord, sample.Owner.Token, "AwaitingSignatures");
-        fixture.Clock.Now = fixture.Clock.Now.AddMinutes(1);
+        fixture.Clock.Now = secondAt;
         var both = await SignAsync(tenant, sample.Tenant.Token, "Finalizing");
         var signatures = await fixture.QueryAsync(db => db.Set<ContractSignatureRow>().ToListAsync());
         Assert.Equal([(SignerParty.Tenant, sample.Tenant.Id), (SignerParty.Landlord, sample.Owner.Id)],
             signatures.Select(s => (s.SignerParty, s.SignerUserId)).Order());
         Assert.All(signatures, s => Assert.Equal(sessionId, s.SigningSessionId));
-        var receipts = signatures.Select(s => new SimulatedSignature(s.SignerUserId, s.SignedAt)).ToArray();
+        Assert.Equal(firstAt, signatures.Single(s => s.SignerParty == SignerParty.Landlord).SignedAt);
+        Assert.Equal(secondAt, signatures.Single(s => s.SignerParty == SignerParty.Tenant).SignedAt);
+        SimulatedSignature[] receipts = [new(sample.Owner.Id, firstAt), new(sample.Tenant.Id, secondAt)];
         Assert.Equal(SigningStage.Finalizing, (await ReconcileAsync(null)).Stage);
 
         var fileId = Guid.NewGuid();
