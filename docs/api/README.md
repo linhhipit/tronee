@@ -12,7 +12,7 @@ Khi gửi yêu cầu thuê, tạo hoặc hủy phụ lục, phát hành hoặc t
 
 ## 1. Yêu cầu thuê
 
-[Chạy ca tự động từ yêu cầu thuê đến ký mẫu trên PostgreSQL riêng](sample-deposit-confirmation.md#chạy-lại-trên-máy-thử).
+[Chạy ca tự động từ yêu cầu thuê đến ghi nhận trả phòng mẫu trên PostgreSQL riêng](sample-deposit-confirmation.md#chạy-lại-trên-máy-thử).
 
 Ký hiệu T là `/api/rental-requests` cho Tenant, L là `/api/landlord/rental-requests` cho Landlord quản lý nơi thuê. Thay T hoặc L bằng đường dẫn đầy đủ.
 
@@ -125,7 +125,7 @@ Phản hồi tạo và GET chi tiết dùng changes dạng mảng. Ví dụ sau 
 
 Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined và Conflict. Sai định dạng nội dung có thể trả 415 contract_invalid_content_type.
 
-Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Chỉ máy chủ kiểm thử được cấu hình riêng có POST ký mẫu. Chưa mở ký thật, chuyển giao hoặc ghi bàn giao trên HTTP.
+Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Máy chủ Testing có đăng ký riêng hỗ trợ POST ký mẫu và [ghi nhận giờ trả phòng mẫu](sample-return.md). Chưa mở ký thật, chuyển giao hoặc gửi đề xuất cọc qua HTTP.
 
 ## 3. Hóa đơn
 
@@ -208,7 +208,7 @@ Ví dụ lỗi. Khi phát hành hoặc lưu bản sửa thiếu dữ liệu, 422
 {"status":409,"code":"invoice_revision_conflict","title":"Phiên bản hóa đơn đã thay đổi. Vui lòng tải lại."}
 ```
 
-Trạng thái Unpaid, NoPaymentRequired, Cancelled, Paid. Paid chưa mở ghi ở PostgreSQL. Các mã 401 invoice_sign_in_required, 403 invoice_action_forbidden, 415 invoice_invalid_content_type và 400 invoice_invalid_request dùng chung. Chưa công bố API thu, biên nhận và hoàn tiền. Không dùng trạng thái giao diện làm bằng chứng thanh toán.
+Trạng thái Unpaid, NoPaymentRequired, Cancelled, Paid. Schema PostgreSQL mặc định chưa cho ghi Paid. Bộ thử dùng schema riêng để [xác nhận tiền mặt mẫu](sample-cash.md). Các mã 401 invoice_sign_in_required, 403 invoice_action_forbidden, 415 invoice_invalid_content_type và 400 invoice_invalid_request dùng chung. Chưa mở API thu tiền thật, biên nhận và hoàn tiền. Không dùng trạng thái giao diện làm bằng chứng thanh toán.
 
 ## Trả phòng
 
