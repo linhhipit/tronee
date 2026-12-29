@@ -157,6 +157,9 @@ Bộ thử lấy `total` từ GET của khách đứng tên, đối chiếu vớ
 
 Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Ngay sau hai kịch bản mô phỏng, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`. Bộ thử tiếp tục bằng [POST xác nhận tiền mặt mẫu](sample-cash.md) trong schema thử riêng. Chỉ sau khi POST này thành công, cả hai GET mới trả `Paid`.
 
+Tách biệt với mô phỏng trong bộ nhớ, [POST giữ chỗ cho yêu cầu QR mẫu](sample-invoice-qr.md) chỉ mở trên `TestServer` trong `Testing` khi đăng ký `ISampleInvoiceQr` qua DI.
+Sổ PostgreSQL thử ghi `Reserved` cho yêu cầu của khách đứng tên. Thao tác này không tạo mã QR, không thu tiền và không chuyển hóa đơn sang `Paid`.
+
 ## Sửa, bỏ sửa và hủy
 
 **Mở hoặc lấy lại phiên** bằng `POST /api/landlord/invoices/{id}/edit` với `{"revision":1}`. Lấy phiên bản đang xem từ chi tiết. Chỉ phản hồi mở phiên trả `editToken`. Giữ mã trong phiên làm việc, tránh ghi mã vào log. Nếu tải lại trang khi đang sửa, gọi lại thao tác mở với phiên bản hiện tại để lấy mã.
