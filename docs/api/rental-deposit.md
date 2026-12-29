@@ -4,7 +4,7 @@ Sau khi gửi yêu cầu bằng `POST /api/rental-requests`, dùng trường `id
 
 ## GET /api/rental-requests/{id:guid}/deposit
 
-Chỉ tài khoản có quyền Tenant đã đăng nhập và là người gửi yêu cầu. Dùng Bearer token như khi xem yêu cầu. Không gửi body, số tiền, ID người thuê hay thông tin ngân hàng. Dữ liệu riêng tư, không lưu vào bộ nhớ đệm dùng chung.
+Chỉ tài khoản có quyền Tenant đã đăng nhập và là người gửi yêu cầu. Dùng Bearer token như khi xem yêu cầu. Không gửi body, số tiền, ID người thuê hay thông tin ngân hàng. Phản hồi của trình xử lý có `Cache-Control: private, no-store`. Không lưu vào bộ nhớ đệm.
 
 ```http
 GET /api/rental-requests/fee1abe5-3eca-45de-aec8-16d817a57c12/deposit
@@ -20,12 +20,12 @@ Ví dụ 200 sau khi chủ chấp nhận
   "status": "PendingPayment",
   "amount": 8000000,
   "currency": "VND",
-  "paymentDeadlineAt": "2026-12-30T03:00:00+00:00",
+  "paymentDeadlineAt": "2027-01-05T02:00:00+00:00",
   "nextAction": "PaymentUnavailable"
 }
 ```
 
-Số tiền là tiền cọc trong điều khoản đã chốt lúc gửi. Thời hạn là thời điểm tuyệt đối lấy từ khoản cọc, hiển thị theo giờ Việt Nam. Yêu cầu có thể ở trạng thái Accepted, Cancelled hoặc Expired khi có cọc. Trạng thái cọc độc lập với trạng thái yêu cầu.
+Số tiền là tiền cọc trong điều khoản đã chốt lúc gửi. Đọc paymentDeadlineAt từ máy chủ. Trong ví dụ, hạn là 09:00 ngày 05/01/2027 giờ Việt Nam. Không tính lại từ thời điểm mở thông báo. Yêu cầu có thể ở trạng thái Accepted, Cancelled hoặc Expired khi có cọc. Trạng thái cọc độc lập với trạng thái yêu cầu.
 
 | status | nextAction | Web hiển thị |
 |---|---|---|
@@ -35,7 +35,7 @@ Số tiền là tiền cọc trong điều khoản đã chốt lúc gửi. Thờ
 | Held | ViewContract | Cọc đang giữ. Đọc danh sách hợp đồng, có thể đang tạo |
 | Cancelled, Expired, Settled | None | Hiển thị kết quả cuối. Không yêu cầu nộp thêm |
 
-Tín hiệu chờ được ưu tiên hơn mốc hết hạn. GET không làm thay đổi dữ liệu. Hành động rút vẫn cần gọi API rút và kiểm lại ở máy chủ. Không suy quyền từ nextAction.
+Tín hiệu chờ được ưu tiên hơn mốc hết hạn. GET không làm thay đổi dữ liệu. Đọc canWithdraw từ `GET /api/rental-requests/{id}`. Khi khách chọn rút, gọi `POST /api/rental-requests/{id}/withdraw` không body. Nếu nhận 409 rental_withdrawal_blocked thì tải lại cả yêu cầu và khoản cọc. Không suy quyền từ nextAction.
 
 | HTTP | code | Xử lý |
 |---|---|---|
@@ -49,4 +49,4 @@ Ví dụ lỗi 404, trích các trường dùng trên Web
 {"status":404,"code":"rental_request_not_found","title":"Không tìm thấy yêu cầu thuê."}
 ```
 
-Kiểm nghiệm thu gồm khách khác, khách chưa đăng nhập, yêu cầu đang chờ duyệt, đọc lặp sau chấp nhận, đúng hạn, tín hiệu chờ tại hạn, đã giữ và đã hủy. Không phát sinh tiền hoặc hợp đồng khi đọc.
+Các tình huống cần kiểm tra gồm khách khác, khách chưa đăng nhập, yêu cầu đang chờ duyệt, đọc lặp sau chấp nhận, đúng hạn, tín hiệu chờ tại hạn, đã giữ và đã hủy. Không phát sinh tiền hoặc hợp đồng khi đọc.
