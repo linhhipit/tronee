@@ -10,7 +10,7 @@ internal sealed class SampleProposalTargets(IEnumerable<INotificationTargetSourc
     public async Task<NotificationTargetAccess> CheckAsync(Guid accountId, NotificationKind kind,
         NotificationTargetHint hint, NotificationWorkspace? workspace, CancellationToken cancellationToken)
     {
-        if (kind is not (NotificationKind.DepositProposed or NotificationKind.HandoverChanged))
+        if (kind is not (NotificationKind.DepositProposed or NotificationKind.DepositObjected or NotificationKind.HandoverChanged))
             return await new NotificationTargetSources(sources).CheckAsync(accountId, kind, hint, workspace, cancellationToken);
 
         if (workspace is not (NotificationWorkspace.Tenant or NotificationWorkspace.Landlord))
@@ -19,7 +19,7 @@ internal sealed class SampleProposalTargets(IEnumerable<INotificationTargetSourc
         var side = workspace == NotificationWorkspace.Tenant ? ContractSide.Tenant : ContractSide.Landlord;
         var available = (kind, hint.Type) switch
         {
-            (NotificationKind.DepositProposed, "deposit") =>
+            (NotificationKind.DepositProposed or NotificationKind.DepositObjected, "deposit") =>
                 await queries.CanSeeAsync(side, accountId, hint.Id, cancellationToken) &&
                 await proposals.ExecuteAsync(hint.Id, accountId, side, null, cancellationToken) is not null,
             (NotificationKind.HandoverChanged, "handover") =>

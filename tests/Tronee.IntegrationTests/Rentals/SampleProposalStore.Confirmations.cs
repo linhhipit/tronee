@@ -44,21 +44,15 @@ internal sealed partial class SampleProposalStore
                 return null;
 
             var revision = latest.Revision;
-            var rows = await db.Database.SqlQuery<Confirmation>($"""
-                SELECT "Side", "Actor", "LandlordAmount", "TenantAmount", "EvidenceReference", "ProposedAt", "ConfirmedAt"
-                FROM "SampleConfirmations"
-                WHERE "ContractId" = {id} AND "Revision" = {revision}
-                """).ToListAsync(token);
-            var now = clock.GetUtcNow();
-            now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
-            if (rows.Any(row => row.LandlordAmount != latest.LandlordAmount || row.TenantAmount != latest.TenantAmount ||
-                row.EvidenceReference != latest.EvidenceReference || row.ProposedAt != latest.CreatedAt || row.ConfirmedAt > now ||
-                row.Actor != (row.Side == nameof(ContractSide.Landlord) ? contract.Source.LandlordUserId : contract.PrimaryTenantUserId)))
+            var state = await ReadResponsesAsync(contract, latest, null, token);
+            if (state is null)
                 return null;
-
-            var confirmed = rows.Select(row => row.Side).ToHashSet(StringComparer.Ordinal);
+            var (now, confirmed, objections) = state;
             if (input is not null)
             {
+                // A confirmation is historical once either party objects. Even replay cannot authorize it.
+                if (objections.Count != 0)
+                    return null;
                 var role = side.ToString();
                 var previous = await db.Database.SqlQuery<int?>($"""
                     SELECT "Revision" AS "Value" FROM "SampleConfirmationRequests"
@@ -87,7 +81,4 @@ internal sealed partial class SampleProposalStore
             return new SampleConfirmationView(id, proposalId, revision, confirmed.Contains(nameof(ContractSide.Landlord)),
                 confirmed.Contains(nameof(ContractSide.Tenant)), true);
         }, token);
-
-    private sealed record Confirmation(string Side, Guid Actor, decimal LandlordAmount, decimal TenantAmount,
-        string? EvidenceReference, DateTimeOffset ProposedAt, DateTimeOffset ConfirmedAt);
 }

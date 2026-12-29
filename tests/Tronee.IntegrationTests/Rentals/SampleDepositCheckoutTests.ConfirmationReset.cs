@@ -21,7 +21,7 @@ public sealed partial class SampleDepositCheckoutTests
         Check(await SuccessAsync(tenantUrl, tenant, tenantRequest), secondId, 2, false, true);
         Check(await SuccessAsync(ownerUrl, owner, ownerRequest), secondId, 2, true, true);
 
-        await CheckProposalRaceAsync(fixture, sample, client, owner);
+        await CheckObjectionResetAsync(fixture, sample, client, owner, tenant);
 
         var thirdId = await LatestIdAsync(3);
         Assert.NotEqual(secondId, thirdId);

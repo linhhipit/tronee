@@ -18,6 +18,7 @@ public sealed partial class SampleDepositCheckoutTests
     {
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
         await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ConfirmationSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ObjectionSchema));
         WebApplication? host = null;
 
         async Task<HttpClient> RestartAsync()
@@ -32,6 +33,7 @@ public sealed partial class SampleDepositCheckoutTests
                     ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History));
                 services.AddScoped<ISampleProposalStore>(provider => provider.GetRequiredService<SampleProposalStore>());
                 services.AddScoped<ISampleConfirmationStore>(provider => provider.GetRequiredService<SampleProposalStore>());
+                services.AddScoped<ISampleObjectionStore>(provider => provider.GetRequiredService<SampleProposalStore>());
             });
             await host.StartAsync();
             var options = host.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>();
@@ -64,6 +66,14 @@ public sealed partial class SampleDepositCheckoutTests
         using (var client = await RestartAsync())
             await CheckConfirmationGuardAsync(fixture, sample, client, owner);
         await CheckConfirmationsAsync(fixture, sample, RestartAsync, owner, tenant);
+        using (var client = await RestartAsync())
+        {
+            await CheckObjectionInputAsync(fixture, sample, client, owner, tenant);
+            await CheckObjectionGuardAsync(fixture, sample, client, owner, tenant);
+        }
+        await CheckObjectionsAsync(fixture, sample, RestartAsync, owner, tenant);
+        using (var client = await RestartAsync())
+            await CheckObjectionInboxAsync(fixture, sample, client, owner, tenant);
 
         var key = sample.Key;
         var id = key.DepositId;
