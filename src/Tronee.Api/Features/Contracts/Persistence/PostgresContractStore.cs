@@ -21,7 +21,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         var row = await db.Set<RentalContractRow>().AsNoTracking()
             .SingleOrDefaultAsync(contract => contract.RentalRequestId == rentalRequestId, cancellationToken);
         if (row is null)
-            return new Transaction(db, notifications, clock, rental, null, null, null, []);
+            return new Transaction(db, notifications, clock, rental, rentalRequestId, null, null, null, []);
 
         var request = await rental.GetRequestAsync(rentalRequestId, cancellationToken)
             ?? throw new InvalidOperationException("The contract must belong to a rental request of this place.");
@@ -34,7 +34,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
             row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants);
-        return new Transaction(db, notifications, clock, rental, contract, row, stored, occupants);
+        return new Transaction(db, notifications, clock, rental, rentalRequestId, contract, row, stored, occupants);
     }
 
     private async Task<List<ContractAppendix>> AppendicesAsync(Guid rentalRequestId, CancellationToken token)
@@ -83,8 +83,8 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
     }
 
     private sealed class Transaction(TroneeDbContext db, BusinessNotificationPublisher notifications, TimeProvider clock,
-        IRentalTransaction rental, RentalContract? contract, RentalContractRow? savedContract, ContractSigningSessionRow? savedSession,
-        IReadOnlyList<ContractOccupant> savedOccupants)
+        IRentalTransaction rental, Guid rentalRequestId, RentalContract? contract, RentalContractRow? savedContract,
+        ContractSigningSessionRow? savedSession, IReadOnlyList<ContractOccupant> savedOccupants)
         : IContractTransaction
     {
         private readonly List<ContractEvent> events = [];
@@ -93,6 +93,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         private IReadOnlyList<ContractOccupant> savedOccupants = savedOccupants;
         private readonly HashSet<SignerParty> savedSignatures = [.. contract?.Session?.Signatures.Select(signature => signature.Party) ?? []];
 
+        public Guid RentalRequestId => rentalRequestId;
         public IRentalTransaction Rental => rental;
         public DateTimeOffset? StoredSigningDeadline => savedContract?.SigningDeadlineAt;
         public RentalContract? Contract { get; private set; } = contract;
