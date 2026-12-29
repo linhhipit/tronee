@@ -36,6 +36,14 @@ public sealed partial class SampleDepositCheckoutTests
             var (opened, registered) = await fixture.RaceAsync("INSERT INTO \"SampleInvoiceDisputes\"",
                 OpenAsync, register);
             Assert.False(registered);
+            var expectedAttempts = retry ? 1 : 0;
+            Assert.True(await fixture.QueryAsync(db => db.Database.SqlQuery<bool>($"""
+                SELECT count(*) = {expectedAttempts}
+                    AND count(*) FILTER (WHERE "Status" = 'Failed') = {expectedAttempts}
+                    AND (SELECT count(*) FROM "SampleReceipts" WHERE "DepositId" = {id}) = 3 AS "Value"
+                FROM "SamplePayoutAttempts" WHERE "DepositId" = {id}
+                """).SingleAsync()));
+
             var openedId = opened.GetProperty("disputeId").GetGuid();
             Assert.NotEqual(Guid.Empty, openedId);
             Assert.Equal(new[] { "createdAt", "disputeId", "invoiceId", "revision", "status" },

@@ -40,6 +40,7 @@ public sealed partial class SampleDepositCheckoutTests
                     Assert.False(await Register(first));
             }
             await CheckAttemptBillingAsync(fixture, sample, () => Register(first));
+            await CheckInvoiceDisputeEditingAsync(fixture, sample, client, owner, tenant, proposal);
             Assert.False(await Register(first with { Part = part with { Amount = 1 } }));
             Assert.False(await run(store => store.RegisterAsync(sample.Tenant.Id, first)));
         }
@@ -86,6 +87,7 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.True(await Lookup(retry));
             await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, "Unknown", false, false);
             await CheckInvoiceDisputeLateAsync(fixture, sample, client, tenant);
+            Assert.True(await Lookup(retry));
             await CheckAttemptReadAsync(fixture, sample, client, owner, tenant, proposal, "Unknown", false, false, invoiceDisputed: true);
             using var objection = await ReceiptRequestAsync(client, $"{ownerPath}/objections", owner,
                 new { requestId = Guid.NewGuid(), expectedRevision = 6, reason = "Đề nghị kiểm tra phần còn lại" });
