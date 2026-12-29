@@ -147,3 +147,7 @@ PYTHON
 ```
 
 Giữ TRX trên máy thử vì tệp có thể chứa nhật ký nội bộ. Khi báo kết quả, chỉ cần SHA và số ca đạt, trượt hoặc bị bỏ qua.
+
+## Sau hóa đơn cuối
+
+Trong ca xuyên suốt, chủ thử [xác nhận đã nhận lại phòng](sample-return.md). Khi giao dịch bị hủy ở bước commit, hợp đồng vẫn giữ phòng và hộp thư chưa có kết quả bàn giao. Hai yêu cầu đồng thời với cùng chứng cứ phải trả về một thời điểm. Chủ và người thuê đọc lại được thời điểm đó. Cọc vẫn ở `Held` và bước này không chi tiền.

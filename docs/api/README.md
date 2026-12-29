@@ -209,3 +209,7 @@ Ví dụ lỗi. Khi phát hành hoặc lưu bản sửa thiếu dữ liệu, 422
 ```
 
 Trạng thái Unpaid, NoPaymentRequired, Cancelled, Paid. Paid chưa mở ghi ở PostgreSQL. Các mã 401 invoice_sign_in_required, 403 invoice_action_forbidden, 415 invoice_invalid_content_type và 400 invoice_invalid_request dùng chung. Chưa công bố API thu, biên nhận và hoàn tiền. Không dùng trạng thái giao diện làm bằng chứng thanh toán.
+
+## Trả phòng
+
+Xem [ghi nhận bàn giao mẫu](sample-return.md) để đọc `returnedAt` theo quyền của mỗi bên và kiểm tra phản hồi khi chủ xác nhận lại. Thời điểm trả phòng và trạng thái quyết toán cọc được theo dõi riêng.
