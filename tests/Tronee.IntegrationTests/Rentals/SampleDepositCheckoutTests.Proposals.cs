@@ -20,11 +20,17 @@ public sealed partial class SampleDepositCheckoutTests
         var tenantPath = $"/api/contracts/{id}/sample-deposit-proposals";
         var refund = new
         {
-            requestId = Guid.NewGuid(), expectedRevision = 0, landlordAmount = 0m, evidenceReference = (string?)null
+            requestId = Guid.NewGuid(),
+            expectedRevision = 0,
+            landlordAmount = 0m,
+            evidenceReference = (string?)null
         };
         var split = refund with
         {
-            requestId = Guid.NewGuid(), expectedRevision = 1, landlordAmount = 500_000m, evidenceReference = "fixture/key-01"
+            requestId = Guid.NewGuid(),
+            expectedRevision = 1,
+            landlordAmount = 500_000m,
+            evidenceReference = "fixture/key-01"
         };
 
         JsonElement first, second;
@@ -57,7 +63,8 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.True(JsonElement.DeepEquals(first, await SuccessAsync(client, ownerPath, owner, refund)));
             await ProblemAsync(await SendAsync(client, ownerPath, owner, split with
             {
-                requestId = refund.requestId, expectedRevision = 0
+                requestId = refund.requestId,
+                expectedRevision = 0
             }), 409, "contract_proposal_unavailable");
 
             second = await SuccessAsync(client, ownerPath, owner, split);
@@ -65,7 +72,8 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.NotEqual(first.GetProperty("proposalId").GetGuid(), second.GetProperty("proposalId").GetGuid());
             await ProblemAsync(await SendAsync(client, ownerPath, owner, refund with
             {
-                requestId = Guid.NewGuid(), expectedRevision = 1
+                requestId = Guid.NewGuid(),
+                expectedRevision = 1
             }), 409, "contract_proposal_unavailable");
             await CheckStoredAsync();
         }

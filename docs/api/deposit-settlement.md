@@ -1,6 +1,6 @@
 # Từ trả phòng đến tất toán cọc
 
-**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Hiện chưa có HTTP để lập, xác nhận, phản đối đề xuất cọc, yêu cầu chi hay đọc tiến độ chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
+**Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Chưa có API HTTP để duyệt hoặc phản đối đề xuất, yêu cầu chi hay đọc tiến độ chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
 
 ## Web đọc được gì khi trả phòng?
 
@@ -8,7 +8,7 @@ Theo [hướng dẫn trả phòng mẫu](sample-return.md), chủ đang quản l
 
 1. Từ 00:00 ngày kết thúc hiện hành theo giờ Việt Nam, hồ sơ chuyển sang `AwaitingHandover` (Chờ bàn giao). Phòng vẫn được giữ.
 2. Chỉ trong bộ thử `Testing` đăng ký dịch vụ mẫu, chủ có thể ghi nhận trả phòng bằng `POST /api/landlord/contracts/{id:guid}/sample-return` với bằng chứng giả. Sau khi tải lại, nếu có `returnedAt`, hiển thị “Đã nhận lại phòng” cùng trạng thái hồ sơ. Thao tác này chưa phát hành hóa đơn, gửi đề xuất hay trả cọc.
-3. Theo [mục 6](../business-flow.md#bàn-giao-và-hoàn-tất-hợp-đồng), chủ phát hành hóa đơn cuối và gửi phương án chia cọc kèm căn cứ khấu trừ. Khi đủ cả hai, hồ sơ chuyển sang `AwaitingSettlement` (Chờ tất toán). Không thêm nút hoàn tất bàn giao riêng. Hệ thống xét lại khả dụng của phòng theo các lượt thuê khác. Web xem trạng thái phòng riêng.
+3. Theo [mục 6](../business-flow.md#bàn-giao-và-hoàn-tất-hợp-đồng), chủ phát hành hóa đơn cuối và gửi phương án chia cọc kèm căn cứ khấu trừ. Trong bộ thử, chủ chỉ gửi được đề xuất khi đã ghi nhận trả phòng và phát hành đủ hóa đơn, kể cả kỳ cuối. Khi đề xuất đầu tiên được lưu, hồ sơ chuyển sang `AwaitingSettlement` (Chờ tất toán), hợp đồng ngừng giữ phòng và cọc vẫn ở `Held`. Không thêm nút hoàn tất bàn giao riêng. Hệ thống xét lại khả dụng của phòng theo các lượt thuê khác. Web xem trạng thái phòng riêng.
 
 ## Hai tiến độ trong mô phỏng nội bộ
 

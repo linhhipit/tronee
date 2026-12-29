@@ -1,0 +1,164 @@
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Billing.Persistence;
+using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Payments.Domain;
+using Tronee.Api.Features.Payments.Persistence;
+using Tronee.Api.Features.Rental.Application;
+using Tronee.Api.Features.Rental.Domain;
+using Tronee.Api.Infrastructure;
+
+namespace Tronee.IntegrationTests.Rentals;
+
+// Only the private rental fixture owns these tables. No payment instructions are produced here.
+internal sealed class SampleProposalStore(ContractTransactions transactions, TroneeDbContext db, TimeProvider clock,
+    SampleDepositFund fund, CreditBindingKey key, CreditSourceHistory history) : ISampleProposalStore
+{
+    internal const string Schema = """
+        CREATE TABLE "SampleProposals" (
+            "ContractId" uuid NOT NULL REFERENCES "RentalContracts" ("RentalRequestId"),
+            "Revision" integer NOT NULL CHECK ("Revision" > 0),
+            "ProposalId" uuid NOT NULL UNIQUE,
+            "OwnerId" uuid NOT NULL,
+            "TenantId" uuid NOT NULL CHECK ("TenantId" <> "OwnerId"),
+            "LandlordAmount" numeric(14,2) NOT NULL CHECK ("LandlordAmount" >= 0),
+            "TenantAmount" numeric(14,2) NOT NULL CHECK ("TenantAmount" >= 0),
+            "EvidenceReference" text,
+            "CreatedAt" timestamptz NOT NULL,
+            PRIMARY KEY ("ContractId", "Revision"),
+            CHECK (("LandlordAmount" = 0 AND "EvidenceReference" IS NULL) OR
+                ("LandlordAmount" > 0 AND "EvidenceReference" IS NOT NULL AND
+                    "EvidenceReference" ~ '^fixture/[A-Za-z0-9_-]{1,80}$'))
+        );
+        CREATE TABLE "SampleProposalRequests" (
+            "ContractId" uuid NOT NULL,
+            "RequestId" uuid NOT NULL,
+            "ExpectedRevision" integer NOT NULL CHECK ("ExpectedRevision" >= 0),
+            "Revision" integer NOT NULL,
+            PRIMARY KEY ("ContractId", "RequestId"),
+            FOREIGN KEY ("ContractId", "Revision") REFERENCES "SampleProposals" ("ContractId", "Revision"),
+            CHECK ("Revision" - "ExpectedRevision" IN (0, 1))
+        );
+        """;
+
+    public async Task<SampleProposalView?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
+        SampleProposalInput? input, CancellationToken token)
+    {
+        if (id != key.DepositId || actor == Guid.Empty || (input is not null && side != ContractSide.Landlord))
+            return null;
+
+        return await transactions.TransactLockedAsync<SampleProposalView?>(id, async (tx, request) =>
+        {
+            if (request.Status != RentalRequestStatus.Accepted ||
+                tx.Contract is not { Session.Stage: SigningStage.Completed, PhysicalReturn: not null } contract ||
+                contract.Status is not (RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement) ||
+                contract.Appendices.Count != 0 || contract.Terms != contract.Source.Terms ||
+                contract.PrimaryTenantUserId != request.ApplicantUserId ||
+                !(side == ContractSide.Landlord && contract.IsManager(actor) ||
+                  side == ContractSide.Tenant && actor == contract.PrimaryTenantUserId))
+                return null;
+
+            var held = contract.ExpectedHeldDepositAmount;
+            if (held <= 0 || input?.LandlordAmount > held || !await HasCreditAsync(tx, held, token) ||
+                !await HasInvoicesAsync(contract, token))
+                return null;
+
+            return await ReadOrProposeAsync(tx, contract, held, input, token);
+        }, token, requireMatchingDeadline: true);
+    }
+
+    private async Task<bool> HasCreditAsync(IContractTransaction tx, decimal held, CancellationToken token)
+    {
+        if (!await db.Set<BankTransactionRow>().AnyAsync(row => row.Id == key.TransactionId, token))
+            return false;
+        await new PaymentStore(db).LockClassifiedHistoryAsync(key.TransactionId, token);
+        var decision = await ((IDepositDecisionLock)tx.Rental).LockDepositAsync(key.DepositId, token);
+        if (!decision.HasContract || decision.Deposit?.Status != RentalDepositStatus.Held ||
+            await db.Set<BankTransactionRow>().AnyAsync(row => row.ConnectionId == key.ConnectionId &&
+                row.Direction == TransferDirection.Outgoing, token))
+            return false;
+
+        var credit = await new SampleCreditLookup(db, fund, key, history).ReadAsync(token);
+        return credit is not null && credit.Id == key.TransactionId && credit.RentalRequestId == key.DepositId &&
+            credit.Amount == held;
+    }
+
+    private async Task<bool> HasInvoicesAsync(RentalContract contract, CancellationToken token)
+    {
+        // A proposal requires issuance, not collection. Never use this check to authorize a payout.
+        var invoices = await new FinalInvoiceSource(db).ReadAsync(contract, token);
+        if (invoices.Facts.FinalInvoices is not [{ State: BillingState.Paid or BillingState.ValidZero or BillingState.Outstanding }])
+            return false;
+        var terms = contract.Terms;
+        var month = new DateOnly(terms.StartDate.Year, terms.StartDate.Month, 1);
+        foreach (var invoice in invoices.Evidence)
+        {
+            if (month >= terms.EndDate || invoice.BillingMonth != month || invoice.BillToUserId != contract.PrimaryTenantUserId ||
+                invoice.State is not (BillingState.Paid or BillingState.ValidZero or BillingState.Outstanding))
+                return false;
+            month = month.AddMonths(1);
+        }
+        return month >= terms.EndDate;
+    }
+
+    private async Task<SampleProposalView?> ReadOrProposeAsync(IContractTransaction tx, RentalContract contract,
+        decimal held, SampleProposalInput? input, CancellationToken token)
+    {
+        var id = contract.RentalRequestId;
+        var owner = contract.Source.LandlordUserId;
+        var tenant = contract.PrimaryTenantUserId;
+        var versions = await db.Database.SqlQuery<SampleProposalView>($"""
+            SELECT "ProposalId", "Revision", "LandlordAmount", "TenantAmount", "EvidenceReference", "CreatedAt"
+            FROM "SampleProposals"
+            WHERE "ContractId" = {id} AND "OwnerId" = {owner} AND "TenantId" = {tenant}
+            ORDER BY "Revision"
+            """).ToListAsync(token);
+        if ((versions.Count > 0) != (contract.Status == RentalContractStatus.AwaitingSettlement) ||
+            versions.Where((row, index) => row.Revision != index + 1 || row.LandlordAmount + row.TenantAmount != held).Any())
+            return null;
+
+        var latest = versions.LastOrDefault();
+        if (input is null)
+            return latest;
+
+        bool Matches(SampleProposalView row) =>
+            row.LandlordAmount == input.LandlordAmount && row.EvidenceReference == input.EvidenceReference;
+
+        // Resolve a lost response before checking the current revision, even after a later amendment.
+        var prior = await db.Database.SqlQuery<RequestRow>($"""
+            SELECT "ExpectedRevision", "Revision" FROM "SampleProposalRequests"
+            WHERE "ContractId" = {id} AND "RequestId" = {input.RequestId}
+            """).SingleOrDefaultAsync(token);
+        if (prior is not null)
+            return prior.ExpectedRevision == input.ExpectedRevision && prior.Revision <= versions.Count &&
+                Matches(versions[prior.Revision - 1]) ? versions[prior.Revision - 1] : null;
+
+        if (input.ExpectedRevision != versions.Count)
+            return null;
+
+        if (latest is null || !Matches(latest))
+        {
+            var now = clock.GetUtcNow();
+            now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+            if (now < contract.PhysicalReturn!.At || now < latest?.CreatedAt)
+                return null;
+            latest = new(Guid.NewGuid(), versions.Count + 1, input.LandlordAmount, held - input.LandlordAmount,
+                input.EvidenceReference, now);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "SampleProposals" ("ContractId", "Revision", "ProposalId", "OwnerId", "TenantId",
+                    "LandlordAmount", "TenantAmount", "EvidenceReference", "CreatedAt")
+                VALUES ({id}, {latest.Revision}, {latest.ProposalId}, {owner}, {tenant},
+                    {latest.LandlordAmount}, {latest.TenantAmount}, {latest.EvidenceReference}, {now})
+                """, token);
+            contract.RefreshHandoverStatus(depositReady: true, finalBillingReady: true);
+            tx.Enqueue(new SampleDepositProposed(id, latest.ProposalId));
+        }
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "SampleProposalRequests" ("ContractId", "RequestId", "ExpectedRevision", "Revision")
+            VALUES ({id}, {input.RequestId}, {input.ExpectedRevision}, {latest.Revision})
+            """, token);
+        return latest;
+    }
+
+    private sealed record RequestRow(int ExpectedRevision, int Revision);
+}

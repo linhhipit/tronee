@@ -42,7 +42,9 @@ Ví dụ HTTP 200 khi nhận lại phòng lần đầu
 }
 ```
 
-Máy chủ ghi giờ UTC. Trong trạng thái `AwaitingHandover`, phòng vẫn được giữ kể cả khi đã có `returnedAt`. Chủ chưa thể chấp nhận yêu cầu hoặc mở cọc cho lượt thuê bắt đầu hôm nay. Sau khi phát hành hóa đơn cuối và gửi đề xuất cọc, hồ sơ chuyển sang `AwaitingSettlement`. Khi đó hệ thống xét lại khả dụng theo các lượt thuê khác. POST này chỉ ghi bằng chứng nhận lại phòng. Thao tác này chưa hoàn cọc, chưa hoàn tất hợp đồng và không tự tính tiền cho khoảng trễ sau 00 giờ ngày `endDate` theo giờ Việt Nam. Cả POST và hai GET đều không trả tham chiếu bằng chứng.
+Máy chủ ghi giờ UTC. Trong trạng thái `AwaitingHandover`, phòng vẫn được giữ kể cả khi đã có `returnedAt`. Chủ chưa thể chấp nhận yêu cầu hoặc mở cọc cho lượt thuê bắt đầu hôm nay. POST trả phòng chỉ ghi bằng chứng nhận lại phòng. Thao tác này chưa hoàn cọc, chưa hoàn tất hợp đồng và không tự tính tiền cho khoảng trễ sau 00 giờ ngày `endDate` theo giờ Việt Nam. Cả POST và hai GET đều không trả tham chiếu bằng chứng.
+
+Sau khi ghi nhận trả phòng và phát hành đủ hóa đơn, kể cả kỳ cuối, chủ có thể gửi [đề xuất chia cọc mẫu](sample-deposit-proposals.md) nếu bộ thử đã đăng ký riêng dịch vụ này. Khi lưu đề xuất đầu tiên, hợp đồng chuyển sang `AwaitingSettlement` và ngừng giữ phòng. Khả dụng của phòng còn phụ thuộc vào các lượt thuê khác. Cọc vẫn ở `Held`.
 
 Khi tải lại, Web dùng `returnedAt` để hiển thị “Đã nhận lại phòng” cho người có quyền xem, và vẫn hiển thị “Chờ bàn giao” nếu hồ sơ còn ở `AwaitingHandover`. Ví dụ trích từ GET của khách đang đứng tên
 
@@ -63,7 +65,7 @@ Nếu mất phản hồi, đọc lại chi tiết bằng tài khoản chủ. N�
 | 409 | `contract_return_unavailable` | Đọc lại chi tiết. Có thể chưa ký xong, chưa đến lúc bàn giao hoặc đã ghi nhận với tham chiếu khác. |
 | 429 | `auth_rate_limited` | Chờ số giây trong `Retry-After` nếu có trước khi thử lại. |
 
-POST dùng chung giới hạn ghi theo IP, tối đa 40 yêu cầu trong mỗi cửa sổ cố định một phút, không xếp hàng. Yêu cầu gửi lại cũng tính vào giới hạn.
+POST dùng chung giới hạn ghi theo IP với POST đề xuất chia cọc mẫu, tối đa 40 yêu cầu trong mỗi cửa sổ cố định một phút, không xếp hàng. Yêu cầu gửi lại cũng tính vào giới hạn.
 
 ## Ghi chú migration
 

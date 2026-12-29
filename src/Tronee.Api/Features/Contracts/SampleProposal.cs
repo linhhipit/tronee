@@ -9,3 +9,5 @@ internal interface ISampleProposalStore
 {
     Task<SampleProposalView?> ExecuteAsync(Guid id, Guid actor, ContractSide side, SampleProposalInput? input, CancellationToken token);
 }
+
+internal sealed record SampleDepositProposed(Guid RentalRequestId, Guid ProposalId) : ContractEvent(RentalRequestId);
