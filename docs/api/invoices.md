@@ -73,7 +73,7 @@ Ví dụ một dòng trong chi tiết
 | `Cancelled` | Đã hủy, vẫn xem được lý do và các dòng cũ. |
 | `Paid` | Đã trả, khóa sửa và hủy. Chưa mở ghi Paid qua PostgreSQL. |
 
-Không có route thu tiền, xuất biên nhận hay hoàn tiền trong nhóm này. `isBeingEdited` và `isOverdue` là hai cờ riêng, không phải giá trị của `status`.
+Ứng dụng mặc định chưa có route thu tiền, xuất biên nhận hay hoàn tiền. Máy chủ thử riêng có thể bật [xác nhận tiền mặt mẫu](sample-cash.md). `isBeingEdited` và `isOverdue` là hai cờ riêng, không phải giá trị của `status`.
 
 ## Xem trước và phát hành
 
@@ -141,7 +141,7 @@ Trong ví dụ, hợp đồng chuyển từ `Signed` sang `Active` lúc 00:00 gi
 
 ### Kiểm thử thanh toán mẫu sau khi phát hành
 
-Web chỉ đọc hóa đơn qua hai GET ở bước 3. Chưa có API HTTP thu tiền hóa đơn, tạo QR hay đọc biên nhận. Không hiển thị trạng thái đã trả dựa trên kết quả của bộ thử.
+Web chỉ đọc hóa đơn qua hai GET ở bước 3. Ứng dụng mặc định chưa có API HTTP thu tiền hóa đơn, tạo QR hay đọc biên nhận. Không hiển thị trạng thái đã trả dựa trên kết quả của bộ thử.
 
 Bộ thử lấy `total` từ GET của khách đứng tên, đối chiếu với các dòng và phiên bản đã lưu. Hai kịch bản độc lập cùng bắt đầu từ bản `Unpaid` đó.
 
