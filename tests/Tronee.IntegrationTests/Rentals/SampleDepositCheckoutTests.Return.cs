@@ -75,9 +75,9 @@ public sealed partial class SampleDepositCheckoutTests
             var recipients = await fixture.QueryAsync(async db =>
             {
                 var target = (await db.Set<RentalRequestRow>().AsNoTracking().SingleAsync(row => row.Id == id)).Target();
-                Assert.False(await RentalHolds.ForTarget(db, target).AnyAsync());
-                Assert.False(await ListingHolds.Current(db, fixture.Clock.Now)
-                    .AnyAsync(hold => hold.RoomId == target.RoomId && hold.RentalPropertyId == target.RentalPropertyId));
+                Assert.True(await RentalHolds.NotReturned(RentalHolds.ForTarget(db, target), VietnamCalendar.Today(fixture.Clock.Now)).AnyAsync());
+                Assert.True(await ListingHolds.Current(db, fixture.Clock.Now)
+                    .AnyAsync(hold => hold.RoomId == target.RoomId && hold.RentalPropertyId == target.RentalPropertyId && hold.Occupied));
                 var contract = await db.Set<RentalContractRow>().AsNoTracking()
                     .SingleAsync(row => row.RentalRequestId == id);
                 Assert.Equal(RentalContractStatus.AwaitingHandover, contract.Status);

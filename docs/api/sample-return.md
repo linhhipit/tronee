@@ -19,7 +19,7 @@ Ví dụ trích từ chi tiết của chủ trước khi nhận lại phòng
 {"status":"AwaitingHandover","returnedAt":null}
 ```
 
-Chỉ hiện nút xác nhận cho chủ khi hợp đồng đang `AwaitingHandover` và `returnedAt` là `null`. Chủ xác nhận khi đã thực sự nhận lại phòng. Máy chủ kiểm tra phiên ký đã `Completed`, áp dụng phụ lục đến hạn và kiểm tra trạng thái hợp đồng theo giờ Việt Nam (UTC+07).
+Trong bộ thử, chỉ ghi nhận thời điểm chủ đã nhận lại phòng khi hợp đồng đang `AwaitingHandover` và `returnedAt` là `null`. Web không thêm nút hoàn tất bàn giao riêng. Máy chủ kiểm tra phiên ký đã `Completed`, áp dụng phụ lục đến hạn và kiểm tra trạng thái hợp đồng theo giờ Việt Nam (UTC+07).
 
 ## Ghi nhận và gửi lại
 
@@ -42,9 +42,9 @@ Ví dụ HTTP 200 khi nhận lại phòng lần đầu
 }
 ```
 
-Máy chủ ghi giờ UTC và chỉ bỏ giữ chỗ của lượt thuê này. Các lượt thuê khác vẫn có thể chặn đặt phòng. Thao tác này chưa hoàn cọc, chưa hoàn tất hợp đồng và không tự tính tiền cho khoảng trễ sau 00 giờ ngày `endDate` theo giờ Việt Nam. Cả POST và hai GET đều không trả tham chiếu bằng chứng.
+Máy chủ ghi giờ UTC. Trong trạng thái `AwaitingHandover`, phòng vẫn được giữ kể cả khi đã có `returnedAt`. Chủ chưa thể chấp nhận yêu cầu hoặc mở cọc cho lượt thuê bắt đầu hôm nay. Sau khi phát hành hóa đơn cuối và gửi đề xuất cọc, hồ sơ chuyển sang `AwaitingSettlement`. Khi đó hệ thống xét lại khả dụng theo các lượt thuê khác. POST này chỉ ghi bằng chứng nhận lại phòng. Thao tác này chưa hoàn cọc, chưa hoàn tất hợp đồng và không tự tính tiền cho khoảng trễ sau 00 giờ ngày `endDate` theo giờ Việt Nam. Cả POST và hai GET đều không trả tham chiếu bằng chứng.
 
-Khi tải lại, Web dùng `returnedAt` để hiển thị “Đã trả phòng” cho người có quyền xem, kể cả khi trạng thái hợp đồng chưa đổi. Ví dụ trích từ GET của khách đang đứng tên
+Khi tải lại, Web dùng `returnedAt` để hiển thị “Đã nhận lại phòng” cho người có quyền xem, và vẫn hiển thị “Chờ bàn giao” nếu hồ sơ còn ở `AwaitingHandover`. Ví dụ trích từ GET của khách đang đứng tên
 
 ```json
 {"relationship":"Current","status":"AwaitingHandover","returnedAt":"2027-03-01T03:00:00+00:00"}

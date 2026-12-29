@@ -32,8 +32,7 @@ internal static class RentalHolds
             contract.Status != RentalContractStatus.Preparing &&
             contract.Status != RentalContractStatus.PendingSignatures &&
             contract.Status != RentalContractStatus.SigningExpired).DefaultIfEmpty()
-        where contract == null || contract.ReturnedAt == null &&
-            contract.Status != RentalContractStatus.AwaitingSettlement &&
+        where contract == null || contract.Status != RentalContractStatus.AwaitingSettlement &&
             contract.Status != RentalContractStatus.Completed
         select new RentalHold
         {
