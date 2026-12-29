@@ -6,7 +6,7 @@ using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Features.Contracts;
 
-internal static class ContractEndpoints
+internal static partial class ContractEndpoints
 {
     private const string TenantPath = "/api/contracts";
     private const string LandlordPath = "/api/landlord/contracts";
@@ -16,9 +16,15 @@ internal static class ContractEndpoints
         var testServices = endpoints.Environment.IsEnvironment("Testing")
             ? endpoints.Services.GetRequiredService<IServiceProviderIsService>() : null;
         var sampleSigning = testServices?.IsService(typeof(ContractSigningService)) == true;
-        Map(endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant), ContractSide.Tenant, sampleSigning);
+        var tenant = endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant);
+        Map(tenant, ContractSide.Tenant, sampleSigning);
         var landlord = endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord);
         Map(landlord, ContractSide.Landlord, sampleSigning);
+        if (testServices?.IsService(typeof(ISampleProposalStore)) == true)
+        {
+            MapSampleProposals(tenant, ContractSide.Tenant);
+            MapSampleProposals(landlord, ContractSide.Landlord);
+        }
         if (testServices?.IsService(typeof(ContractHandoverService)) == true)
             landlord.MapPost("/{id:guid}/sample-return", RecordSampleReturnAsync)
                 .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
@@ -80,22 +86,29 @@ internal static class ContractEndpoints
         });
     }
 
+    private static string? FixtureEvidence(JsonElement field)
+    {
+        const string prefix = "fixture/";
+        if (field.ValueKind != JsonValueKind.String || field.GetString() is not { } value ||
+            !value.StartsWith(prefix, StringComparison.Ordinal) || value.Length - prefix.Length is < 1 or > 80)
+            return null;
+
+        return value[prefix.Length..].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? value : null;
+    }
+
     private static async Task<string?> ReadReturnEvidenceAsync(HttpRequest request, CancellationToken token)
     {
         if (request.QueryString.HasValue || !request.HasJsonContentType())
             return null;
 
-        const string prefix = "fixture/";
         try
         {
             var body = await request.ReadFromJsonAsync<JsonElement>(token);
             if (body.ValueKind != JsonValueKind.Object || body.EnumerateObject().Count() != 1 ||
-                !body.TryGetProperty("evidenceReference", out var field) || field.ValueKind != JsonValueKind.String ||
-                field.GetString() is not { } value || !value.StartsWith(prefix, StringComparison.Ordinal) ||
-                value.Length - prefix.Length is < 1 or > 80)
+                !body.TryGetProperty("evidenceReference", out var field))
                 return null;
 
-            return value[prefix.Length..].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? value : null;
+            return FixtureEvidence(field);
         }
         catch (JsonException)
         {
