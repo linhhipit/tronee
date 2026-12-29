@@ -1,4 +1,4 @@
-# API Web | Từ yêu cầu thuê tới hóa đơn
+# API Web | Từ yêu cầu thuê tới đề xuất chia cọc mẫu
 
 Dùng Bearer token. Các ví dụ phản hồi chỉ hiển thị một số trường cần cho màn hình. GET không có body. POST, PUT có dữ liệu dùng application/json. Ngày theo lịch Việt Nam, tiền VND, mã đối tượng UUID. Các danh sách thuê và hóa đơn dùng offset từ 0, mỗi trang tối đa 20 mục. [Hộp thư thông báo](notifications.md) dùng cursor và cho phép tối đa 100 mục. Gửi status đúng chữ hoa và chữ thường như trong phản hồi. Ngày endDate và periodEnd là mốc kết thúc, không tính ngày này vào kỳ thuê. Không gửi danh tính người thao tác trong JSON. Chỉ hiện chi tiết trong phạm vi tài khoản. Với lỗi 401 đăng nhập lại, 403 ẩn thao tác, 404 quay về danh sách, 409 tải lại trước khi người dùng quyết định. Không tự gửi lại thao tác thay đổi tiền.
 
@@ -12,7 +12,7 @@ Khi gửi yêu cầu thuê, tạo hoặc hủy phụ lục, phát hành hoặc t
 
 ## 1. Yêu cầu thuê
 
-[Chạy ca tự động từ yêu cầu thuê đến ghi nhận trả phòng mẫu trên PostgreSQL riêng](sample-deposit-confirmation.md#chạy-lại-trên-máy-thử).
+[Chạy ca tự động từ yêu cầu thuê đến đề xuất chia cọc mẫu trên PostgreSQL riêng](sample-deposit-confirmation.md#chạy-lại-trên-máy-thử).
 
 Ký hiệu T là `/api/rental-requests` cho Tenant, L là `/api/landlord/rental-requests` cho Landlord quản lý nơi thuê. Thay T hoặc L bằng đường dẫn đầy đủ.
 
@@ -125,7 +125,7 @@ Phản hồi tạo và GET chi tiết dùng changes dạng mảng. Ví dụ sau 
 
 Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined và Conflict. Sai định dạng nội dung có thể trả 415 contract_invalid_content_type.
 
-Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Máy chủ Testing có đăng ký riêng hỗ trợ POST ký mẫu và [ghi nhận giờ trả phòng mẫu](sample-return.md). Chưa mở ký thật, chuyển giao hoặc gửi đề xuất cọc qua HTTP.
+Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Trong môi trường `Testing`, bộ thử có thể đăng ký riêng dịch vụ ký mẫu, [ghi nhận giờ trả phòng mẫu](sample-return.md) và [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi đề xuất, chủ và khách đang đứng tên đọc bản mới nhất. Chưa mở ký thật, chuyển giao, duyệt hoặc phản đối đề xuất hay chi cọc qua HTTP.
 
 ## 3. Hóa đơn
 

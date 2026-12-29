@@ -150,4 +150,10 @@ Giữ TRX trên máy thử vì tệp có thể chứa nhật ký nội bộ. Khi
 
 ## Sau hóa đơn cuối
 
-Trong ca xuyên suốt, chủ thử [xác nhận đã nhận lại phòng](sample-return.md). Khi giao dịch bị hủy ở bước commit, hợp đồng vẫn giữ phòng và hộp thư chưa có kết quả bàn giao. Hai yêu cầu đồng thời với cùng chứng cứ phải trả về một thời điểm. Chủ và người thuê đọc lại được thời điểm đó. Phòng vẫn được giữ trong `AwaitingHandover`. Bộ thử chỉ mô phỏng bước sang `AwaitingSettlement` trong giao dịch hoàn tác để kiểm tra khả dụng sau khi bàn giao hoàn tất. Cọc vẫn ở `Held` và bước này không chi tiền.
+Trong ca xuyên suốt, chủ thử [xác nhận đã nhận lại phòng](sample-return.md). Khi giao dịch bị hủy ở bước commit, hợp đồng vẫn giữ phòng và hộp thư chưa có kết quả bàn giao. Hai yêu cầu đồng thời với cùng chứng cứ phải trả về một thời điểm. Chủ và người thuê đọc lại được thời điểm đó. Phòng vẫn được giữ trong `AwaitingHandover`.
+
+Tiếp theo, bộ thử dùng TestServer riêng với cùng schema PostgreSQL của fixture để kiểm tra [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi bản 1 đề xuất trả toàn bộ cọc cho khách, rồi gửi bản 2 có phần khấu trừ cho chủ. Từ bản 1, hợp đồng phải chuyển sang `AwaitingSettlement` và ngừng giữ phòng. Cọc vẫn ở `Held`.
+
+Sau khi khởi động lại TestServer, khách phải đọc được bản 2. Khi chủ gửi lại đúng yêu cầu tạo bản 1, POST phải trả bản 1 và cả hai bên vẫn phải đọc được bản 2 qua GET. Bộ thử kiểm tra lại trạng thái hợp đồng, việc giữ phòng và cọc trong cùng schema. Ca này không chi tiền. Chưa có API HTTP để duyệt hoặc phản đối đề xuất hay yêu cầu chi.
+
+Bộ thử tiếp tục gửi đồng thời hai yêu cầu giống nhau để lập bản 3. Chủ và khách đều mở được đề xuất mới nhất từ thông báo của từng bản, kể cả thông báo bản 1. Nếu mất quyền xem giữa lúc mở và lúc xác nhận, máy chủ từ chối đánh dấu đã đọc. Khi thiếu chứng từ thu cọc gốc, cả hai GET đề xuất trả 404 và POST trả 409. Ba bản đã ghi vẫn còn nguyên, cọc vẫn ở `Held`.

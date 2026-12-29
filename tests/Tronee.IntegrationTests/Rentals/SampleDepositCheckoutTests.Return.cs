@@ -23,7 +23,7 @@ public sealed partial class SampleDepositCheckoutTests
             throw new InvalidOperationException("Recording a return must not move the deposit.");
     }
 
-    private static async Task ReturnRoomAsync(RentalPostgresFixture fixture, ObservedCheckout sample)
+    private static async Task<(string Owner, string Tenant)> ReturnRoomAsync(RentalPostgresFixture fixture, ObservedCheckout sample)
     {
         var id = sample.Key.DepositId;
         var path = $"/api/landlord/contracts/{id}/sample-return";
@@ -48,6 +48,8 @@ public sealed partial class SampleDepositCheckoutTests
         await ProblemAsync(await fixture.SendAsync(path, owner, new { evidenceReference = "fixture/other-keys" }),
             409, "contract_return_unavailable");
         await CheckStoredAsync();
+
+        return (owner, tenant);
 
         async Task<DateTimeOffset> ReturnAsync()
         {

@@ -1,0 +1,70 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Payments.Persistence;
+using Tronee.Api.Features.Rental;
+
+namespace Tronee.IntegrationTests.Rentals;
+
+public sealed partial class SampleDepositCheckoutTests
+{
+    private static async Task ExerciseProposalsAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
+        SampleDepositFund fund, string owner, string tenant)
+    {
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
+        WebApplication? host = null;
+
+        async Task<HttpClient> RestartAsync()
+        {
+            if (host is not null)
+                await host.StopAsync();
+            host = fixture.CreateApp(services =>
+            {
+                services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
+                services.AddScoped<INotificationTargetAccess, SampleProposalTargets>();
+                services.AddScoped<ISampleProposalStore>(provider =>
+                    ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History));
+            });
+            await host.StartAsync();
+            var options = host.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>();
+            options.Get(JwtBearerDefaults.AuthenticationScheme).TokenValidationParameters.LifetimeValidator =
+                (from, until, _, _) => from <= fixture.Clock.Now && fixture.Clock.Now < until;
+            return host.GetTestClient();
+        }
+
+        using (var client = await RestartAsync())
+        {
+            await CheckProposalMonthsAsync(fixture, sample, client, owner);
+            await CheckProposalGuardAsync(fixture, sample, client, owner);
+        }
+        await CheckProposalsAsync(fixture, sample, RestartAsync, owner, tenant);
+        using (var client = await RestartAsync())
+        {
+            await CheckProposalRaceAsync(fixture, sample, client, owner);
+            await CheckProposalHistoryAsync(fixture, sample, client, owner, tenant);
+        }
+        using (var client = await RestartAsync())
+            await CheckProposalInboxAsync(fixture, sample, client, owner, tenant);
+
+        var recipients = await fixture.QueryAsync(db => db.Set<NotificationRow>()
+            .Where(row => row.Type == NotificationKind.DepositProposed && row.TargetId == sample.Key.DepositId)
+            .Select(row => row.RecipientUserId).ToListAsync());
+        Assert.Equal(6, recipients.Count);
+        Assert.Equal(3, recipients.Count(id => id == sample.Owner.Id));
+        Assert.Equal(3, recipients.Count(id => id == sample.Tenant.Id));
+
+        var key = sample.Key;
+        var id = key.DepositId;
+        // Remove only this test's proof. A Held flag on its own cannot establish acceptance.
+        Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
+            $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
+        using (var client = await RestartAsync())
+            await CheckProposalMissingAsync(fixture, sample, client, owner, tenant);
+        await host!.StopAsync();
+    }
+}

@@ -1,0 +1,51 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Rental.Domain;
+using Tronee.Api.Features.Rental.Persistence;
+
+namespace Tronee.IntegrationTests.Rentals;
+
+public sealed partial class SampleDepositCheckoutTests
+{
+    private static async Task CheckProposalMissingAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
+        HttpClient client, string owner, string tenant)
+    {
+        var id = sample.Key.DepositId;
+        var ownerPath = $"/api/landlord/contracts/{id}/sample-deposit-proposals";
+        var tenantPath = $"/api/contracts/{id}/sample-deposit-proposals";
+
+        await ProblemAsync(await SendAsync(ownerPath, owner), 404, "contract_not_found");
+        await ProblemAsync(await SendAsync(tenantPath, tenant), 404, "contract_not_found");
+        await ProblemAsync(await SendAsync(ownerPath, owner, new
+        {
+            requestId = Guid.NewGuid(),
+            expectedRevision = 3,
+            landlordAmount = 1m,
+            evidenceReference = "fixture/key-03"
+        }), 409, "contract_proposal_unavailable");
+
+        await fixture.QueryAsync(async db =>
+        {
+            Assert.Equal(3, await db.Database.SqlQueryRaw<int>(
+                """SELECT count(*)::int AS "Value" FROM "SampleProposals" """).SingleAsync());
+            Assert.Equal(4, await db.Database.SqlQueryRaw<int>(
+                """SELECT count(*)::int AS "Value" FROM "SampleProposalRequests" """).SingleAsync());
+            Assert.Equal(6, await db.Set<NotificationRow>().CountAsync(row =>
+                row.Type == NotificationKind.DepositProposed && row.TargetId == id));
+            var deposit = await db.Set<RentalDepositRow>().AsNoTracking().SingleAsync(row => row.RentalRequestId == id);
+            Assert.Equal(RentalDepositStatus.Held, deposit.Status);
+            return true;
+        });
+
+        async Task<HttpResponseMessage> SendAsync(string path, string token, object? body = null)
+        {
+            using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, path);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            if (body is not null)
+                request.Content = JsonContent.Create(body);
+            return await client.SendAsync(request);
+        }
+    }
+}

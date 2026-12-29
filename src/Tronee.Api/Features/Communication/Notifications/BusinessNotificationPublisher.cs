@@ -59,6 +59,10 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
             PhysicalHandoverRecorded handover when handover.Target == facts.Target => StagePartiesAsync($"handover-returned:{handover.RentalRequestId:N}",
                 NotificationKind.HandoverChanged, handover.RentalRequestId, facts.LandlordUserId,
                 [contract.PrimaryTenantUserId], handover.ReturnedAt, null, token),
+            SampleDepositProposed proposed when contract.Status == RentalContractStatus.AwaitingSettlement &&
+                                                contract.PhysicalReturn is not null && proposed.ProposalId != Guid.Empty =>
+                StagePartiesAsync($"deposit-proposed:{proposed.ProposalId:N}", NotificationKind.DepositProposed,
+                    facts.DepositId, facts.LandlordUserId, [contract.PrimaryTenantUserId], occurredAt, null, token),
             SimulatedDepositPayoutRequested payout when payout.DepositId == facts.DepositId &&
                                                         contract.CurrentProposal is { Processing: true } proposal &&
                                                         proposal.Id == payout.ProposalId &&
