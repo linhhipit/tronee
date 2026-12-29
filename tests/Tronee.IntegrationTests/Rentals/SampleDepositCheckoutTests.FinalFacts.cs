@@ -25,6 +25,7 @@ public sealed partial class SampleDepositCheckoutTests
                 {
                     var contract = Assert.IsType<RentalContract>(tx.Contract);
                     Assert.Equal(id, contract.RentalRequestId);
+                    Assert.Equal(RentalContractStatus.AwaitingHandover, contract.Status);
                     Assert.Equal(tenant, contract.PrimaryTenantUserId);
                     Assert.Equal(sample.Owner.Id, contract.Source.LandlordUserId);
                     var terms = contract.Terms;

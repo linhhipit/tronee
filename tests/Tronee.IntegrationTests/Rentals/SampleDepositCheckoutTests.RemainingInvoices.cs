@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Billing.Domain;
 using Tronee.Api.Features.Billing.Persistence;
+using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.IntegrationTests.Billing;
 
@@ -40,6 +41,7 @@ public sealed partial class SampleDepositCheckoutTests
             if (final)
             {
                 var early = await fixture.LoginAtAsync(sample.Owner, instant.AddSeconds(-1));
+                await CheckLifecycleAsync(RentalContractStatus.Active);
                 var blocked = await PostAsync(early, "/preview", preview, HttpStatusCode.OK);
                 Assert.False(blocked.GetProperty("canIssue").GetBoolean());
                 Assert.Equal(end, blocked.GetProperty("issuableFrom").Deserialize<DateOnly>());
@@ -52,6 +54,8 @@ public sealed partial class SampleDepositCheckoutTests
 
             var owner = await fixture.LoginAtAsync(sample.Owner, instant);
             var tenant = await fixture.LoginAtAsync(sample.Tenant, instant);
+            if (final)
+                await CheckLifecycleAsync(RentalContractStatus.AwaitingHandover);
             var ready = await PostAsync(owner, "/preview", preview, HttpStatusCode.OK);
             Assert.True(ready.GetProperty("canIssue").GetBoolean());
             Assert.Empty(ready.GetProperty("issues").EnumerateArray());
@@ -109,6 +113,15 @@ public sealed partial class SampleDepositCheckoutTests
             }
         }
         await CheckFinalFactsAsync(fixture, sample, true);
+
+        async Task CheckLifecycleAsync(RentalContractStatus expected)
+        {
+            await ApplyLifecycleAsync(fixture, contractId);
+            var stored = await fixture.QueryAsync(db => db.Set<RentalContractRow>().AsNoTracking()
+                .SingleAsync(row => row.RentalRequestId == contractId));
+            Assert.Equal(expected, stored.Status);
+            Assert.Equal(contract.EndDate, stored.EndDate);
+        }
 
         async Task<JsonElement> PostAsync(string token, string suffix, object body, HttpStatusCode status)
         {
