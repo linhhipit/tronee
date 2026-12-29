@@ -13,7 +13,7 @@ Ca [SampleAcceptanceCommitsWithContractAndReplaysAfterRestart](../../tests/Trone
 | Bước | Luồng dự kiến | Cách ca xuyên suốt thực hiện |
 |---|---|---|
 | 1 | Khách đọc `GET /api/rental-requests/terms?roomId={roomId}` rồi [gửi yêu cầu thuê](README.md#1-yêu-cầu-thuê) | Lấy giá cho hai người, số tiền cọc, ngày thanh toán và nội quy từ GET để gửi trong `seenTerms`. `POST /api/rental-requests` phải trả 201, lấy `id` từ phản hồi |
-| 2 | Chủ gọi `POST /api/landlord/rental-requests/{id}/accept` không body. Khách đọc cọc, dự kiến `PendingPayment` và `PaymentUnavailable` | Hàm `AcceptAsync` gửi JSON `{}` và kiểm tra 200, `Accepted`. Khách kiểm trạng thái, hành động và số tiền cọc từ GET |
+| 2 | Chủ gọi `POST /api/landlord/rental-requests/{id}/accept` không body. Khách đọc cọc, dự kiến `PendingPayment` và `PaymentUnavailable` | Bộ thử gửi POST không body và kiểm tra 200, `Accepted`. Khách kiểm trạng thái, hành động và số tiền cọc từ GET |
 | 3 | Khách mở `POST /api/rental-requests/{id}/deposit/sample-checkout` với JSON `{}`, không query | Bộ thử dừng POST đầu trước khi ghi, kiểm tra POST sau đang chờ khóa PostgreSQL rồi cho tiếp tục. Hai POST phải trả 200 cùng `paymentRequestId`, đúng số tiền và `sampleOnly = true`. GET tiếp theo trả `AwaitResolution` |
 | 4 | Ghi nhận tiền vào đúng mã và tài khoản trước hạn, cọc vẫn chờ | `PaymentStore.ObserveAsync` lưu riêng giao dịch 8.000.000 VND, kiểm tra `Recorded` và `Candidate`. Không gọi HTTP xác nhận |
 | 5 | Đối soát, giữ cọc và tạo hợp đồng trong cùng giao dịch DB | Gọi nội bộ `ApplyReconciledTransactionAsync` qua `SampleAcceptanceRepository`. Thử sai chứng cứ, gây lỗi sau khi lưu phiên ký rồi thử lại như mô tả dưới đây |
@@ -102,7 +102,12 @@ Ca kiểm tra chứng cứ riêng đối chiếu cả phần thời gian nhỏ h
 
 ## Chạy lại trên máy thử
 
-Ca này dùng TestServer trong tiến trình kiểm thử. Không có địa chỉ cho trình duyệt kết nối. Dùng mã nguồn đúng phiên bản, kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
+Chạy hai ca trong môi trường thử cô lập với dữ liệu tổng hợp.
+
+- [Ca HTTP qua Kestrel](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Loopback.cs) tự cấp tài khoản, phòng và tài khoản nhận cọc mẫu. Máy chủ chỉ nghe tại `127.0.0.1` trên cổng tạm trong lúc chạy. Bộ thử đăng nhập qua HTTP, thực hiện các bước 1–3, kiểm 401 khi thiếu đăng nhập, 403 với Admin, 404 với khách khác và 400 khi gửi thêm `approved`. Hai lần mở hợp lệ phải dùng lại một mã. Khi kết thúc vẫn là `PendingPayment` và `AwaitResolution`, chưa có giao dịch ngân hàng hay hợp đồng.
+- Ca xuyên suốt dùng TestServer trong tiến trình. Sau bước 7, bộ thử hoàn tất ký mẫu, kích hoạt hợp đồng, phát hành [hóa đơn kỳ đầu và thử hai cách thanh toán](invoices.md#kiểm-thử-thanh-toán-mẫu-sau-khi-phát-hành). Mỗi biên nhận chỉ có trong bộ mô phỏng tương ứng.
+
+Không có địa chỉ máy chủ thường trực cho trình duyệt. Hai ca kiểm tra API, chưa kiểm giao diện Web. Kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
 
 Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`global.json` tắt roll-forward), có nguồn gói theo lockfile. Máy thử phải cấp riêng biến `TroneeFixtures__IdentityPostgres` qua môi trường cho DB trống dùng một lần, đã xác minh đích, không có dữ liệu thật. Không ghi chuỗi kết nối vào lệnh, log hoặc repo. Tên biến và việc đặt Testing **không kiểm được đích DB**. Nếu chưa xác minh cô lập thì dừng. Chỉ cần role thử có CONNECT, CREATE trên DB đó để sở hữu schema tạm và chạy migration trong đó. Không dùng superuser cho test, không nới quyền runtime ở môi trường khác.
 
@@ -119,21 +124,22 @@ Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`
   dotnet restore Tronee.slnx --locked-mode
   dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj \
     -c Release --no-restore -m:1 -p:UseSharedCompilation=false \
-    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart' \
+    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp' \
     --results-directory "$results" --logger 'trx;LogFileName=journey.trx'
   python3 - "$results/journey.trx" <<'PYTHON'
 import sys
 from xml.etree import ElementTree
 
-name = "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart"
+prefix = "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests."
+names = [prefix + "SampleAcceptanceCommitsWithContractAndReplaysAfterRestart", prefix + "SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp"]
 root = ElementTree.parse(sys.argv[1])
 rows = root.findall("./{*}Results/{*}UnitTestResult")
 counts = root.find("./{*}ResultSummary/{*}Counters")
-if [(row.get("testName"), row.get("outcome")) for row in rows] != [(name, "Passed")]:
-    sys.exit("Expected exactly one passing journey")
-if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["1", "1", "1", "0", "0"]:
+if sorted((row.get("testName"), row.get("outcome")) for row in rows) != sorted((n, "Passed") for n in names):
+    sys.exit("Expected both journeys to pass once")
+if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["2", "2", "2", "0", "0"]:
     sys.exit("Unexpected TRX counts")
-print("PASS", name)
+print("PASS", *names)
 PYTHON
 )
 ```
