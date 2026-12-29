@@ -24,19 +24,29 @@ public sealed class SampleDepositEvidenceTests
             "sample-01", Guid.NewGuid(), Guid.NewGuid(), source);
         var connection = new BankAccountConnectionRow
         {
-            Id = fund.Connection, BankAccountId = fund.Account, Provider = SampleDepositFund.Provider,
-            ExternalConnectionId = "sample", Status = "Active"
+            Id = fund.Connection,
+            BankAccountId = fund.Account,
+            Provider = SampleDepositFund.Provider,
+            ExternalConnectionId = "sample",
+            Status = "Active"
         };
         var account = new BankAccountRow
         {
-            Id = fund.Account, BankBin = SampleDepositFund.BankBin, AccountNumberEncrypted = [1],
-            AccountHolderName = "Sample", VerifiedAt = deposit.CreatedAt
+            Id = fund.Account,
+            BankBin = SampleDepositFund.BankBin,
+            AccountNumberEncrypted = [1],
+            AccountHolderName = "Sample",
+            VerifiedAt = deposit.CreatedAt
         };
         var created = PaymentInstant.Split(deposit.CreatedAt.AddTicks(2));
         var request = new PaymentRequestRow
         {
-            Id = key.RequestId, RentalDepositId = id, ConnectionId = fund.Connection,
-            ReferenceCode = reference, Amount = amount, CreatedAtMicrosecondUtc = created.MicrosecondUtc,
+            Id = key.RequestId,
+            RentalDepositId = id,
+            ConnectionId = fund.Connection,
+            ReferenceCode = reference,
+            Amount = amount,
+            CreatedAtMicrosecondUtc = created.MicrosecondUtc,
             CreatedAtTickRemainder = missingCreated ? null : created.TickRemainder
         };
         var time = deposit.CreatedAt.AddMinutes(1);
@@ -44,9 +54,16 @@ public sealed class SampleDepositEvidenceTests
         var observed = PaymentInstant.Split(time.AddTicks(7));
         var original = new BankTransactionRow
         {
-            Id = key.TransactionId, ConnectionId = fund.Connection, ExternalTransactionId = "sample-01",
-            PaymentRequestId = request.Id, ReportedDepositId = id, ReferenceCode = reference,
-            Amount = amount, Currency = "VND", Direction = TransferDirection.Incoming, Review = review,
+            Id = key.TransactionId,
+            ConnectionId = fund.Connection,
+            ExternalTransactionId = "sample-01",
+            PaymentRequestId = request.Id,
+            ReportedDepositId = id,
+            ReferenceCode = reference,
+            Amount = amount,
+            Currency = "VND",
+            Direction = TransferDirection.Incoming,
+            Review = review,
             OccurredAtMicrosecondUtc = occurred.MicrosecondUtc,
             OccurredAtTickRemainder = missingOccurred ? null : occurred.TickRemainder,
             ObservedAtMicrosecondUtc = observed.MicrosecondUtc,
