@@ -102,9 +102,10 @@ Ca kiểm tra chứng cứ riêng đối chiếu cả phần thời gian nhỏ h
 
 ## Chạy lại trên máy thử
 
-Chạy bảy ca trong môi trường thử cô lập với dữ liệu tổng hợp.
+Chạy tám ca trong môi trường thử cô lập với dữ liệu tổng hợp. Hai ca dùng Kestrel trên loopback, sáu ca còn lại dùng TestServer trong tiến trình.
 
 - [Ca HTTP qua Kestrel](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Loopback.cs) tự cấp tài khoản, phòng và tài khoản nhận cọc mẫu. Máy chủ chỉ nghe tại `127.0.0.1` trên cổng tạm trong lúc chạy. Bộ thử đăng nhập qua HTTP, thực hiện các bước 1–3, kiểm 401 khi thiếu đăng nhập, 403 với Admin, 404 với khách khác và 400 khi gửi thêm `approved`. Hai lần mở hợp lệ phải dùng lại một mã. Khi kết thúc vẫn là `PendingPayment` và `AwaitResolution`, chưa có giao dịch ngân hàng hay hợp đồng.
+- Ca [SampleCheckoutAndSignaturesShareOneLoopbackHost](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.LoopbackSigning.cs) dùng cùng một máy chủ Kestrel từ lúc đăng nhập và mở cọc đến khi [hoàn tất phiên ký mẫu](sample-signing.md#từ-mở-cọc-đến-hoàn-tất-phiên-trên-loopback). Chỉ fixture cung cấp chứng cứ tiền vào và tài liệu cuối qua dịch vụ nội bộ. Hai lần đối soát khoản thu đều phải trả `Held`. Khách và chủ ký qua HTTP rồi đọc lại cùng `sessionId`, từ `AwaitingSignatures` đến `Completed`.
 - Ca xuyên suốt dùng TestServer trong tiến trình. Sau bước 7, bộ thử hoàn tất ký mẫu, kích hoạt hợp đồng, phát hành [hóa đơn kỳ đầu và thử hai cách thanh toán](invoices.md#kiểm-thử-thanh-toán-mẫu-sau-khi-phát-hành). Mỗi biên nhận chỉ có trong bộ mô phỏng tương ứng. Sau khi kiểm cả hai GET vẫn trả `Unpaid`, bộ thử chuyển sang bước [xác nhận tiền mặt mẫu qua HTTP](sample-cash.md) trên cùng hóa đơn và schema riêng. Chủ gửi hai lần cùng phiên bản. Chủ và khách phải đọc được `Paid` và cùng `paidAt`. Mỗi bên nhận đúng một thông báo kết quả trên hóa đơn này sau cả hai lần gửi. Trong hai cách thử trên, chỉ bước HTTP ghi trạng thái đã trả trong cơ sở dữ liệu thử.
 - Từ tháng tiếp theo, bộ thử dùng cùng hợp đồng và hai tài khoản để phát hành rồi thanh toán từng hóa đơn còn lại. Với kỳ cuối, tháng tính tiền là tháng chứa ngày ngay trước `endDate`. Trước 00:00 giờ Việt Nam ngày `endDate` một giây, chủ chưa thể phát hành hóa đơn kỳ cuối. Từ đúng mốc đó, chủ có thể phát hành nếu dữ liệu đã đủ. Bộ thử chạy bước cập nhật vòng đời và đọc lại PostgreSQL để kiểm tra hợp đồng chuyển từ `Active` sang `AwaitingHandover`. Đây là trạng thái chờ bàn giao.
 - Bộ thử đối chiếu các hóa đơn dưới khóa của hợp đồng trước và sau khi thu kỳ cuối. Các kỳ trước phải là `Paid`, kỳ cuối chuyển từ `Outstanding` sang `Paid` trong dữ liệu đối chiếu nội bộ. Trên API, trạng thái tương ứng của hóa đơn là `Unpaid` và `Paid`. Tiền cọc vẫn ở `Held`. Thanh toán xong các hóa đơn chưa chứng minh đã trả phòng hoặc hoàn cọc.
@@ -122,7 +123,7 @@ Ba [ca chi cọc mẫu](sample-payout-cases.md) chạy độc lập trên TestSe
 | `CleanRefundPaysOnlyTenant` | 0 | 8.000.000 | 1 |
 | `CleanAllocationPaysOnlyLandlord` | 8.000.000 | 0 | 1 |
 
-Không có địa chỉ máy chủ thường trực cho trình duyệt. Bảy ca kiểm tra API, chưa kiểm giao diện Web. Kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
+Không có địa chỉ máy chủ thường trực cho trình duyệt. Tám ca kiểm tra API, chưa kiểm giao diện Web. Kiểm tra kết quả TRX để phát hiện trường hợp bộ chạy bỏ qua fixture.
 
 Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`global.json` tắt roll-forward), có nguồn gói theo lockfile. Máy thử phải cấp riêng biến `TroneeFixtures__IdentityPostgres` qua môi trường cho DB trống dùng một lần, đã xác minh đích, không có dữ liệu thật. Không ghi chuỗi kết nối vào lệnh, log hoặc repo. Tên biến và việc đặt Testing **không kiểm được đích DB**. Nếu chưa xác minh cô lập thì dừng. Chỉ cần role thử có CONNECT, CREATE trên DB đó để sở hữu schema tạm và chạy migration trong đó. Không dùng superuser cho test, không nới quyền runtime ở môi trường khác.
 
@@ -139,7 +140,7 @@ Chạy từ thư mục gốc repo bằng Bash, Python 3 và .NET SDK 10.0.405 (`
   dotnet restore Tronee.slnx --locked-mode
   dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj \
     -c Release --no-restore -m:1 -p:UseSharedCompilation=false \
-    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.TenantObjectionStillBlocksRetryAfterFailedPayout|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.FinalRetryCanResplitAfterTenantObjection|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanSplitPaysBothParties|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanRefundPaysOnlyTenant|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanAllocationPaysOnlyLandlord' \
+    --filter 'FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleAcceptanceCommitsWithContractAndReplaysAfterRestart|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.SampleCheckoutAndSignaturesShareOneLoopbackHost|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.TenantObjectionStillBlocksRetryAfterFailedPayout|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.FinalRetryCanResplitAfterTenantObjection|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanSplitPaysBothParties|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanRefundPaysOnlyTenant|FullyQualifiedName=Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests.CleanAllocationPaysOnlyLandlord' \
     --results-directory "$results" --logger 'trx;LogFileName=journey.trx'
   python3 - "$results/journey.trx" <<'PYTHON'
 import sys
@@ -149,6 +150,7 @@ prefix = "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests."
 names = [
     prefix + "SampleAcceptanceCommitsWithContractAndReplaysAfterRestart",
     prefix + "SampleCheckoutOverLoopbackUsesOnlyAuthenticatedHttp",
+    prefix + "SampleCheckoutAndSignaturesShareOneLoopbackHost",
     prefix + "TenantObjectionStillBlocksRetryAfterFailedPayout",
     prefix + "FinalRetryCanResplitAfterTenantObjection",
     prefix + "CleanSplitPaysBothParties",
@@ -159,8 +161,8 @@ root = ElementTree.parse(sys.argv[1])
 rows = root.findall("./{*}Results/{*}UnitTestResult")
 counts = root.find("./{*}ResultSummary/{*}Counters")
 if sorted((row.get("testName"), row.get("outcome")) for row in rows) != sorted((n, "Passed") for n in names):
-    sys.exit("Expected all seven tests to pass once")
-if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["7", "7", "7", "0", "0"]:
+    sys.exit("Expected all eight tests to pass once")
+if [counts.get(k) for k in ("total", "executed", "passed", "failed", "notExecuted")] != ["8", "8", "8", "0", "0"]:
     sys.exit("Unexpected TRX counts")
 print("PASS", *names)
 PYTHON

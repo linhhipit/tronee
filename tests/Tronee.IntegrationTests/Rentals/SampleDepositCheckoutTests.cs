@@ -268,12 +268,17 @@ public sealed partial class SampleDepositCheckoutTests
     }
 
     private static async Task<RentalPostgresFixture> StartAsync(SampleDepositFund fund, string provider = SampleDepositFund.Provider,
-        bool loopback = false, bool sampleCash = false)
+        bool loopback = false, bool sampleCash = false, bool loopbackSigning = false)
     {
         var fixture = await RentalPostgresFixture.StartAsync(configure: services =>
         {
             services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
             services.AddSingleton(fund);
+            if (loopbackSigning)
+            {
+                Assert.True(loopback && !sampleCash);
+                RegisterSampleSigning(services);
+            }
             if (sampleCash)
             {
                 CashBook.Register(services, new CashBook());

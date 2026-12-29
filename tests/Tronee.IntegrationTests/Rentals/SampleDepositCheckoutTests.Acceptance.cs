@@ -36,12 +36,7 @@ public sealed partial class SampleDepositCheckoutTests
         var key = sample.Key;
         var id = key.DepositId;
         var path = $"/api/rental-requests/{id}/deposit";
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync("""
-            CREATE TABLE "SampleAccepted" (
-                "RentalRequestId" uuid PRIMARY KEY REFERENCES "RentalDeposits" ("RentalRequestId"),
-                "TransactionId" uuid NOT NULL UNIQUE REFERENCES "BankTransactions" ("Id"))
-            """));
-
+        await CreateSampleLinkAsync(fixture);
         var host = await StartHostAsync();
         var failure = new InvalidOperationException("Rollback after signing session save.");
         Assert.Equal(RentalOutcome.ReconciliationUnavailable, (await ApplyAsync(key with { EvidenceId = Guid.NewGuid() })).Outcome);
@@ -114,25 +109,7 @@ public sealed partial class SampleDepositCheckoutTests
         {
             await using var scope = host.Services.CreateAsyncScope();
             var services = scope.ServiceProvider;
-            var db = services.GetRequiredService<TroneeDbContext>();
-            var lookup = new SampleCreditLookup(db, fund, pinned, sample.History);
-            var adapter = new SampleAcceptanceRepository(services.GetRequiredService<IRentalRepository>(),
-                db, id, pinned.TransactionId, lookup.ReadAsync, GenerateAsync);
-            var rentals = new RentalRequestService(adapter, fixture.Clock);
-            return await rentals.ApplyReconciledTransactionAsync(id, pinned.TransactionId);
-
-            async Task GenerateAsync(IRentalTransaction tx, GenerateRentalContract intent, CancellationToken token)
-            {
-                var request = Assert.IsType<RentalRequest>(await tx.GetRequestAsync(intent.RentalRequestId, token));
-                var contract = await services.GetRequiredService<IContractStore>().LoadAsync(tx, request.Id, token);
-                var signing = new ContractSigningService(services.GetRequiredService<ContractTransactions>(),
-                    new HeldRentalRequestSource(), new SampleOriginal(), services.GetRequiredService<RentalRequestService>(), fixture.Clock);
-                var opened = Assert.IsType<ContractSigningView>(await signing.GenerateLockedAsync(contract, request, token));
-                Assert.Equal(SigningStage.AwaitingSignatures, opened.Stage);
-                await contract.SaveAsync(token);
-                if (fail)
-                    throw failure;
-            }
+            return await ApplySampleAsync(services, fixture, sample, fund, pinned, fail ? failure : null);
         }
 
         Task<Guid> CheckRowsAsync(bool held) => fixture.QueryAsync(async db =>
