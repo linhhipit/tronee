@@ -20,6 +20,20 @@ internal sealed record RentalTermsResponse(RentalPlaceSummary Place, int? MaxOcc
 internal sealed record RentalRequestTerms(DateOnly StartDate, DateOnly EndDate, int Occupants, decimal MonthlyRent,
     decimal DepositAmount, int PaymentDay, string? RulesText);
 internal sealed record RentalDepositView(string Status, DateTimeOffset PaymentDeadlineAt);
+internal sealed record TenantDeposit(Guid RentalRequestId, string RequestStatus, string Status, decimal Amount,
+    string Currency, DateTimeOffset PaymentDeadlineAt, string NextAction)
+{
+    internal static string ActionFor(RentalDepositStatus status, bool hasSignal, DateTimeOffset deadline, DateTimeOffset now) =>
+        status switch
+        {
+            RentalDepositStatus.PendingPayment when hasSignal => "AwaitResolution",
+            RentalDepositStatus.PendingPayment when now >= deadline => "DeadlineReached",
+            RentalDepositStatus.PendingPayment => "PaymentUnavailable",
+            RentalDepositStatus.Held => "ViewContract",
+            _ => "None"
+        };
+}
+
 internal sealed record TenantRentalRequest(Guid Id, string Status, RentalPlaceSummary Place, RentalRequestTerms Terms,
     string? RejectedReason, RentalDepositView? Deposit, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, bool CanWithdraw);
 
@@ -69,6 +83,29 @@ internal sealed class RentalRequestQueries(TroneeDbContext db, RentalPlaces plac
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         var record = await Records().SingleOrDefaultAsync(row => row.Request.Id == id && row.Request.ApplicantUserId == applicantId, token);
         return record is null ? null : (await ForTenantAsync([record], token)).Single();
+    }
+
+    public async Task<TenantDeposit?> FindDepositAsync(Guid applicantId, Guid id, CancellationToken token)
+    {
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+        var row = await (from request in db.Set<RentalRequestRow>()
+                         join deposit in db.Set<RentalDepositRow>() on request.Id equals deposit.RentalRequestId
+                         where request.Id == id && request.ApplicantUserId == applicantId
+                         select new
+                         {
+                             RequestStatus = request.Status,
+                             request.DepositAmountSnapshot,
+                             deposit.Status,
+                             deposit.PaymentDeadlineAt
+                         }).SingleOrDefaultAsync(token);
+        if (row is null)
+            return null;
+
+        // A signal can also be just an open request. It is never proof of a credit.
+        var signaled = row.Status == RentalDepositStatus.PendingPayment &&
+            (await signals.FindSignaledDepositsAsync([id], token)).Contains(id);
+        return new(id, row.RequestStatus.ToString(), row.Status.ToString(), row.DepositAmountSnapshot, "VND",
+            row.PaymentDeadlineAt, TenantDeposit.ActionFor(row.Status, signaled, row.PaymentDeadlineAt, clock.GetUtcNow()));
     }
 
     public async Task<LandlordRentalRequest?> FindForLandlordAsync(Guid ownerId, Guid id, CancellationToken token) =>

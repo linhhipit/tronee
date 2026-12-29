@@ -54,6 +54,11 @@ public sealed partial class PaymentPostgresTests
             fixture.Clock.Now = now;
             foreach (var rental in rentals)
             {
+                var deposit = await fixture.ReadAsync($"/api/rental-requests/{rental.Rental}/deposit", tenant.Token);
+                Assert.Equal(deadline, deposit.GetProperty("paymentDeadlineAt").GetDateTimeOffset());
+                Assert.Equal("PendingPayment", deposit.GetProperty("status").GetString());
+                Assert.Equal("AwaitResolution", deposit.GetProperty("nextAction").GetString());
+
                 using var response = await fixture.WithdrawAsync(tenant, rental.Rental);
                 Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
                 Assert.Contains("rental_withdrawal_blocked", await response.Content.ReadAsStringAsync());
