@@ -16,6 +16,7 @@ internal sealed partial class SampleProposalStore
     internal const string AttemptSchema = """
         CREATE TABLE "SamplePayoutAttempts" (
             "AttemptId" uuid PRIMARY KEY,
+            "AttemptOrder" bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
             "DepositId" uuid NOT NULL,
             "Revision" integer NOT NULL,
             "ProposalId" uuid NOT NULL,
@@ -47,7 +48,7 @@ internal sealed partial class SampleProposalStore
             SELECT "AttemptId", "ProposalId", "Revision", "PartId", "RecipientId", "Amount", "ApproverId",
                    "ApprovedAt", "Status", "Fee", "ReceiptId"
             FROM "SamplePayoutAttempts" WHERE "DepositId" = {id}
-            ORDER BY ("Status" <> 'Failed'), "AttemptId" FOR UPDATE
+            ORDER BY "AttemptOrder" FOR UPDATE
             """).ToListAsync(token);
 
     private bool ValidShare(SampleShare share) =>

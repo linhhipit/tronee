@@ -146,7 +146,7 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
 
         if (ledger.InFlight is not null || input.ExpectedRevision != versions.Count || FullyPaid(ledger))
             return null;
-        if (contract.Status == RentalContractStatus.Completed && (latest is null || Matches(latest) ||
+        if (contract.Status == RentalContractStatus.Completed && (latest is null ||
             await ReadResponsesAsync(contract, latest, null, token) is not { Objections.Count: > 0 }))
             return null;
 

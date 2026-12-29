@@ -32,7 +32,7 @@ internal sealed partial class SampleProposalStore
                     return null;
 
                 var final = share.Part.Amount == ledger.Balance.Total - ledger.Balance.LandlordReceived - ledger.Balance.TenantReceived;
-                if (share.Final != final || contract.Status == RentalContractStatus.Completed && !final)
+                if (share.Final != final)
                     return null;
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO "SamplePayoutAttempts" ("AttemptId", "DepositId", "Revision", "ProposalId", "PartId",

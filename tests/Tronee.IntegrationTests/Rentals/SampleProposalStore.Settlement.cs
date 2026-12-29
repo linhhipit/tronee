@@ -50,14 +50,25 @@ internal sealed partial class SampleProposalStore
             SELECT "ProposalId", "Revision", "AttemptId", "SettledAt"
             FROM "SampleSettlements" WHERE "DepositId" = {key.DepositId}
             """).SingleOrDefaultAsync(token);
+        // Reconstruct each authorization against the balance when it was registered.
+        // A failed final attempt may be followed by a retry or a new split.
+        var remaining = held - ledger.Balance.LandlordReceived - ledger.Balance.TenantReceived;
+        AttemptRow? final = null;
+        foreach (var row in ledger.Rows.AsEnumerable().Reverse())
+        {
+            if (row.Status == "Succeeded")
+                remaining += row.Amount;
+            if (row.Amount > remaining || ledger.Shares[row.PartId].Final != (row.Amount == remaining))
+                return null;
+            if (row.Amount == remaining)
+                final ??= row;
+        }
         if (evidence is null)
-            return !settled && contract.Status != RentalContractStatus.Completed ? ledger : null;
-        if (contract.Status != RentalContractStatus.Completed ||
-            ledger.Rows.SingleOrDefault(row => row.AttemptId == evidence.AttemptId) is not { } final ||
-            !ledger.Shares[final.PartId].Final || evidence.ProposalId != final.ProposalId || evidence.Revision != final.Revision ||
+            return final is null && !settled && contract.Status != RentalContractStatus.Completed ? ledger : null;
+        if (contract.Status != RentalContractStatus.Completed || final is null || final.AttemptId != evidence.AttemptId ||
+            evidence.ProposalId != final.ProposalId || evidence.Revision != final.Revision ||
             settled != (final.Status == "Succeeded") || settled != evidence.SettledAt.HasValue ||
-            settled && (ledger.InFlight is not null || evidence.SettledAt != decision.Deposit.UpdatedAt) ||
-            !settled && final.Amount != held - ledger.Balance.LandlordReceived - ledger.Balance.TenantReceived)
+            settled && (ledger.InFlight is not null || evidence.SettledAt != decision.Deposit.UpdatedAt))
             return null;
         return ledger;
     }
