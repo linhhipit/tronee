@@ -21,6 +21,7 @@ public sealed partial class ContractLifecycleTests
         }, CancellationToken.None);
 
         Assert.Equal(1, f.Saves);
+        Assert.NotNull(first);
         Assert.Equal(f.Id, first.RentalRequestId);
         Assert.NotNull(first.SessionId);
         Assert.NotNull(first.Original);
