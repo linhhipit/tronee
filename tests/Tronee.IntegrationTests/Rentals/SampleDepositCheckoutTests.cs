@@ -41,6 +41,8 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-checkout") == true);
         Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-return") == true);
         Assert.DoesNotContain(routes, route => route.RoutePattern.RawText?.Contains("sample-deposit-proposals") == true);
+        if (environment == "Testing")
+            await CheckProposalServicesAsync();
     }
 
     [FixtureFact(OptIn)]
