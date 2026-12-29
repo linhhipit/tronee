@@ -575,7 +575,7 @@ Admin quản lý các file mẫu hợp đồng chưa điền dữ liệu; Landlo
 
 Nội quy ban đầu lấy từ `RentalRequests.RulesTextSnapshot`. File ký giữ nội dung đã ký. Hợp đồng giữ điều khoản hiện hành, thay đổi sau khi phụ lục hợp lệ có hiệu lực. Danh sách trạng thái cuối phụ thuộc business flow.
 
-**Bàn giao và hoàn tất.** `RentalContracts.Status` thể hiện Chờ bàn giao từ 00:00 ngày kết thúc theo giờ Việt Nam. Khi chủ trọ phát hành hóa đơn cuối và gửi đề xuất xử lý cọc, hồ sơ chuyển Chờ tất toán và hệ thống xét lại khả dụng của phòng. Hồ sơ chỉ hoàn tất khi toàn bộ hóa đơn đã phát hành còn hiệu lực thuộc hợp đồng đều Paid hoặc Không cần thanh toán và người thuê đồng ý với đề xuất trả cọc hiện hành. Điều kiện này đọc theo `Invoices.RentalContractId`. Kết quả chi cọc có vòng đời riêng. [Luồng bàn giao](../business-flow.md#bàn-giao-và-hoàn-tất-hợp-đồng).
+**Bàn giao và hoàn tất.** `RentalContracts.Status` thể hiện Chờ bàn giao từ 00:00 ngày kết thúc theo giờ Việt Nam. Khi chủ trọ phát hành hóa đơn cuối và gửi đề xuất xử lý cọc, hồ sơ chuyển Chờ tất toán và hệ thống xét lại khả dụng của phòng. Hồ sơ chỉ hoàn tất khi toàn bộ hóa đơn đã phát hành còn hiệu lực thuộc hợp đồng đều Paid hoặc Không cần thanh toán và đề xuất trả cọc hiện hành được các bên xác nhận hoặc có căn cứ thay thế hợp lệ cho phần liên quan theo mục 8 của tài liệu nghiệp vụ. Điều kiện này đọc theo `Invoices.RentalContractId`. Kết quả chi cọc có vòng đời riêng. [Luồng bàn giao](../business-flow.md#bàn-giao-và-hoàn-tất-hợp-đồng).
 
 ### `ContractAppendices` — 6 field đề xuất
 
