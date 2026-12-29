@@ -62,10 +62,25 @@ public sealed partial class SampleDepositCheckoutTests
                         Assert.Equal(returnedAt, details.GetProperty("returnedAt").GetDateTimeOffset());
                     }
 
-                    // Two successful POSTs per notice and two denials per kind and workspace.
                     if (checkDenials)
                     {
                         const string unavailable = "notification_target_unavailable";
+                        if (workspace == "tenant" && type == "deposit")
+                        {
+                            // Confirm must recheck the latest revision even with the exact resolved hint.
+                            var otherTenant = Guid.NewGuid();
+                            await ChangeTenantAsync(sample.Tenant.Id, otherTenant);
+                            try
+                            {
+                                await ProblemAsync(await SendAsync(confirm, token, new { hint }), 404, unavailable);
+                                Assert.Equal(JsonValueKind.Null, (await ReadAtAsync(noticeId)).ValueKind);
+                            }
+                            finally
+                            {
+                                await ChangeTenantAsync(otherTenant, sample.Tenant.Id);
+                            }
+                        }
+
                         await ProblemAsync(await SendAsync($"{path}/resolve", other), 404, unavailable);
                         await ProblemAsync(await SendAsync(confirm, other, new { hint }), 404, unavailable);
                         var wrong = new { type = type == "deposit" ? "handover" : "deposit", id };
@@ -98,6 +113,14 @@ public sealed partial class SampleDepositCheckoutTests
                     .Single(item => item.GetProperty("id").GetGuid() == noticeId).GetProperty("readAt");
             }
         }
+
+        async Task ChangeTenantAsync(Guid from, Guid to) =>
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "SampleProposals" SET "TenantId" = {to}
+                WHERE "ContractId" = {id} AND "Revision" = 3 AND "TenantId" = {from}
+                    AND length(current_schema) = 39 AND current_schema ~ '^rental_[0-9a-f]+$'
+                    AND current_setting('search_path') = current_schema::text
+                """)));
 
         async Task<JsonElement> SuccessAsync(string path, string token, object? body = null)
         {

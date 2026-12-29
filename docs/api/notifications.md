@@ -92,7 +92,7 @@ Cả ba route trả 401 khi thiếu xác thực hợp lệ. Các lỗi nghiệp 
 | --- | --- | --- |
 | 400 | `notification_query_invalid` | Sai workspace, limit ngoài khoảng hoặc cursor không hợp lệ |
 | 400 | `notification_hint_invalid` | Thiếu hint, type rỗng hoặc dài hơn 50 ký tự, hoặc id là UUID toàn số 0 |
-| 403 | `notification_target_forbidden` | Không có quyền vào workspace hoặc xem bản ghi |
-| 404 | `notification_target_unavailable` | Thông báo không tồn tại, thuộc người khác, đích chưa khả dụng hoặc hint không khớp |
+| 403 | `notification_target_forbidden` | Không có quyền vào workspace hoặc nguồn đích trả về lỗi quyền truy cập |
+| 404 | `notification_target_unavailable` | Thông báo không tồn tại, thuộc người khác, đích chưa khả dụng hoặc hint không khớp. Với hai đích mẫu Q15, trả 404 khi tài khoản còn quyền vào workspace nhưng không còn xem được bản ghi |
 | 404 | `notification_target_deleted` | Đích đã bị xóa |
 | 410 | `notification_target_expired` | Đích đã hết hạn |

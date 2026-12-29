@@ -30,7 +30,7 @@ public sealed partial class SampleDepositCheckoutTests
             requestId = Guid.NewGuid(),
             expectedRevision = 1,
             landlordAmount = 500_000m,
-            evidenceReference = "fixture/key-01"
+            evidenceReference = "fixture/" + new string('x', 80)
         };
 
         JsonElement first, second;
@@ -43,13 +43,13 @@ public sealed partial class SampleDepositCheckoutTests
             {
                 new { refund.requestId, refund.expectedRevision, refund.landlordAmount },
                 new { refund.requestId, refund.expectedRevision, refund.landlordAmount, refund.evidenceReference, tenantAmount = 1 },
-                refund with { requestId = Guid.Empty },
-                refund with { expectedRevision = -1 },
+                refund with { requestId = Guid.Empty }, refund with { expectedRevision = -1 },
                 refund with { landlordAmount = -1m },
                 refund with { evidenceReference = "fixture/unneeded" },
                 refund with { landlordAmount = 1m },
                 refund with { landlordAmount = 1.001m, evidenceReference = "fixture/key" },
-                refund with { landlordAmount = 1m, evidenceReference = "fixture/invalid.path" }
+                refund with { landlordAmount = 1m, evidenceReference = "fixture/invalid.path" },
+                refund with { landlordAmount = 1m, evidenceReference = "fixture/" + new string('x', 81) }
             })
                 await ProblemAsync(await SendAsync(client, ownerPath, owner, invalid), 400, "contract_invalid_proposal_request");
 
