@@ -59,11 +59,11 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
             PhysicalHandoverRecorded handover when handover.Target == facts.Target => StagePartiesAsync($"handover-returned:{handover.RentalRequestId:N}",
                 NotificationKind.HandoverChanged, handover.RentalRequestId, facts.LandlordUserId,
                 [contract.PrimaryTenantUserId], handover.ReturnedAt, null, token),
-            SampleDepositObjected objection when contract.Status == RentalContractStatus.AwaitingSettlement &&
+            SampleDepositObjected objection when contract.Status is RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed &&
                                                   contract.PhysicalReturn is not null && objection.ProposalId != Guid.Empty =>
                 StagePartiesAsync($"deposit-objected:{objection.ProposalId:N}:{objection.Side}", NotificationKind.DepositObjected,
                     facts.DepositId, facts.LandlordUserId, [contract.PrimaryTenantUserId], occurredAt, null, token),
-            SampleDepositProposed proposed when contract.Status == RentalContractStatus.AwaitingSettlement &&
+            SampleDepositProposed proposed when contract.Status is RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed &&
                                                 contract.PhysicalReturn is not null && proposed.ProposalId != Guid.Empty =>
                 StagePartiesAsync($"deposit-proposed:{proposed.ProposalId:N}", NotificationKind.DepositProposed,
                     facts.DepositId, facts.LandlordUserId, [contract.PrimaryTenantUserId], occurredAt, null, token),
