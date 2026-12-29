@@ -59,6 +59,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Empty((await PageAsync("?offset=1", 1)).EnumerateArray());
         Assert.Empty((await PageAsync("?offset=10000", 10_000)).EnumerateArray());
         foreach (var query in new[] { "?offset=-1", "?offset=10001", "?offset=", "?offset=x",
+                     "?offset=0%00", "?offset=%2B1", "?offset=1%20", "?offset=%D9%A1",
                      "?offset=0&offset=1", "?Offset=0", "?offset=0&limit=1" })
             await ErrorAsync(await ReceiptRequestAsync(client, path + query, admin.Token),
                 HttpStatusCode.BadRequest, "invoice_invalid_filter");

@@ -76,7 +76,8 @@ internal static class SampleDisputeEndpoints
         var offset = 0;
         if (query.Count != 0 && (query.Count != 1 || query.Keys.Single() != "offset" ||
             query["offset"].Count != 1 ||
-            !int.TryParse(query["offset"][0], NumberStyles.None, CultureInfo.InvariantCulture, out offset) ||
+            query["offset"][0] is not { Length: > 0 } value || !value.All(char.IsAsciiDigit) ||
+            !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out offset) ||
             offset > 10_000))
             return InvoiceEndpoints.FrameworkProblem(http.Request, 400);
 
