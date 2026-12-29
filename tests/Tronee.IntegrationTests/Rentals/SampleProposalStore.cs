@@ -43,13 +43,13 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
 
     public Task<SampleProposalResult?> ExecuteAsync(Guid id, Guid actor, ContractSide side,
         SampleProposalInput? input, CancellationToken token) =>
-        WithContractAsync<SampleProposalResult>(id, actor, side, (tx, contract, balance, _) =>
-            input is not null && (side != ContractSide.Landlord || input.LandlordAmount > balance.Total)
+        WithContractAsync<SampleProposalResult>(id, actor, side, (tx, contract, ledger, _) =>
+            input is not null && (side != ContractSide.Landlord || input.LandlordAmount > ledger.Balance.Total)
                 ? Task.FromResult<SampleProposalResult?>(null)
-                : ReadOrProposeAsync(tx, contract, balance, input, token), token);
+                : ReadOrProposeAsync(tx, contract, ledger, input, token), token);
 
     private async Task<T?> WithContractAsync<T>(Guid id, Guid actor, ContractSide side,
-        Func<IContractTransaction, RentalContract, DepositReceiptBalance, string, Task<T?>> action, CancellationToken token) where T : class
+        Func<IContractTransaction, RentalContract, Ledger, string, Task<T?>> action, CancellationToken token) where T : class
     {
         if (id != key.DepositId || actor == Guid.Empty)
             return null;
@@ -72,8 +72,8 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             var invoiceStatus = await ReadInvoiceStatusAsync(contract, token);
             if (invoiceStatus is null)
                 return null;
-            var balance = await ReadBalanceAsync(contract, held, token);
-            return balance is null ? null : await action(tx, contract, balance, invoiceStatus);
+            var ledger = await ReadBalanceAsync(contract, held, token);
+            return ledger is null ? null : await action(tx, contract, ledger, invoiceStatus);
         }, token, onHistoryMismatch: _ => Task.FromResult<T?>(null), requireMatchingDeadline: true);
     }
 
@@ -116,9 +116,10 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
     }
 
     private async Task<SampleProposalResult?> ReadOrProposeAsync(IContractTransaction tx, RentalContract contract,
-        DepositReceiptBalance balance, SampleProposalInput? input, CancellationToken token)
+        Ledger ledger, SampleProposalInput? input, CancellationToken token)
     {
         var id = contract.RentalRequestId;
+        var balance = ledger.Balance;
         var owner = contract.Source.LandlordUserId;
         var tenant = contract.PrimaryTenantUserId;
         // Never hide a bad latest row by projecting an older revision as current.
@@ -138,7 +139,7 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             return null;
 
         var latest = versions.LastOrDefault();
-        if (!await MatchesOriginsAsync(contract, versions, balance, token))
+        if (!await MatchesOriginsAsync(contract, versions, ledger, token))
             return null;
         if (input is null)
             return latest is null ? null : new(latest);
@@ -155,7 +156,7 @@ internal sealed partial class SampleProposalStore(ContractTransactions transacti
             return prior.ExpectedRevision == input.ExpectedRevision && prior.Revision <= versions.Count &&
                 Matches(versions[prior.Revision - 1]) ? new(versions[prior.Revision - 1]) : null;
 
-        if (input.ExpectedRevision != versions.Count)
+        if (ledger.InFlight is not null || input.ExpectedRevision != versions.Count)
             return null;
 
         if (!balance.Allows(input.LandlordAmount))

@@ -50,9 +50,17 @@ Lần đầu mỗi bên phản đối một bản, máy chủ ghi một phản �
 
 Khi một trong hai cờ phản đối là `true`, Web tắt thao tác [xác nhận](sample-deposit-confirmations.md) cho cả hai bên trên bản đó. GET `confirmations` vẫn trả hai cờ lịch sử `landlordConfirmed` và `tenantConfirmed`. POST `confirmations`, kể cả phát lại yêu cầu từng thành công, trả 409 `contract_confirmation_unavailable`. Bản mới bắt đầu với cả bốn cờ bằng `false`.
 
-Phản đối không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn ở `AwaitingSettlement`. HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin, tranh chấp hóa đơn hoặc phản đối khi đang chi.
+Phản đối không phát sinh chi. Cọc vẫn ở `Held`, hợp đồng vẫn ở `AwaitingSettlement`. HTTP chưa hỗ trợ rút phản đối, xử lý qua Admin hay tranh chấp hóa đơn.
 
-Nếu chủ gửi lại đề xuất với cùng số tiền và cùng tham chiếu chứng cứ, máy chủ giữ nguyên bản hiện hành, kể cả khi dùng mã yêu cầu mới. Phản đối vẫn có hiệu lực. Chỉ khi nội dung thay đổi mới có bản mới và hai bên cần xem xét lại.
+## Phản đối khi lệnh mẫu đang chờ kết quả
+
+Chủ và khách vẫn có thể POST phản đối bản hiện hành khi [GET `review`](sample-proposal-review.md) có `inFlight.status` là `Pending` hoặc `Unknown`. Kết quả `objections` vẫn chỉ có sáu khóa. Phản đối chuyển `responseStatus` trong `review` sang `Disputed`, giữ nguyên lệnh đang chờ và số đã nhận. Không tự đảo hay gửi lại lệnh. HTTP mẫu không cho ghi, duyệt hoặc tra cứu kết quả lệnh.
+
+Trong [ca bản 6](sample-payout-cases.md), chủ phản đối khi lệnh 250.000 đồng ở trạng thái `Unknown`. Cả hai bên vẫn thấy chủ còn được nhận 6.500.000 đồng, gồm cả khoản đang chờ.
+
+Khi có `inFlight`, POST [đề xuất](sample-deposit-proposals.md) với `requestId` mới trả 409 `contract_proposal_unavailable` trước khi xét mức tối thiểu, kể cả khi giữ nguyên nội dung. Phát lại đúng yêu cầu đề xuất đã lưu với mã cũ vẫn trả 200 và bản gốc.
+
+Khi không có `inFlight`, máy chủ giữ nguyên bản hiện hành nếu chủ gửi lại cùng số tiền và cùng tham chiếu chứng cứ, kể cả với mã yêu cầu mới. Phản đối vẫn có hiệu lực. Chỉ khi nội dung thay đổi mới có bản mới và hai bên cần xem xét lại.
 
 ## Thông báo Q15
 

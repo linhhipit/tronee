@@ -1,6 +1,6 @@
 # PAY-13 B2 · Ca kiểm thử chia cọc sau khi đã chi một phần
 
-Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md) chỉ dùng dữ liệu giả. [GET review](sample-proposal-review.md) trả `NotStarted` khi sổ mẫu chưa có khoản chi và `PartiallyPaid` khi đã đối chiếu được chứng từ chi một phần. Bộ thử hiện kiểm mức tối thiểu, số dư, phát lại và đổi bản. Các ca liên quan đến phụ lục, lệnh chi, quyết định có hiệu lực và duyệt của Admin là yêu cầu cho các bước sau.
+Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán cọc](deposit-settlement.md) chỉ dùng dữ liệu giả. [GET review](sample-proposal-review.md) trả `NotStarted` khi chưa có chứng từ chi thành công và `PartiallyPaid` khi đã đối chiếu được chứng từ chi một phần. Bộ thử hiện kiểm mức tối thiểu, số dư, phát lại và đổi bản. Các ca liên quan đến phụ lục, lệnh chi thật, quyết định có hiệu lực và duyệt của Admin là yêu cầu cho các bước sau.
 
 ## Ca kiểm trên TestServer với cọc 8.000.000 đồng
 
@@ -11,7 +11,15 @@ Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán c�
 3. GET `confirmations` vẫn trả hai cờ xác nhận là `true`. POST `confirmations` của mỗi bên trên bản 4 phải trả 409 `contract_confirmation_unavailable` với cả yêu cầu mới và yêu cầu phát lại.
 4. Khi chủ đổi phân bổ ở bản 5, tính lại số còn phải chi từ cùng số đã nhận. Bản mới không kế thừa xác nhận hay phản đối.
 
-Các bước này chỉ kiểm API mẫu, không xác lập quyền chi hay kiểm giao diện.
+### Bản 6 với lệnh mẫu cho chủ
+
+[Bộ thử lệnh](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Attempts.cs) ghi và tra cứu lệnh bằng dịch vụ nội bộ trong `Testing`. HTTP không mở thao tác ghi lệnh, duyệt hay tra cứu kết quả lệnh. [GET `review` của hai bên](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.AttemptRead.cs) có 11 trường nền và hai trường tùy chọn độc lập. Bản 6 luôn có `amounts` vì đã chi một phần. Chỉ khi có `inFlight` thì số trường tăng từ 12 lên 13.
+
+1. Khách đã nhận đủ 1.000.000 đồng. Chủ đã nhận 500.000 trong 7.000.000 đồng. Lệnh 250.000 đồng cho chủ ở trạng thái `Pending` vẫn nằm trong 6.500.000 đồng còn lại. Khi tra cứu xác minh thất bại, `inFlight` biến mất và số dư không đổi.
+2. Lần thử tiếp theo có kết quả `Unknown`. Hai bên có quyền phản đối bản hiện hành ở cả `Pending` và `Unknown`. Ca này kiểm chủ phản đối ở `Unknown`. POST `objections` trả 200. Sau khi khởi động lại, `review` vẫn trả `Disputed`, giữ hai cờ xác nhận, `PartiallyPaid`, bốn số trong `amounts` và lệnh `Unknown`.
+3. Khi tra cứu muộn xác minh thành công, dù tra cứu lặp, chủ chỉ được ghi nhận thêm 250.000 đồng một lần. Chủ đã nhận 750.000, còn 6.250.000. Không còn `inFlight`, phản đối vẫn có hiệu lực.
+
+Trong cả hai trạng thái có `inFlight`, POST [đề xuất](sample-deposit-proposals.md) với `requestId` mới trả 409 `contract_proposal_unavailable` trước khi xét mức tối thiểu, kể cả khi nội dung không đổi hoặc phân bổ dưới mức đã nhận. Phát lại đúng yêu cầu đề xuất đã lưu với mã cũ vẫn trả 200 và bản gốc.
 
 ## Ví dụ nghiệp vụ độc lập với cọc 5.000.000 đồng
 

@@ -94,7 +94,7 @@ public sealed partial class SampleDepositCheckoutTests
             landlordAmount = 0m,
             evidenceReference = (string?)null
         }), 409, "contract_proposal_unavailable");
-        if (revision == 6)
+        if (revision >= 6)
         {
             Task<int> RequestCountAsync() => fixture.QueryAsync(db => db.Database.SqlQuery<int>($"""
                 SELECT count(*)::int AS "Value" FROM "SampleProposalRequests" WHERE "ContractId" = {id}

@@ -1,18 +1,25 @@
 # Từ trả phòng đến tất toán cọc
 
+[Đối soát một phần đang chờ trong bộ thử](sample-payout-attempts.md)
+
 **Web chỉ hiển thị “Đã chuyển” khi có kết quả đối soát thành công cho khoản tương ứng.** Trạng thái hợp đồng `Completed` chỉ cho biết hồ sơ đã hoàn tất. Chỉ trên `TestServer` riêng trong môi trường `Testing` có đăng ký riêng dịch vụ [đề xuất chia cọc mẫu](sample-deposit-proposals.md), chủ được gửi đề xuất qua HTTP. Chủ và khách đang đứng tên được đọc bản mới nhất. Khi bộ thử bật thêm [xác nhận từng bên](sample-deposit-confirmations.md), mỗi bên có thể ghi nhận ý kiến đồng ý cho đúng bản hiện tại. Trên `TestServer` riêng có đủ ba dịch vụ mẫu, chủ và khách còn có thể [phản đối bản hiện hành](sample-deposit-objections.md), kể cả khi sổ mẫu đã ghi nhận một phần cọc.
 
 Chỉ cần một bên phản đối, GET `confirmations` vẫn giữ hai cờ xác nhận đã ghi, còn POST `confirmations` của cả hai bên trả 409 `contract_confirmation_unavailable`, kể cả khi phát lại. Hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Bản mới không kế thừa xác nhận hay phản đối.
 
-## Đã nhận một phần trong bộ thử
+## Khoản đã nhận và lệnh đang chờ trong bộ thử
 
-Trên `TestServer` trong `Testing` có đủ ba dịch vụ mẫu, [GET trạng thái đề xuất mẫu](sample-proposal-review.md) trả phản hồi, tình trạng hóa đơn và `payoutStatus` cho cùng một bản. Chưa có chứng từ chi mẫu thì API trả `NotStarted` và 11 trường. Khi đã nhận một phần, API trả `PartiallyPaid` và thêm `amounts` gồm số đã nhận và còn lại của từng bên. Sổ chỉ ghi chứng từ mẫu thành công đã ghim và đối chiếu trong schema thử, không có dòng ngân hàng đi.
+Trên `TestServer` trong `Testing` có đủ ba dịch vụ mẫu, [GET trạng thái đề xuất mẫu](sample-proposal-review.md) trả phản hồi, tình trạng hóa đơn và `payoutStatus` cho cùng một bản. Kết quả có 11 trường nền và hai trường tùy chọn độc lập. API bỏ hẳn trường không áp dụng.
+
+- Chưa có chứng từ chi thành công thì `payoutStatus` là `NotStarted` và không có `amounts`. Khi đã đối chiếu chứng từ chi một phần, trạng thái là `PartiallyPaid` và `amounts` cho biết số đã nhận và còn lại của từng bên.
+- Khi lệnh mẫu ở trạng thái `Pending` hoặc `Unknown`, `inFlight` cho biết bên nhận, số tiền và trạng thái lệnh. Khoản này vẫn nằm trong số còn phải chi. Không trừ thêm hoặc hiển thị là đã chuyển.
+
+Khi có `inFlight`, cả hai bên vẫn có thể phản đối bản hiện hành. POST đề xuất với `requestId` mới trả 409 `contract_proposal_unavailable` trước khi xét mức tối thiểu, kể cả khi giữ nguyên nội dung. Phát lại đúng yêu cầu đề xuất đã lưu với mã cũ vẫn trả 200 và bản gốc.
 
 Khi một bên phản đối sau khi đã nhận một phần, GET `review` của cả hai bên trả `responseStatus` là `Disputed`. Trên cùng phiên bản, `payoutStatus` vẫn là `PartiallyPaid`, cả bốn số trong `amounts` giữ nguyên. Các xác nhận cũ chỉ còn giá trị lịch sử. Cả hai bên đều không thể xác nhận lại bản đó.
 
-Chủ chia **tổng cọc gốc**, kể cả phần đã nhận. Nếu bản mới dành cho một bên ít hơn số đã nhận, POST trả 409 `contract_proposal_below_minimum`. Phản hồi lỗi trả cả `landlordMinimum` và `tenantMinimum`. Đúng bằng mức tối thiểu là hợp lệ. [Các ca PAY-13](sample-payout-cases.md) mô tả cả luồng đầy đủ. Bộ thử này chưa hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hoặc quyết định của tòa.
+Chủ chia **tổng cọc gốc**, kể cả phần đã nhận. Khi không có lệnh đang chờ, máy chủ xét mức tối thiểu cho yêu cầu hợp lệ. Nếu phần của một bên thấp hơn số đã nhận, POST trả 409 `contract_proposal_below_minimum`. Phản hồi lỗi trả cả `landlordMinimum` và `tenantMinimum`. Đúng bằng mức tối thiểu là hợp lệ. [Các ca PAY-13](sample-payout-cases.md) mô tả cả luồng đầy đủ. Bộ thử này chưa hỗ trợ phụ lục, chi đủ toàn bộ, rút phản đối hoặc quyết định của tòa.
 
-HTTP không cho tạo chứng từ, duyệt chi, yêu cầu chi, xử lý qua Admin, tranh chấp hóa đơn hay phản đối khi đang chi. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
+HTTP mẫu không cho tạo chứng từ, ghi lệnh, duyệt chi, tra cứu kết quả lệnh, xử lý qua Admin hay tranh chấp hóa đơn. Bộ thử không giải ngân thật. Web chưa thể hiển thị kết quả chuyển tiền từ API hợp đồng.
 
 ## Web đọc được gì khi trả phòng?
 
