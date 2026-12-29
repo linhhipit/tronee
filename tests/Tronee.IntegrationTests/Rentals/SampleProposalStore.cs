@@ -51,7 +51,7 @@ internal sealed class SampleProposalStore(ContractTransactions transactions, Tro
             if (request.Status != RentalRequestStatus.Accepted ||
                 tx.Contract is not { Session.Stage: SigningStage.Completed, PhysicalReturn: not null } contract ||
                 contract.Status is not (RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement) ||
-                contract.Appendices.Count != 0 || contract.Terms != contract.Source.Terms ||
+                contract.Appendices.Any() || contract.Terms != contract.Source.Terms ||
                 contract.PrimaryTenantUserId != request.ApplicantUserId ||
                 !(side == ContractSide.Landlord && contract.IsManager(actor) ||
                   side == ContractSide.Tenant && actor == contract.PrimaryTenantUserId))
@@ -63,7 +63,7 @@ internal sealed class SampleProposalStore(ContractTransactions transactions, Tro
                 return null;
 
             return await ReadOrProposeAsync(tx, contract, held, input, token);
-        }, token, requireMatchingDeadline: true);
+        }, token, onHistoryMismatch: _ => Task.FromResult<SampleProposalView?>(null), requireMatchingDeadline: true);
     }
 
     private async Task<bool> HasCreditAsync(IContractTransaction tx, decimal held, CancellationToken token)
@@ -106,10 +106,16 @@ internal sealed class SampleProposalStore(ContractTransactions transactions, Tro
         var id = contract.RentalRequestId;
         var owner = contract.Source.LandlordUserId;
         var tenant = contract.PrimaryTenantUserId;
+        // Never hide a bad latest row by projecting an older revision as current.
+        if (await db.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (SELECT 1 FROM "SampleProposals" WHERE "ContractId" = {id}
+                AND ("OwnerId" <> {owner} OR "TenantId" <> {tenant})) AS "Value"
+            """).SingleAsync(token))
+            return null;
         var versions = await db.Database.SqlQuery<SampleProposalView>($"""
             SELECT "ProposalId", "Revision", "LandlordAmount", "TenantAmount", "EvidenceReference", "CreatedAt"
             FROM "SampleProposals"
-            WHERE "ContractId" = {id} AND "OwnerId" = {owner} AND "TenantId" = {tenant}
+            WHERE "ContractId" = {id}
             ORDER BY "Revision"
             """).ToListAsync(token);
         if ((versions.Count > 0) != (contract.Status == RentalContractStatus.AwaitingSettlement) ||

@@ -26,6 +26,7 @@ public sealed partial class SampleDepositCheckoutTests
             host = fixture.CreateApp(services =>
             {
                 services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
+                services.AddScoped<INotificationTargetAccess, SampleProposalTargets>();
                 services.AddScoped<ISampleProposalStore>(provider =>
                     ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History));
             });
@@ -41,7 +42,7 @@ public sealed partial class SampleDepositCheckoutTests
         await CheckProposalsAsync(fixture, sample, RestartAsync, owner, tenant);
         using (var client = await RestartAsync())
             await CheckProposalRaceAsync(fixture, sample, client, owner);
-        await host!.StopAsync();
+
 
         var recipients = await fixture.QueryAsync(db => db.Set<NotificationRow>()
             .Where(row => row.Type == NotificationKind.DepositProposed && row.TargetId == sample.Key.DepositId)
@@ -49,5 +50,14 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(6, recipients.Count);
         Assert.Equal(3, recipients.Count(id => id == sample.Owner.Id));
         Assert.Equal(3, recipients.Count(id => id == sample.Tenant.Id));
+
+        var key = sample.Key;
+        var id = key.DepositId;
+        // Remove only this test's proof. A Held flag on its own cannot establish acceptance.
+        Assert.Equal(1, await fixture.QueryAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
+            $"""DELETE FROM "SampleAccepted" WHERE "RentalRequestId" = {id} AND "TransactionId" = {key.TransactionId}""")));
+        using (var client = await RestartAsync())
+            await CheckProposalMissingAsync(fixture, sample, client, owner, tenant);
+        await host!.StopAsync();
     }
 }
