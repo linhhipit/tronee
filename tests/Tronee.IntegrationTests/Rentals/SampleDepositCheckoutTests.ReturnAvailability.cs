@@ -5,6 +5,7 @@ using Tronee.Api.Features.Property;
 using Tronee.Api.Features.Property.Domain;
 using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Features.Rental.Persistence;
+using Tronee.Api.Infrastructure;
 
 namespace Tronee.IntegrationTests.Rentals;
 
@@ -18,16 +19,39 @@ public sealed partial class SampleDepositCheckoutTests
         var request = await fixture.QueryAsync(db => db.Set<RentalRequestRow>().AsNoTracking().SingleAsync(row => row.Id == id));
         var target = request.Target();
         var room = await fixture.QueryAsync(db => db.Set<RoomRow>().AsNoTracking().SingleAsync(row => row.Id == target.RoomId));
-        Assert.Equal(RoomStatus.Available, await fixture.QueryAsync(db => ListingHolds.RoomStatusAsync(db, now, room, default)));
-        Assert.False(await fixture.QueryAsync(db => RentalHolds.ForTarget(db, target).AnyAsync()));
+        var period = new RentalPeriod(today, today.AddMonths(1));
+        var contract = await fixture.QueryAsync(db => db.Set<RentalContractRow>().AsNoTracking()
+            .SingleAsync(row => row.RentalRequestId == id));
+        Assert.NotNull(contract.ReturnedAt);
+        Assert.Equal(RentalContractStatus.AwaitingHandover, contract.Status);
+        Assert.Equal(RoomStatus.Occupied, await fixture.QueryAsync(db => ListingHolds.RoomStatusAsync(db, now, room, default)));
+        Assert.True(await fixture.QueryAsync(db => RentalHolds.HasHandoverConflictAsync(db, target, period, now, default)));
         Assert.True(await fixture.QueryAsync(db => db.Database.SqlQuery<bool>($"""
             SELECT ("RentalRequestId" = {id} AND "TransactionId" = {sample.Key.TransactionId}) AS "Value"
             FROM "SampleAccepted" WHERE "RentalRequestId" = {id} OR "TransactionId" = {sample.Key.TransactionId}
             """).SingleAsync()));
 
+        await fixture.QueryAsync(async db =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await CompleteHandoverAsync(db);
+            Assert.False(await RentalHolds.ForTarget(db, target).AnyAsync());
+            Assert.False(await RentalHolds.HasHandoverConflictAsync(db, target, period, now, default));
+            Assert.Equal(RoomStatus.Available, await ListingHolds.RoomStatusAsync(db, now, room, default));
+            await transaction.RollbackAsync();
+            return true;
+        });
+
         await CheckNextAsync(today, RoomStatus.Occupied); // HAND-05
         await CheckNextAsync(today.AddDays(2), RoomStatus.Reserved); // HAND-06
         await CheckNextAsync(today.AddMonths(12), RoomStatus.Available); // HAND-07
+
+        // Simulate the transition once final billing and the deposit proposal are ready.
+        async Task CompleteHandoverAsync(TroneeDbContext db) =>
+            Assert.Equal(1, await db.Set<RentalContractRow>()
+                .Where(row => row.RentalRequestId == id && row.Status == RentalContractStatus.AwaitingHandover &&
+                    row.ReturnedAt != null)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RentalContractStatus.AwaitingSettlement)));
 
         Task CheckNextAsync(DateOnly start, RoomStatus expected) => fixture.QueryAsync(async db =>
         {
@@ -61,6 +85,7 @@ public sealed partial class SampleDepositCheckoutTests
                 UpdatedAt = now
             });
             await db.SaveChangesAsync();
+            await CompleteHandoverAsync(db);
 
             var hold = await RentalHolds.ForTarget(db, target).SingleAsync();
             Assert.True(hold.IsSigned);
