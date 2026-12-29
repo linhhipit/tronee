@@ -10,7 +10,7 @@ Cả ba route dùng `Authorization: Bearer <token>` của người nhận. Hộp
 - `limit` từ 1 đến 100, mặc định 20. Kết quả xếp giảm dần theo `createdAt`, rồi theo `id` nếu trùng thời điểm.
 - Bỏ `cursor` ở trang đầu. Để lấy trang sau, giữ bộ lọc và truyền nguyên giá trị `nextCursor` vào `cursor`. Dừng khi `nextCursor` là `null`.
 
-Ví dụ HTTP 200 sau khi [xác nhận tiền mặt mẫu](sample-cash.md) trong môi trường Testing. Người thuê và chủ trọ nhận thông báo riêng. Đây là bản xem trước của người thuê, chưa đọc (`readAt: null`), không chứa `hint` hay mã hóa đơn.
+Ví dụ HTTP 200 đã rút gọn sau khi [xác nhận tiền mặt mẫu](sample-cash.md) trong môi trường Testing. Ở đây chỉ minh họa một mục và số chưa đọc tương ứng. Hộp thư thực tế của khách còn có thông báo phát hành hóa đơn. Người thuê và chủ trọ nhận thông báo riêng. Đây là bản xem trước của người thuê, chưa đọc (`readAt: null`), không chứa `hint` hay mã hóa đơn.
 
 ```json
 {

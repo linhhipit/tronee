@@ -46,6 +46,7 @@ public sealed partial class InvoicePostgresTests
         var original = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.Equal((id, 1, InvoiceStatus.Unpaid), (original.Id, original.Revision, original.Status));
         Assert.Null(original.PaidAt);
+        Assert.Empty(await PaymentNoticesAsync(test));
 
         var editToken = await BeginEditAsync(test, $"/{id}");
         await WriteAsync(test, $"/{id}", Changes(test, 1, editToken), HttpStatusCode.OK);
@@ -56,6 +57,7 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal((id, 2, InvoiceStatus.Unpaid), (current.Id, current.Revision, current.Status));
         Assert.Null(current.PaidAt);
         Assert.Empty(await test.RowsAsync<PaymentRequestRow>());
+        Assert.Empty(await PaymentNoticesAsync(test));
         Assert.Empty(await test.RowsAsync<BankTransactionRow>());
     }
 }
