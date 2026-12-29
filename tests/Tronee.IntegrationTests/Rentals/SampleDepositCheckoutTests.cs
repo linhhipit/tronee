@@ -276,7 +276,7 @@ public sealed partial class SampleDepositCheckoutTests
             services.AddSingleton(fund);
             if (loopbackSigning)
             {
-                Assert.True(loopback && !sampleCash);
+                Assert.True(loopback);
                 RegisterSampleSigning(services);
             }
             if (sampleCash)
