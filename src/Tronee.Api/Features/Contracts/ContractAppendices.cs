@@ -231,16 +231,22 @@ public sealed partial class RentalContract
     }
 
     // The contract row keeps only the current terms. The earlier ones come from replaying the applied appendices.
-    private void Replay(IEnumerable<ContractAppendix> stored)
+    private void Replay(IEnumerable<ContractAppendix> stored, IEnumerable<EarlyEndAgreement> earlyEndHistory)
     {
         var (terms, tenant) = (Terms, PrimaryTenantUserId);
         (Terms, PrimaryTenantUserId) = (Source.Terms, Source.TenantUserId);
         appendices.AddRange(stored);
-        foreach (var appendix in Appendices.Where(x => x.Status == AppendixStatus.Applied).ToArray())
+        var applied = Appendices.Where(x => x.Status == AppendixStatus.Applied).ToArray();
+        var agreements = earlyEndHistory.ToLookup(x => x.AppliedCount);
+        if (agreements.Any(group => group.Key < 0 || group.Key > applied.Length))
+            throw new ContractHistoryMismatchException();
+        foreach (var appendix in applied)
         {
+            RestoreEarlyEnds(agreements[termsHistory.Count], appendix.Id);
             if (!appendix.Matches(Terms, PrimaryTenantUserId)) throw new ContractHistoryMismatchException();
             Apply(appendix, appendix.MergeInto(Terms));
         }
+        RestoreEarlyEnds(agreements[termsHistory.Count], null);
 
         // The row has no rules of its own, so the replayed ones are the current ones.
         if (Terms != terms with { Rules = Terms.Rules } || PrimaryTenantUserId != tenant) throw new ContractHistoryMismatchException();

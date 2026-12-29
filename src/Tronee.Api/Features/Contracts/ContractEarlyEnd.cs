@@ -6,7 +6,7 @@ internal enum EarlyEndStatus { Pending, Agreed, Declined, Superseded }
 internal enum EarlyEndOutcome { Created, Found, Invalid, Conflict, Unavailable }
 
 internal sealed record EarlyEndTerms(Guid ProposalId, DateOnly EndDate, string PaymentPlan, string DepositPlan);
-internal sealed record EarlyEndAgreement(EarlyEndTerms Proposal, Guid ProposedBy, DateTimeOffset ProposedAt,
+internal sealed record EarlyEndAgreement(Guid RentalContractId, EarlyEndTerms Proposal, Guid ProposedBy, DateTimeOffset ProposedAt,
     ContractTerms OriginalTerms, Guid Tenant, Guid Landlord, int AppliedCount,
     DateTimeOffset? LandlordConfirmedAt = null, DateTimeOffset? TenantConfirmedAt = null,
     Guid? DeclinedBy = null, DateTimeOffset? DeclinedAt = null, Guid? SupersededByAppendixId = null)
@@ -45,7 +45,8 @@ public sealed partial class RentalContract
         if (!CanAgree(now, terms.EndDate) || earlyEnds.Values.Any(x => x.Status is EarlyEndStatus.Pending or EarlyEndStatus.Agreed))
             return new(EarlyEndOutcome.Conflict);
 
-        var agreement = new EarlyEndAgreement(terms, actor, now, Terms, PrimaryTenantUserId, Source.LandlordUserId, termsHistory.Count);
+        var agreement = new EarlyEndAgreement(RentalRequestId, terms, actor, now, Terms, PrimaryTenantUserId,
+            Source.LandlordUserId, termsHistory.Count);
         earlyEnds.Add(terms.ProposalId, agreement);
         return new(EarlyEndOutcome.Created, agreement);
     }

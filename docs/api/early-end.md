@@ -47,3 +47,7 @@ Mỗi phần hướng dẫn xử lý tiền bắt buộc có nội dung, tối �
 - Kiểm thêm sau khởi động lại, giao dịch ghi dở, tranh chấp và lỗi nhà cung cấp mẫu trước khi kết nối Web.
 
 Khi một phụ lục có hiệu lực trong lúc đề nghị Q16 còn chờ, đề nghị cũ chuyển sang Superseded. Phải lập đề nghị khác theo điều khoản hiện hành. Người thuê mới không đọc hoặc xác nhận được nội dung của người cũ. Trường hợp thử chuyển giao giữ toàn bộ cọc và không chuyển nợ phải cho phép hai bên mới lập đề nghị, giữ nguyên ngày kết thúc cho đến khi cả hai xác nhận.
+
+## Kiểm tra khi khôi phục hợp đồng mẫu
+
+Khi dựng lại hợp đồng, hệ thống đối chiếu từng đề nghị với mã hợp đồng, hai bên và điều khoản tại thời điểm đã áp dụng đúng số phụ lục. Đề nghị chỉ có một xác nhận hoặc đã bị từ chối giữ nguyên ngày kết thúc. Khi cả hai xác nhận trước ngày mới, ngày đó phải khớp với hợp đồng sau khi tính cả các phụ lục đã áp dụng tiếp theo. Nếu thiếu chứng từ hoặc dữ liệu mâu thuẫn, quá trình khôi phục dừng. Phần này mới được triển khai trong miền hợp đồng. Chưa có nguồn lưu bền cho đề nghị Q16.
