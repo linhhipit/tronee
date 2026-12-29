@@ -12,9 +12,9 @@ Ca [SampleAcceptanceCommitsWithContractAndReplaysAfterRestart](../../tests/Trone
 
 | Bước | Luồng dự kiến | Cách ca xuyên suốt thực hiện |
 |---|---|---|
-| 1 | Khách đọc `GET /api/rental-requests/terms?roomId={roomId}` rồi [gửi yêu cầu thuê](README.md#1-yêu-cầu-thuê) | Dùng sẵn `seenTerms`, bỏ qua GET điều khoản. `POST /api/rental-requests` phải trả 201, lấy `id` từ phản hồi |
-| 2 | Chủ gọi `POST /api/landlord/rental-requests/{id}/accept` không body. Khách đọc cọc, dự kiến `PendingPayment` và `PaymentUnavailable` | Hàm `AcceptAsync` gửi JSON `{}`, kiểm tra HTTP thành công, không đọc cọc ở bước này |
-| 3 | Khách mở `POST /api/rental-requests/{id}/deposit/sample-checkout` với JSON `{}`, không query | Gọi một lần, lấy `paymentRequestId`. Ca riêng kiểm tra hai POST song song trả 200 cùng ID và `sampleOnly = true` |
+| 1 | Khách đọc `GET /api/rental-requests/terms?roomId={roomId}` rồi [gửi yêu cầu thuê](README.md#1-yêu-cầu-thuê) | Lấy giá cho hai người, số tiền cọc, ngày thanh toán và nội quy từ GET để gửi trong `seenTerms`. `POST /api/rental-requests` phải trả 201, lấy `id` từ phản hồi |
+| 2 | Chủ gọi `POST /api/landlord/rental-requests/{id}/accept` không body. Khách đọc cọc, dự kiến `PendingPayment` và `PaymentUnavailable` | Hàm `AcceptAsync` gửi JSON `{}` và kiểm tra 200, `Accepted`. Khách kiểm trạng thái, hành động và số tiền cọc từ GET |
+| 3 | Khách mở `POST /api/rental-requests/{id}/deposit/sample-checkout` với JSON `{}`, không query | Hai POST song song phải trả 200 cùng `paymentRequestId`, đúng số tiền và `sampleOnly = true`. GET tiếp theo trả `AwaitResolution` |
 | 4 | Ghi nhận tiền vào đúng mã và tài khoản trước hạn, cọc vẫn chờ | `PaymentStore.ObserveAsync` lưu riêng giao dịch 8.000.000 VND, kiểm tra `Recorded` và `Candidate`. Không gọi HTTP xác nhận |
 | 5 | Đối soát, giữ cọc và tạo hợp đồng trong cùng giao dịch DB | Gọi nội bộ `ApplyReconciledTransactionAsync` qua `SampleAcceptanceRepository`. Thử sai chứng cứ, gây lỗi sau khi lưu phiên ký rồi thử lại như mô tả dưới đây |
 | 6 | Khách đọc lại cọc. Khách và chủ đọc hợp đồng và phiên ký | Kiểm tra GET 200 cho `/api/contracts/{id}`, `/api/contracts/{id}/signing` và hai đường dẫn tương ứng dưới `/api/landlord/contracts`. Cùng ID hợp đồng `PendingSignatures` và cùng phiên `AwaitingSignatures` |
