@@ -39,10 +39,12 @@ public sealed partial class SampleDepositCheckoutTests
         });
         await CheckLoopbackSignedAsync(fixture, sample, session);
         await ActivateAsync(fixture, sample);
-        await IssueFirstInvoiceAsync(fixture, sample);
+        var credit = new LoopbackCredit();
+        await IssueFirstInvoiceAsync(fixture, sample, credit);
         await IssueRemainingInvoicesAsync(fixture, sample, checkEarlyReturnOnSeparateHost: false);
         var (ownerToken, tenantToken) = await CheckLoopbackReturnAsync(fixture, sample);
         await CheckReturnAvailabilityAsync(fixture, sample);
         await payout.CheckAsync(fixture, ownerToken, tenantToken);
+        await credit.CheckAsync();
     }
 }

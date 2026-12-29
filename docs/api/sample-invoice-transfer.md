@@ -1,8 +1,16 @@
 # Xác minh chuyển khoản mẫu cho hóa đơn
 
+## Kỳ đầu trên Kestrel loopback
+
+Trong ca [SampleCheckoutAndSignaturesShareOneLoopbackHost](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.LoopbackSigning.cs), dùng một máy chủ Kestrel `Testing` tại `127.0.0.1` trên cổng tạm và chỉ dùng dữ liệu giả. Khách đứng tên gửi hai lần [yêu cầu QR mẫu](sample-invoice-qr.md) cho cùng phiên bản hóa đơn kỳ đầu và phải nhận cùng `paymentRequestId`.
+
+Chỉ bộ kiểm thử ghi nhận báo có mẫu và cung cấp kết quả tra cứu độc lập qua dịch vụ nội bộ. Hóa đơn phải giữ trạng thái `Unpaid` khi báo có còn ở mức `Candidate`. Chỉ sau khi xác minh khớp và lưu thành công, hóa đơn mới chuyển sang `Paid`. Không mở route HTTP để báo có hoặc chốt tiền, không kết nối ngân hàng hay chuyển tiền thật. Các kỳ sau dùng [tiền mặt mẫu](sample-cash.md).
+
+## Ca riêng trên TestServer
+
 Ca `SampleInvoiceTransferSettlesOnlyAfterVerification` tiếp nối bước [giữ chỗ QR mẫu](sample-invoice-qr.md) trên `TestServer` trong môi trường `Testing`. Ca này chỉ dùng dữ liệu và tiền giả, không có giao diện và không mở thêm route công khai. Bộ kiểm thử gọi trực tiếp các bước ghi nhận và xác minh.
 
-## Đọc hóa đơn trước và sau xác minh
+### Đọc hóa đơn trước và sau xác minh
 
 Sau khi khách đứng tên nhận `Reserved`, bộ kiểm thử gửi một báo có mẫu cho `PaymentStore.ObserveAsync`. Bước này chỉ ghi nhận giao dịch ở mức `Candidate`. Khách đứng tên gọi `GET /api/invoices/{id}`, còn chủ hiện tại gọi `GET /api/landlord/invoices/{id}`.
 
@@ -14,7 +22,7 @@ Cả hai [GET chi tiết](invoices.md) trả cùng `id`, `revision` và `total` 
 | Đã xác minh khớp và lưu thành công | `Paid` | Thời điểm ghi có |
 | Phát lại cùng giao dịch đã chốt | `Paid` | Giữ nguyên thời điểm ghi có ban đầu |
 
-## Điều kiện và kết quả chốt
+### Điều kiện và kết quả chốt
 
 Bộ kiểm thử tra cứu nội bộ độc lập theo đúng kết nối nhận tiền và mã giao dịch. Kết quả phải là tiền vào (`Incoming`) bằng VND, khớp mã tham chiếu và đúng toàn bộ số tiền của yêu cầu QR cho phiên bản hóa đơn đó. Các mốc thời gian phải thỏa mãn thứ tự sau.
 
