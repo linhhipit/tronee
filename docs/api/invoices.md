@@ -139,6 +139,14 @@ Trong ví dụ, hợp đồng chuyển từ `Signed` sang `Active` lúc 00:00 gi
 2. Đến mốc đó, chủ xem trước lại. Khi `canIssue=true`, thêm `id` và gọi `POST /api/landlord/invoices`. Lần đầu trả 201, gửi lại cùng lệnh trả 200. Khách gọi phát hành nhận 403.
 3. Chủ đọc `GET /api/landlord/invoices/{id}`, khách đứng tên đọc `GET /api/invoices/{id}` bằng cùng ID hóa đơn. Mẫu có `status=Unpaid`, `revision=1` và một dòng `Rent` tính theo số ngày thuê trong tháng. Hiển thị `total` và `dueDate` từ API.
 
+### Xác nhận tiền mặt MẪU trong bộ thử tích hợp
+
+Khách đứng tên đọc `total` từ `GET /api/invoices/{id}` và giao đủ số tiền mẫu ngoài hệ thống. Chủ hiện tại đối chiếu cùng hóa đơn qua `GET /api/landlord/invoices/{id}`. Khách không tự đánh dấu đã trả.
+
+Bộ thử gọi `RentPaymentSimulator.ConfirmCash` trong tiến trình với đúng phiên bản hóa đơn `Unpaid`. Chỉ chủ còn quyền xác nhận (`MayConfirmCash=true`) mới được ghi nhận đúng `total` bằng VND. Biên nhận mẫu ghi `PaidAt` lúc chủ xác nhận. Trong cùng bộ mô phỏng, phát lại nguyên lệnh với cùng chủ và `RequestId` vẫn phải kiểm tra quyền và trả lại biên nhận cũ. Đổi số tiền với cùng mã gây xung đột. Dùng mã mới sau khi đã ghi nhận thì phải đối soát, không ghi lần hai.
+
+Biên nhận chỉ tồn tại trong bộ mô phỏng. Sau xác nhận và phát lại, PostgreSQL và cả hai GET vẫn giữ `status=Unpaid`, `paidAt=null`. Chưa có API HTTP để xác nhận tiền mặt hoặc đọc biên nhận.
+
 ## Sửa, bỏ sửa và hủy
 
 **Mở hoặc lấy lại phiên** bằng `POST /api/landlord/invoices/{id}/edit` với `{"revision":1}`. Lấy phiên bản đang xem từ chi tiết. Chỉ phản hồi mở phiên trả `editToken`. Giữ mã trong phiên làm việc, tránh ghi mã vào log. Nếu tải lại trang khi đang sửa, gọi lại thao tác mở với phiên bản hiện tại để lấy mã.
