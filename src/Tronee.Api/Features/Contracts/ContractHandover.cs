@@ -197,11 +197,13 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
         Change(contractId, (_, contract, _) =>
         {
             var proposal = contract.CurrentProposal;
-            if (proposal?.Id != proposalId || proposal.Processing || !proposal.RequiredApprovers.Contains(actor))
+            if (proposal?.Id != proposalId || proposal.ReconciledReference is not null ||
+                !proposal.RequiredApprovers.Contains(actor))
             {
                 return false;
             }
 
+            // An objection freezes new payments. Keep the original request available for reconciliation.
             proposal.DisputedBy ??= actor;
             return true;
         }, cancellationToken);
@@ -288,8 +290,8 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             null when noPayout => SettlementStage.WaitingForInvoices,
             null => SettlementStage.Preparing,
             { ReconciledReference: not null } => SettlementStage.Completed,
-            { Processing: true } => SettlementStage.Processing,
             { DisputedBy: not null } => SettlementStage.Disputed,
+            { Processing: true } => SettlementStage.Processing,
             _ when billing.Blocker is not null => SettlementStage.WaitingForInvoices,
             _ when proposal.RequiredApprovers.All(proposal.Approvals.Contains) &&
                 ProposalMatchesCustody(contract, proposal, calculation) => SettlementStage.Approved,

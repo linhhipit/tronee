@@ -29,6 +29,11 @@ internal sealed class DepositPayoutReconciliation
     private DepositPayoutReconciliation(Guid depositId, Guid proposalId) =>
         (this.depositId, this.proposalId) = (depositId, proposalId);
 
+    private bool newAttemptsSuspended;
+
+    // PAY-27 keeps existing attempts available for lookup, including after an inconclusive report.
+    internal void SuspendNewAttempts() => newAttemptsSuspended = true;
+
     internal bool RequiresReview { get; private set; }
     internal IReadOnlyCollection<PayoutObservation> Attempts => attempts.Values;
     internal decimal Paid => Attempts.Where(x => x.Status == PayoutStatus.Succeeded).Sum(x => x.Attempt.Part.Amount);
@@ -63,6 +68,9 @@ internal sealed class DepositPayoutReconciliation
             return PayoutChange.Blocked;
         if (attempts.TryGetValue(attempt.AttemptId, out var existing))
             return existing.Attempt == attempt ? PayoutChange.Replay : Conflict();
+
+        if (newAttemptsSuspended)
+            return PayoutChange.Blocked;
 
         if (attempt.AttemptId == Guid.Empty || attempt.DepositId != depositId || attempt.ProposalId != proposalId ||
             !approved.TryGetValue(attempt.Part.PartId, out var part) || part != attempt.Part ||
