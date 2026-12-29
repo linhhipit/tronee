@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
@@ -93,8 +94,9 @@ public sealed partial class InvoicePostgresTests
         var id = issued.GetProperty("id").GetGuid();
         var path = "/" + id;
         var appendices = $"/api/landlord/contracts/{test.Contract}/appendices";
+        var appendixId = Guid.NewGuid();
         using var draft = await test.Rentals.SendAsync(appendices, test.Landlord.Token,
-            new { id = Guid.NewGuid(), effectiveDate = "2027-05-10", changes = new { monthlyRent = 4500000 } });
+            new { id = appendixId, effectiveDate = "2027-05-10", changes = new { monthlyRent = 4500000 } });
         Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
         await test.Rentals.ExecuteTableAsync("ContractAppendices", "DROP CONSTRAINT \"CK_ContractAppendices_SigningClosed\"");
         await SetAppendixAsync(test, AppendixStatus.AwaitingDocument);
@@ -120,6 +122,7 @@ public sealed partial class InvoicePostgresTests
         var editing = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.NotNull(editing.EditingStartedAt);
         Assert.Equal(invoice with { EditingStartedAt = editing.EditingStartedAt }, editing);
+        await RecordSignedRentChangeAsync(test, appendixId);
         test.Rentals.Clock.Now = test.Rentals.Clock.Now.AddSeconds(1);
         await SetAppendixAsync(test, AppendixStatus.Applied);
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 4500000 """);
@@ -144,6 +147,49 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal("invoice_terms_changed", Text(blocked, "code"));
         await AssertStateAsync(invoice);
     }
+
+    // Keep the original contract session independent of the evidence for its rent increase.
+    private static Task<int> RecordSignedRentChangeAsync(InvoiceTest test, Guid appendixId) =>
+        test.Rentals.QueryAsync(async db =>
+        {
+            var appendix = await db.Set<ContractAppendixRow>().SingleAsync(row =>
+                row.Id == appendixId && row.RentalContractId == test.Contract && row.Status == AppendixStatus.AwaitingDocument);
+            var original = FileForAppendix(ContractFileKind.SigningOriginal);
+            var final = FileForAppendix(ContractFileKind.FullySigned);
+            var sessionId = Guid.NewGuid();
+            db.AddRange(original, final, new ContractSigningSessionRow
+            {
+                Id = sessionId,
+                SigningOriginalFileId = original.Id,
+                FullySignedFileId = final.Id,
+                Status = SigningStage.Completed,
+                CreatedAt = appendix.CreatedAt
+            });
+            db.AddRange(Signature(SignerParty.Landlord, test.Landlord.Id), Signature(SignerParty.Tenant, test.Tenant.Id));
+            return await db.SaveChangesAsync();
+
+            ContractSignatureRow Signature(SignerParty party, Guid userId) => new()
+            {
+                SigningSessionId = sessionId,
+                SignerParty = party,
+                SignerUserId = userId,
+                SignedAt = appendix.CreatedAt
+            };
+
+            ContractFileRow FileForAppendix(ContractFileKind kind)
+            {
+                var id = Guid.NewGuid();
+                return new()
+                {
+                    Id = id,
+                    ContractAppendixId = appendixId,
+                    FileKind = kind,
+                    ObjectKey = $"fixtures/appendices/{id:N}",
+                    Sha256Hash = SHA256.HashData(id.ToByteArray()),
+                    CreatedAt = appendix.CreatedAt
+                };
+            }
+        });
 
     private static async Task<RentalContractRow> SeedAppendixAsync(InvoiceTest test)
     {
