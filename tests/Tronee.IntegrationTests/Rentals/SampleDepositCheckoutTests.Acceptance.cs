@@ -26,7 +26,7 @@ public sealed partial class SampleDepositCheckoutTests
     public async Task SampleAcceptanceCommitsWithContractAndReplaysAfterRestart()
     {
         var fund = new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid());
-        await using var fixture = await StartAsync(fund);
+        await using var fixture = await StartAsync(fund, sampleCash: true);
         var sample = await ObserveCheckoutAsync(fixture, fund);
         var key = sample.Key;
         var id = key.DepositId;

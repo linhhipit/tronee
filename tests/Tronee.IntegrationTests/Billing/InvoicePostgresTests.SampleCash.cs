@@ -12,37 +12,14 @@ using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Payments.Persistence;
-using Tronee.Api.Infrastructure;
 
 namespace Tronee.IntegrationTests.Billing;
 
 public sealed partial class InvoicePostgresTests
 {
-    private sealed class CashBook
-    {
-        public InvoiceBasis.IssueSnapshot? Snapshot { get; set; }
-    }
-
-    private sealed class CashRegister(CashBook book, TroneeDbContext db, PaymentStore store) : ISampleCashRegister
-    {
-        public InvoiceBasis.IssueSnapshot? Find(Guid invoiceId, int revision)
-        {
-            // Verify compares the identity and version in the independent snapshot with the locked rows.
-            Assert.True(store.IsClosedFor(db));
-            Assert.NotNull(db.Database.CurrentTransaction);
-            return book.Snapshot;
-        }
-    }
-
-    private static void RegisterCash(IServiceCollection services, CashBook book)
-    {
-        services.AddSingleton(book);
-        services.AddScoped<ISampleCashRegister, CashRegister>();
-    }
-
     private static Task<InvoiceTest> StartCashAsync() =>
         InvoiceTest.StartAsync(new(2027, 3, 10), new(2028, 3, 10), at: Mid,
-            configure: services => RegisterCash(services, new CashBook()));
+            configure: services => CashBook.Register(services, new CashBook()));
 
     private static async Task<Guid> IssueCashAsync(InvoiceTest test)
     {
@@ -122,7 +99,7 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal(paidAt, first.GetProperty("paidAt").GetDateTimeOffset());
         var book = await test.Rentals.ServiceAsync<CashBook, CashBook>(Task.FromResult);
         clock.Now = clock.Now.AddSeconds(1);
-        var other = test.Rentals.CreateApp(services => RegisterCash(services, book));
+        var other = test.Rentals.CreateApp(services => CashBook.Register(services, book));
         other.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>().Get(JwtBearerDefaults.AuthenticationScheme)
             .TokenValidationParameters.LifetimeValidator = (from, until, _, _) => from <= clock.Now && clock.Now < until;
         await other.StartAsync();
