@@ -228,6 +228,7 @@ run_postgres_tests() (
     local notifications='FullyQualifiedName~Tronee.IntegrationTests.Communication.NotificationsPostgresTests'
     local property='FullyQualifiedName~Tronee.IntegrationTests.Properties.PropertyPostgresTests'
     local rentals='FullyQualifiedName~Tronee.IntegrationTests.Rentals.RentalPostgresTests'
+    local sample_checkout='FullyQualifiedName~Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests'
     local sweep='FullyQualifiedName~Tronee.IntegrationTests.Rentals.RentalSweepPageTests'
     local work_items='FullyQualifiedName~Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests'
     test_results=$(mktemp -d "$output/postgres-trx.XXXXXXXX") || return
@@ -236,7 +237,7 @@ run_postgres_tests() (
     export TroneeFixtures__IdentityPostgres="$postgres;Database=$identity_database;Username=tronee_runtime;Password=$runtime_password"
     dotnet test tests/Tronee.IntegrationTests/Tronee.IntegrationTests.csproj -c Release --no-restore \
         -m:1 -p:UseSharedCompilation=false \
-        --filter "$chat|$contracts|$identity|$invoices|$kyc|$notifications|$payments|$property|$rentals|$sweep|$work_items" \
+        --filter "$chat|$contracts|$identity|$invoices|$kyc|$notifications|$payments|$property|$rentals|$sample_checkout|$sweep|$work_items" \
         --results-directory "$test_results" --logger 'trx;LogFileName=postgres.trx' \
         --logger 'console;verbosity=normal' || rc=$?
     python3 - "$test_results/postgres.trx" <<'PY' || return
@@ -246,7 +247,7 @@ import xml.etree.ElementTree as ET
 
 groups = (
     ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 60),
-    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 57),
+    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 63),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 65),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),
@@ -254,6 +255,7 @@ groups = (
     ("Payments", "Tronee.IntegrationTests.Payments.PaymentPostgresTests", 140),
     ("Property", "Tronee.IntegrationTests.Properties.PropertyPostgresTests", 92),
     ("Rentals", "Tronee.IntegrationTests.Rentals.RentalPostgresTests", 21),
+    ("Sample checkout", "Tronee.IntegrationTests.Rentals.SampleDepositCheckoutTests", 7),
     ("Rental sweep", "Tronee.IntegrationTests.Rentals.RentalSweepPageTests", 3),
     ("Work items", "Tronee.IntegrationTests.WorkItems.WorkItemPostgresTests", 19),
 )
