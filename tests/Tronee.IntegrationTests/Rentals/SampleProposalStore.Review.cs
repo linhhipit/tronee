@@ -4,6 +4,10 @@ namespace Tronee.IntegrationTests.Rentals;
 
 internal sealed partial class SampleProposalStore
 {
+    internal Task<SampleProposalResult?> ReadSettledProposalAsync(Guid id, Guid actor, ContractSide side, CancellationToken token) =>
+        WithContractAsync<SampleProposalResult>(id, actor, side, async (tx, contract, ledger, _) =>
+            FullyPaid(ledger) ? await ReadOrProposeAsync(tx, contract, ledger, null, token) : null, token);
+
     public Task<SampleProposalReview?> ReviewAsync(Guid id, Guid proposalId, Guid actor, ContractSide side,
         CancellationToken token) =>
         WithContractAsync<SampleProposalReview>(id, actor, side, async (tx, contract, ledger, invoiceStatus) =>

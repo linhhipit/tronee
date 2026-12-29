@@ -71,6 +71,11 @@ public sealed partial class SampleDepositCheckoutTests
             Assert.True(await Lookup(retry));
             await CheckResplitReadAsync(fixture, sample, restored, owner, tenant, proposal, final);
             await CheckResplitNoticesAsync(fixture, sample, original.ProposalId, proposal);
+            if (final)
+            {
+                await CheckPayoutAuditAsync(fixture, sample, 9);
+                await CheckSettledInboxAsync(fixture, sample, restored, owner, tenant, proposal, 9);
+            }
         }
     }
 }

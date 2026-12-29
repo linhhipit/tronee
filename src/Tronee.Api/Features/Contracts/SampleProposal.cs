@@ -14,6 +14,7 @@ internal interface ISampleProposalStore
     Task<SampleProposalResult?> ExecuteAsync(Guid id, Guid actor, ContractSide side, SampleProposalInput? input, CancellationToken token);
 }
 
+internal sealed record SampleDepositSettled(Guid RentalRequestId, Guid ProposalId) : ContractEvent(RentalRequestId);
 internal sealed record SampleDepositProposed(Guid RentalRequestId, Guid ProposalId) : ContractEvent(RentalRequestId);
 
 internal sealed record SampleConfirmationInput(Guid RequestId, int ExpectedRevision);

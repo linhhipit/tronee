@@ -11,6 +11,12 @@ Các ca kiểm theo D57-190 ngày 29/12/2026 và [hướng dẫn tất toán c�
 3. GET `confirmations` vẫn trả hai cờ xác nhận là `true`. POST `confirmations` của mỗi bên trên bản 4 phải trả 409 `contract_confirmation_unavailable` với cả yêu cầu mới và yêu cầu phát lại.
 4. Khi chủ đổi phân bổ ở bản 5, tính lại số còn phải chi từ cùng số đã nhận. Bản mới không kế thừa xác nhận hay phản đối.
 
+### Nhật ký lệnh trên TestServer
+
+Nhật ký nội bộ không có route HTTP. Chỉ các lệnh khởi tạo trong bộ thử có nhật ký riêng. Ba chứng từ mẫu nạp trước vẫn tính vào số đã nhận nhưng không tạo nhật ký.
+
+Với từng lệnh, kiểm tra thứ tự và thời điểm của từng trạng thái từ `Pending`, có thể qua `Unknown`, đến `Failed` hoặc `Succeeded`. Đối chiếu phí riêng của từng lệnh và chứng từ riêng khi thành công. Mỗi mục nhật ký được ghi trong cùng giao dịch với thay đổi của lệnh. Phát lại không thêm mục, hủy giao dịch không để lại mục của lần ghi đó.
+
 ### Bản 6 với lệnh mẫu cho chủ
 
 [Bộ thử lệnh](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Attempts.cs) ghi và tra cứu lệnh bằng dịch vụ nội bộ trong `Testing`. HTTP không mở thao tác ghi lệnh, duyệt hay tra cứu kết quả lệnh. [GET `review` của hai bên](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.AttemptRead.cs) có 11 trường nền và hai trường tùy chọn độc lập. Bản 6 luôn có `amounts` vì đã chi một phần. Chỉ khi có `inFlight` thì số trường tăng từ 12 lên 13.

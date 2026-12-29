@@ -51,3 +51,11 @@ Sau khi nguồn mẫu xác nhận A `Failed`, kiểm lại điều kiện rồi 
 Khách phản đối khi B còn `Pending`. Tiếp tục tra cứu B đến khi xác minh `Failed`. Cọc vẫn `Held`, không có chứng từ cho A hoặc B. POST cùng nội dung bản 8 với `requestId` mới vẫn giữ phản đối và chặn thử lại trên bản 8.
 
 [Chia lại ở bản 9](sample-payout-cases.md#chia-lại-ở-bản-9-sau-khi-khách-phản-đối) thành 4.000.000 đồng mỗi bên. Sau hai xác nhận mới và duyệt riêng từng phần, đối soát thêm 1.000.000 đồng cho chủ rồi 2.500.000 đồng cho khách. Lệnh cuối trên bản 9 thành công mới chuyển cọc sang `Settled`. Tổng cộng có 8 chứng từ cho 8.000.000 đồng.
+
+## Thông báo tất toán mẫu
+
+Chỉ trên `TestServer` riêng trong `Testing`, khi giao dịch đối soát lệnh cuối thành công và cọc chuyển từ `Held` sang `Settled`, mỗi bên nhận đúng một thông báo `DepositSettled` (`kind` là `deposit-settled`). Chủ nhận trong `landlord`, khách nhận trong `tenant`. Tra cứu lại hoặc phát lại cùng kết quả không tạo thêm thông báo.
+
+Hợp đồng chuyển sang `Completed` chưa đủ để phát thông báo. Không phát khi lệnh cuối còn `Pending` hoặc `Unknown`, khi lệnh `Failed` hoặc khi giao dịch bị hoàn tác. Trong nhánh chia lại, chỉ lần tất toán thành công ở bản 9 mới tạo cặp thông báo.
+
+Khi [mở thông báo](notifications.md#q15--mở-đề-xuất-chia-cọc-và-bàn-giao-mẫu), dùng `hint.type` là `deposit` để đọc đề xuất hiện hành theo đúng vai trò, rồi đọc `review` của bản đó. Chỉ xác nhận đã mở sau khi hiển thị kết quả `Paid`. Cả `resolve` và `confirm-opened` đều kiểm tra lại quyền và dữ liệu sổ cọc. Nếu kiểm tra thất bại, máy chủ trả lỗi và không đánh dấu đã đọc.
