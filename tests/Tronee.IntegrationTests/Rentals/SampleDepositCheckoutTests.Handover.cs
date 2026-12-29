@@ -12,14 +12,26 @@ namespace Tronee.IntegrationTests.Rentals;
 public sealed partial class SampleDepositCheckoutTests
 {
     [FixtureFact(OptIn)]
-    public async Task Hand04_SampleCheckoutForTodayOpensOnlyAfterThePreviousHandover()
+    public Task Hand04_SampleCheckoutForTodayOpensOnlyAfterThePreviousHandover() =>
+        CheckHandoverAsync(false, false);
+
+    [FixtureFact(OptIn)]
+    public Task Hand04_AccountLockCrossingMidnightBlocksCreation() =>
+        CheckHandoverAsync(true, false);
+
+    [FixtureFact(OptIn)]
+    public Task Hand04_AccountLockCrossingMidnightPreservesExistingOpening() =>
+        CheckHandoverAsync(true, true);
+
+    private static async Task CheckHandoverAsync(bool crossMidnight, bool existing)
     {
-        await using var fixture = await StartAsync(new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid()));
+        var fund = new SampleDepositFund(Guid.NewGuid(), Guid.NewGuid());
+        await using var fixture = await StartAsync(fund);
         var owner = await fixture.AccountAsync(AuthRoles.Landlord);
         var previous = await fixture.AccountAsync();
         var tenant = await fixture.AccountAsync();
         var place = await fixture.PlaceAsync(owner);
-        var id = await fixture.SendRequestAsync(tenant, place, startAfterDays: -10);
+        var id = await fixture.SendRequestAsync(tenant, place, startAfterDays: crossMidnight ? -9 : -10);
         using var accepted = await fixture.AcceptAsync(owner, id);
         accepted.EnsureSuccessStatusCode();
 
@@ -61,8 +73,41 @@ public sealed partial class SampleDepositCheckoutTests
         });
 
         var url = $"/api/rental-requests/{id}/deposit/sample-checkout";
-        await ProblemAsync(await fixture.SendAsync(url, tenant.Token, new { }), 409, "rental_sample_checkout_unavailable");
-        Assert.Empty(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
+        PaymentRequestRow? prior = null;
+        if (existing)
+        {
+            using var first = await fixture.SendAsync(url, tenant.Token, new { });
+            Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+            prior = await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().SingleAsync());
+        }
+
+        Task<HttpResponseMessage> CheckoutAsync() => fixture.SendAsync(url, tenant.Token, new { });
+        async Task<HttpResponseMessage> WaitAcrossMidnightAsync()
+        {
+            var midnight = VietnamCalendar.StartOf(fixture.Start.AddDays(-9));
+            var deposit = await fixture.QueryAsync(db => db.Set<RentalDepositRow>().SingleAsync(row => row.RentalRequestId == id));
+            Assert.True(midnight < deposit.PaymentDeadlineAt);
+            const string barrier = "SELECT 1 /* checkout waits at midnight */";
+            var race = await fixture.RaceAsync(barrier, () => fixture.QueryAsync(async db =>
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync();
+                var key = $"payment-account:{fund.Account:N}";
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))");
+                await db.Database.ExecuteSqlRawAsync(barrier);
+                fixture.Clock.Now = midnight;
+                await transaction.CommitAsync();
+                return true;
+            }), CheckoutAsync);
+            return race.Second;
+        }
+
+        var response = crossMidnight ? await WaitAcrossMidnightAsync() : await CheckoutAsync();
+        await ProblemAsync(response, 409, "rental_sample_checkout_unavailable");
+        var pending = await fixture.QueryAsync(db => db.Set<RentalDepositRow>().SingleAsync(row => row.RentalRequestId == id));
+        Assert.Equal(RentalDepositStatus.PendingPayment, pending.Status);
+        var current = await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().SingleOrDefaultAsync());
+        Assert.Equal(prior?.Id, current?.Id);
+        Assert.Equal(prior?.CreatedAt, current?.CreatedAt);
 
         await fixture.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == previousId)
             .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, RentalContractStatus.AwaitingSettlement)));
@@ -70,5 +115,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
         var payment = Assert.Single(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
         Assert.Equal(id, payment.RentalDepositId);
+        if (prior is not null)
+            Assert.Equal((prior.Id, prior.CreatedAt), (payment.Id, payment.CreatedAt));
     }
 }
