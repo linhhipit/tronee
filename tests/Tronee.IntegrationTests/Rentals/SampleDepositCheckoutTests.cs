@@ -14,7 +14,7 @@ using Tronee.Api.Features.Rental.Persistence;
 
 namespace Tronee.IntegrationTests.Rentals;
 
-public sealed class SampleDepositCheckoutTests
+public sealed partial class SampleDepositCheckoutTests
 {
     private const string OptIn = "TRONEE_RUN_PROPERTY_POSTGRES_FIXTURE";
 
@@ -123,19 +123,34 @@ public sealed class SampleDepositCheckoutTests
         var first = await ObserveAsync();
         Assert.Equal(ObservationResult.Recorded, first.Result);
         Assert.Equal(TransferReview.Candidate, first.Review);
-        await AssertPendingAsync();
+        await AssertRetryBlockedAsync();
 
         fixture.Clock.Now = firstSeen.AddMinutes(1);
         var replay = await ObserveAsync();
         Assert.Equal(first with { Result = ObservationResult.Replay }, replay);
-        await AssertPendingAsync();
-        var stored = Assert.Single(await fixture.QueryAsync(db => db.Set<BankTransactionRow>().ToListAsync()));
-        Assert.Equal(first.Id, stored.Id);
-        Assert.Equal(requestId, stored.PaymentRequestId);
-        Assert.Equal(transfer, stored.Observation());
-        Assert.Equal(firstSeen, stored.ObservedAt);
-        Assert.Equal(TransferReview.Candidate, stored.Review);
-        Assert.Empty(await fixture.QueryAsync(db => db.Set<BankTransactionConflictRow>().ToListAsync()));
+        await AssertRetryBlockedAsync();
+
+        async Task AssertRetryBlockedAsync()
+        {
+            await ProblemAsync(await fixture.SendAsync(path + "/sample-checkout", tenant.Token, new { }),
+                409, "rental_sample_checkout_unavailable");
+            var current = Assert.Single(await fixture.QueryAsync(db => db.Set<PaymentRequestRow>().ToListAsync()));
+            Assert.Equal(opening.Id, current.Id);
+            Assert.Equal(opening.Scope(), current.Scope());
+            Assert.Equal(opening.ConnectionId, current.ConnectionId);
+            Assert.Equal(opening.ReferenceCode, current.ReferenceCode);
+            Assert.Equal(opening.Amount, current.Amount);
+            Assert.Equal(opening.CreatedAt, current.CreatedAt);
+
+            var stored = Assert.Single(await fixture.QueryAsync(db => db.Set<BankTransactionRow>().ToListAsync()));
+            Assert.Equal(first.Id, stored.Id);
+            Assert.Equal(requestId, stored.PaymentRequestId);
+            Assert.Equal(transfer, stored.Observation());
+            Assert.Equal(firstSeen, stored.ObservedAt);
+            Assert.Equal(TransferReview.Candidate, stored.Review);
+            Assert.Empty(await fixture.QueryAsync(db => db.Set<BankTransactionConflictRow>().ToListAsync()));
+            await AssertPendingAsync();
+        }
 
         Task<Observation> ObserveAsync() => fixture.QueryAsync(async db =>
         {
