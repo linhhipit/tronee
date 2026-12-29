@@ -88,3 +88,9 @@ Bốn cột đếm theo thứ tự trên phải là `0/0/0/0` ở bước 2, `1/
 | Cùng kết nối và mã giao dịch nhưng đổi số tiền trước khi đối soát | Giữ bản gốc và dấu vết mâu thuẫn. Chặn tự ghi nhận. Không chọn bản đến sau |
 | Gây lỗi ghi DB sau khi chấp nhận và trước khi lưu hợp đồng ở bước 5 | Rollback về bước 4, giao dịch gốc vẫn còn, không có thông báo đã giữ. Bỏ lỗi và chạy lại bước 5 thành công đúng một lần |
 | Thiếu đăng ký mẫu hoặc chạy ngoài Testing | Không có route checkout mẫu. Dịch vụ mặc định vẫn từ chối ghi `Held` và tạo hợp đồng từ cọc |
+
+### Phạm vi kiểm thử hiện có
+
+- Bộ thử PostgreSQL đối chiếu giao dịch gốc đã lưu với chứng cứ mẫu độc lập, kể cả phần thời gian nhỏ hơn một micro giây. Thiếu lịch sử, sai mã giao dịch hoặc có báo mâu thuẫn đều không đủ căn cứ. Sau phép đối chiếu, GET vẫn trả `PendingPayment` và `AwaitResolution`.
+- Ca tạo hợp đồng dùng cọc `Held` có sẵn. Khi giao dịch tạo phiên bị hủy sau khi lưu, không còn hợp đồng, phiên, tài liệu hay thông báo mới. Thử lại thành công rồi phát lại phải giữ nguyên phiên.
+- Hai ca chạy riêng. Kiểm thử xuyên suốt bước 5 đến 7 còn cần lưu liên kết giữa cọc và giao dịch được nhận, rồi kiểm tra lại liên kết đó khi khởi động lại. Web tiếp tục đọc trạng thái từ GET.

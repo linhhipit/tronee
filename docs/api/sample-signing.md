@@ -36,3 +36,9 @@ Ví dụ lỗi (trích)
 ```json
 {"status":404,"code":"contract_not_found","title":"Không tìm thấy hợp đồng."}
 ```
+
+### Kiểm thử hoàn tất phiên
+
+Trong ca `SampleSigningCompletesOnceWithFixtureEvidenceAndBothPartiesReadCompleted`, Web chỉ gửi hai yêu cầu ký với body `{}`. Khi cả hai đã ký, GET của chủ và người thuê đều phải chờ ở `Finalizing` cho tới khi bộ thử đối soát đủ hai chữ ký mẫu và tài liệu cuối đúng phiên. Gửi thêm `stage` hoặc `finalDocumentId` trong POST bị từ chối với HTTP 400. Sau đối soát, đọc lại tiến độ bằng GET với token của từng bên. Cả hai đều thấy `Completed`. Đối soát lại cùng bằng chứng giữ nguyên kết quả.
+
+Bộ thử này bắt đầu từ cọc đã giữ sẵn. Không dùng nó để kết luận rằng thao tác mở yêu cầu cọc đã tạo được hợp đồng.
