@@ -31,9 +31,9 @@ public sealed partial class SampleDepositCheckoutTests
         using (var client = await restart(history))
         {
             Assert.False(await Register(first));
-            foreach (var (path, actor) in new[] { (ownerPath, owner), (tenantPath, tenant) })
+            foreach (var (partyPath, actor) in new[] { (ownerPath, owner), (tenantPath, tenant) })
             {
-                using var response = await ReceiptRequestAsync(client, $"{path}/confirmations", actor,
+                using var response = await ReceiptRequestAsync(client, $"{partyPath}/confirmations", actor,
                     new { requestId = Guid.NewGuid(), expectedRevision = 6 });
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
                 if (actor == owner)
