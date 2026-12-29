@@ -49,11 +49,13 @@ Lập đề xuất không tự xác nhận cho chủ. Mỗi bản mới bắt đ
 
 Sau phản đối đầu tiên, GET vẫn trả lịch sử xác nhận của bản hiện hành. Cả `landlordConfirmed` và `tenantConfirmed` có thể vẫn là `true`. Mọi POST xác nhận hợp lệ cho bản đó, kể cả phát lại yêu cầu từng thành công, đều trả 409 `contract_confirmation_unavailable`. Bản mới không kế thừa xác nhận hay phản đối.
 
-Nếu chưa có phản đối và đã phát hành đủ hóa đơn cho mọi kỳ áp dụng, kể cả kỳ cuối, hai bên có thể xác nhận đề xuất dù còn nợ. Ngay cả khi cả hai cờ đều là `true`, hợp đồng vẫn ở `AwaitingSettlement`, cọc vẫn ở `Held`. Xác nhận không cho phép chi, không chuyển tiền, tự khấu trừ, hoàn cọc hay tự động hoàn tất quyết toán.
+Nếu chưa có phản đối và đã phát hành đủ hóa đơn cho mọi kỳ áp dụng, kể cả kỳ cuối, hai bên có thể xác nhận đề xuất dù còn nợ. Hai xác nhận không đổi trạng thái hợp đồng hay cọc. Khi ghi lệnh cuối trong bộ thử, hợp đồng chuyển sang `Completed`. Cọc vẫn `Held` cho đến khi đối soát đủ, sau đó chuyển sang `Settled`. Xác nhận không cho phép chi, không chuyển tiền, tự khấu trừ, hoàn cọc hay tự động hoàn tất quyết toán.
 
 ## Thử lại và xử lý lỗi
 
-Nếu mất phản hồi, gửi lại cùng đường dẫn và cùng hai giá trị ban đầu. Với bản hiện hành chưa có phản đối, cùng một bên gửi lại sẽ không tạo thêm xác nhận, kể cả khi dùng `requestId` mới. Máy chủ lưu khóa `requestId` riêng theo hợp đồng và vai. Trong cùng phạm vi đó, dùng lại khóa cho bản khác trả 409.
+Nếu mất phản hồi, gửi lại cùng đường dẫn và cùng hai giá trị ban đầu. Với bản hiện hành chưa có phản đối và cọc chưa tất toán, cùng một bên gửi lại sẽ không tạo thêm xác nhận, kể cả khi dùng `requestId` mới. Máy chủ lưu khóa `requestId` riêng theo hợp đồng và vai. Trong cùng phạm vi đó, dùng lại khóa cho bản khác trả 409.
+
+Sau khi cọc đã `Settled`, mọi POST xác nhận hợp lệ, kể cả gửi lại đúng khóa cũ, đều trả 409 `contract_confirmation_unavailable`. Bộ thử chưa phát thông báo kết quả tất toán cho hai bên.
 
 Máy chủ kiểm lại chứng từ cọc gốc trước mỗi lần đọc hoặc ghi. Khi thiếu chứng từ, GET trả 404 và POST hợp lệ trả 409 kể cả khi phát lại đúng khóa. Hãy tải lại đề xuất theo đúng vai. Nếu vẫn gặp 404, dừng thao tác và giữ nguyên trạng thái đọc của thông báo. Không suy ra các cờ là `false`, tự tạo bản mới hoặc đổi khóa để gửi lại.
 
