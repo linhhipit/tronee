@@ -23,3 +23,11 @@ Bản 7 chỉ lập được khi phần chủ đạt tối thiểu 750.000 đồ
 Trong [ca lệnh thất bại sau khi khách phản đối](sample-failed-attempt.md), khách phản đối bản 6 khi lệnh chi 250.000 đồng cho chủ còn ở `Pending`. Vẫn tra cứu lệnh cũ nhưng chưa được lập bản 7. Khi nguồn mẫu xác nhận `Failed` với phí 300 đồng, khoản này hết chờ và không phát sinh chứng từ chi. Tronee chịu phí. Theo bản 6, số tiền chủ đã nhận vẫn là 500.000 đồng, còn lại 6.500.000 đồng.
 
 Phản đối vẫn chặn thử lại trên bản 6, kể cả với mã mới. Lúc này chủ có thể lập bản 7 với phần của chủ tối thiểu 500.000 đồng. Hai bên phải xác nhận lại bản mới.
+
+## Hai phần chi trên bản 8 sau nhánh `Failed` của #238
+
+Sau khi lập bản 7 ở mức tối thiểu 500.000 đồng cho chủ, chủ lập bản 8 chia 3.000.000 đồng cho chủ và 5.000.000 đồng cho khách. Chủ đã nhận 500.000 đồng, khách đã nhận 1.000.000 đồng. Hai bên xác nhận bản 8. Bộ thử cấp riêng bằng chứng đồng ý và duyệt cho từng phần chi trên bản này.
+
+Mỗi cọc chỉ có một lệnh đang chờ. Khi lệnh 250.000 đồng cho chủ còn `Pending` hoặc `Unknown`, chặn cả lệnh cho khách. Trong [ca kiểm bản 8](sample-payout-cases.md), chỉ sau khi tra cứu xác nhận `Succeeded` cho chủ (phí 100 đồng) mới ghi lệnh 500.000 đồng cho khách (phí 200 đồng khi thành công). Tronee chịu cả hai khoản phí. Chủ còn nhận 2.250.000 đồng và khách còn nhận 3.500.000 đồng.
+
+Không được tạo lệnh mới cho phần đã thành công, kể cả khi đổi mã lần thử. Sau khi khởi động lại host thử, cấp lại dữ liệu mẫu và tra cứu từng lệnh cũ theo mã. Tra cứu lặp không thêm chứng từ hoặc tính lại phí. Chưa có thao tác chi qua HTTP hay tất toán cọc.

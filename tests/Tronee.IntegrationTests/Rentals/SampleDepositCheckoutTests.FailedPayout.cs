@@ -80,6 +80,7 @@ public sealed partial class SampleDepositCheckoutTests
         Assert.False(await Register(retry));
         await CheckFailureReadAsync(fixture, sample, restored, owner, tenant, proposal, failed: true);
         await CheckFailureFloorAsync(fixture, sample, restored, owner, tenant);
+        await CheckMultipleSharesAsync(fixture, sample, owner, tenant, failed, restart, run);
 
         SamplePayoutHistory Report(decimal? fee, Guid? receipt = null, PayoutStatus status = PayoutStatus.Failed) =>
             history with { Reports = history.Reports.Add(first.AttemptId, new(new(first, status, fee), receipt)) };

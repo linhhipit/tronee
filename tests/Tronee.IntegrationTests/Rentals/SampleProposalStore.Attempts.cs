@@ -40,7 +40,7 @@ internal sealed partial class SampleProposalStore
         decimal Amount, Guid ApproverId, DateTimeOffset ApprovedAt, string Status, decimal? Fee, Guid? ReceiptId);
 
     private sealed record Ledger(DepositReceiptBalance Balance, ImmutableArray<VerifiedPayout> Receipts,
-        List<AttemptRow> Rows, SampleInFlight? InFlight);
+        List<AttemptRow> Rows, SampleInFlight? InFlight, IReadOnlyDictionary<Guid, SampleShare> Shares);
 
     private async Task<List<AttemptRow>> AttemptsAsync(Guid id, CancellationToken token) =>
         await db.Database.SqlQuery<AttemptRow>($"""

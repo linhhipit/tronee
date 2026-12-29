@@ -11,7 +11,8 @@ internal sealed partial class SampleProposalStore
         await WithContractAsync<AttemptRow>(attempt.DepositId, owner, ContractSide.Landlord,
             async (tx, contract, ledger, invoices) =>
             {
-                if (payouts.Share is not { } share || !ValidShare(share) || attempt.Part != share.Part ||
+                if (!ledger.Shares.TryGetValue(attempt.Part.PartId, out var share) ||
+                    !ValidShare(share) || attempt.Part != share.Part ||
                     attempt.ProposalId != share.ProposalId || attempt.AttemptId == Guid.Empty)
                     return null;
                 var latest = (await ReadOrProposeAsync(tx, contract, ledger, null, token))?.Proposal;
@@ -19,18 +20,15 @@ internal sealed partial class SampleProposalStore
                     return null;
                 var prior = ledger.Rows.SingleOrDefault(row => row.AttemptId == attempt.AttemptId);
                 if (prior is not null)
-                    return prior;
+                    return prior.PartId == share.Part.PartId && prior.ProposalId == attempt.ProposalId ? prior : null;
                 if (latest.ProposalId != attempt.ProposalId || invoices != "Clear" || !Fits(share, contract, latest, ledger.Balance) ||
                     payouts.Reports.ContainsKey(attempt.AttemptId) ||
                     ledger.Receipts.Any(x => x.AttemptId == attempt.AttemptId || x.PartId == share.Part.PartId) ||
-                    ledger.Rows.Any(row => row.Status != "Failed"))
+                    ledger.InFlight is not null)
                     return null;
                 var state = await ReadResponsesAsync(contract, latest, null, token);
                 if (state is null || state.Confirmed.Count != 2 || state.Objections.Count != 0 ||
-                    await db.Database.SqlQuery<bool>($"""
-                        SELECT EXISTS (SELECT 1 FROM "SampleConfirmations" WHERE "ContractId" = {attempt.DepositId}
-                            AND "Revision" = {latest.Revision} AND "ConfirmedAt" > {share.ApprovedAt}) AS "Value"
-                        """).SingleAsync(token))
+                    state.LastConfirmation is not { } confirmed || confirmed > share.ApprovedAt)
                     return null;
 
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -46,12 +44,13 @@ internal sealed partial class SampleProposalStore
         await WithContractAsync<AttemptRow>(key.DepositId, owner, ContractSide.Landlord,
             async (tx, contract, ledger, _) =>
             {
-                if (payouts.Share is not { } share || !payouts.Reports.TryGetValue(attemptId, out var report) ||
+                if (!payouts.Reports.TryGetValue(attemptId, out var report) ||
                     ledger.Rows.SingleOrDefault(x => x.AttemptId == attemptId) is not { } row ||
                     await ReadOrProposeAsync(tx, contract, ledger, null, token) is null)
                     return null;
 
                 // A late objection stops new attempts, never lookup of an existing attempt.
+                var share = ledger.Shares[row.PartId];
                 var attempt = new PayoutAttempt(key.DepositId, row.ProposalId, share.Part, attemptId);
                 var observation = report.Observation;
                 if (observation.Attempt != attempt || observation.Status == PayoutStatus.Pending ||

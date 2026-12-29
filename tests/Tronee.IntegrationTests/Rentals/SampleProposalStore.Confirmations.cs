@@ -47,7 +47,7 @@ internal sealed partial class SampleProposalStore
             var state = await ReadResponsesAsync(contract, latest, null, token);
             if (state is null)
                 return null;
-            var (now, confirmed, objections) = state;
+            var (now, _, confirmed, objections) = state;
             if (input is not null)
             {
                 // A confirmation is historical once either party objects. Even replay cannot authorize it.

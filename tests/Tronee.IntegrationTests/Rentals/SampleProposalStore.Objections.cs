@@ -46,7 +46,7 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
             var state = await ReadResponsesAsync(contract, latest, input?.Reason, token);
             if (state is null)
                 return null;
-            var (now, _, objections) = state;
+            var (now, _, _, objections) = state;
             if (input is not null)
             {
                 var role = side.ToString();
@@ -107,11 +107,13 @@ internal sealed partial class SampleProposalStore : ISampleObjectionStore
         if (firstObjection.HasValue && rows.Any(row => !row.Objected && row.At > firstObjection.Value))
             return null;
 
-        return new(now, rows.Where(row => !row.Objected).Select(row => row.Side).ToHashSet(StringComparer.Ordinal),
+        return new(now, rows.Where(row => !row.Objected).Max(row => (DateTimeOffset?)row.At),
+            rows.Where(row => !row.Objected).Select(row => row.Side).ToHashSet(StringComparer.Ordinal),
             rows.Where(row => row.Objected).ToDictionary(row => row.Side, row => row.Matches, StringComparer.Ordinal));
     }
 
-    private sealed record Responses(DateTimeOffset Now, HashSet<string> Confirmed, Dictionary<string, bool> Objections);
+    private sealed record Responses(DateTimeOffset Now, DateTimeOffset? LastConfirmation,
+        HashSet<string> Confirmed, Dictionary<string, bool> Objections);
     private sealed record ResponseRow(string Side, Guid Actor, decimal LandlordAmount, decimal TenantAmount,
         string? EvidenceReference, DateTimeOffset ProposedAt, DateTimeOffset At, bool Objected, bool Matches);
 }
