@@ -71,11 +71,11 @@ public sealed partial class ContractPostgresTests
                     """)));
             Assert.Equal("P6268", supersessionError.SqlState);
 
-            await AssertRejectedAsync("""UPDATE "ContractEarlyEnds" SET "DeclinedBy" = "DeclinedBy";""");
-            await AssertRejectedAsync("""UPDATE "ContractEarlyEnds" SET "DeclinedAt" = "DeclinedAt";""");
-            await AssertRejectedAsync("""UPDATE "ContractEarlyEnds" SET "DeclinedAtTicks" = "DeclinedAtTicks";""");
-            await AssertRejectedAsync("""UPDATE "ContractEarlyEnds" SET "LandlordConfirmedAt" = "LandlordConfirmedAt";""");
-            await AssertRejectedAsync("""UPDATE "ContractEarlyEnds" SET "LandlordConfirmedAtTicks" = "LandlordConfirmedAtTicks";""");
+            await AssertRejectedAsync(guard + """UPDATE "ContractEarlyEnds" SET "DeclinedBy" = "DeclinedBy";""");
+            await AssertRejectedAsync(guard + """UPDATE "ContractEarlyEnds" SET "DeclinedAt" = "DeclinedAt";""");
+            await AssertRejectedAsync(guard + """UPDATE "ContractEarlyEnds" SET "DeclinedAtTicks" = "DeclinedAtTicks";""");
+            await AssertRejectedAsync(guard + """UPDATE "ContractEarlyEnds" SET "LandlordConfirmedAt" = "LandlordConfirmedAt";""");
+            await AssertRejectedAsync(guard + """UPDATE "ContractEarlyEnds" SET "LandlordConfirmedAtTicks" = "LandlordConfirmedAtTicks";""");
 
             test.Clock.Now = test.Clock.Now.AddMinutes(1).AddTicks(1);
             var first = await ConfirmAsync(test.Tenant.Id);
@@ -89,8 +89,8 @@ public sealed partial class ContractPostgresTests
                 CREATE TRIGGER guard_other_confirmation BEFORE UPDATE OF "TenantConfirmedAt", "TenantConfirmedAtTicks"
                     ON "ContractEarlyEnds" FOR EACH ROW EXECUTE FUNCTION reject_early_end_columns();
                 """));
-            await AssertRejectedAsync("""UPDATE "ContractEarlyEnds" SET "TenantConfirmedAt" = "TenantConfirmedAt";""");
-            await AssertRejectedAsync("""UPDATE "ContractEarlyEnds" SET "TenantConfirmedAtTicks" = "TenantConfirmedAtTicks";""");
+            await AssertRejectedAsync(guard + """UPDATE "ContractEarlyEnds" SET "TenantConfirmedAt" = "TenantConfirmedAt";""");
+            await AssertRejectedAsync(guard + """UPDATE "ContractEarlyEnds" SET "TenantConfirmedAtTicks" = "TenantConfirmedAtTicks";""");
 
             test.Clock.Now = test.Clock.Now.AddMinutes(1).AddTicks(2);
             var agreed = await ConfirmAsync(test.Landlord.Id);
@@ -118,10 +118,10 @@ public sealed partial class ContractPostgresTests
                 """));
         }
 
-        async Task AssertRejectedAsync(string sql)
+        async Task AssertRejectedAsync(string guardedSql)
         {
             var error = await Assert.ThrowsAsync<PostgresException>(() => test.Rentals.QueryAsync(db =>
-                db.Database.ExecuteSqlRawAsync(guard + sql)));
+                db.Database.ExecuteSqlRawAsync(guardedSql)));
             Assert.Equal("P6268", error.SqlState);
         }
 
