@@ -1,5 +1,7 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Contracts.Persistence;
 using Tronee.Api.Features.Occupancy;
 
 namespace Tronee.IntegrationTests.Contracts;
@@ -42,5 +44,34 @@ public sealed partial class ContractPostgresTests
         var stored = Assert.Single(await UseAsync(service => service.ListAsync(test.Id, test.Tenant.Id)));
         Assert.Equal(occupant, stored);
         Assert.False(InvoiceAccess.CanRead(stored.UserId, test.Tenant.Id, []));
+
+        var other = await test.Rentals.AccountAsync();
+        var original = Assert.Single(await test.RowsAsync<OccupancyInvitationRow>());
+        var contract = (await test.ContractAsync())!;
+        var deadline = contract.SigningDeadlineAt!.Value;
+        var shifted = deadline.AddHours(1);
+
+        Task<int> SetDeadlineAsync(DateTimeOffset value) =>
+            test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == test.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.SigningDeadlineAt, value)));
+
+        try
+        {
+            Assert.Equal(1, await SetDeadlineAsync(shifted));
+            Assert.Empty(await UseAsync(service => service.ListAsync(test.Id, test.Tenant.Id)));
+            Assert.Null(await UseAsync(service => service.ConfirmAsync(test.Id, invitation.Id, roommate.Id)));
+            Assert.Null(await UseAsync(service => service.InviteAsync(test.Id, test.Tenant.Id, other.Id, moveIn)));
+
+            Assert.Equal(contract with { SigningDeadlineAt = shifted }, await test.ContractAsync());
+            Assert.Equal(original, Assert.Single(await test.RowsAsync<OccupancyInvitationRow>()));
+            Assert.Equal(stored, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+        }
+        finally
+        {
+            Assert.Equal(1, await SetDeadlineAsync(deadline));
+        }
+
+        Assert.Equal(contract, await test.ContractAsync());
+        Assert.Equal(stored, Assert.Single(await UseAsync(service => service.ListAsync(test.Id, test.Tenant.Id))));
     }
 }
