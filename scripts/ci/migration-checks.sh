@@ -523,7 +523,6 @@ BEGIN
         'DELETE FROM "ContractAppendixChanges"',
         'UPDATE "ContractOccupancyInvitations" SET "MoveInDate" = CURRENT_DATE',
         'DELETE FROM "ContractOccupancyInvitations"',
-        'INSERT INTO "ContractOccupants" DEFAULT VALUES',
         'UPDATE "ContractOccupants" SET "MoveOutDate" = NULL',
         'DELETE FROM "ContractOccupants"',
         'INSERT INTO "ContractFiles" DEFAULT VALUES',
@@ -628,7 +627,7 @@ DECLARE
     op text;
 BEGIN
     FOR tbl, can_insert IN VALUES ('public."ContractOccupancyInvitations"'::regclass, true),
-                                  ('public."ContractOccupants"'::regclass, false) LOOP
+                                  ('public."ContractOccupants"'::regclass, true) LOOP
         FOREACH op IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] LOOP
             IF has_table_privilege(tbl, op) IS DISTINCT FROM (op = 'SELECT' OR (can_insert AND op = 'INSERT'))
                 OR has_table_privilege(tbl, op || ' WITH GRANT OPTION') THEN

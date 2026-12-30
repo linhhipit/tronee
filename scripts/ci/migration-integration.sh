@@ -179,9 +179,9 @@ GRANT SELECT, INSERT ON TABLE "InvoiceItems", "InvoiceRevisions" TO tronee_runti
 GRANT SELECT, INSERT, UPDATE ON TABLE "SupportCases" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "SupportCaseStatusHistory" TO tronee_runtime;
 GRANT SELECT ON TABLE
-    "ContractFiles", "ContractOccupants", "ContractSignatures", "ContractSigningSessions", "RentalContracts" TO tronee_runtime;
+    "ContractFiles", "ContractSignatures", "ContractSigningSessions", "RentalContracts" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "ContractAppendices" TO tronee_runtime;
-GRANT SELECT, INSERT ON TABLE "ContractOccupancyInvitations" TO tronee_runtime;
+GRANT SELECT, INSERT ON TABLE "ContractOccupancyInvitations", "ContractOccupants" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "ContractAppendixChanges" TO tronee_runtime;
 GRANT SELECT ON TABLE
     "AdministrativeProvinces", "AdministrativeWards", "BillingServiceTypes",
@@ -250,7 +250,7 @@ import xml.etree.ElementTree as ET
 
 groups = (
     ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 60),
-    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 69),
+    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 72),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 84),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),

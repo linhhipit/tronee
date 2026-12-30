@@ -173,6 +173,21 @@ class Fixture:
         require(self.query(evidence, "runtime") == expected, "Legacy occupant or contract changed")
         print("PASS invitation Down preserves legacy occupant and contract", flush=True)
 
+    def runtime_occupant(self):
+        # Use the invitation committed by the race only after both Down checks.
+        self.query("""INSERT INTO "ContractOccupants"
+            ("Id","RentalContractId","UserId","MoveInDate","MoveOutDate","CreatedAt")
+            SELECT "Id","RentalContractId","UserId","MoveInDate",NULL,'2027-01-02 00:01Z'
+            FROM "ContractOccupancyInvitations"
+            WHERE "Id" = md5('invite')::uuid AND "UserId" = md5('guest')::uuid;""", "runtime")
+        require(self.query("""SELECT count(*) FROM "ContractOccupants" o
+            JOIN "ContractOccupancyInvitations" i USING ("Id","RentalContractId","UserId","MoveInDate")
+            JOIN "RentalContracts" c ON c."RentalRequestId" = o."RentalContractId"
+            WHERE o."Id" = md5('invite')::uuid AND o."MoveOutDate" IS NULL
+              AND o."CreatedAt" = '2027-01-02 00:01Z' AND c."PrimaryTenantUserId" = i."IssuerId";""",
+                           "runtime") == "1", "Missing runtime occupant matching the invitation and contract")
+        print("PASS runtime inserts and reads an occupant matching the invitation", flush=True)
+
     def blocked_return_down(self, sql):
         history, acl = self.query(HISTORY), self.query(ACL)
         require([row.split("|")[0] for row in history.splitlines()[-2:]] == [CONFLICTS, RETURN],
@@ -203,7 +218,7 @@ class Fixture:
                            for name in tables)
         grants = {name: "INSERT,SELECT" for name in tables}
         if table == INVITE_TABLE:
-            grants["ContractOccupants"] = "SELECT"
+            grants["ContractOccupants"] = "INSERT,SELECT"
         for name, privileges in grants.items():
             require(self.query(f"""SELECT string_agg(privilege_type, ',' ORDER BY privilege_type)
                 FROM information_schema.table_privileges WHERE table_schema='public'
@@ -268,6 +283,7 @@ if __name__ == "__main__":
     invitations = Fixture()
     invitations.query(INVITE_SEED)
     invitations.race(INVITE_TABLE, INVITE, invite_down, INVITE_ERROR)
+    invitations.runtime_occupant()
     Fixture(invite_down).blocked_return_down(return_down)
     empty = Fixture(invite_down, return_down)
     empty.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
