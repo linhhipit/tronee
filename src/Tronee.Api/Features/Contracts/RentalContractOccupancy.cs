@@ -53,8 +53,10 @@ public sealed partial class RentalContract
         var tenant = PrimaryTenantUserId;
         foreach (var change in Appendices.Where(x => x.Status == AppendixStatus.Signed))
         {
-            if (!change.Matches(terms, tenant) || HasLaterAppliedTerms(change.EffectiveDate))
-                return false;
+            // ApplyDueAsync marks stale changes as conflicts and continues with unchanged terms.
+            if (HasLaterAppliedTerms(change.EffectiveDate) || !change.Matches(terms, tenant) ||
+                change.SignedOn >= terms.EndDate)
+                continue;
 
             terms = change.MergeInto(terms);
             tenant = change.AfterTenant;
