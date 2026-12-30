@@ -168,6 +168,11 @@ internal sealed class ContractAppendix(Guid id, Guid landlord, Guid tenant, Date
 
     internal ContractTerms MergeInto(ContractTerms terms) => ApplyChanges(terms, Changes);
 
+    // On the current end date only an extension can take effect.
+    internal static bool CanTakeEffect(DateOnly effective, ContractTerms before, ContractTerms after) =>
+        effective <= after.EndDate &&
+        (effective < before.EndDate || (effective == before.EndDate && after.EndDate > before.EndDate));
+
     internal bool Matches(ContractTerms terms, Guid currentTenant) =>
         BeforeTenant == currentTenant && Previous == PreviousValues(terms, Changes);
 

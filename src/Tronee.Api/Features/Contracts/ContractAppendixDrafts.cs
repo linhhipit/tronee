@@ -149,9 +149,7 @@ internal class ContractAppendixDrafts(ContractTransactions repository, IContract
         ContractTerms after, Guid tenant, DateOnly effectiveDate, AppendixChanges changes, IReadOnlyList<TenantTransfer> scheduledTransfers,
         CancellationToken cancellationToken)
     {
-        // Only an extension can take effect on the end date. Any other change would never apply.
-        if (effectiveDate > before.EndDate || effectiveDate > after.EndDate || !after.IsValid(capacity: null) ||
-            (effectiveDate == before.EndDate && after.EndDate <= before.EndDate))
+        if (!ContractAppendix.CanTakeEffect(effectiveDate, before, after) || !after.IsValid(capacity: null))
         {
             return AppendixOutcome.Invalid;
         }

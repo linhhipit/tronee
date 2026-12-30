@@ -4,7 +4,7 @@ using Tronee.Api.Features.Rental.Domain;
 
 namespace Tronee.UnitTests.Contracts;
 
-public sealed class AppendixCatchUpTests
+public sealed partial class AppendixCatchUpTests
 {
     private static readonly DateOnly Early = new(2027, 4, 1);
     private static readonly DateOnly Late = new(2027, 4, 15);

@@ -1,0 +1,40 @@
+# Người ở cùng và khoảng cư trú cho Web
+
+**Chưa có route HTTP để mời, xác nhận hoặc liệt kê người ở cùng.** Các thao tác này mới có trong `OccupancyService` nội bộ. Web chưa thể gọi các thao tác này. Trường `occupants` của dự thảo phụ lục chỉ là tổng số người theo thỏa thuận. Lưu dự thảo không thêm tài khoản hay kết thúc khoảng ở.
+
+## Quy tắc trong miền hợp đồng
+
+- Chủ trọ hoặc người thuê chính hiện tại có thể mời khi hợp đồng ở trạng thái `Signed` hoặc `Active` và chưa đến ngày kết thúc. Ngày vào phải thuộc thời hạn hợp đồng. Không mời chủ trọ hoặc người thuê chính hiện tại.
+- Chỉ tài khoản được mời mới có thể xác nhận. Lời mời chưa tạo liên kết. Mời lại cùng tài khoản, cùng ngày vào trên cùng hợp đồng hoặc xác nhận lại cùng lời mời không tạo bản ghi trùng.
+- Chủ trọ và người thuê chính hiện tại xem được các liên kết của hợp đồng. Tài khoản khác chỉ thấy khoảng ở của mình. `ContractOccupants` lưu người ở cùng đã xác nhận, có cả lịch sử. Danh sách này không cho biết tổng số người thực tế.
+- Tính từ `MoveInDate` đến trước `MoveOutDate`. Ngày ra để trống khi khoảng ở còn mở. Cùng tài khoản không được ở chồng khoảng trên một hợp đồng. Phụ lục giảm người đóng khoảng ở được chỉ định từ ngày hiệu lực. Khi hợp đồng kết thúc, đóng các khoảng còn mở kể cả khi bàn giao muộn.
+
+## Kiểm tra khi xác nhận
+
+Từ 00 giờ ngày kết thúc theo giờ Việt Nam, hệ thống từ chối xác nhận mới. Lần xác nhận đầu dùng cùng một thời điểm để kiểm tra hạn và ghi nhận. Xác nhận lại trả về khoảng ở đã ghi.
+
+1. **Theo lịch sử hợp đồng đã áp dụng**, hệ thống kiểm tra từng giai đoạn từ ngày vào đến trước ngày kết thúc. Mỗi giai đoạn dành một chỗ cho người thuê chính, tối đa `OccupantCount - 1` người ở cùng. Nếu có giai đoạn hết chỗ hoặc người được mời (B) đã đứng tên thanh toán trong bất kỳ giai đoạn nào, hệ thống từ chối xác nhận.
+2. **Với các phụ lục chưa áp dụng**, hệ thống chỉ dự phóng các bản `Signed` theo thứ tự ngày hiệu lực. Phụ lục tăng số người chỉ mở thêm chỗ khi chuyển sang `Applied`. Nếu B sắp nhận chuyển giao từ 05/01, B chỉ có thể xác nhận khi còn chỗ và ngày vào trước 05/01. Chỉ khi áp dụng chuyển giao, hệ thống mới đóng khoảng ở của B với ngày ra là 05/01.
+
+Theo [APPX-03](../business-flow.md#6-hợp-đồng-chữ-ký-phụ-lục-và-cư-trú), nếu giá trị cũ không còn khớp, hệ thống bỏ qua toàn bộ phụ lục khi dự phóng và tiếp tục xét các bản sau. Ví dụ, bản đầu đổi giá thuê từ 3 lên 4 triệu đồng. Bản thứ hai cũng lấy giá cũ 3 triệu để đổi lên 5 triệu và giảm từ hai người xuống một. Vì giá đã là 4 triệu, cả hai thay đổi của bản thứ hai đều bị bỏ qua. Nếu bản thứ ba chỉ giảm từ hai người xuống một, hệ thống vẫn từ chối khoảng ở mới trùng với thời gian áp dụng giới hạn một người.
+
+**Vào đúng ngày kết thúc hợp đồng hiện hành**, chỉ phụ lục kéo dài thời hạn hợp đồng mới có thể có hiệu lực. Hệ thống xét lần lượt theo ngày hiệu lực, thời điểm tạo rồi mã phụ lục. Ví dụ, hợp đồng hết hạn ngày 01/05. Bản gia hạn trước đó chuyển sang `Conflict` khi áp dụng vì giá thuê cũ không còn khớp, nên ngày kết thúc vẫn là 01/05. Khi dự phóng, hệ thống bỏ qua bản chỉ đổi số người từ 01/05 nhưng vẫn xét bản gia hạn hợp lệ tiếp theo có cùng ngày hiệu lực.
+
+Hệ thống dự phóng hai lịch cư trú, một lịch không có người mới và một lịch có thêm người mới. Nếu phụ lục đã xung đột ở lịch thứ nhất, hệ thống bỏ qua bản đó ở cả hai lịch và vẫn xét các giới hạn hợp lệ về sau. Nếu phụ lục hợp lệ ở lịch thứ nhất nhưng thêm người mới khiến phụ lục không thể áp dụng, hệ thống từ chối xác nhận. Phép so sánh này không kiểm tra chính sách tài chính hay các điều kiện khác ngoài miền cư trú.
+
+Ví dụ, hợp đồng cho phép 4 người, hiện có người thuê chính, B và C. Hai phụ lục đã ký giảm giới hạn xuống 3 người từ 01/04 rồi 2 người từ 15/04. Cả hai cùng chỉ định kết thúc một khoảng ở của C. Ngày 31/03, D vẫn có thể xác nhận vào ở mà không làm đóng sớm khoảng ở của C. Khi áp dụng bản đầu ngày 01/04, hệ thống mới đóng khoảng đó. Đến 15/04, bản sau chuyển sang `Conflict` vì khoảng ở của C đã đóng. Hợp đồng vẫn cho phép 3 người.
+
+Phụ lục `AwaitingDocument` còn chờ tệp cuối nên chưa hoàn tất và chưa giữ chỗ. Sau khi có tệp cuối và phụ lục chuyển sang `Signed`, hệ thống kiểm tra lại các khoảng ở lúc áp dụng. Nếu khoảng ở vừa xác nhận khiến số người vượt giới hạn mới, phụ lục chuyển sang `Conflict`.
+
+## Quyền tài chính
+
+Khi tính phí theo đầu người, hệ thống dùng số người trên hợp đồng từng giai đoạn và kiểm tra sức chứa phòng.
+
+Cư trú không tự cấp quyền xem thông tin tài chính, ký hay xác nhận thanh toán. Qua [API hóa đơn](invoices.md), người thuê chỉ [được xem hóa đơn](../business-flow.md#quyền-xem-và-lịch-sử-hóa-đơn) mang `BillToUserId` của mình, kể cả sau khi rời đi. Chủ trọ chỉ xem trong phạm vi quản lý.
+
+Theo [Q11 về phát hành hóa đơn](../business-flow.md#tạo-và-phát-hành), người đứng tên hợp đồng vào ngày cuối thuộc kỳ trả cả kỳ. Ví dụ, nếu B thay A từ 10/06 thì tháng 5 vẫn thuộc A dù phát hành sau chuyển giao, tháng 6 thuộc B. B không kế thừa nợ hay quyền xem hóa đơn của A.
+
+## Đối chiếu kiểm thử
+
+- [ContractLifecycleTests](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.cs) kiểm tra xác nhận đúng tài khoản, gửi lặp, quyền đọc hóa đơn và ngày đóng khoảng ở.
+- [OccupancyBillingTests](../../tests/Tronee.UnitTests/Billing/OccupancyBillingTests.cs) kiểm tra thay đổi số người trong tháng, thiếu dữ liệu và vượt sức chứa.
