@@ -34,25 +34,27 @@ internal sealed record LandlordInvoice(Guid Id, string InvoiceNumber, Guid Contr
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<InvoiceLine>? Items = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EditToken = null);
 
-internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
+internal interface IInvoiceReconciliation
+{
+    IQueryable<Guid> PendingInvoiceIds();
+}
+
+internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock, IInvoiceReconciliation reconciliation)
 {
     private const int PageSize = 20;
 
     public async Task<InvoicePage> ListAsync(InvoiceSide side, Guid actorId, InvoiceFilter filter, int offset, CancellationToken token)
     {
         var today = RentalContract.LocalDate(clock.GetUtcNow());
-        var records = VisibleTo(side, actorId);
+        var records = VisibleTo(side, actorId, today);
         if (filter.Status is { } status)
             records = records.Where(record => record.Invoice.Status == status);
         if (filter.ContractId is { } contractId)
             records = records.Where(record => record.Invoice.RentalContractId == contractId);
         if (filter.BillingMonth is { } month)
             records = records.Where(record => record.Invoice.BillingMonth == month);
-        // An unpaid invoice always has a due date.
         if (filter.Overdue is { } overdue)
-            records = overdue
-                ? records.Where(record => record.Invoice.Status == InvoiceStatus.Unpaid && record.Invoice.DueDate < today)
-                : records.Where(record => record.Invoice.Status != InvoiceStatus.Unpaid || record.Invoice.DueDate >= today);
+            records = records.Where(record => record.IsOverdue == overdue);
 
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         var total = await records.CountAsync(token);
@@ -70,64 +72,70 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
 
     internal async Task<object?> FindInTransactionAsync(InvoiceSide side, Guid actorId, Guid id, CancellationToken token)
     {
-        if (await VisibleTo(side, actorId).SingleOrDefaultAsync(record => record.Invoice.Id == id, token) is not { } record)
+        var today = RentalContract.LocalDate(clock.GetUtcNow());
+        if (await VisibleTo(side, actorId, today).SingleOrDefaultAsync(record => record.Invoice.Id == id, token) is not { } record)
             return null;
 
         // Only the revision in force. The IDs rise in the order of the lines.
         var items = await db.Set<InvoiceItemRow>().AsNoTracking()
             .Where(item => item.InvoiceId == id && item.Revision == record.Invoice.Revision).OrderBy(item => item.Id).ToListAsync(token);
-        return View(side, actorId, record, RentalContract.LocalDate(clock.GetUtcNow()), [.. items.Select(Line)]);
+        return View(side, actorId, record, today, [.. items.Select(Line)]);
     }
 
     public Task<bool> CanViewAsync(InvoiceSide side, Guid actorId, Guid id, CancellationToken token) =>
-        VisibleTo(side, actorId).AnyAsync(record => record.Invoice.Id == id, token);
+        VisibleTo(side, actorId, RentalContract.LocalDate(clock.GetUtcNow())).AnyAsync(record => record.Invoice.Id == id, token);
 
     public Task<Guid?> OwnedContractAsync(Guid actorId, Guid id, CancellationToken token) =>
-        VisibleTo(InvoiceSide.Landlord, actorId).Where(record => record.Invoice.Id == id)
+        VisibleTo(InvoiceSide.Landlord, actorId, RentalContract.LocalDate(clock.GetUtcNow())).Where(record => record.Invoice.Id == id)
             .Select(record => (Guid?)record.Invoice.RentalContractId).SingleOrDefaultAsync(token);
 
     // An invoice belongs to the person it names, whoever holds the contract now. The landlord is the present owner of the place.
-    private IQueryable<Record> VisibleTo(InvoiceSide side, Guid actorId) =>
-        from invoice in db.Set<InvoiceRow>().AsNoTracking()
-        join contract in db.Set<RentalContractRow>() on invoice.RentalContractId equals contract.RentalRequestId
-        join request in db.Set<RentalRequestRow>() on contract.RentalRequestId equals request.Id
-        join payer in db.Set<AuthUser>() on invoice.BillToUserId equals payer.Id
-        from room in db.Set<RoomRow>().Where(room => room.Id == request.RoomId).DefaultIfEmpty()
-        from property in db.Set<PropertyRow>().Where(property =>
-            property.Id == request.RentalPropertyId || property.Id == room!.RentalPropertyId)
-        join landlord in db.Set<AuthUser>() on property.OwnerUserId equals landlord.Id
-        from ward in db.Set<WardRow>().Where(ward => ward.Code == property.WardCode).DefaultIfEmpty()
-        where side == InvoiceSide.Landlord ? property.OwnerUserId == actorId : invoice.BillToUserId == actorId
-        // The same rule as ContractQueries: a tenant who left sees the period they signed and none of the later changes.
-        let former = side == InvoiceSide.Tenant && contract.PrimaryTenantUserId != actorId
-        select new Record
-        {
-            Invoice = invoice,
-            Contract = contract,
-            StartDate = former ? request.DesiredStartDate : contract.StartDate,
-            EndDate = former ? request.ExpectedEndDate : contract.EndDate,
-            Total = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
-                .Sum(item => item.Amount),
-            PeriodStart = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
-                .Min(item => item.PeriodStart),
-            PeriodEnd = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
-                .Max(item => item.PeriodEnd),
-            PropertyId = property.Id,
-            RoomId = request.RoomId,
-            PropertyName = property.Name,
-            AddressLine = property.AddressLine,
-            RoomNumber = room!.RoomNumber,
-            WardName = ward!.Name,
-            ProvinceName = ward.Province.Name,
-            PayerName = payer.DisplayName,
-            LandlordName = landlord.DisplayName
-        };
+    private IQueryable<Record> VisibleTo(InvoiceSide side, Guid actorId, DateOnly today)
+    {
+        var pending = reconciliation.PendingInvoiceIds();
+        return
+            from invoice in db.Set<InvoiceRow>().AsNoTracking()
+            join contract in db.Set<RentalContractRow>() on invoice.RentalContractId equals contract.RentalRequestId
+            join request in db.Set<RentalRequestRow>() on contract.RentalRequestId equals request.Id
+            join payer in db.Set<AuthUser>() on invoice.BillToUserId equals payer.Id
+            from room in db.Set<RoomRow>().Where(room => room.Id == request.RoomId).DefaultIfEmpty()
+            from property in db.Set<PropertyRow>().Where(property =>
+                property.Id == request.RentalPropertyId || property.Id == room!.RentalPropertyId)
+            join landlord in db.Set<AuthUser>() on property.OwnerUserId equals landlord.Id
+            from ward in db.Set<WardRow>().Where(ward => ward.Code == property.WardCode).DefaultIfEmpty()
+            where side == InvoiceSide.Landlord ? property.OwnerUserId == actorId : invoice.BillToUserId == actorId
+            // The same rule as ContractQueries: a tenant who left sees the period they signed and none of the later changes.
+            let former = side == InvoiceSide.Tenant && contract.PrimaryTenantUserId != actorId
+            select new Record
+            {
+                Invoice = invoice,
+                IsOverdue = invoice.Status == InvoiceStatus.Unpaid && invoice.DueDate < today && !pending.Contains(invoice.Id),
+                Contract = contract,
+                StartDate = former ? request.DesiredStartDate : contract.StartDate,
+                EndDate = former ? request.ExpectedEndDate : contract.EndDate,
+                Total = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
+                    .Sum(item => item.Amount),
+                PeriodStart = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
+                    .Min(item => item.PeriodStart),
+                PeriodEnd = db.Set<InvoiceItemRow>().Where(item => item.InvoiceId == invoice.Id && item.Revision == invoice.Revision)
+                    .Max(item => item.PeriodEnd),
+                PropertyId = property.Id,
+                RoomId = request.RoomId,
+                PropertyName = property.Name,
+                AddressLine = property.AddressLine,
+                RoomNumber = room!.RoomNumber,
+                WardName = ward!.Name,
+                ProvinceName = ward.Province.Name,
+                PayerName = payer.DisplayName,
+                LandlordName = landlord.DisplayName
+            };
+    }
 
     private static object View(InvoiceSide side, Guid actorId, Record record, DateOnly today, IReadOnlyList<InvoiceLine>? lines)
     {
         var (invoice, contract) = (record.Invoice, record.Contract);
         var contractStatus = RentalContract.StatusOn(contract.Status, record.StartDate, record.EndDate, today).ToString();
-        var overdue = invoice.Status == InvoiceStatus.Unpaid && invoice.DueDate < today;
+        var overdue = record.IsOverdue;
         var editing = invoice.EditingStartedAt is not null;
         var month = invoice.BillingMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
         var place = new RentalPlaceSummary(record.PropertyId, record.RoomId, record.PropertyName, record.RoomNumber,
@@ -153,6 +161,7 @@ internal sealed class InvoiceQueries(TroneeDbContext db, TimeProvider clock)
 
     private sealed class Record
     {
+        public bool IsOverdue { get; init; }
         public required InvoiceRow Invoice { get; init; }
         public required RentalContractRow Contract { get; init; }
         public DateOnly StartDate { get; init; }

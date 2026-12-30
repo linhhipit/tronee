@@ -22,6 +22,18 @@ Cả hai [GET chi tiết](invoices.md) trả cùng `id`, `revision` và `total` 
 | Đã xác minh khớp và lưu thành công | `Paid` | Thời điểm ghi có |
 | Phát lại cùng giao dịch đã chốt | `Paid` | Giữ nguyên thời điểm ghi có ban đầu |
 
+### Hóa đơn đã qua hạn khi chờ xác minh
+
+Với cả khách đứng tên và chủ, GET chi tiết và danh sách giữ nguyên `status=Unpaid` và `dueDate` gốc trong khi chờ. Cả hai danh sách lọc theo `isOverdue` trước khi tính `total` và phân trang. Bảng dưới đây áp dụng từ 00:00 ngày sau hạn theo giờ Việt Nam.
+
+| Tình huống sau hạn | `isOverdue` | Bộ lọc chọn hóa đơn |
+|---|---|---|
+| Chỉ giữ chỗ QR (`Reserved`), chưa có báo có | `true` | `overdue=true` |
+| Báo có chỉ nêu ID yêu cầu, không có khóa ngoại liên kết | `true` | `overdue=true` |
+| Giao dịch hoặc biến thể có khóa ngoại `PaymentRequestId` trỏ tới đúng `PaymentRequest` của hóa đơn, chưa có kết luận | `false` | `overdue=false` |
+
+Sau 24 giờ chưa có kết luận, hệ thống vẫn ẩn dấu quá hạn. Theo PAY-20 và PAY-21, quá mốc này cần tạo việc P0 cho Admin. Mẫu chưa có quy trình tạo việc P0 hoặc kết luận khách trả thiếu để kết thúc chờ.
+
 ### Điều kiện và kết quả chốt
 
 Bộ kiểm thử tra cứu nội bộ độc lập theo đúng kết nối nhận tiền và mã giao dịch. Kết quả phải là tiền vào (`Incoming`) bằng VND, khớp mã tham chiếu và đúng toàn bộ số tiền của yêu cầu QR cho phiên bản hóa đơn đó. Các mốc thời gian phải thỏa mãn thứ tự sau.
