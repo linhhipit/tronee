@@ -48,6 +48,10 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
                                            invitation.RentalContractId == source.RentalRequestId =>
                 publisher.StageAsync($"occupancy-invited:{invitation.Id:N}", NotificationKind.OccupantInvited,
                     invitation.Id, invitation.UserId, NotificationWorkspace.Tenant, invitation.CreatedAt, null, token),
+            OccupancyConfirmed confirmed when contract.FindOccupant(confirmed.OccupancyId) is { } stay &&
+                                              stay.RentalContractId == source.RentalRequestId =>
+                publisher.StageAsync($"occupancy-confirmed:{stay.Id:N}", NotificationKind.OccupantChanged,
+                    stay.Id, stay.UserId, NotificationWorkspace.Tenant, stay.CreatedAt, null, token),
             SigningReady ready => PublishAsync(ready, occurredAt, token),
             SigningAttention attention => PublishAsync(attention, token),
             AppendixSigningReady ready => PublishAsync(ready, occurredAt, token),

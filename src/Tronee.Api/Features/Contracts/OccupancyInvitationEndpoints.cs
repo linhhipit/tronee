@@ -27,10 +27,29 @@ internal static partial class ContractEndpoints
             }).RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
 
         if (side == ContractSide.Tenant)
+        {
             group.MapGet("/occupancy-invitations/{invitationId:guid}",
                 async (Guid invitationId, HttpContext http, OccupancyInvitations invitations, CancellationToken token) =>
                     (await invitations.FindAsync(PropertyEndpoints.ActorId(http.User), invitationId, token)).View is { } invitation
                         ? Results.Ok(invitation) : NotFound());
+            group.MapGet("/occupancies/{occupancyId:guid}",
+                async (Guid occupancyId, HttpContext http, OccupancyInvitations invitations, CancellationToken token) =>
+                    await invitations.StayAsync(PropertyEndpoints.ActorId(http.User), occupancyId, token) is { } stay
+                        ? Results.Ok(stay) : NotFound());
+            group.MapPost("/occupancy-invitations/{invitationId:guid}/confirm",
+                async (Guid invitationId, HttpContext http, OccupancyInvitations invitations, CancellationToken token) =>
+                {
+                    if (http.Request.QueryString.HasValue || http.Request.ContentLength > 0 ||
+                        (http.Request.ContentLength is null && await http.Request.Body.ReadAsync(new byte[1], token) > 0))
+                        return IdentityEndpoints.Problem(400, "contract_invalid_occupancy_confirmation",
+                            "Vui lòng xác nhận bằng mã lời mời và không gửi thêm dữ liệu.");
+
+                    var result = await invitations.ConfirmAsync(PropertyEndpoints.ActorId(http.User), invitationId, token);
+                    if (result.Unavailable)
+                        return IdentityEndpoints.Problem(409, "contract_occupancy_unavailable", "Chưa thể xác nhận cư trú.");
+                    return result.View is { } view ? Results.Ok(view) : NotFound();
+                }).RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
+        }
     }
 
     private static async Task<(Guid UserId, DateOnly MoveInDate)?> ReadInvitationAsync(HttpRequest request, CancellationToken token)
