@@ -21,6 +21,7 @@ internal sealed record EarlyEndResult(EarlyEndOutcome Outcome, EarlyEndAgreement
 public sealed partial class RentalContract
 {
     private readonly Dictionary<Guid, EarlyEndAgreement> earlyEnds = [];
+    internal IEnumerable<EarlyEndAgreement> EarlyEnds => earlyEnds.Values;
     internal bool HasEarlyEndHistory => earlyEnds.Count != 0;
 
     private void SupersedePendingEarlyEnd(Guid appendixId)
@@ -42,7 +43,7 @@ public sealed partial class RentalContract
             !PropertySubmission.IsText(terms.DepositPlan, 1000) ||
             terms.EndDate <= LocalDate(now) || terms.EndDate >= Terms.EndDate)
             return new(EarlyEndOutcome.Invalid);
-        if (!CanAgree(now, terms.EndDate) || earlyEnds.Values.Any(x => x.Status is EarlyEndStatus.Pending or EarlyEndStatus.Agreed))
+        if (!CanAgree(now, terms.EndDate) || !CanStartProposal(now))
             return new(EarlyEndOutcome.Conflict);
 
         var agreement = new EarlyEndAgreement(RentalRequestId, terms, actor, now, Terms, PrimaryTenantUserId,
@@ -88,7 +89,7 @@ public sealed partial class RentalContract
 
     private bool CanAgree(DateTimeOffset now, DateOnly end) =>
         !occupants.Any(x => x.MoveInDate >= end) &&
-        Session?.Stage == SigningStage.Completed && PrimaryTenantUserId != Source.LandlordUserId &&
+        HasOriginalSignatures() && PrimaryTenantUserId != Source.LandlordUserId &&
         StatusOn(Status, Terms.StartDate, Terms.EndDate, LocalDate(now)) == RentalContractStatus.Active &&
         PhysicalReturn is null && !Appendices.Any(x => x.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures
             or AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict);

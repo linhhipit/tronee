@@ -240,16 +240,17 @@ public sealed partial class RentalContract
         var agreements = earlyEndHistory.ToLookup(x => x.AppliedCount);
         if (agreements.Any(group => group.Key < 0 || group.Key > applied.Length))
             throw new ContractHistoryMismatchException();
-        DateTimeOffset earliest = DateTimeOffset.MinValue;
+        var earliest = SignedFrom;
         foreach (var appendix in applied)
         {
             earliest = RestoreEarlyEnds(agreements[termsHistory.Count], appendix.Id, earliest);
             if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix))
                 throw new ContractHistoryMismatchException();
-            var effective = new DateTimeOffset(appendix.EffectiveDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
-            var signed = appendix.Signatures.Max(x => x.SignedAt);
-            if (signed > earliest) earliest = signed;
-            if (effective > earliest) earliest = effective;
+            var appliedFrom = AppliedFrom(appendix);
+            if (HasEarlyEndHistory && appendix.Changes.EndDate.HasValue &&
+                occupants.Any(x => x.CreatedAt < appliedFrom && x.MoveInDate >= Terms.EndDate))
+                throw new ContractHistoryMismatchException();
+            if (appliedFrom > earliest) earliest = appliedFrom;
             Apply(appendix, appendix.MergeInto(Terms));
         }
         RestoreEarlyEnds(agreements[termsHistory.Count], null, earliest);

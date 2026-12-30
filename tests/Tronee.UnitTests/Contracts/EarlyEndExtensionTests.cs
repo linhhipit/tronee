@@ -34,6 +34,12 @@ public sealed partial class ContractLifecycleTests
         Assert.Equal(agreement, restored.ReadEarlyEnd(f.Tenant, agreement.Proposal.ProposalId).Agreement);
         Assert.Equal(occupant, Assert.Single(restored.Occupants));
         Assert.Equal(invite, Assert.Single(restored.Invitations));
+
+        var premature = occupant with { CreatedAt = agreement.ProposedAt.AddDays(7) };
+        Assert.Throws<ContractHistoryMismatchException>(() => RentalContract.Restore(contract.Source,
+            contract.PrimaryTenantUserId, contract.Terms, contract.Status, contract.DocumentIssueAt,
+            contract.DocumentIssueEscalated, contract.Session, contract.Appendices, [premature],
+            invitations: contract.Invitations, earlyEnds: [agreement]));
     }
 
     [Fact]

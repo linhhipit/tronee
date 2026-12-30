@@ -4,6 +4,39 @@ namespace Tronee.Api.Features.Contracts;
 
 public sealed partial class RentalContract
 {
+    private bool HasOriginalSignatures()
+    {
+        if (Status is RentalContractStatus.Preparing or RentalContractStatus.PendingSignatures or RentalContractStatus.SigningExpired ||
+            Session is not { Stage: SigningStage.Completed, FinalDocument: not null } signing ||
+            signing.Signatures.Count != 2 || signing.Signatures.Any(x => !signing.IsInSigningWindow(x.SignedAt)))
+            return false;
+        return signing.Signatures.Any(x => x.Party == SignerParty.Tenant && x.SignerUserId == Source.TenantUserId) &&
+            signing.Signatures.Any(x => x.Party == SignerParty.Landlord && x.SignerUserId == Source.LandlordUserId);
+    }
+
+    private DateTimeOffset SignedFrom => Session is { } signing
+        ? signing.Signatures.Select(x => x.SignedAt).Append(signing.OpenedAt).Max()
+        : DateTimeOffset.MinValue;
+
+    private static DateTimeOffset AppliedFrom(ContractAppendix appendix)
+    {
+        var effective = new DateTimeOffset(appendix.EffectiveDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        return appendix.Signatures.Select(x => x.SignedAt).Append(effective).Max();
+    }
+
+    private static DateTimeOffset LatestDecision(EarlyEndAgreement entry)
+    {
+        var latest = entry.DeclinedAt ?? entry.ProposedAt;
+        if (entry.LandlordConfirmedAt is { } owner && owner > latest) latest = owner;
+        if (entry.TenantConfirmedAt is { } tenant && tenant > latest) latest = tenant;
+        return latest;
+    }
+
+    private bool CanStartProposal(DateTimeOffset now) => now >= SignedFrom &&
+        earlyEnds.Values.All(entry => entry.Status is EarlyEndStatus.Declined or EarlyEndStatus.Superseded &&
+            LatestDecision(entry) <= now) &&
+        Appendices.All(appendix => appendix.Status != AppendixStatus.Applied || AppliedFrom(appendix) <= now);
+
     private bool ValidAppliedAppendix(ContractAppendix appendix)
     {
         var end = Terms.EndDate;
@@ -29,7 +62,7 @@ public sealed partial class RentalContract
         // A refusal and its replacement may share a timestamp, independent of database row order.
         foreach (var entry in history.OrderBy(x => x.ProposedAt).ThenBy(x => x.DeclinedAt ?? DateTimeOffset.MaxValue))
         {
-            if (active || entry.ProposedAt < earliest || Session?.Stage != SigningStage.Completed || entry.RentalContractId != RentalRequestId ||
+            if (active || entry.ProposedAt < earliest || !HasOriginalSignatures() || entry.RentalContractId != RentalRequestId ||
                 entry.Tenant != PrimaryTenantUserId ||
                 entry.Landlord != Source.LandlordUserId || entry.Landlord == entry.Tenant ||
                 !IsCurrentParty(entry.ProposedBy) || entry.OriginalTerms != Terms ||
@@ -41,9 +74,7 @@ public sealed partial class RentalContract
                 !earlyEnds.TryAdd(proposal.ProposalId, entry))
                 throw new ContractHistoryMismatchException();
 
-            earliest = entry.DeclinedAt ?? entry.ProposedAt;
-            if (entry.LandlordConfirmedAt is { } owner && owner > earliest) earliest = owner;
-            if (entry.TenantConfirmedAt is { } tenant && tenant > earliest) earliest = tenant;
+            earliest = LatestDecision(entry);
             if (entry.Status == EarlyEndStatus.Declined)
                 continue;
             active = true;
