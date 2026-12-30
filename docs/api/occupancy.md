@@ -12,7 +12,7 @@ Dùng `Authorization: Bearer <token>`. Mọi phản hồi, kể cả lỗi, đ�
 
 ### Gửi lời mời
 
-Cả hai route POST dùng `{id}` của hợp đồng và `Content-Type: application/json`. Body chỉ gồm hai trường bắt buộc. `userId` là GUID của tài khoản được mời. `moveInDate` là ngày vào theo định dạng `yyyy-MM-dd`.
+Cả hai route POST dùng `{id}` của hợp đồng và `Content-Type: application/json`. Không gửi query string. Body chỉ gồm hai trường bắt buộc, đúng tên và không lặp. `userId` là GUID khác giá trị toàn số 0 của tài khoản được mời. `moveInDate` là ngày vào theo định dạng `yyyy-MM-dd`.
 
 ```json
 {
@@ -25,7 +25,7 @@ Khi người gửi có quyền, hợp đồng sẵn sàng và dữ liệu hợp 
 
 ### Xem lời mời
 
-Thông báo trong ứng dụng `OccupantInvited` dành cho người được mời ở workspace `Tenant`. Sau khi [kiểm tra quyền mở thông báo](notifications.md), dùng `hint.id` làm `invitationId` trong GET khi `hint.type` là `occupancy-invitation` và workspace là `tenant`. Luồng này không gửi email và không yêu cầu thêm bước KYC.
+Thông báo trong ứng dụng `OccupantInvited` dành cho người được mời ở workspace `Tenant`. Sau khi [kiểm tra quyền mở thông báo](notifications.md#mở-lời-mời-ở-cùng), dùng `hint.id` làm `invitationId` trong GET khi `hint.type` là `occupancy-invitation` và workspace là `tenant`. Luồng này không gửi email và không yêu cầu thêm bước KYC.
 
 Ví dụ `GET /api/contracts/occupancy-invitations/ff9fddea-60e7-47cb-a237-1c799096cbcf` không có body. Phản hồi 200 chỉ gồm các trường sau, với `createdAt` theo UTC.
 
@@ -42,11 +42,19 @@ Ví dụ `GET /api/contracts/occupancy-invitations/ff9fddea-60e7-47cb-a237-1c799
 
 | HTTP | Mã | Khi nào |
 |---|---|---|
-| 400 | `contract_invalid_occupancy_invitation` | POST sai cấu trúc JSON, thiếu hoặc thừa trường, GUID không hợp lệ hoặc ngày sai định dạng hay không tồn tại. |
+| 400 | `contract_invalid_occupancy_invitation` | POST có query string, thiếu kiểu nội dung JSON, sai cấu trúc JSON, thiếu hoặc thừa trường, GUID không hợp lệ hoặc ngày sai định dạng hay không tồn tại. |
 | 401 | `contract_sign_in_required` | Cần đăng nhập lại. |
 | 403 | `contract_action_forbidden` | Tài khoản không có quyền vào workspace của tuyến đã gọi. |
 | 404 | `contract_not_found` | POST với hợp đồng không tồn tại hoặc ngoài phạm vi của người gửi. GET khi lời mời không tồn tại, không còn hợp lệ hoặc không thuộc người xem. |
 | 409 | `contract_occupancy_unavailable` | POST khi hợp đồng chưa sẵn sàng hoặc ngày vào hợp lệ nhưng trước ngày bắt đầu hay từ ngày kết thúc hợp đồng trở đi. |
+
+### Quyền theo từng đợt đứng tên
+
+Web phải kiểm tra lại bằng GET mỗi lần mở, kể cả khi đã có mã lời mời. Ví dụ trong fixture, A mời C, chuyển giao cho B rồi nhận lại hợp đồng từ B. C không thể mở lời mời của A từ đợt đầu. GET trả 404 `contract_not_found` cả khi A đã quay lại. Nếu A gửi lại cho C cùng ngày vào, POST hợp lệ vẫn trả 202 trống và không tạo lời mời hay thông báo mới. A có thể mời người khác trong đợt mới. Lời mời riêng của chủ trọ cho D vẫn được xét độc lập nếu chủ còn quản lý hợp đồng và D còn đủ điều kiện.
+
+Trong lúc phụ lục chuyển giao đã ký tới ngày hiệu lực nhưng chưa áp dụng, POST của người thuê chính trả 404 `contract_not_found`, POST của chủ quản lý trả 409 `contract_occupancy_unavailable` và GET lời mời trả 404. Chuyển giao trong ví dụ chỉ được dựng trong fixture kiểm thử.
+
+Khi kiểm thử luồng này, cần kiểm tra cả GET và hai lần kiểm tra đích ở [hộp thư](notifications.md#mở-lời-mời-ở-cùng). Sau khi khóa đối tượng thuê và yêu cầu thuê, máy chủ phải đối chiếu lịch sử chuyển giao, hạn ký và quyền Tenant hiện tại của người nhận. Cả ba lần đọc đều phải giữ nguyên hợp đồng, không gọi `SaveAsync` trên hợp đồng. Không dùng kết quả kiểm tra trước khi chờ khóa để cấp quyền.
 
 ## Phạm vi nội bộ
 
@@ -60,7 +68,7 @@ Migration thứ 22 (`20261230010800_AddOccupancyInvitations`) tạo bảng `Cont
 
 Mỗi lời mời chỉ được ghi một lần cho cùng hợp đồng, tài khoản được mời và ngày vào. Khi tải lại hợp đồng, lời mời giữ nguyên ID, người mời (`IssuerId`), thời điểm tạo (`CreatedAt` theo UTC) và ngày vào (`MoveInDate`). Khi xác nhận, khoảng ở trong `ContractOccupants` dùng cùng ID với lời mời. Các khoảng ở cũ không có lời mời vẫn được giữ nguyên.
 
-Khi chạy `Down`, migration khóa bảng lời mời và kiểm tra dữ liệu. Nếu còn bất kỳ lời mời nào, migration dừng trước khi xóa bảng.
+Khi chạy `Down`, migration lấy khóa `ACCESS EXCLUSIVE` trên bảng lời mời rồi kiểm tra dữ liệu với ảnh chụp mới ở `READ COMMITTED`. Migration dừng trước khi xóa bảng nếu mức cô lập là `REPEATABLE READ` hoặc `SERIALIZABLE`, hoặc nếu còn bất kỳ lời mời nào.
 
 Khi giữ khóa đối tượng thuê và yêu cầu thuê, dịch vụ đối chiếu hạn ký đã lưu trên hợp đồng với hạn của phiên ký được khôi phục. Nếu không khớp, dịch vụ từ chối mời và xác nhận, đồng thời trả danh sách rỗng khi truy vấn. Thao tác xem danh sách không bao giờ ghi lại hợp đồng.
 

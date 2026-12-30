@@ -54,9 +54,31 @@ Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. L�
 
 ### Mở lời mời ở cùng
 
-Với `context` là `occupancy` và `kind` là `occupant-invited`, gọi `resolve` bằng mã thông báo. Khi `workspace` là `tenant` và `hint.type` là `occupancy-invitation`, dùng `hint.id` để [đọc lời mời](occupancy.md) qua `GET /api/contracts/occupancy-invitations/{invitationId}`. Người được mời chưa có quyền xem hợp đồng hoặc hóa đơn nhờ thông báo này.
+1. Tìm mục có `workspace` là `tenant`, `context` là `occupancy` và `kind` là `occupant-invited`. Bản xem trước không có `hint`. Dùng `items[].id` làm `noticeId` cho `GET /api/notifications/{noticeId}/resolve`. Ví dụ phản hồi 200
 
-Chỉ gọi `confirm-opened` với cùng `hint` sau khi trang lời mời đã mở thành công. Thao tác này đánh dấu đã đọc thông báo. Việc xác nhận ở cùng là thao tác riêng. Từ 00 giờ ngày hết hợp đồng theo giờ Việt Nam, `resolve` và `confirm-opened` trả 410 `notification_target_expired` cho đúng người nhận khi lời mời đang chờ hết hạn. Nếu không còn quyền xem lời mời, hai thao tác trả 404 `notification_target_unavailable`. Giữ thông báo chưa đọc nếu chưa mở được trang.
+   ```json
+   {
+     "status": "available",
+     "workspace": "tenant",
+     "hint": {"type": "occupancy-invitation", "id": "ff9fddea-60e7-47cb-a237-1c799096cbcf"}
+   }
+   ```
+
+2. Khi ba giá trị `status`, `workspace` và `hint.type` khớp ví dụ, dùng `hint.id` làm `invitationId` cho [GET lời mời](occupancy.md#xem-lời-mời) tại `/api/contracts/occupancy-invitations/{invitationId}`. Thông báo không cấp quyền xem hợp đồng hay hóa đơn.
+3. Chỉ sau khi hiển thị thành công lời mời có `invitationId` khớp, gọi `POST /api/notifications/{noticeId}/confirm-opened` với mã thông báo ban đầu và nguyên `hint` vừa nhận.
+
+   ```json
+   {"hint":{"type":"occupancy-invitation","id":"ff9fddea-60e7-47cb-a237-1c799096cbcf"}}
+   ```
+
+Thao tác này chỉ đánh dấu đã đọc. Chưa có HTTP xác nhận cư trú. Nếu GET thất bại, dừng trước bước 3. Nếu máy chủ từ chối đích ở bất kỳ bước nào, giữ nguyên `readAt`, kể cả khi Web đã lấy được `hint` trước đó.
+
+| Tình huống | GET lời mời | `resolve` và `confirm-opened` (gửi đúng `hint` ở bước 3) |
+| --- | --- | --- |
+| Từ 00 giờ ngày kết thúc hợp đồng theo giờ Việt Nam, nếu lời mời vẫn đang chờ và người nhận qua các bước kiểm tra quyền | 404 `contract_not_found` | 410 `notification_target_expired` |
+| Sai người nhận, lời mời đã xác nhận hoặc người mời không còn quyền theo [đợt đứng tên](occupancy.md#quyền-theo-từng-đợt-đứng-tên) | 404 `contract_not_found` | 404 `notification_target_unavailable` |
+
+Chỉ hiển thị “Đã hết hạn” khi nhận 410. Ví dụ, khi A chuyển giao cho B rồi lại đứng tên, lời mời cũ của A vẫn bị ẩn, kể cả sau ngày hết hợp đồng. Xét riêng lời mời của chủ trọ. Nếu lớp phân quyền từ chối truy cập workspace Tenant, xem lỗi 403 của từng API.
 
 ### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
 
