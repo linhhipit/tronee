@@ -60,6 +60,9 @@ public sealed partial class RentalContract
                 continue;
 
             var next = change.MergeInto(terms);
+            if (!ContractAppendix.CanTakeEffect(change.EffectiveDate, terms, next))
+                continue;
+
             var endIds = change.Changes.EndOccupantIds!;
             // An earlier change may already have closed a stay named by this one.
             // TryChangeOccupants only closes stays after all its checks pass.
