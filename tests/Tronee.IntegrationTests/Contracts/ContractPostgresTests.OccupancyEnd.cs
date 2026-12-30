@@ -37,6 +37,7 @@ public sealed partial class ContractPostgresTests
         var open = new ContractOccupant(id, test.Id, recipient.Id, fixture.Start, null, test.Clock.Now);
         Assert.Equal(open, Assert.Single(await test.RowsAsync<ContractOccupant>()));
         var confirmation = Assert.Single(await ChangesAsync());
+        Assert.Null(confirmation.ReadAt);
 
         test.GoTo(end.AddDays(1));
         var before = (await test.ContractAsync())!;
@@ -64,6 +65,7 @@ public sealed partial class ContractPostgresTests
         Assert.Single(changes, row => row.Id == confirmation.Id);
         var closure = Assert.Single(changes, row => row.Id != confirmation.Id);
         Assert.Null(closure.ReadAt);
+        var noticeIds = (await test.RowsAsync<NotificationRow>()).Select(row => row.Id).Order().ToArray();
 
         Assert.Empty(await test.ApplyDueAsync());
         var token = await fixture.LoginAtAsync(recipient, test.Clock.Now);
@@ -76,6 +78,9 @@ public sealed partial class ContractPostgresTests
         var hint = resolved.GetProperty("hint");
         Assert.Equal("occupancy", Text(hint, "type"));
         Assert.Equal(id, hint.GetProperty("id").GetGuid());
+        var opened = $"/api/notifications/{closure.Id}/confirm-opened";
+        await SendAsync(HttpMethod.Post, opened, outsider, "notification_target_unavailable", new { hint });
+        await AssertNoticesAsync(null);
 
         foreach (var (method, path) in new[] { (HttpMethod.Get, stay), (HttpMethod.Post, confirm) })
         {
@@ -88,8 +93,31 @@ public sealed partial class ContractPostgresTests
             Assert.Equal(end, detail.GetProperty("moveOutDate").Deserialize<DateOnly>());
         }
 
+        await AssertNoticesAsync(null);
+        test.Clock.Now = test.Clock.Now.AddSeconds(1);
+        var readAt = test.Clock.Now;
+        await ConfirmOpenedAsync();
+        test.Clock.Now = readAt.AddSeconds(1);
+        await ConfirmOpenedAsync();
+
         Assert.Equal(closed, Assert.Single(await test.RowsAsync<ContractOccupant>()));
         Assert.Equal(changes.Select(row => row.Id).Order(), (await ChangesAsync()).Select(row => row.Id).Order());
+
+        async Task ConfirmOpenedAsync()
+        {
+            var result = await SendAsync(HttpMethod.Post, opened, token, body: new { hint });
+            Assert.Equal("readAt", Assert.Single(result.EnumerateObject()).Name);
+            Assert.Equal(readAt, result.GetProperty("readAt").GetDateTimeOffset());
+            await AssertNoticesAsync(readAt);
+        }
+
+        async Task AssertNoticesAsync(DateTimeOffset? expectedReadAt)
+        {
+            var rows = await test.RowsAsync<NotificationRow>();
+            Assert.Equal(noticeIds, rows.Select(row => row.Id).Order());
+            Assert.Equivalent(confirmation, Assert.Single(rows, row => row.Id == confirmation.Id), strict: true);
+            Assert.Equal(expectedReadAt, Assert.Single(rows, row => row.Id == closure.Id).ReadAt);
+        }
 
         async Task SetDeadlineAsync(DateTimeOffset value) =>
             Assert.Equal(1, await fixture.QueryAsync(db => db.Set<RentalContractRow>()
@@ -109,9 +137,12 @@ public sealed partial class ContractPostgresTests
             return rows;
         }
 
-        async Task<JsonElement> SendAsync(HttpMethod method, string path, string bearer, string? error = null)
+        async Task<JsonElement> SendAsync(HttpMethod method, string path, string bearer, string? error = null,
+            object? body = null)
         {
             using var request = new HttpRequestMessage(method, path);
+            if (body is not null)
+                request.Content = JsonContent.Create(body);
             request.Headers.Authorization = new("Bearer", bearer);
             using var result = await client.SendAsync(request);
             Assert.Equal(error is null ? HttpStatusCode.OK : HttpStatusCode.NotFound, result.StatusCode);
