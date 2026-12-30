@@ -45,12 +45,35 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
                            AND e."OriginalOccupantCount" = r."ExpectedOccupantCount"
                            AND e."OriginalRules" IS NOT DISTINCT FROM r."RulesTextSnapshot"
                            AND (NOT e.agreed OR (e."DeclinedBy" IS NULL AND e."EndDate" = c."EndDate"))
+                           -- Compare obstacles at PostgreSQL precision, just as Restore does.
+                           -- A refusal is allowed after an obstacle and does not count as approval.
+                           AND NOT EXISTS (
+                               SELECT 1 FROM "ContractOccupants" stay
+                               WHERE stay."RentalContractId" = c."RentalRequestId"
+                                 AND stay."MoveInDate" >= e."EndDate"
+                                 AND stay."CreatedAt" < greatest(e."ProposedAt", e."LandlordConfirmedAt", e."TenantConfirmedAt"))
+                           AND NOT EXISTS (
+                               SELECT 1 FROM "ContractAppendices" a
+                               CROSS JOIN LATERAL (VALUES (e."ProposedAt"), (e."LandlordConfirmedAt"),
+                                                          (e."TenantConfirmedAt")) AS decision(at_time)
+                               WHERE a."RentalContractId" = c."RentalRequestId"
+                                 AND a."CreatedAt" < decision.at_time
+                                 AND (a."Status" IN ('Draft', 'PendingSignatures', 'AwaitingDocument', 'Signed', 'Conflict')
+                                      OR (a."Status" IN ('Withdrawn', 'Declined') AND EXISTS (
+                                          SELECT 1 FROM "ContractFiles" af
+                                          JOIN "ContractSigningSessions" app ON app."SigningOriginalFileId" = af."Id"
+                                          WHERE af."ContractAppendixId" = a."Id"
+                                            AND (app."CreatedAt" > decision.at_time OR EXISTS (
+                                                SELECT 1 FROM "ContractSignatures" sig
+                                                WHERE sig."SigningSessionId" = app."Id"
+                                                  AND sig."SignedAt" > decision.at_time))))))
                            AND (e.next_at IS NULL OR (e."DeclinedAt", e."DeclinedAtTicks") <= (e.next_at, e.next_ticks))
                        ) IS NOT TRUE) AS invalid_count
                 FROM (
                     SELECT h."ProposedAt", h."AppliedCount", h."SupersededByAppendixId", h."Landlord", h."Tenant",
                            h."OriginalStartDate", h."OriginalEndDate", h."OriginalMonthlyRent", h."OriginalPaymentDay",
                            h."OriginalOccupantCount", h."OriginalRules", h."EndDate",
+                           h."LandlordConfirmedAt", h."TenantConfirmedAt",
                            h."DeclinedBy", h."DeclinedAt", h."DeclinedAtTicks",
                            h."LandlordConfirmedAt" IS NOT NULL AND h."TenantConfirmedAt" IS NOT NULL AS agreed,
                            lead(h."ProposedAt") OVER timeline AS next_at,

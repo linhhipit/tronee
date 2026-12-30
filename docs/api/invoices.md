@@ -163,6 +163,15 @@ Trích kết quả xem trước lúc mở kỳ với ngày thanh toán là ngày
 - **Tháng ngoài hợp đồng.** Trong ví dụ trên, cả xem trước và phát hành cho `2027-05` trả 409 `invoice_period_unavailable`. Chỉ có hóa đơn tháng 04.
 - **Không xác minh được lịch sử.** Hai fixture khác mở kỳ cuối lúc 00:00 ngày 05/05/2027. Nếu [nội quy gốc lưu trong đề nghị bị lệch](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndMismatch.cs) hoặc [chữ ký người thuê gốc sai tài khoản hay bị thiếu](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndSignature.cs), chủ không thấy việc phát hành. Xem trước và phát hành đều trả 409 `invoice_terms_changed`. Không ghi hóa đơn, phiên bản, dòng tiền hay thông báo. Khi khôi phục dữ liệu gốc, việc xuất hiện lại và có thể xem trước để phát hành.
 
+**WORK-04 · Lịch sử phụ lục và cư trú.** Nếu [lịch sử Q16](../../src/Tronee.Api/Features/Contracts/EarlyEndHistory.cs) cho thấy trở ngại đã tồn tại khi lập đề nghị hoặc khi một trong hai bên xác nhận, hệ thống loại lời nhắc phát hành trước khi áp dụng giới hạn số việc. Xem trước và phát hành đều trả 409 `invoice_terms_changed`. Hệ thống kiểm tra riêng từng lần xác nhận và bỏ qua thời điểm từ chối đề nghị khi xét trở ngại.
+
+Khi đọc từ PostgreSQL, hệ thống chỉ coi trở ngại có trước nếu microgiây tạo phụ lục hoặc bản ghi cư trú sớm hơn microgiây chứa mốc đang xét. Trong cùng microgiây, dữ liệu không đủ để xác định thứ tự.
+
+- Phụ lục đang mở, đang xung đột hoặc được áp dụng sau mốc đó là trở ngại. Phụ lục đã rút hoặc bị từ chối chỉ chặn khi có bằng chứng lúc đó vẫn mở, tức là phiên ký mở hoặc có chữ ký sau mốc đang xét.
+- Bản ghi cư trú của người ở cùng chỉ chặn nếu ngày vào ở từ ngày kết thúc đề xuất trở đi.
+
+Quy tắc đối chiếu khi đọc không thay đổi điều kiện ghi hay API.
+
 **Cửa sổ ký gốc.** Hai bên có chung 48 giờ kể từ khi phiên sẵn sàng cho cả hai ký. Đang kiểm ghép hai trường hợp cho lời nhắc Q16. Ký đúng hạn chót vẫn đủ điều kiện, ký quá hạn thì phải ẩn lời nhắc. Mốc này độc lập với hạn xác nhận đề nghị Q16.
 
 ### Đối chiếu kỳ cuối khi bàn giao
