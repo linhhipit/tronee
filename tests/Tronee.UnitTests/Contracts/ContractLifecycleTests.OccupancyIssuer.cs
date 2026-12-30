@@ -91,4 +91,52 @@ public sealed partial class ContractLifecycleTests
         Assert.Equal(landlordInvite.Id, stay.Id);
         Assert.Equal(stay, Assert.Single(await occupancy.ListAsync(f.Id, f.Landlord)));
     }
+
+    [Fact]
+    public async Task Due_transfer_waiting_for_its_document_cannot_leave_a_live_invitation_after_a_round_trip()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var occupancy = new OccupancyService(f.Transactions, f.Clock);
+        var policy = new AppendixPolicy();
+        var documents = new DelayedAppendixDocument(policy);
+        var appendices = new ContractAppendixService(f.Transactions, policy, documents, f.Clock);
+        var effective = new DateOnly(2027, 1, 4);
+        var moveIn = effective.AddDays(2);
+        var deposit = new TenantTransferDeposit(0, f.Input.DepositAmount, 0);
+        var transfer = Assert.IsType<ContractAppendixView>(await appendices.CreateAsync(f.Id, f.Landlord, effective,
+            new(Transfer: new(f.Other, effective, deposit, []))));
+        await appendices.SignAsync(f.Id, transfer.Id, f.Landlord);
+        await appendices.SignAsync(f.Id, transfer.Id, f.Tenant);
+        var waiting = (await appendices.SignAsync(f.Id, transfer.Id, f.Other))!;
+        Assert.Equal(AppendixStatus.AwaitingDocument, waiting.Status);
+        Assert.Equal(3, waiting.Signatures.Count);
+        Assert.Null(waiting.FinalDocument);
+
+        var midnight = new DateTimeOffset(effective.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        f.Clock.Now = midnight.AddTicks(-TimeSpan.TicksPerMicrosecond);
+        var earlier = Assert.IsType<OccupancyInvitation>(
+            await occupancy.InviteAsync(f.Id, f.Tenant, Guid.NewGuid(), moveIn));
+        f.Clock.Now = midnight;
+        Assert.Null(await occupancy.ConfirmAsync(f.Id, earlier.Id, earlier.UserId));
+        f.Clock.Now = midnight.AddHours(9);
+        var newcomer = Guid.NewGuid();
+        Assert.Null(await occupancy.InviteAsync(f.Id, f.Tenant, newcomer, moveIn));
+        Assert.Equal(earlier, Assert.Single(f.Contract!.Invitations));
+        Assert.Empty(f.Contract!.Occupants);
+
+        documents.Ready = true;
+        Assert.Equal(AppendixStatus.Signed, (await appendices.RetryDocumentAsync(f.Id, transfer.Id))!.Status);
+        Assert.Equal(AppendixStatus.Applied, Assert.Single(await appendices.ApplyDueAsync(f.Id)).Status);
+        Assert.Equal(f.Other, f.Contract!.PrimaryTenantUserId);
+        await ApplyDepositTransfer(f, appendices, f.Other, f.Tenant, effective.AddDays(1), deposit);
+        Assert.Equal(f.Tenant, f.Contract!.PrimaryTenantUserId);
+        Assert.Null(await occupancy.ConfirmAsync(f.Id, earlier.Id, earlier.UserId));
+        Assert.Equal(earlier, Assert.Single(f.Contract!.Invitations));
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        var fresh = Assert.IsType<OccupancyInvitation>(
+            await occupancy.InviteAsync(f.Id, f.Tenant, newcomer, moveIn));
+        Assert.Equal(f.Clock.Now, fresh.CreatedAt);
+        Assert.Equal(fresh.Id, (await occupancy.ConfirmAsync(f.Id, fresh.Id, newcomer))!.Id);
+    }
 }

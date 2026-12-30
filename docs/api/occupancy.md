@@ -38,9 +38,9 @@ Phụ lục `AwaitingDocument` còn chờ tệp cuối nên chưa hoàn tất v�
 
 ## Lời mời khi chuyển giao
 
-Khi đã tới ngày chuyển giao nhưng phụ lục đã ký chưa được áp dụng, chỉ chủ xem được toàn bộ danh sách. Các tài khoản khác chỉ thấy khoảng ở của chính mình. Hệ thống tạm chặn mời và xác nhận mới. Sau khi áp dụng, người thuê mới xem được danh sách. Lời mời của chủ trọ vẫn được xét theo các điều kiện xác nhận ở trên.
+Từ 00 giờ Việt Nam ngày chuyển giao, nếu cả ba bên đã ký nhưng phụ lục còn chờ tệp cuối (`AwaitingDocument`) hoặc đang chờ áp dụng (`Signed`), chỉ chủ xem được toàn bộ danh sách. Các tài khoản khác chỉ thấy khoảng ở của chính mình. Hệ thống tạm chặn mời và xác nhận mới. Sau khi áp dụng, người thuê mới xem được danh sách. Lời mời của chủ trọ vẫn được xét theo các điều kiện xác nhận ở trên.
 
-Lời mời đang chờ của A trước khi chuyển giao cho B mất hiệu lực, kể cả khi B chuyển giao lại cho A. Gửi lại cùng tài khoản và ngày vào bị từ chối để giữ nguyên người mời ban đầu. Chưa có luồng cấp lại lời mời này.
+Lời mời đang chờ của A trước khi chuyển giao cho B mất hiệu lực, kể cả khi B chuyển giao lại cho A. Gửi lại cùng tài khoản và ngày vào bị từ chối để giữ nguyên người mời ban đầu. Chủ trọ và B cũng không thể thay người mời bằng cách gửi lại cho cùng tài khoản và ngày vào. Chưa có luồng cấp lại lời mời này.
 
 Với mỗi phụ lục đã áp dụng chuyển quyền thuê chính từ A sang người khác, hệ thống lấy mốc muộn hơn giữa 00 giờ ngày hiệu lực theo giờ Việt Nam và thời điểm có chữ ký cuối. Lời mời của A phải được tạo sau tất cả các mốc này. Nếu thời điểm tạo rơi vào cùng một microsecond với một mốc theo độ chính xác của PostgreSQL, hệ thống từ chối lời mời.
 
@@ -55,5 +55,5 @@ Theo [Q11 về phát hành hóa đơn](../business-flow.md#tạo-và-phát-hành
 ## Đối chiếu kiểm thử
 
 - [ContractLifecycleTests](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.cs) kiểm tra xác nhận đúng tài khoản, gửi lặp, quyền đọc hóa đơn và ngày đóng khoảng ở.
-- [ContractLifecycleTests.OccupancyIssuer](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.OccupancyIssuer.cs) kiểm tra lời mời của chủ trọ và người thuê chính khi chuyển giao và khi người thuê cũ quay lại.
+- [ContractLifecycleTests.OccupancyIssuer](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.OccupancyIssuer.cs) kiểm tra lời mời của chủ trọ và người thuê chính khi chuyển giao và khi người thuê cũ quay lại, kể cả khi tệp cuối đến muộn.
 - [OccupancyBillingTests](../../tests/Tronee.UnitTests/Billing/OccupancyBillingTests.cs) kiểm tra thay đổi số người trong tháng, thiếu dữ liệu và vượt sức chứa.

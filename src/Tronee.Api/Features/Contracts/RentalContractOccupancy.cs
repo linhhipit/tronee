@@ -51,7 +51,8 @@ public sealed partial class RentalContract
     internal bool HasDueTransfer(DateTimeOffset now)
     {
         var today = LocalDate(now);
-        return Appendices.Any(x => x.Status == AppendixStatus.Signed &&
+        // A delayed final file cannot extend the outgoing tenant's invitation rights.
+        return Appendices.Any(x => (x.Status is AppendixStatus.Signed or AppendixStatus.AwaitingDocument) &&
             x.Changes.Transfer is not null && x.EffectiveDate <= today);
     }
 
