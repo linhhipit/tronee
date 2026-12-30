@@ -11,9 +11,10 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
     internal int Saves { get; private set; }
     internal List<ContractEvent> Events { get; } = [];
 
-    internal static ValueTask<ContractStoreFixture> FromAsync(ContractFixture fixture) =>
-        fixture.Transactions.TransactLockedAsync(fixture.Id,
-            (tx, _) => Task.FromResult(((Transaction)tx).Store), default, saveContract: false);
+    internal static async ValueTask<ContractStoreFixture> FromAsync(ContractFixture fixture) =>
+        await fixture.Transactions.TransactLockedAsync(fixture.Id,
+            (tx, _) => Task.FromResult<ContractStoreFixture?>(((Transaction)tx).Store), default, saveContract: false)
+        ?? throw new InvalidOperationException("The fixture contract store is unavailable.");
 
     public Task<IContractTransaction> LoadAsync(IRentalTransaction rental, Guid rentalRequestId,
         CancellationToken cancellationToken)
