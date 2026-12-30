@@ -248,9 +248,10 @@ public sealed partial class RentalContract
         for (var index = 0; index < applied.Length; index++)
         {
             var entries = agreements[index];
-            OrderSupersedingAppendix(applied, index, entries);
-            var appendix = applied[index];
             earliest = RestoreEarlyEnds(entries, applied, earliest);
+            if (agreements.Count != 0)
+                OrderSameDayChanges(applied, index, entries);
+            var appendix = applied[index];
             if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix))
                 throw new ContractHistoryMismatchException();
             var appliedFrom = AppliedFrom(appendix);

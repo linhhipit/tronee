@@ -55,17 +55,34 @@ public sealed partial class RentalContract
     }
 
     // Creation order can differ from application order within a day. A superseded proposal
-    // identifies the first change applied after its snapshot. Preserve all other tie-breaks.
-    private static void OrderSupersedingAppendix(ContractAppendix[] applied, int index,
+    // identifies its successor. Otherwise apply the outgoing tenant's matching terms before
+    // switching parties. Replay still validates each chosen change against the full snapshot.
+    private void OrderSameDayChanges(ContractAppendix[] applied, int index,
         IEnumerable<EarlyEndAgreement> entries)
     {
         var id = entries.FirstOrDefault(x => x.SupersededByAppendixId.HasValue)?.SupersededByAppendixId;
-        if (id is null || applied[index].Id == id)
-            return;
+        var day = applied[index].EffectiveDate;
+        var position = -1;
+        for (var i = index; i < applied.Length && applied[i].EffectiveDate == day; i++)
+        {
+            var candidate = applied[i];
+            if (id.HasValue)
+            {
+                if (candidate.Id != id) continue;
+                position = i;
+                break;
+            }
 
-        var position = Array.FindIndex(applied, index + 1, x => x.Id == id);
-        if (position < 0 || applied[position].EffectiveDate != applied[index].EffectiveDate)
+            if (!candidate.Matches(Terms, PrimaryTenantUserId)) continue;
+            if (position < 0) position = i;
+            if (candidate.Changes.Transfer is not null) continue;
+            position = i;
+            break;
+        }
+
+        if (position < 0)
             throw new ContractHistoryMismatchException();
+        if (position == index) return;
 
         var first = applied[position];
         Array.Copy(applied, index, applied, index + 1, position - index);
@@ -90,7 +107,7 @@ public sealed partial class RentalContract
                 !PropertySubmission.IsText(proposal.PaymentPlan, 1000) ||
                 !PropertySubmission.IsText(proposal.DepositPlan, 1000) ||
                 LocalDate(entry.ProposedAt) < Terms.StartDate || LocalDate(entry.ProposedAt) >= proposal.EndDate ||
-                proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, applied.ElementAtOrDefault(entry.AppliedCount)?.Id) ||
+                proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, entry.AppliedCount < applied.Length) ||
                 !AllowedAtConfirmation(entry, applied) ||
                 !earlyEnds.TryAdd(proposal.ProposalId, entry))
                 throw new ContractHistoryMismatchException();
@@ -119,12 +136,25 @@ public sealed partial class RentalContract
         if (entry.TenantConfirmedAt is { } tenant && tenant > last) last = tenant;
 
         // Two actions can share a timestamp. Only an earlier obstacle proves the decision was impossible.
-        return !appendices.Any(x => BlocksEarlyEnd(x) && x.CreatedAt < last) &&
+        return !appendices.Any(x => (BlocksEarlyEnd(x) && x.CreatedAt < last) || WasOpenDuringDecision(x, entry)) &&
             !applied.Skip(entry.AppliedCount).Any(x => x.CreatedAt < last) &&
             !occupants.Any(x => x.CreatedAt < last && x.MoveInDate >= entry.Proposal.EndDate);
     }
 
-    private static bool ValidDecisions(EarlyEndAgreement entry, Guid? nextAppendixId)
+    private static bool WasOpenDuringDecision(ContractAppendix appendix, EarlyEndAgreement entry)
+    {
+        // No closing timestamp is stored. Opening the session and signing prove that the
+        // draft could not have been withdrawn or declined before those events.
+        if (appendix.Status is not (AppendixStatus.Withdrawn or AppendixStatus.Declined) ||
+            appendix.Signing is not { } signing)
+            return false;
+
+        var openUntil = appendix.Signatures.Select(x => x.SignedAt).Append(signing.OpenedAt).Max();
+        bool Inside(DateTimeOffset? at) => appendix.CreatedAt < at && at < openUntil;
+        return Inside(entry.ProposedAt) || Inside(entry.LandlordConfirmedAt) || Inside(entry.TenantConfirmedAt);
+    }
+
+    private static bool ValidDecisions(EarlyEndAgreement entry, bool hasFollowingChange)
     {
         bool ValidTime(DateTimeOffset? time) => time is null ||
             time >= entry.ProposedAt && LocalDate(time.Value) < entry.Proposal.EndDate;
@@ -138,6 +168,7 @@ public sealed partial class RentalContract
                 !(declined < entry.LandlordConfirmedAt || declined < entry.TenantConfirmedAt);
         if (entry.DeclinedAt.HasValue)
             return false;
-        return both ? entry.SupersededByAppendixId is null : entry.SupersededByAppendixId == nextAppendixId;
+        // OrderSameDayChanges verifies the exact successor against the terms after this group.
+        return both ? entry.SupersededByAppendixId is null : entry.SupersededByAppendixId.HasValue == hasFollowingChange;
     }
 }
