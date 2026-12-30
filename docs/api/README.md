@@ -74,7 +74,7 @@ Khi duyệt, từ chối hoặc rút, mã không tồn tại hoặc ngoài phạ
 
 ## 2. Hợp đồng
 
-[Xem quy tắc người ở cùng và giới hạn của lời mời](occupancy.md). Hiện chưa có tuyến HTTP cho liên kết cư trú.
+[Gửi và xem lời mời ở cùng](occupancy.md). Xác nhận và xem danh sách cư trú vẫn là thao tác nội bộ.
 
 T là `/api/contracts`, L là `/api/landlord/contracts`. Landlord đọc theo nơi đang quản lý. Tenant đọc hợp đồng mình gửi yêu cầu hoặc đang đứng tên. relationship nhận Current hoặc Former. Người nhận chuyển giao không phải người gửi yêu cầu có signing bằng null và documents rỗng, không đọc được phiên ký hoặc tệp gốc. Mỗi đường dẫn G dưới đây có thể dùng với T hoặc L.
 

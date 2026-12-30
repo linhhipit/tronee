@@ -58,6 +58,7 @@ internal static partial class ContractEndpoints
     private static void Map(RouteGroupBuilder group, ContractSide side, bool sampleSigning)
     {
         group.WithTags("Contracts");
+        MapOccupancyInvitations(group, side);
         group.MapGet("", (string? status, int? offset, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
             ListAsync(side, status, offset, user, queries, token));
         group.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>

@@ -1,8 +1,60 @@
 # Người ở cùng và khoảng cư trú cho Web
 
-**Chưa có route HTTP để mời, xác nhận hoặc liệt kê người ở cùng.** Ứng dụng chưa đăng ký dịch vụ nội bộ `OccupancyService` trong DI nên Web chưa thể gọi các thao tác này. Luồng chuyển giao thực tế chưa được bật. Trường `occupants` của dự thảo phụ lục chỉ là tổng số người theo thỏa thuận. Lưu dự thảo không thêm tài khoản hay kết thúc khoảng ở.
+## Hợp đồng HTTP cho lời mời
 
-## Lưu lời mời trong schema thử nghiệm
+Dùng `Authorization: Bearer <token>`. Mọi phản hồi, kể cả lỗi, đều có `Cache-Control: no-store`. Các ID trong ví dụ là GUID giả.
+
+| Phương thức và đường dẫn | Ai được dùng | Thành công |
+|---|---|---|
+| `POST /api/contracts/{id}/occupancy-invitations` | Tenant là người thuê chính hiện tại của hợp đồng | 202, không có body |
+| `POST /api/landlord/contracts/{id}/occupancy-invitations` | Landlord là chủ trọ quản lý hợp đồng | 202, không có body |
+| `GET /api/contracts/occupancy-invitations/{invitationId}` | Tenant được mời, khi lời mời còn hợp lệ | 200, đúng bốn trường bên dưới |
+
+### Gửi lời mời
+
+Cả hai route POST dùng `{id}` của hợp đồng và `Content-Type: application/json`. Body chỉ gồm hai trường bắt buộc. `userId` là GUID của tài khoản được mời. `moveInDate` là ngày vào theo định dạng `yyyy-MM-dd`.
+
+```json
+{
+  "userId": "ea79fe02-4444-4939-a36a-99d316440e58",
+  "moveInDate": "2027-04-01"
+}
+```
+
+Khi người gửi có quyền, hợp đồng sẵn sàng và dữ liệu hợp lệ, Web luôn nhận **202 trống**, kể cả khi gửi lặp, tài khoản không tồn tại, không phù hợp hoặc người gửi tự mời mình. Web có thể hiển thị “Đã tiếp nhận yêu cầu”. Phản hồi này không cho biết tài khoản có tồn tại hay lời mời có được tạo.
+
+### Xem lời mời
+
+Thông báo trong ứng dụng `OccupantInvited` dành cho người được mời ở workspace `Tenant`. Sau khi [kiểm tra quyền mở thông báo](notifications.md), dùng `hint.id` làm `invitationId` trong GET khi `hint.type` là `occupancy-invitation` và workspace là `tenant`. Luồng này không gửi email và không yêu cầu thêm bước KYC.
+
+Ví dụ `GET /api/contracts/occupancy-invitations/ff9fddea-60e7-47cb-a237-1c799096cbcf` không có body. Phản hồi 200 chỉ gồm các trường sau, với `createdAt` theo UTC.
+
+```json
+{
+  "invitationId": "ff9fddea-60e7-47cb-a237-1c799096cbcf",
+  "contractId": "fee1abe5-3eca-45de-aec8-16d817a57c12",
+  "moveInDate": "2027-04-01",
+  "createdAt": "2027-03-28T08:30:00Z"
+}
+```
+
+### Mã lỗi
+
+| HTTP | Mã | Khi nào |
+|---|---|---|
+| 400 | `contract_invalid_occupancy_invitation` | POST sai cấu trúc JSON, thiếu hoặc thừa trường, GUID không hợp lệ hoặc ngày sai định dạng hay không tồn tại. |
+| 401 | `contract_sign_in_required` | Cần đăng nhập lại. |
+| 403 | `contract_action_forbidden` | Tài khoản không có quyền vào workspace của tuyến đã gọi. |
+| 404 | `contract_not_found` | POST với hợp đồng không tồn tại hoặc ngoài phạm vi của người gửi. GET khi lời mời không tồn tại, không còn hợp lệ hoặc không thuộc người xem. |
+| 409 | `contract_occupancy_unavailable` | POST khi hợp đồng chưa sẵn sàng hoặc ngày vào hợp lệ nhưng trước ngày bắt đầu hay từ ngày kết thúc hợp đồng trở đi. |
+
+## Phạm vi nội bộ
+
+HTTP chỉ bao gồm gửi và xem lời mời. Chưa có route HTTP để xác nhận hoặc liệt kê người ở cùng. Ứng dụng chưa đăng ký `OccupancyService` trong DI. Các quy tắc xác nhận và đọc danh sách dưới đây mô tả xử lý nội bộ.
+
+Trường `occupants` của dự thảo phụ lục chỉ là tổng số người theo thỏa thuận. Lưu dự thảo không thêm tài khoản hay kết thúc khoảng ở.
+
+## Lưu lời mời và bảo toàn lịch sử
 
 Migration thứ 22 (`20261230010800_AddOccupancyInvitations`) tạo bảng `ContractOccupancyInvitations`. Vai trò `tronee_runtime` chỉ có quyền `SELECT` và `INSERT` trên bảng này. Với `ContractOccupants`, vai trò này chỉ được đọc.
 

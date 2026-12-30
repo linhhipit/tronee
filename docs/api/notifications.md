@@ -52,6 +52,12 @@ Với `hint.type` là `invoice`, dùng `workspace` vừa trả về để chọn
 
 Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. Lấy trạng thái thanh toán từ chi tiết hóa đơn. Mở thông báo không gọi lại `sample-cash`.
 
+### Mở lời mời ở cùng
+
+Với `context` là `occupancy` và `kind` là `occupant-invited`, gọi `resolve` bằng mã thông báo. Khi `workspace` là `tenant` và `hint.type` là `occupancy-invitation`, dùng `hint.id` để [đọc lời mời](occupancy.md) qua `GET /api/contracts/occupancy-invitations/{invitationId}`. Người được mời chưa có quyền xem hợp đồng hoặc hóa đơn nhờ thông báo này.
+
+Chỉ gọi `confirm-opened` với cùng `hint` sau khi trang lời mời đã mở thành công. Thao tác này đánh dấu đã đọc thông báo. Việc xác nhận ở cùng là thao tác riêng. Từ 00 giờ ngày hết hợp đồng theo giờ Việt Nam, `resolve` và `confirm-opened` trả 410 `notification_target_expired` cho đúng người nhận khi lời mời đang chờ hết hạn. Nếu không còn quyền xem lời mời, hai thao tác trả 404 `notification_target_unavailable`. Giữ thông báo chưa đọc nếu chưa mở được trang.
+
 ### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
 
 Các đích dưới đây chỉ mở trong môi trường `Testing` khi bộ thử đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và mọi môi trường ngoài `Testing` không mở thêm các đích này. Riêng phản đối cần đăng ký thêm cả `ISampleConfirmationStore` và `ISampleObjectionStore`.
