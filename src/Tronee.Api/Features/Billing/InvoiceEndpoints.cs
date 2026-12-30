@@ -14,6 +14,12 @@ internal sealed record InvoiceRequest(Guid? Id, Guid? ContractId, string? Billin
     InvoiceAdjustmentRequest?[]? Adjustments, Guid? InvoiceId = null, int? Revision = null, string? EditToken = null);
 internal sealed record InvoiceActionRequest(int? Revision, string? Reason, string? EditToken = null);
 
+// Only isolated test hosts supply an implementation. No bank details leave the register.
+internal interface ISampleInvoiceQr
+{
+    Task<(Guid RequestId, long Total)?> ReserveAsync(Guid invoiceId, Guid payer, int revision, CancellationToken token);
+}
+
 internal static class InvoiceEndpoints
 {
     // A technical bound on one request, far above what a form holds.
@@ -24,7 +30,12 @@ internal static class InvoiceEndpoints
     public static void MapInvoiceEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapSampleDisputes();
-        MapReads(endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant), InvoiceSide.Tenant);
+        var tenant = endpoints.MapGroup(TenantPath).RequireAuthorization(IdentityPolicies.Tenant);
+        MapReads(tenant, InvoiceSide.Tenant);
+        if (endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing") &&
+            endpoints.ServiceProvider.GetRequiredService<IServiceProviderIsService>().IsService(typeof(ISampleInvoiceQr)))
+            tenant.MapPost("/{id:guid}/sample-qr", ReserveSampleQrAsync)
+                .RequireRateLimiting(IdentityAuthentication.WriteRateLimit);
         var landlord = endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord);
         MapReads(landlord, InvoiceSide.Landlord);
         landlord.MapPost("/preview", PreviewAsync);
@@ -113,13 +124,43 @@ internal static class InvoiceEndpoints
         return preview is null ? Refused(refused!) : Results.Ok(preview);
     }
 
+    private static int? SampleRevision(HttpRequest request, JsonElement body)
+    {
+        // Count every occurrence before lookup because TryGetProperty alone accepts duplicate keys.
+        if (request.QueryString.HasValue || body.ValueKind != JsonValueKind.Object ||
+            body.EnumerateObject().Count() != 1 || !body.TryGetProperty("revision", out var value) ||
+            value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var revision) || revision < 1)
+            return null;
+        return revision;
+    }
+
+    private static async Task<IResult> ReserveSampleQrAsync(Guid id, JsonElement body, HttpContext http,
+        ISampleInvoiceQr register, InvoiceQueries queries, CancellationToken token)
+    {
+        if (SampleRevision(http.Request, body) is not { } revision)
+            return FrameworkProblem(http.Request, 400);
+
+        var actor = PropertyEndpoints.ActorId(http.User);
+        if (!await queries.CanViewAsync(InvoiceSide.Tenant, actor, id, token))
+            return NotFound();
+        if (await register.ReserveAsync(id, actor, revision, token) is not { } reservation)
+            return IdentityEndpoints.Problem(409, "invoice_qr_unavailable", "Không thể giữ chỗ thanh toán cho hóa đơn này.");
+
+        return Results.Ok(new
+        {
+            sampleOnly = true,
+            invoiceId = id,
+            revision,
+            total = reservation.Total,
+            paymentRequestId = reservation.RequestId,
+            status = "Reserved"
+        });
+    }
+
     private static async Task<IResult> ConfirmSampleCashAsync(Guid id, JsonElement body, HttpContext http,
         InvoiceIssuing issuing, ISampleCashRegister register, CancellationToken token)
     {
-        // Count every occurrence before lookup because TryGetProperty alone accepts duplicate keys.
-        if (http.Request.QueryString.HasValue || body.ValueKind != JsonValueKind.Object ||
-            body.EnumerateObject().Count() != 1 || !body.TryGetProperty("revision", out var value) ||
-            value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var revision) || revision < 1)
+        if (SampleRevision(http.Request, body) is not { } revision)
             return FrameworkProblem(http.Request, 400);
 
         var (receipt, refused) = await issuing.ConfirmSampleCashAsync(PropertyEndpoints.ActorId(http.User), id, revision, register, token);

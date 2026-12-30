@@ -137,6 +137,9 @@ Riêng trên `TestServer` trong `Testing` có đăng ký `ISampleInvoiceDisputes
 
 Máy chủ thử riêng còn có [POST L/{id}/sample-cash](sample-cash.md) để kiểm xác nhận toàn bộ tiền mặt mẫu theo phiên bản. Ứng dụng mặc định không mở route này.
 
+Chỉ trên `TestServer` trong `Testing` có đăng ký `ISampleInvoiceQr` qua DI, khách đứng tên mới có thể [giữ chỗ cho yêu cầu QR mẫu](sample-invoice-qr.md) trong sổ PostgreSQL thử.
+Thao tác này không tạo mã QR, không thu tiền và không chuyển hóa đơn sang `Paid`.
+
 T là `/api/invoices` cho người đứng tên, L là `/api/landlord/invoices` cho chủ quản lý. Chỉ chủ có quyền ghi.
 
 | Route | Dữ liệu và kết quả | Lỗi chính |

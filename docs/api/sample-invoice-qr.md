@@ -1,0 +1,46 @@
+# Giữ chỗ cho yêu cầu thanh toán QR mẫu
+
+`POST /api/invoices/{id:guid}/sample-qr`
+
+Route chỉ có trên `TestServer` trong môi trường `Testing` khi bộ kiểm thử cung cấp `ISampleInvoiceQr`. Chỉ dùng dữ liệu giả. Thao tác này chỉ giữ chỗ trong sổ mẫu, không tạo ảnh QR, không thu tiền và không chuyển hóa đơn sang `Paid`.
+
+## Yêu cầu
+
+Chỉ tài khoản có quyền `Tenant` đứng tên hóa đơn (`BillToUserId`) được gửi yêu cầu. Lấy `id` và `revision` từ [chi tiết hóa đơn](invoices.md) qua `GET /api/invoices/{id}`.
+
+Gửi `Authorization: Bearer <token>` và `Content-Type: application/json`. Không gửi query. Body phải là một đối tượng JSON chỉ có một khóa `revision`, xuất hiện đúng một lần và có giá trị là số nguyên dương. Không gửi số tiền.
+
+```json
+{"revision":2}
+```
+
+## Phản hồi và gửi lại
+
+Khi giữ chỗ thành công, HTTP 200 trả đúng sáu trường. Ví dụ với dữ liệu giả
+
+```json
+{
+  "sampleOnly": true,
+  "invoiceId": "8ac069cc-f3e2-4477-a1ea-59c7b59571ec",
+  "revision": 2,
+  "total": 4015000,
+  "paymentRequestId": "6fe9761a-869d-4a51-af44-5acd3b73139f",
+  "status": "Reserved"
+}
+```
+
+`total` là tổng tiền của phiên bản hóa đơn, tính bằng số nguyên đồng Việt Nam (VND). `Reserved` là trạng thái của yêu cầu thanh toán mẫu. Phản hồi không chứa mã tham chiếu (`reference`), thông tin ngân hàng hay ảnh QR.
+
+Nếu mất phản hồi, khách đứng tên gửi lại đúng mã hóa đơn và phiên bản đã giữ chỗ. Máy chủ trả HTTP 200 với cùng `paymentRequestId`, không tạo thêm yêu cầu. Trong thời gian giữ chỗ, máy chủ chặn sửa hóa đơn, hủy hóa đơn và [xác nhận thu tiền mặt mẫu](sample-cash.md).
+
+## Lỗi
+
+| HTTP | Khi nào |
+|---|---|
+| 400 | Có query, thiếu body, JSON sai, khóa thừa hoặc trùng, thiếu `revision` hoặc giá trị không phải số nguyên dương. |
+| 401 | Thiếu thông tin đăng nhập hợp lệ. |
+| 403 | Tài khoản thiếu quyền `Tenant`, ví dụ Admin. |
+| 404 | Không tìm thấy hóa đơn hoặc người gọi không đứng tên hóa đơn, kể cả chủ có quyền `Tenant`. |
+| 409 | `invoice_qr_unavailable` khi sai phiên bản, hóa đơn đang sửa hoặc không đủ điều kiện giữ chỗ, chẳng hạn tổng bằng 0. Đọc lại hóa đơn trước khi thử lại. |
+| 415 | Kiểu nội dung không phù hợp. Gửi `application/json`. |
+| 429 | Vượt giới hạn yêu cầu. Chờ theo `Retry-After` nếu có. |
