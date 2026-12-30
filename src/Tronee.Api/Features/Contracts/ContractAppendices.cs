@@ -237,9 +237,17 @@ public sealed partial class RentalContract
     // The contract row keeps only the current terms. The earlier ones come from replaying the applied appendices.
     private void Replay(IEnumerable<ContractAppendix> stored, IEnumerable<EarlyEndAgreement> earlyEndHistory)
     {
+        // Replay tracks positions within a day, but an appendix ID identifies one record across all days and states.
+        var ids = new HashSet<Guid>();
+        foreach (var appendix in stored)
+        {
+            if (!ids.Add(appendix.Id))
+                throw new ContractHistoryMismatchException();
+            appendices.Add(appendix);
+        }
+
         var (terms, tenant) = (Terms, PrimaryTenantUserId);
         (Terms, PrimaryTenantUserId) = (Source.Terms, Source.TenantUserId);
-        appendices.AddRange(stored);
         var applied = Appendices.Where(x => x.Status == AppendixStatus.Applied).ToArray();
         var agreements = earlyEndHistory.ToLookup(x => x.AppliedCount);
         if (agreements.Any(group => group.Key < 0 || group.Key > applied.Length))

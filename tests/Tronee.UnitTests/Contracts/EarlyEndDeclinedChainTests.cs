@@ -52,13 +52,32 @@ public sealed partial class ContractLifecycleTests
         var reversed = contract.Appendices.Reverse().ToArray();
         Assert.Throws<ContractHistoryMismatchException>(() => RestoreHistory(reversed.Where(x => x.Id != c.Id)));
 
+        // Repeating the signed 5 -> 10 -> 5 cycle preserves the final terms but inflates AppliedCount.
+        var cycle = reversed.Where(x => x.Id == b.Id || x.Id == c.Id).ToArray();
+        Assert.Throws<ContractHistoryMismatchException>(() => RestoreHistory(reversed.Concat(cycle)));
+        Assert.Throws<ContractHistoryMismatchException>(() => RestoreHistory(reversed.Concat(cycle.Select(Copy))));
+
+        // The same ID cannot appear as a draft on a different date either.
+        var draft = new ContractAppendix(b.Id, f.Landlord, f.Tenant, day.AddDays(1),
+            new(PaymentDay: 10), new(PaymentDay: 15), f.Clock.Now);
+        Assert.Throws<ContractHistoryMismatchException>(() => RestoreHistory(reversed.Append(draft)));
+
         var restored = RestoreHistory(reversed);
+        Assert.Equal(contract.Appendices.Select(x => x.Id), restored.Appendices.Select(x => x.Id));
         Assert.Equal(15, restored.Terms.PaymentDay);
         Assert.Equal(new DateOnly(2027, 5, 1), restored.Terms.EndDate);
         Assert.Equal(f.Tenant, restored.PrimaryTenantUserId);
         var agreement = Assert.Single(restored.EarlyEnds);
         Assert.Equal(EarlyEndStatus.Declined, agreement.Status);
         Assert.Equal(declined, agreement);
+
+        static ContractAppendix Copy(ContractAppendix source)
+        {
+            var copy = new ContractAppendix(source.Id, source.CreatedBy, source.BeforeTenant, source.EffectiveDate,
+                source.Changes, source.Previous, source.CreatedAt);
+            copy.Restore(source.Status, source.Signing, source.Signatures, source.FinalDocument);
+            return copy;
+        }
 
         async Task SignAndApply(ContractAppendixView appendix, int paymentDay)
         {
