@@ -235,7 +235,8 @@ public sealed partial class RentalContract
     }
 
     // The contract row keeps only the current terms. The earlier ones come from replaying the applied appendices.
-    private void Replay(IEnumerable<ContractAppendix> stored, IEnumerable<EarlyEndAgreement> earlyEndHistory)
+    private void Replay(IEnumerable<ContractAppendix> stored, IEnumerable<EarlyEndAgreement> earlyEndHistory,
+        bool microsecondObstacles)
     {
         // Replay tracks positions within a day, but an appendix ID identifies one record across all days and states.
         var ids = new HashSet<Guid>();
@@ -256,9 +257,9 @@ public sealed partial class RentalContract
         for (var index = 0; index < applied.Length; index++)
         {
             var entries = agreements[index];
-            earliest = RestoreEarlyEnds(entries, applied, earliest);
+            earliest = RestoreEarlyEnds(entries, applied, earliest, microsecondObstacles);
             if (agreements.Count != 0 && (index == 0 || applied[index - 1].EffectiveDate != applied[index].EffectiveDate))
-                OrderSameDayChanges(applied, index, agreements, earliest);
+                OrderSameDayChanges(applied, index, agreements, earliest, microsecondObstacles);
             var appendix = applied[index];
             if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix, Terms))
                 throw new ContractHistoryMismatchException();
@@ -269,7 +270,7 @@ public sealed partial class RentalContract
             if (appliedFrom > earliest) earliest = appliedFrom;
             Apply(appendix, appendix.MergeInto(Terms));
         }
-        RestoreEarlyEnds(agreements[applied.Length], applied, earliest);
+        RestoreEarlyEnds(agreements[applied.Length], applied, earliest, microsecondObstacles);
         if (HasEarlyEndHistory && occupants.Any(x => x.MoveInDate >= Terms.EndDate))
             throw new ContractHistoryMismatchException();
 

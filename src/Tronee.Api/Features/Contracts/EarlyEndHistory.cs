@@ -58,7 +58,7 @@ public sealed partial class RentalContract
     // Plan a whole day before Apply mutates the contract. Two drafts can match the same
     // old value, but only one of them may leave a path through all remaining changes.
     private void OrderSameDayChanges(ContractAppendix[] applied, int start,
-        ILookup<int, EarlyEndAgreement> agreements, DateTimeOffset earliest)
+        ILookup<int, EarlyEndAgreement> agreements, DateTimeOffset earliest, bool microsecondObstacles)
     {
         var end = start + 1;
         while (end < applied.Length && applied[end].EffectiveDate == applied[start].EffectiveDate) end++;
@@ -103,7 +103,7 @@ public sealed partial class RentalContract
                     var remaining = candidates.Where((_, i) => (used & (BigInteger.One << i)) == 0)
                         .Concat(applied.Skip(end));
                     if (history.Any(x => x.OriginalTerms != terms || x.Tenant != candidate.AfterTenant ||
-                        x.ProposedAt < from || !AllowedAtConfirmation(x, remaining)))
+                        x.ProposedAt < from || !AllowedAtConfirmation(x, remaining, microsecondObstacles)))
                         continue;
                     from = history.Max(LatestDecision);
                     if (history.FirstOrDefault(x => x.Status == EarlyEndStatus.Agreed) is { } agreed)
@@ -159,7 +159,7 @@ public sealed partial class RentalContract
     // A proposal belongs to the terms and parties in force after exactly AppliedCount changes.
     // Rebuild that snapshot before comparing the final terms with the stored contract row.
     private DateTimeOffset RestoreEarlyEnds(IEnumerable<EarlyEndAgreement> history, ContractAppendix[] applied,
-        DateTimeOffset earliest)
+        DateTimeOffset earliest, bool microsecondObstacles)
     {
         EarlyEndAgreement? agreed = null;
         var active = earlyEnds.Values.Any(x => x.Status == EarlyEndStatus.Agreed);
@@ -175,7 +175,7 @@ public sealed partial class RentalContract
                 !PropertySubmission.IsText(proposal.DepositPlan, 1000) ||
                 LocalDate(entry.ProposedAt) < Terms.StartDate || LocalDate(entry.ProposedAt) >= proposal.EndDate ||
                 proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, entry.AppliedCount < applied.Length) ||
-                !AllowedAtConfirmation(entry, applied.Skip(entry.AppliedCount)) ||
+                !AllowedAtConfirmation(entry, applied.Skip(entry.AppliedCount), microsecondObstacles) ||
                 !earlyEnds.TryAdd(proposal.ProposalId, entry))
                 throw new ContractHistoryMismatchException();
 
@@ -195,20 +195,25 @@ public sealed partial class RentalContract
         return earliest;
     }
 
-    private bool AllowedAtConfirmation(EarlyEndAgreement entry, IEnumerable<ContractAppendix> remaining)
+    private bool AllowedAtConfirmation(EarlyEndAgreement entry, IEnumerable<ContractAppendix> remaining, bool microsecondObstacles)
     {
         // Declining is still allowed after a new obstacle. Check only the proposal and affirmative decisions.
         var last = entry.ProposedAt;
         if (entry.LandlordConfirmedAt is { } owner && owner > last) last = owner;
         if (entry.TenantConfirmedAt is { } tenant && tenant > last) last = tenant;
 
-        // Two actions can share a timestamp. Only an earlier obstacle proves the decision was impossible.
-        return !appendices.Any(x => (BlocksEarlyEnd(x) && x.CreatedAt < last) || WasOpenDuringDecision(x, entry)) &&
+        // Only Q16 keeps the sub-microsecond ticks in storage. A creation in the same
+        // stored microsecond cannot establish that the obstacle preceded the decision.
+        last = ObstacleTime(last, microsecondObstacles);
+        return !appendices.Any(x => (BlocksEarlyEnd(x) && x.CreatedAt < last) || WasOpenDuringDecision(x, entry, microsecondObstacles)) &&
             !remaining.Any(x => x.CreatedAt < last) &&
             !occupants.Any(x => x.CreatedAt < last && x.MoveInDate >= entry.Proposal.EndDate);
     }
 
-    private static bool WasOpenDuringDecision(ContractAppendix appendix, EarlyEndAgreement entry)
+    private static DateTimeOffset ObstacleTime(DateTimeOffset time, bool microsecondObstacles) =>
+        microsecondObstacles ? time.AddTicks(-(time.UtcTicks % TimeSpan.TicksPerMicrosecond)) : time;
+
+    private static bool WasOpenDuringDecision(ContractAppendix appendix, EarlyEndAgreement entry, bool microsecondObstacles)
     {
         // No closing timestamp is stored. Opening the session and signing prove that the
         // draft could not have been withdrawn or declined before those events.
@@ -217,7 +222,8 @@ public sealed partial class RentalContract
             return false;
 
         var openUntil = appendix.Signatures.Select(x => x.SignedAt).Append(signing.OpenedAt).Max();
-        bool Inside(DateTimeOffset? at) => appendix.CreatedAt < at && at < openUntil;
+        bool Inside(DateTimeOffset? at) => at is { } time &&
+            appendix.CreatedAt < ObstacleTime(time, microsecondObstacles) && time < openUntil;
         return Inside(entry.ProposedAt) || Inside(entry.LandlordConfirmedAt) || Inside(entry.TenantConfirmedAt);
     }
 

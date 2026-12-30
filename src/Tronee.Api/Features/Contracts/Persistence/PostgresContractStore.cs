@@ -41,7 +41,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
             row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn(),
-            invitations, earlyEnds.Select(EarlyEndStorage.Read));
+            invitations, earlyEnds.Select(EarlyEndStorage.Read), microsecondObstacles: true);
         return new Transaction(db, notifications, clock, rental, rentalRequestId, contract, row, stored);
     }
 
