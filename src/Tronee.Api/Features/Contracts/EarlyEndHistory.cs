@@ -112,6 +112,7 @@ public sealed partial class RentalContract
 
                 var following = (terms, candidate.AfterTenant, from, used);
                 if (failed.Contains(following)) continue;
+                if (depth + 1 < count && !CanConnectChanges(candidates, used, candidate, terms)) continue;
                 states[depth + 1] = following;
                 applied[index] = candidate;
                 depth++;
@@ -123,6 +124,35 @@ public sealed partial class RentalContract
             if (depth == 0) throw new ContractHistoryMismatchException();
             failed.Add(state);
             next[depth--] = 0;
+        }
+    }
+
+    // Reject a disconnected suffix before enumerating permutations of repeated changes.
+    // Each changed value must still be able to reach every remaining old value for that
+    // field. This is only a necessary condition: replay still checks the combined terms.
+    private static bool CanConnectChanges(ContractAppendix[] candidates, BigInteger used,
+        ContractAppendix applied, ContractTerms terms)
+    {
+        var changes = applied.Changes;
+        var left = candidates.Where((_, i) => (used & (BigInteger.One << i)) == 0);
+        return (changes.PaymentDay is null || Connected<int?>(terms.PaymentDay, x => x.PaymentDay)) &&
+            (changes.MonthlyRent is null || Connected<decimal?>(terms.MonthlyRent, x => x.MonthlyRent)) &&
+            (changes.OccupantCount is null || Connected<int?>(terms.OccupantCount, x => x.OccupantCount)) &&
+            (changes.Rules is null || Connected<string?>(terms.Rules, x => x.Rules));
+
+        bool Connected<T>(T current, Func<AppendixChanges, T> value)
+        {
+            var edges = left.Where(x => value(x.Changes) is not null)
+                .ToLookup(x => value(x.Previous), x => value(x.Changes));
+            var reachable = new HashSet<T> { current };
+            var pending = new Queue<T>();
+            pending.Enqueue(current);
+            while (pending.TryDequeue(out var before))
+            {
+                foreach (var after in edges[before])
+                    if (reachable.Add(after)) pending.Enqueue(after);
+            }
+            return edges.All(group => reachable.Contains(group.Key));
         }
     }
 

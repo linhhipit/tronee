@@ -4,8 +4,10 @@ namespace Tronee.UnitTests.Contracts;
 
 public sealed partial class ContractLifecycleTests
 {
-    [Fact]
-    public async Task EarlyEnd_restore_after_decline_requires_a_complete_same_day_payment_day_chain()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(12)]
+    public async Task EarlyEnd_restore_after_decline_requires_a_complete_same_day_payment_day_chain(int cycles)
     {
         var f = new ContractFixture();
         await Activate(f);
@@ -37,6 +39,15 @@ public sealed partial class ContractLifecycleTests
         await SignAndApply(c, 5);
         f.Clock.Now = f.Clock.Now.AddMinutes(10);
         await SignAndApply((await appendices.SubmitAsync(f.Id, a.Id, f.Landlord))!, 15);
+
+        // Without C, the cycles at 15 cannot lead back to the old value required by B.
+        for (var i = 0; i < cycles; i++)
+        {
+            f.Clock.Now = f.Clock.Now.AddMinutes(1);
+            await SignAndApply((await appendices.CreateAsync(f.Id, f.Landlord, day, new(PaymentDay: 20)))!, 20);
+            f.Clock.Now = f.Clock.Now.AddMinutes(1);
+            await SignAndApply((await appendices.CreateAsync(f.Id, f.Landlord, day, new(PaymentDay: 15)))!, 15);
+        }
 
         var reversed = contract.Appendices.Reverse().ToArray();
         Assert.Throws<ContractHistoryMismatchException>(() => RestoreHistory(reversed.Where(x => x.Id != c.Id)));
