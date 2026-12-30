@@ -19,12 +19,20 @@ public sealed partial class SampleDepositCheckoutTests
 
         await RejectAsync(history with { AdditionalShares = shares.RemoveAt(0) });
         await RejectAsync(ChangeLandlord(landlord.Part with { PartId = renter.Part.PartId }));
-        await RejectAsync(ChangeLandlord(landlord.Part with { RecipientId = renter.Part.RecipientId }));
+        var redirected = landlord.Part with { RecipientId = renter.Part.RecipientId };
+        await RejectAsync(ChangeLandlord(redirected));
+
+        // Match the report to the altered approval so only the persisted attempt exposes the recipient mismatch.
+        var redirectedReport = report with
+        {
+            Observation = observation with { Attempt = observation.Attempt with { Part = redirected } }
+        };
+        await RejectAsync(ChangeLandlord(redirected) with { Reports = history.Reports.SetItem(attemptId, redirectedReport) });
+
         var changed = report with { Observation = observation with { Fee = observation.Fee + 0.01m } };
         await RejectAsync(history with { Reports = history.Reports.SetItem(attemptId, changed) });
         await RejectAsync(history with { Reports = history.Reports.Remove(attemptId) });
 
-        // Keep both consents consistent with the altered share so the persisted attempt must be checked.
         SamplePayoutHistory ChangeLandlord(ApprovedPayout part) => history with
         {
             AdditionalShares = shares.SetItem(0, landlord with { Part = part, OwnerConsent = part, TenantConsent = part })

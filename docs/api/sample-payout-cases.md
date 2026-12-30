@@ -86,6 +86,11 @@ Kiểm tra `amounts` trong GET `review` của cả hai bên theo bảng sau. Đ�
 2. Khi chủ đã nhận thêm 250.000 đồng, thử lại cùng phần chi với mã mới phải bị từ chối. Ghi lệnh cho khách và tra cứu đến khi thành công. Kiểm tra cùng quy tắc chống chi lặp cho phần của khách.
 3. Khởi động lại host với cùng sổ kiểm thử, cấp lại lịch sử, quyết định duyệt và kết quả mẫu độc lập. [Tra cứu lại từng lệnh](sample-payout-attempts.md) không làm tăng số chứng từ hoặc phí. Cả hai bên vẫn thấy số liệu ở dòng cuối, `payoutStatus = PartiallyPaid` và không còn `inFlight`.
 
+Kiểm tra thêm hai trường hợp trên bản 8 trong `Testing`.
+
+- Nếu lần xác nhận cuối của hai bên muộn hơn thời điểm duyệt đúng một microsecond, hệ thống từ chối ghi lệnh.
+- Khi khôi phục, đổi người nhận trong quyết định duyệt, bằng chứng đồng ý của cả hai bên và kết quả mẫu sang cùng một người khác. Hệ thống vẫn từ chối khôi phục vì người nhận không khớp với lệnh đã lưu.
+
 ### Đối soát 5.750.000 đồng còn lại trên bản 8
 
 [Bộ thử tất toán](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.Settlement.cs) tiếp tục trên cùng bản 8 trong `Testing`. Mỗi khoản sau có xác nhận chi riêng của hai bên và phê duyệt mẫu riêng. Bộ thử ghi và tra cứu lệnh nội bộ.
