@@ -52,6 +52,35 @@ Với `hint.type` là `invoice`, dùng `workspace` vừa trả về để chọn
 
 Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. Lấy trạng thái thanh toán từ chi tiết hóa đơn. Mở thông báo không gọi lại `sample-cash`.
 
+### Mở lời mời ở cùng
+
+**Bước 1.** Tìm mục có `workspace` là `tenant`, `context` là `occupancy` và `kind` là `occupant-invited`. Bản xem trước không có `hint`. Dùng `items[].id` làm `noticeId` cho `GET /api/notifications/{noticeId}/resolve`. Ví dụ phản hồi 200
+
+```json
+{
+  "status": "available",
+  "workspace": "tenant",
+  "hint": {"type": "occupancy-invitation", "id": "ff9fddea-60e7-47cb-a237-1c799096cbcf"}
+}
+```
+
+**Bước 2.** Khi ba giá trị `status`, `workspace` và `hint.type` khớp ví dụ, dùng `hint.id` làm `invitationId` cho [GET lời mời](occupancy.md#xem-lời-mời) tại `/api/contracts/occupancy-invitations/{invitationId}`. Thông báo không cấp quyền xem hợp đồng hay hóa đơn.
+
+**Bước 3.** Chỉ sau khi hiển thị thành công lời mời có `invitationId` khớp, gọi `POST /api/notifications/{noticeId}/confirm-opened` với mã thông báo ban đầu và nguyên `hint` vừa nhận.
+
+```json
+{"hint":{"type":"occupancy-invitation","id":"ff9fddea-60e7-47cb-a237-1c799096cbcf"}}
+```
+
+Thao tác này chỉ đánh dấu đã đọc. Chưa có HTTP xác nhận cư trú. Nếu GET thất bại, dừng trước bước 3. Nếu máy chủ từ chối đích ở bất kỳ bước nào, giữ nguyên `readAt`, kể cả khi Web đã lấy được `hint` trước đó.
+
+| Tình huống | GET lời mời | `resolve` và `confirm-opened` (gửi đúng `hint` ở bước 3) |
+| --- | --- | --- |
+| Từ 00 giờ ngày kết thúc hợp đồng theo giờ Việt Nam, nếu lời mời vẫn đang chờ và người nhận qua các bước kiểm tra quyền | 404 `contract_not_found` | 410 `notification_target_expired` |
+| Sai người nhận, lời mời đã xác nhận hoặc người mời không còn quyền theo [đợt đứng tên](occupancy.md#quyền-theo-từng-đợt-đứng-tên) | 404 `contract_not_found` | 404 `notification_target_unavailable` |
+
+Chỉ hiển thị “Đã hết hạn” khi nhận 410. Ví dụ, khi A chuyển giao cho B rồi lại đứng tên, lời mời cũ của A vẫn bị ẩn, kể cả sau ngày hết hợp đồng. Xét riêng lời mời của chủ trọ. Nếu lớp phân quyền từ chối truy cập workspace Tenant, xem lỗi 403 của từng API.
+
 ### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
 
 Các đích dưới đây chỉ mở trong môi trường `Testing` khi bộ thử đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và mọi môi trường ngoài `Testing` không mở thêm các đích này. Riêng phản đối cần đăng ký thêm cả `ISampleConfirmationStore` và `ISampleObjectionStore`.

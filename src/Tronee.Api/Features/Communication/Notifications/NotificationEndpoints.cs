@@ -96,6 +96,7 @@ internal static class NotificationEndpoints
             NotificationContext.LandlordRegistration => "landlord-registration",
             NotificationContext.RentalRequest or NotificationContext.Deposit => "rental",
             NotificationContext.Handover => "handover",
+            NotificationContext.Occupancy => "occupancy",
             NotificationContext.Invoice => "billing",
             NotificationContext.Payment => "payment",
             NotificationContext.Support => "support",

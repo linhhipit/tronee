@@ -44,6 +44,10 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
 
         return source switch
         {
+            OccupancyInvited invited when contract.FindInvitation(invited.InvitationId) is { } invitation &&
+                                           invitation.RentalContractId == source.RentalRequestId =>
+                publisher.StageAsync($"occupancy-invited:{invitation.Id:N}", NotificationKind.OccupantInvited,
+                    invitation.Id, invitation.UserId, NotificationWorkspace.Tenant, invitation.CreatedAt, null, token),
             SigningReady ready => PublishAsync(ready, occurredAt, token),
             SigningAttention attention => PublishAsync(attention, token),
             AppendixSigningReady ready => PublishAsync(ready, occurredAt, token),
