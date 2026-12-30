@@ -20,6 +20,7 @@ internal static class ContractPersistence
 
     public static void Configure(ModelBuilder model)
     {
+        EarlyEndPersistence.Configure(model);
         var contracts = model.Entity<RentalContractRow>();
         contracts.ToTable("RentalContracts", table =>
         {

@@ -1007,6 +1007,117 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.EarlyEndRow", b =>
+                {
+                    b.Property<Guid>("RentalContractId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProposalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AppliedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("DeclinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short?>("DeclinedAtTicks")
+                        .HasColumnType("smallint");
+
+                    b.Property<Guid?>("DeclinedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DepositPlan")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly>("EndDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("Landlord")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("LandlordConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short?>("LandlordConfirmedAtTicks")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateOnly>("OriginalEndDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("OriginalMonthlyRent")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)");
+
+                    b.Property<int>("OriginalOccupantCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("OriginalPaymentDay")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("OriginalRules")
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly>("OriginalStartDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("PaymentPlan")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ProposedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short>("ProposedAtTicks")
+                        .HasColumnType("smallint");
+
+                    b.Property<Guid>("ProposedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SupersededByAppendixId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Tenant")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("TenantConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short?>("TenantConfirmedAtTicks")
+                        .HasColumnType("smallint");
+
+                    b.HasKey("RentalContractId", "ProposalId");
+
+                    b.HasIndex("Landlord");
+
+                    b.HasIndex("RentalContractId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ContractEarlyEnds_OneActive")
+                        .HasFilter("\"DeclinedBy\" IS NULL AND \"SupersededByAppendixId\" IS NULL");
+
+                    b.HasIndex("SupersededByAppendixId");
+
+                    b.HasIndex("Tenant");
+
+                    b.ToTable("ContractEarlyEnds", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractEarlyEnds_Agreement", "\"LandlordConfirmedAt\" IS NULL OR \"TenantConfirmedAt\" IS NULL\nOR (\"DeclinedBy\" IS NULL AND \"SupersededByAppendixId\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_ContractEarlyEnds_Confirmations", "(\"LandlordConfirmedAt\" IS NULL OR (isfinite(\"LandlordConfirmedAt\")\n    AND (\"LandlordConfirmedAt\", \"LandlordConfirmedAtTicks\") >= (\"ProposedAt\", \"ProposedAtTicks\")\n    AND (\"LandlordConfirmedAt\" AT TIME ZONE INTERVAL '+07:00')::date < \"EndDate\"))\nAND (\"TenantConfirmedAt\" IS NULL OR (isfinite(\"TenantConfirmedAt\")\n    AND (\"TenantConfirmedAt\", \"TenantConfirmedAtTicks\") >= (\"ProposedAt\", \"ProposedAtTicks\")\n    AND (\"TenantConfirmedAt\" AT TIME ZONE INTERVAL '+07:00')::date < \"EndDate\"))");
+
+                            t.HasCheckConstraint("CK_ContractEarlyEnds_Decline", "(\"DeclinedBy\" IS NULL AND \"DeclinedAt\" IS NULL)\nOR (\"DeclinedBy\" IS NOT NULL AND \"DeclinedAt\" IS NOT NULL AND isfinite(\"DeclinedAt\")\n    AND \"SupersededByAppendixId\" IS NULL\n    AND (\"DeclinedAt\", \"DeclinedAtTicks\") >= (\"ProposedAt\", \"ProposedAtTicks\")\n    AND (\"LandlordConfirmedAt\" IS NULL\n        OR (\"DeclinedAt\", \"DeclinedAtTicks\") >= (\"LandlordConfirmedAt\", \"LandlordConfirmedAtTicks\"))\n    AND (\"TenantConfirmedAt\" IS NULL\n        OR (\"DeclinedAt\", \"DeclinedAtTicks\") >= (\"TenantConfirmedAt\", \"TenantConfirmedAtTicks\")))");
+
+                            t.HasCheckConstraint("CK_ContractEarlyEnds_Parties", "\"RentalContractId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ProposalId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Tenant\" <> \"Landlord\" AND \"ProposedBy\" IN (\"Tenant\", \"Landlord\")\nAND (\"DeclinedBy\" IS NULL OR \"DeclinedBy\" IN (\"Tenant\", \"Landlord\"))");
+
+                            t.HasCheckConstraint("CK_ContractEarlyEnds_Plans", "char_length(btrim(\"PaymentPlan\", U&'\\0009\\000A\\000B\\000C\\000D\\0020\\0085\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000')) BETWEEN 1 AND 1000\nAND char_length(btrim(\"DepositPlan\", U&'\\0009\\000A\\000B\\000C\\000D\\0020\\0085\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000')) BETWEEN 1 AND 1000");
+
+                            t.HasCheckConstraint("CK_ContractEarlyEnds_Terms", "\"AppliedCount\" >= 0 AND \"OriginalPaymentDay\" BETWEEN 1 AND 28 AND \"OriginalOccupantCount\" > 0\nAND \"OriginalMonthlyRent\" > 0 AND \"OriginalMonthlyRent\" <> 'NaN'::numeric\nAND isfinite(\"OriginalStartDate\") AND isfinite(\"OriginalEndDate\") AND isfinite(\"EndDate\")\nAND isfinite(\"ProposedAt\")\nAND \"OriginalStartDate\" <= (\"ProposedAt\" AT TIME ZONE INTERVAL '+07:00')::date\nAND (\"ProposedAt\" AT TIME ZONE INTERVAL '+07:00')::date < \"EndDate\"\nAND \"EndDate\" < \"OriginalEndDate\"");
+
+                            t.HasCheckConstraint("CK_ContractEarlyEnds_Ticks", "\"ProposedAtTicks\" BETWEEN 0 AND 9\nAND (\"LandlordConfirmedAt\" IS NULL) = (\"LandlordConfirmedAtTicks\" IS NULL)\nAND (\"LandlordConfirmedAtTicks\" IS NULL OR \"LandlordConfirmedAtTicks\" BETWEEN 0 AND 9)\nAND (\"TenantConfirmedAt\" IS NULL) = (\"TenantConfirmedAtTicks\" IS NULL)\nAND (\"TenantConfirmedAtTicks\" IS NULL OR \"TenantConfirmedAtTicks\" BETWEEN 0 AND 9)\nAND (\"DeclinedAt\" IS NULL) = (\"DeclinedAtTicks\" IS NULL)\nAND (\"DeclinedAtTicks\" IS NULL OR \"DeclinedAtTicks\" BETWEEN 0 AND 9)");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.OccupancyInvitationRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2683,6 +2794,32 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                     b.HasOne("Tronee.Api.Features.Contracts.Persistence.ContractFileRow", null)
                         .WithMany()
                         .HasForeignKey("SigningOriginalFileId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.EarlyEndRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("Landlord")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalContractId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.ContractAppendixRow", null)
+                        .WithMany()
+                        .HasForeignKey("SupersededByAppendixId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("Tenant")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

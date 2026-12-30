@@ -26,7 +26,7 @@ public sealed partial class RentalContract
         ResolutionOf(Status, Session?.Stage, DocumentIssueAt is not null, DocumentIssueEscalated);
 
     // The tables hold one signing session of the contract, and no deposit proposals yet.
-    internal bool HasUnstoredState => HasEarlyEndHistory || Session is { HasUnstoredState: true } || previousSessions.Count != 0 ||
+    internal bool HasUnstoredState => Session is { HasUnstoredState: true } || previousSessions.Count != 0 ||
         depositProposals.Count != 0;
 
     internal static RentalContract Restore(HeldRentalRequest source, Guid primaryTenantUserId, ContractTerms terms,

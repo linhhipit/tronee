@@ -33,8 +33,9 @@ payments_migration=20261227015548_CreatePayments
 instants_migration=20261227055358_PreservePaymentInstants
 conflicts_migration=20261227112315_RetainBankTransactionConflicts
 return_migration=20261229080321_RecordPhysicalReturn
-migration=20261230010800_AddOccupancyInvitations
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$appendices_migration" "$payments_migration" "$instants_migration" "$conflicts_migration" "$return_migration" "$migration")
+invitations_migration=20261230010800_AddOccupancyInvitations
+migration=20261230043000_AddContractEarlyEnds
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$appendices_migration" "$payments_migration" "$instants_migration" "$conflicts_migration" "$return_migration" "$invitations_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -145,7 +146,8 @@ generate_down() (
 step 'Generate EF Down SQL to migration 0' generate_down
 step 'Apply EF Down SQL' migrator_sql < "$output/down.sql"
 test "$(migrator_sql -At -c "SELECT tablename FROM pg_tables WHERE schemaname='public'")" = __EFMigrationsHistory
-test -z "$(history)"
+after_down=$(history)
+test -z "$after_down"
 step 'Up after Down' migrate
 test "$(history)" = "$expected_history"
 step 'Dump schema after Down and Up' schema_dump "$output/up-after-down.sql"
@@ -181,6 +183,7 @@ GRANT SELECT, INSERT ON TABLE "SupportCaseStatusHistory" TO tronee_runtime;
 GRANT SELECT ON TABLE
     "ContractFiles", "ContractSignatures", "ContractSigningSessions", "RentalContracts" TO tronee_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE "ContractAppendices" TO tronee_runtime;
+GRANT SELECT ON TABLE "ContractEarlyEnds" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "ContractOccupancyInvitations", "ContractOccupants" TO tronee_runtime;
 GRANT SELECT, INSERT ON TABLE "ContractAppendixChanges" TO tronee_runtime;
 GRANT SELECT ON TABLE
@@ -250,7 +253,7 @@ import xml.etree.ElementTree as ET
 
 groups = (
     ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 60),
-    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 74),
+    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 80),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 84),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),

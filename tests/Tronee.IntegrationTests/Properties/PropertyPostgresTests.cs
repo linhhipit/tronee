@@ -61,8 +61,10 @@ public sealed partial class PropertyPostgresTests
         var conflicts = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RetainBankTransactionConflicts", StringComparison.Ordinal));
         var returns = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RecordPhysicalReturn", StringComparison.Ordinal));
         const string invitations = "20261230010800_AddOccupancyInvitations";
+        const string earlyEnds = "20261230043000_AddContractEarlyEnds";
         Assert.Equal("20261229080321_RecordPhysicalReturn", returns);
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts, returns, invitations], db.Database.GetMigrations());
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts, returns, invitations, earlyEnds], db.Database.GetMigrations());
+        AssertEarlyEndMigration(db.GetService<IMigrator>(), invitations, earlyEnds);
         var returnSql = db.GetService<IMigrator>().GenerateScript(conflicts, returns);
         Assert.Contains("CK_RentalContracts_PhysicalReturn", returnSql, StringComparison.Ordinal);
         Assert.Contains("ReturnEvidenceReference", returnSql, StringComparison.Ordinal);
@@ -140,6 +142,67 @@ public sealed partial class PropertyPostgresTests
         Assert.Contains("ADD \"IsPublished\" boolean", flagSql, StringComparison.Ordinal);
         Assert.Contains("UPDATE \"Rooms\"", flagSql, StringComparison.Ordinal);
         Assert.Contains("CK_Rooms_Values", flagSql, StringComparison.Ordinal);
+    }
+
+    private static void AssertEarlyEndMigration(IMigrator migrator, string invitations, string earlyEnds)
+    {
+        var up = migrator.GenerateScript(invitations, earlyEnds);
+        foreach (var fragment in new[]
+        {
+            "CREATE TABLE \"ContractEarlyEnds\"",
+            "\"RentalContractId\" uuid NOT NULL",
+            "\"ProposalId\" uuid NOT NULL",
+            "\"ProposedBy\" uuid NOT NULL",
+            "\"EndDate\" date NOT NULL",
+            "\"PaymentPlan\" text NOT NULL",
+            "\"DepositPlan\" text NOT NULL",
+            "\"AppliedCount\" integer NOT NULL",
+            "\"OriginalStartDate\" date NOT NULL",
+            "\"OriginalEndDate\" date NOT NULL",
+            "\"OriginalMonthlyRent\" numeric(14,2) NOT NULL",
+            "\"OriginalOccupantCount\" integer NOT NULL",
+            "\"OriginalRules\" text,",
+            "\"Tenant\" uuid NOT NULL",
+            "\"Landlord\" uuid NOT NULL",
+            "\"DeclinedBy\" uuid,",
+            "\"SupersededByAppendixId\" uuid,",
+            "PRIMARY KEY (\"RentalContractId\", \"ProposalId\")",
+            "FOREIGN KEY (\"RentalContractId\") REFERENCES \"RentalContracts\" (\"RentalRequestId\") ON DELETE RESTRICT",
+            "FOREIGN KEY (\"Tenant\") REFERENCES \"AuthUsers\" (\"Id\") ON DELETE RESTRICT",
+            "FOREIGN KEY (\"Landlord\") REFERENCES \"AuthUsers\" (\"Id\") ON DELETE RESTRICT",
+            "FOREIGN KEY (\"SupersededByAppendixId\") REFERENCES \"ContractAppendices\" (\"Id\") ON DELETE RESTRICT",
+            "CHECK",
+            "\"AppliedCount\" >= 0"
+        })
+        {
+            Assert.Contains(fragment, up, StringComparison.Ordinal);
+        }
+
+        Assert.Matches(""" "OriginalPaymentDay" (?:smallint|integer) NOT NULL""", up);
+        foreach (var instant in new[] { "ProposedAt", "LandlordConfirmedAt", "TenantConfirmedAt", "DeclinedAt" })
+        {
+            var suffix = instant == "ProposedAt" ? " NOT NULL," : ",";
+            Assert.Contains($"\"{instant}\" timestamp with time zone{suffix}", up, StringComparison.Ordinal);
+            Assert.Contains($"\"{instant}Ticks\" smallint{suffix}", up, StringComparison.Ordinal);
+            Assert.Contains($"isfinite(\"{instant}\")", up, StringComparison.Ordinal);
+            Assert.Contains($"\"{instant}Ticks\" BETWEEN 0 AND 9", up, StringComparison.Ordinal);
+        }
+
+        Assert.Matches(
+            """CREATE UNIQUE INDEX "[^"]+" ON "ContractEarlyEnds" \("RentalContractId"\) WHERE \(?"DeclinedBy" IS NULL\)? AND \(?"SupersededByAppendixId" IS NULL\)?;""",
+            up);
+        Assert.DoesNotContain("ALTER TABLE", up, StringComparison.Ordinal);
+        Assert.DoesNotContain("DROP TABLE", up, StringComparison.Ordinal);
+
+        var down = migrator.GenerateScript(earlyEnds, invitations);
+        var lockAt = down.IndexOf("LOCK TABLE \"ContractEarlyEnds\" IN ACCESS EXCLUSIVE MODE;", StringComparison.Ordinal);
+        var dropAt = down.IndexOf("DROP TABLE \"ContractEarlyEnds\"", StringComparison.Ordinal);
+        Assert.True(lockAt >= 0 && lockAt < dropAt, down);
+        var guard = down[lockAt..dropAt];
+        Assert.Matches("""IF\s+current_setting\('transaction_isolation'\)\s+IN\s*\('repeatable read',\s*'serializable'\)\s+THEN\s+RAISE EXCEPTION""", guard);
+        Assert.Matches("""IF\s+EXISTS\s*\(\s*SELECT\s+(?:1\s+)?FROM\s+"ContractEarlyEnds"\s*\)\s+THEN\s+RAISE EXCEPTION""", guard);
+        Assert.DoesNotMatch(@"(?i)\bCOMMIT\b", guard);
+        Assert.DoesNotContain("DROP TABLE \"ContractOccupancyInvitations\"", down, StringComparison.Ordinal);
     }
 
     [FixtureFact(OptIn)]

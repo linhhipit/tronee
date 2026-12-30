@@ -1,6 +1,6 @@
 # Q16 | Thỏa thuận kết thúc hợp đồng sớm
 
-**Dự thảo cho Web.** [Quy tắc Q16](../business-flow.md) hiện chỉ chạy trong miền hợp đồng với dữ liệu mẫu. Chưa đăng ký các route HTTP và chưa bật lưu bền lịch sử đề nghị cùng ngày kết thúc mới. Các mã HTTP, mã lỗi và JSON dưới đây là ví dụ dự kiến. Web chưa thể gọi các route này.
+**Phạm vi hiện tại.** [Quy tắc Q16](../business-flow.md) đã được triển khai trong môi trường kiểm thử cô lập. PostgreSQL lưu lịch sử đề nghị và ngày kết thúc hợp đồng để dịch vụ nội bộ đọc lại. Dịch vụ chỉ dùng với dữ liệu mẫu. Chưa đăng ký route HTTP cho Q16, Web chưa thể gọi. Hợp đồng API bên dưới vẫn là dự thảo, chưa nghiệm thu.
 
 ## Điều kiện và quyền trong miền hợp đồng
 
@@ -18,7 +18,27 @@ Ví dụ trong test chuyển giao giữ toàn bộ cọc và không chuyển n�
 
 Việc lập và xác nhận không chuyển tiền. Theo Q16, yêu cầu đơn phương hoặc tranh chấp giữ mốc cũ và chuyển cho vận hành xử lý.
 
+## Lưu bền nội bộ trong PostgreSQL
+
+Mỗi đề nghị có một dòng trong `ContractEarlyEnds`, khóa chính gồm `RentalContractId` và `ProposalId`. Dòng này lưu người lập, hai bên, điều khoản tại lúc lập, `AppliedCount`, ngày đề xuất và nguyên văn hai phương án xử lý tiền. Hệ thống suy ra trạng thái từ các quyết định trên dòng đó. Mỗi hợp đồng có tối đa một đề nghị chưa bị từ chối hoặc thay thế, kể cả khi đã `Agreed`.
+
+| Thao tác | Ghi vào `ContractEarlyEnds` | Ghi vào `RentalContracts` |
+|---|---|---|
+| Lập đề nghị | Thêm dòng `Pending` với `ProposedAt`, cả hai mốc xác nhận còn trống | Không ghi |
+| Bên đầu tiên xác nhận | Chỉ ghi mốc của chính bên đó, `LandlordConfirmedAt` hoặc `TenantConfirmedAt`, cùng phần dư tick tương ứng | Không ghi |
+| Bên còn lại xác nhận | Chỉ bổ sung mốc và phần dư của bên còn lại, giữ nguyên lần đầu | Cùng giao dịch, chỉ cập nhật `EndDate` và `UpdatedAt` khi chuyển từ `Pending` sang `Agreed` |
+
+Xác nhận không sửa nội dung đề nghị, người lập, hai bên hay mã phụ lục thay thế. Từ chối ghi `DeclinedBy`, `DeclinedAt` và phần dư. Khi áp dụng phụ lục thay thế đề nghị đang chờ, hệ thống ghi `SupersededByAppendixId`. Không xóa lịch sử hoặc sửa quyết định đã chốt. Các ngày dự kiến trên yêu cầu thuê gốc không đổi.
+
+**Độ chính xác thời gian.** Với thời điểm lập, từng lần xác nhận và thời điểm từ chối, hệ thống lưu mốc UTC đến microgiây nguyên và phần dư từ 0 đến 9 tick trong cột tương ứng có hậu tố `Ticks` (1 tick bằng 100 ns). Mốc tùy chọn và phần dư phải cùng có giá trị hoặc cùng trống. PostgreSQL so sánh cả cặp khi kiểm tra thứ tự, còn khi đọc, hệ thống cộng lại phần dư. Đề nghị thay thế sớm hơn lúc từ chối một tick vẫn bị chặn dù cùng microgiây. Đúng tick từ chối thì được phép lập lại.
+
+**Ghi đồng thời và thử lại.** Giao dịch khóa đối tượng thuê rồi khóa yêu cầu thuê trước khi đọc hợp đồng. Hai xác nhận đồng thời được xử lý lần lượt và chỉ rút ngắn kỳ một lần. Lặp đúng đề nghị của cùng người lập hoặc xác nhận đã ghi khi còn `Pending` hay đã `Agreed` trả lại kết quả hiện có, giữ nguyên các mốc và phiên bản dòng.
+
+**Chặn dữ liệu lệch.** Hạn ký lưu trên hợp đồng phải khớp với phiên ký khi đọc và ghi Q16. Trước khi rút ngắn kỳ, ngày cũ phải khớp với điều khoản lúc lập, ngày mới phải sớm hơn và không được kèm thay đổi khác trên hợp đồng, phiên ký hay chữ ký. Mỗi lệnh cập nhật phải khớp đúng một dòng với dữ liệu đã đọc, kể cả phần dư thời gian trên đề nghị. Nếu dữ liệu lệch, hệ thống dừng thao tác. Nếu giao dịch xác nhận cuối thất bại khi commit, cả lần xác nhận cuối lẫn thay đổi ngày đều được hoàn tác. Lần xác nhận đầu và ngày cũ vẫn còn để hai bên có thể thử lại.
+
 ## API dự kiến cho Web
+
+Các route, mã HTTP, mã lỗi và ví dụ JSON sau đây chỉ mô tả hợp đồng dự kiến.
 
 | Route dự kiến | Quyền | Dữ liệu | Kết quả |
 |---|---|---|---|
@@ -52,7 +72,7 @@ Mỗi phần hướng dẫn xử lý tiền bắt buộc có nội dung, tối �
 {"status":409,"code":"early_end_conflict","title":"Không thể xác nhận đề nghị này. Vui lòng tải lại hợp đồng."}
 ```
 
-## Nghiệm thu trước khi mở API
+## Các mục cần nghiệm thu trước khi mở API
 
 - Kiểm tra lưu bền chứng từ, hóa đơn đã phát hành, quyền quản lý hiện tại, phạm vi giữ chỗ và các lần thanh toán đang chờ.
 - Xác nhận lần lượt và đồng thời, lặp cùng người, sai mã, sai tài khoản, thay nội dung cùng mã. Chỉ đúng hai bên trên một tài liệu mới thay ngày.

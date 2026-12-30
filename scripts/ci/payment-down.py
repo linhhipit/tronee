@@ -15,6 +15,9 @@ INSTANTS = "20261227055358_PreservePaymentInstants"
 CONFLICTS = "20261227112315_RetainBankTransactionConflicts"
 RETURN = "20261229080321_RecordPhysicalReturn"
 INVITATIONS = "20261230010800_AddOccupancyInvitations"
+EARLY_ENDS = "20261230043000_AddContractEarlyEnds"
+EARLY_TABLE = "ContractEarlyEnds"
+EARLY_ERROR = "Cannot downgrade while early end agreements exist."
 INVITE_TABLE = "ContractOccupancyInvitations"
 INVITE_ERROR = "Cannot downgrade while occupancy invitations exist."
 RENTAL = '''INSERT INTO "AuthUsers" ("Id","Email","NormalizedEmail","DisplayName","CreatedAt")
@@ -34,6 +37,13 @@ INSERT INTO "RentalContracts"
      "OccupantCount","Status","SigningDeadlineAt","DocumentIssueEscalated","CreatedAt","UpdatedAt")
     VALUES (md5('r')::uuid,md5('t')::uuid,'2027-01-01','2028-01-01',100,5,2,'Active',
             '2026-12-31 00:00Z',false,'2026-12-30 00:00Z','2027-01-01 00:00Z');'''
+EARLY_END = '''INSERT INTO "ContractEarlyEnds"
+    ("RentalContractId","ProposalId","ProposedBy","ProposedAt","ProposedAtTicks","EndDate",
+     "PaymentPlan","DepositPlan","AppliedCount","OriginalStartDate","OriginalEndDate",
+     "OriginalMonthlyRent","OriginalPaymentDay","OriginalOccupantCount","Tenant","Landlord")
+    VALUES (md5('r')::uuid,md5('proposal')::uuid,md5('t')::uuid,'2027-01-02 00:00Z',9,'2027-03-15',
+            'Pay the final invoice','Settle after handover',0,'2027-01-01','2028-01-01',
+            100,5,2,md5('t')::uuid,md5('u')::uuid);'''
 INVITE = '''INSERT INTO "ContractOccupancyInvitations"
     ("Id","RentalContractId","IssuerId","UserId","MoveInDate","CreatedAt")
     VALUES (md5('invite')::uuid,md5('r')::uuid,md5('t')::uuid,md5('guest')::uuid,
@@ -105,7 +115,7 @@ def generate(start, end):
 
 
 class Fixture:
-    def __init__(self, invite_down=None, return_down=None):
+    def __init__(self, early_down=None, invite_down=None, return_down=None):
         admin, client = clients()
         self.name = "tronee_ci_down_" + secrets.token_hex(8)
         self.client = client + ["-d", self.name]
@@ -117,10 +127,13 @@ class Fixture:
         require(self.query("SELECT current_database(), current_setting('server_version_num')::int / 10000")
                 == self.name + "|17", "Unexpected database or PostgreSQL version")
         require(self.query('''SELECT NOT EXISTS (SELECT FROM "RentalContracts")
+            AND NOT EXISTS (SELECT FROM "ContractEarlyEnds")
             AND NOT EXISTS (SELECT FROM "ContractOccupancyInvitations")
             AND NOT EXISTS (SELECT FROM "BankTransactions")
             AND NOT EXISTS (SELECT FROM "PaymentRequests")
             AND NOT EXISTS (SELECT FROM "BankTransactionConflicts");''') == "t", "Expected empty tables")
+        if early_down is not None:
+            self.empty_down(early_down, EARLY_ENDS, INVITATIONS, 3)
         if invite_down is not None:
             self.empty_down(invite_down, INVITATIONS, RETURN, 3)
         if return_down is not None:
@@ -138,11 +151,17 @@ class Fixture:
     def empty_down(self, sql, start, end, ticks):
         before = self.query(HISTORY).splitlines()
         require([row.split("|")[0] for row in before[-2:]] == [end, start], "Unexpected history")
-        if start in (INVITATIONS, RETURN):
+        if start in (EARLY_ENDS, INVITATIONS, RETURN):
             columns = set(self.query(COLUMNS).splitlines())
             require(RETURN_COLUMNS <= columns, "Missing physical return columns before Down")
         self.query(sql)
         require(self.query(HISTORY).splitlines() == before[:-1], "Wrong history after Down")
+        if start == EARLY_ENDS:
+            require(self.query('''SELECT to_regclass('public."ContractEarlyEnds"') IS NULL;''')
+                    == "t", "Early end table remains after Down")
+            require(set(self.query(COLUMNS).splitlines()) ==
+                    {c for c in columns if not c.startswith(EARLY_TABLE + "|")},
+                    "Unexpected column changes after early end Down")
         if start == INVITATIONS:
             require(self.query("""SELECT to_regclass('public."ContractOccupancyInvitations"') IS NULL;""")
                     == "t", "Invitation table remains after Down")
@@ -153,11 +172,11 @@ class Fixture:
             require(set(self.query(COLUMNS).splitlines()) == columns - RETURN_COLUMNS,
                     "Unexpected column changes after physical return Down")
         conflicts_missing = self.query("""SELECT to_regclass('public."BankTransactionConflicts"') IS NULL;""")
-        require(conflicts_missing == ("f" if end in (RETURN, CONFLICTS) else "t")
+        require(conflicts_missing == ("f" if end in (INVITATIONS, RETURN, CONFLICTS) else "t")
                 and self.query(TICKS) == str(ticks), "Unexpected objects after Down")
         print(f"PASS empty Down {start} -> {end}", flush=True)
 
-    def legacy_occupant_down(self, sql):
+    def legacy_occupant_down(self, early_down, sql):
         occupant = '''INSERT INTO "ContractOccupants"
             ("Id","RentalContractId","UserId","MoveInDate","MoveOutDate","CreatedAt")
             VALUES (md5('legacy')::uuid,md5('r')::uuid,md5('guest')::uuid,
@@ -169,6 +188,8 @@ class Fixture:
                       JOIN "RentalContracts" c ON c."RentalRequestId" = o."RentalContractId";'''
         expected = self.query(evidence, "runtime")
         require(len(expected.splitlines()) == 1, "Expected one legacy occupant and contract")
+        self.empty_down(early_down, EARLY_ENDS, INVITATIONS, 3)
+        require(self.query(evidence, "runtime") == expected, "Legacy data changed after early end Down")
         self.empty_down(sql, INVITATIONS, RETURN, 3)
         require(self.query(evidence, "runtime") == expected, "Legacy occupant or contract changed")
         print("PASS invitation Down preserves legacy occupant and contract", flush=True)
@@ -210,13 +231,19 @@ class Fixture:
     def race(self, table, insert, sql, message):
         history, acl = self.query(HISTORY), self.query(ACL)
         tables = ["PaymentRequests", "BankTransactions"]
-        if table == INVITE_TABLE:
+        writer_role = "migrator" if table == EARLY_TABLE else "runtime"
+        if table in (EARLY_TABLE, INVITE_TABLE):
             tables = [table]
         elif table == "BankTransactionConflicts":
             tables.append(table)
-        evidence = "".join(f'SELECT jsonb_agg(to_jsonb(t) ORDER BY "Id") FROM "{name}" t;\n'
+        order = '"RentalContractId", "ProposalId"' if table == EARLY_TABLE else '"Id"'
+        evidence = "".join(f'SELECT jsonb_agg(to_jsonb(t) ORDER BY {order}) FROM "{name}" t;\n'
                            for name in tables)
         grants = {name: "INSERT,SELECT" for name in tables}
+        if table == EARLY_TABLE:
+            require([row.split("|")[0] for row in history.splitlines()[-2:]] == [INVITATIONS, EARLY_ENDS],
+                    "Unexpected early end history")
+            grants[table] = "SELECT"
         if table == INVITE_TABLE:
             grants["ContractOccupants"] = "INSERT,SELECT"
         for name, privileges in grants.items():
@@ -224,9 +251,14 @@ class Fixture:
                 FROM information_schema.table_privileges WHERE table_schema='public'
                 AND table_name='{name}' AND grantee='tronee_runtime';""") == privileges,
                     f"Unexpected runtime grants on {name}")
-        expected = self.query("BEGIN; " + insert + evidence + "ROLLBACK;", "runtime")
+        if table == EARLY_TABLE:
+            denied = subprocess.run(**self.command("runtime"), input=LIMITS + "BEGIN; " + insert + "ROLLBACK;",
+                                    timeout=20)
+            require(denied.returncode == 3 and re.search(r"^ERROR:\s+42501:", denied.stderr, re.M),
+                    "Expected runtime INSERT denial on early end agreements")
+        expected = self.query("BEGIN; " + insert + evidence + "ROLLBACK;", writer_role)
         require(expected, "Missing evidence in the rollback control")
-        with subprocess.Popen(**self.command("runtime"), stdin=subprocess.PIPE) as writer, \
+        with subprocess.Popen(**self.command(writer_role), stdin=subprocess.PIPE) as writer, \
                 subprocess.Popen(**self.command("migrator"), stdin=subprocess.PIPE) as down:
             try:
                 writer.stdin.write(LIMITS + "BEGIN; " + insert + "SELECT pg_backend_pid();\n")
@@ -246,7 +278,7 @@ class Fixture:
                         break
                     time.sleep(0.05)
                 else:
-                    raise RuntimeError("No AccessExclusiveLock waiting for runtime writer")
+                    raise RuntimeError(f"No AccessExclusiveLock waiting for {writer_role} writer")
                 writer.communicate("COMMIT;\n", timeout=8)
                 require(writer.returncode == 0, "Writer commit failed")
                 _, error = down.communicate(timeout=8)
@@ -260,42 +292,47 @@ class Fixture:
                         process.wait(timeout=5)
         require(self.query(evidence, "runtime") == expected, "Committed evidence changed")
         require(self.query(HISTORY) == history and self.query(ACL) == acl, "History or ACL changed")
-        if table == INVITE_TABLE:
+        if table in (EARLY_TABLE, INVITE_TABLE):
+            label = "early end agreement" if table == EARLY_TABLE else "invitation"
             # Retry with the writer already committed, independent of lock timing.
             retry = subprocess.run(**self.command("migrator"), input=LIMITS + sql, timeout=20)
             require(retry.returncode == 3 and re.search(
                 r"^ERROR:\s+P0001:\s+" + re.escape(message) + "$", retry.stderr, re.M),
-                "Unexpected Down result with committed invitation")
-            require(self.query(evidence, "runtime") == expected, "Committed invitation changed")
+                f"Unexpected Down result with committed {label}")
+            require(self.query(evidence, "runtime") == expected, f"Committed {label} changed")
             require(self.query(HISTORY) == history and self.query(ACL) == acl, "History or ACL changed")
-            print("PASS invitation Down blocked with committed data", flush=True)
+            print(f"PASS {label} Down blocked with committed data", flush=True)
         print(f"PASS {table} pg_blocking_pids COMMIT P0001 {message} evidence/history/ACL", flush=True)
 
 
 if __name__ == "__main__":
     require(len(sys.argv) == 1, "This CI check takes no arguments")
     clients()
+    early_down = generate(EARLY_ENDS, INVITATIONS)
     invite_down = generate(INVITATIONS, RETURN)
     return_down = generate(RETURN, CONFLICTS)
     conflict_down = generate(CONFLICTS, INSTANTS)
     tick_down = generate(INSTANTS, PAYMENTS)
-    Fixture().legacy_occupant_down(invite_down)
-    invitations = Fixture()
+    early = Fixture()
+    early.query(INVITE_SEED)
+    early.race(EARLY_TABLE, EARLY_END, early_down, EARLY_ERROR)
+    Fixture().legacy_occupant_down(early_down, invite_down)
+    invitations = Fixture(early_down)
     invitations.query(INVITE_SEED)
     invitations.race(INVITE_TABLE, INVITE, invite_down, INVITE_ERROR)
     invitations.runtime_occupant()
-    Fixture(invite_down).blocked_return_down(return_down)
-    empty = Fixture(invite_down, return_down)
+    Fixture(early_down, invite_down).blocked_return_down(return_down)
+    empty = Fixture(early_down, invite_down, return_down)
     empty.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
     empty.empty_down(tick_down, INSTANTS, PAYMENTS, 0)
 
-    conflict = Fixture(invite_down, return_down)
+    conflict = Fixture(early_down, invite_down, return_down)
     conflict.query(SEED + REQUEST.format(created="NULL") + BANK.format(occurred="NULL", observed="NULL"))
     conflict.race("BankTransactionConflicts", CONFLICT, conflict_down,
                   "Cannot downgrade while bank transaction conflict evidence exists.")
     for value in (0, 9):
         for field in ("created", "occurred", "observed"):
-            db = Fixture(invite_down, return_down)
+            db = Fixture(early_down, invite_down, return_down)
             db.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
             db.query(SEED)
             ticks = dict(created="NULL", occurred="NULL", observed="NULL")
