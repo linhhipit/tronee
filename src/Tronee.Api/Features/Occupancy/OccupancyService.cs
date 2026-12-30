@@ -22,51 +22,52 @@ internal sealed class OccupancyService(ContractTransactions repository, TimeProv
 {
     public ValueTask<OccupancyInvitation?> InviteAsync(Guid contractId, Guid actor, Guid invitee, DateOnly moveIn,
         CancellationToken cancellationToken = default) =>
-        repository.TransactAsync<OccupancyInvitation?>(contractId, tx =>
+        repository.TransactLockedAsync<OccupancyInvitation?>(contractId, (tx, _) =>
         {
             var contract = tx.Contract;
             if (contract is null || !contract.IsCurrentParty(actor))
             {
-                return null;
+                return Task.FromResult<OccupancyInvitation?>(null);
             }
 
             var now = clock.GetUtcNow();
-            return CanLink(contract, invitee, moveIn, now)
-                ? contract.InviteOccupant(invitee, moveIn, actor, now) : null;
-        }, cancellationToken);
+            return Task.FromResult(CanLink(contract, invitee, moveIn, now)
+                ? contract.InviteOccupant(invitee, moveIn, actor, now) : null);
+        }, cancellationToken, requireMatchingDeadline: true);
 
     public ValueTask<ContractOccupant?> ConfirmAsync(Guid contractId, Guid invitationId, Guid actor,
         CancellationToken cancellationToken = default) =>
-        repository.TransactAsync<ContractOccupant?>(contractId, tx =>
+        repository.TransactLockedAsync<ContractOccupant?>(contractId, (tx, _) =>
         {
             var contract = tx.Contract;
             if (contract?.FindInvitation(invitationId) is not { } invitation || invitation.UserId != actor)
             {
-                return null;
+                return Task.FromResult<ContractOccupant?>(null);
             }
 
             if (contract.FindOccupant(invitationId) is { } existing)
             {
-                return existing;
+                return Task.FromResult<ContractOccupant?>(existing);
             }
 
             var now = clock.GetUtcNow();
-            return CanLink(contract, actor, invitation.MoveInDate, now)
-                ? contract.ConfirmOccupant(invitation, now) : null;
-        }, cancellationToken);
+            return Task.FromResult(CanLink(contract, actor, invitation.MoveInDate, now)
+                ? contract.ConfirmOccupant(invitation, now) : null);
+        }, cancellationToken, requireMatchingDeadline: true);
 
     public ValueTask<IReadOnlyList<ContractOccupant>> ListAsync(Guid contractId, Guid actor,
         CancellationToken cancellationToken = default) =>
-        repository.TransactAsync<IReadOnlyList<ContractOccupant>>(contractId,
-            tx =>
+        repository.TransactLockedAsync<IReadOnlyList<ContractOccupant>>(contractId,
+            (tx, _) =>
             {
                 if (tx.Contract is not { } contract)
-                    return [];
+                    return Task.FromResult<IReadOnlyList<ContractOccupant>>([]);
 
                 var all = contract.IsManager(actor) ||
                     (actor == contract.PrimaryTenantUserId && !contract.HasDueTransfer(clock.GetUtcNow()));
-                return contract.Occupants.Where(occupant => all || occupant.UserId == actor).ToArray();
-            }, cancellationToken, unavailable: []);
+                return Task.FromResult<IReadOnlyList<ContractOccupant>>(
+                    contract.Occupants.Where(occupant => all || occupant.UserId == actor).ToArray());
+            }, cancellationToken, unavailable: [], requireMatchingDeadline: true, saveContract: false);
 
     private static bool CanLink(RentalContract contract, Guid user, DateOnly moveIn, DateTimeOffset now) =>
         contract.IsOperational && RentalContract.LocalDate(now) < contract.Terms.EndDate &&
