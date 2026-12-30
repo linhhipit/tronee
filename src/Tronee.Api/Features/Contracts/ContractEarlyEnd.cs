@@ -103,16 +103,18 @@ internal sealed class ContractEarlyEndService(ContractTransactions transactions,
         ExecuteAsync(contractId, contract => contract.ProposeEarlyEnd(actor, terms, clock.GetUtcNow()), token);
 
     internal ValueTask<EarlyEndResult> GetAsync(Guid contractId, Guid actor, Guid id, CancellationToken token = default) =>
-        ExecuteAsync(contractId, contract => contract.ReadEarlyEnd(actor, id), token);
+        ExecuteAsync(contractId, contract => contract.ReadEarlyEnd(actor, id), token, save: false);
 
     internal ValueTask<EarlyEndResult> DecideAsync(Guid contractId, Guid actor, Guid id, bool confirm,
         CancellationToken token = default) =>
         ExecuteAsync(contractId, contract => contract.DecideEarlyEnd(actor, id, confirm, clock.GetUtcNow()), token);
 
     private ValueTask<EarlyEndResult> ExecuteAsync(Guid contractId, Func<RentalContract, EarlyEndResult> action,
-        CancellationToken token)
+        CancellationToken token, bool save = true)
     {
         var missing = new EarlyEndResult(EarlyEndOutcome.Unavailable);
-        return transactions.TransactAsync(contractId, tx => tx.Contract is { } contract ? action(contract) : missing, token, missing);
+        return transactions.TransactLockedAsync(contractId,
+            (tx, _) => Task.FromResult(tx.Contract is { } contract ? action(contract) : missing),
+            token, missing, requireMatchingDeadline: true, saveContract: save);
     }
 }

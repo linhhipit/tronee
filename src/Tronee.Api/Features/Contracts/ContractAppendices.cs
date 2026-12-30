@@ -118,6 +118,10 @@ internal sealed class ContractAppendix(Guid id, Guid landlord, Guid tenant, Date
     internal DateOnly? SignedOn => signatures.Count == RequiredSigners.Count
         ? RentalContract.LocalDate(signatures.Max(signature => signature.SignedAt)) : null;
 
+    internal bool CanSignOn(DateOnly day, DateOnly contractEnd) => day <= EffectiveDate && day < contractEnd;
+
+    internal bool SignedInTime(DateOnly contractEnd) => SignedOn is { } day && CanSignOn(day, contractEnd);
+
     internal void Restore(AppendixStatus status, AppendixSigning? signing, IEnumerable<ContractSignature> stored,
         SigningDocument? final)
     {
@@ -243,7 +247,7 @@ public sealed partial class RentalContract
         var earliest = SignedFrom;
         foreach (var appendix in applied)
         {
-            earliest = RestoreEarlyEnds(agreements[termsHistory.Count], appendix.Id, earliest);
+            earliest = RestoreEarlyEnds(agreements[termsHistory.Count], appendix, earliest);
             if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix))
                 throw new ContractHistoryMismatchException();
             var appliedFrom = AppliedFrom(appendix);
@@ -359,7 +363,7 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
             var now = Clock.GetUtcNow();
             var today = RentalContract.LocalDate(now);
             if (!contract.IsOperational || !appendix.IsReleased || appendix.PartyFor(actor) is not { } party) return null;
-            if (today <= appendix.EffectiveDate && today < contract.Terms.EndDate)
+            if (appendix.CanSignOn(today, contract.Terms.EndDate))
             {
                 appendix.Sign(actor, party, now, documents);
             }
@@ -400,7 +404,7 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         {
             var merged = appendix.MergeInto(contract.Terms);
             if (!contract.IsOperational || contract.HasLaterAppliedTerms(appendix.EffectiveDate) || !appendix.Matches(contract.Terms, contract.PrimaryTenantUserId) ||
-                appendix.SignedOn >= contract.Terms.EndDate ||
+                !appendix.SignedInTime(contract.Terms.EndDate) ||
                 await FindObstacleAsync(tx.Rental, contract, contract.Terms, merged, contract.PrimaryTenantUserId,
                     appendix.EffectiveDate, appendix.Changes, [], cancellationToken) is not null ||
                 !contract.TryChangeOccupants(appendix.EffectiveDate, merged.OccupantCount,

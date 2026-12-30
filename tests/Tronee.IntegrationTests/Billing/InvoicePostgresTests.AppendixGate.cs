@@ -83,6 +83,19 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal(invoice, Assert.Single(await test.RowsAsync<InvoiceRow>()));
         Assert.Equal(contract, Assert.Single(await test.RowsAsync<RentalContractRow>()));
         await AssertBlockedAsync();
+
+        // A missing signature also returns 409. Prove that a valid rules-only change can be loaded
+        // and an existing edit discarded before checking that the next edit is blocked.
+        test.Rentals.Clock.Now = before;
+        var existing = await BeginEditAsync(test, path);
+        var rules = Assert.Single(await test.RowsAsync<ContractAppendixRow>());
+        await RecordSignedChangeAsync(test, rules.Id);
+        test.Rentals.Clock.Now = due;
+        await SetAppendixAsync(test, AppendixStatus.Applied);
+        Assert.Equal(existing, await BeginEditAsync(test, path));
+        await WriteAsync(test, DiscardPath(path, existing), null, HttpStatusCode.OK);
+        await AssertBlockedAsync();
+        Assert.Equal(contract, Assert.Single(await test.RowsAsync<RentalContractRow>()));
     }
 
     [FixtureFact(OptIn)]
@@ -122,7 +135,7 @@ public sealed partial class InvoicePostgresTests
         var editing = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.NotNull(editing.EditingStartedAt);
         Assert.Equal(invoice with { EditingStartedAt = editing.EditingStartedAt }, editing);
-        await RecordSignedRentChangeAsync(test, appendixId);
+        await RecordSignedChangeAsync(test, appendixId);
         test.Rentals.Clock.Now = test.Rentals.Clock.Now.AddSeconds(1);
         await SetAppendixAsync(test, AppendixStatus.Applied);
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 4500000 """);
@@ -148,8 +161,8 @@ public sealed partial class InvoicePostgresTests
         await AssertStateAsync(invoice);
     }
 
-    // Keep the original contract session independent of the evidence for its rent increase.
-    private static Task<int> RecordSignedRentChangeAsync(InvoiceTest test, Guid appendixId) =>
+    // Keep the original contract session independent of the evidence for its appendix.
+    private static Task<int> RecordSignedChangeAsync(InvoiceTest test, Guid appendixId) =>
         test.Rentals.QueryAsync(async db =>
         {
             var appendix = await db.Set<ContractAppendixRow>().SingleAsync(row =>

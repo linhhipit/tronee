@@ -7,7 +7,9 @@ public sealed partial class RentalContract
     private bool HasOriginalSignatures()
     {
         if (Status is RentalContractStatus.Preparing or RentalContractStatus.PendingSignatures or RentalContractStatus.SigningExpired ||
-            Session is not { Stage: SigningStage.Completed, FinalDocument: not null } signing ||
+            Session is not { Stage: SigningStage.Completed, FinalDocument: { } final } signing ||
+            !signing.Original.IsValid() || !final.IsValid() ||
+            final.Id == signing.Original.Id || final.ObjectKey == signing.Original.ObjectKey ||
             signing.Signatures.Count != 2 || signing.Signatures.Any(x => !signing.IsInSigningWindow(x.SignedAt)))
             return false;
         return signing.Signatures.Any(x => x.Party == SignerParty.Tenant && x.SignerUserId == Source.TenantUserId) &&
@@ -46,7 +48,7 @@ public sealed partial class RentalContract
             appendix.Signing is { } signing && signing.Original.IsValid() && signing.OpenedAt >= appendix.CreatedAt &&
             appendix.FinalDocument is { } final && final.IsValid() &&
             final.Id != signing.Original.Id && final.ObjectKey != signing.Original.ObjectKey &&
-            appendix.SignedOn is { } signed && signed < end &&
+            appendix.SignedInTime(end) &&
             appendix.RequiredSigners.All(signer => appendix.Signatures.Any(signature =>
                 signature.SignerUserId == signer.UserId && signature.Party == signer.Party &&
                 signature.SignedAt >= signing.OpenedAt));
@@ -54,7 +56,7 @@ public sealed partial class RentalContract
 
     // A proposal belongs to the terms and parties in force after exactly AppliedCount changes.
     // Rebuild that snapshot before comparing the final terms with the stored contract row.
-    private DateTimeOffset RestoreEarlyEnds(IEnumerable<EarlyEndAgreement> history, Guid? nextAppendixId,
+    private DateTimeOffset RestoreEarlyEnds(IEnumerable<EarlyEndAgreement> history, ContractAppendix? nextAppendix,
         DateTimeOffset earliest)
     {
         EarlyEndAgreement? agreed = null;
@@ -70,7 +72,8 @@ public sealed partial class RentalContract
                 !PropertySubmission.IsText(proposal.PaymentPlan, 1000) ||
                 !PropertySubmission.IsText(proposal.DepositPlan, 1000) ||
                 LocalDate(entry.ProposedAt) < Terms.StartDate || LocalDate(entry.ProposedAt) >= proposal.EndDate ||
-                proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, nextAppendixId) ||
+                proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, nextAppendix?.Id) ||
+                !AllowedAtConfirmation(entry, nextAppendix) ||
                 !earlyEnds.TryAdd(proposal.ProposalId, entry))
                 throw new ContractHistoryMismatchException();
 
@@ -88,6 +91,18 @@ public sealed partial class RentalContract
             throw new ContractHistoryMismatchException();
         Terms = Terms with { EndDate = agreed.Proposal.EndDate };
         return earliest;
+    }
+
+    private bool AllowedAtConfirmation(EarlyEndAgreement entry, ContractAppendix? nextAppendix)
+    {
+        // Declining is still allowed after a new obstacle. Check only the proposal and affirmative decisions.
+        var last = entry.ProposedAt;
+        if (entry.LandlordConfirmedAt is { } owner && owner > last) last = owner;
+        if (entry.TenantConfirmedAt is { } tenant && tenant > last) last = tenant;
+
+        // Two actions can share a timestamp. Only an earlier obstacle proves the decision was impossible.
+        return !(nextAppendix?.CreatedAt < last) &&
+            !occupants.Any(x => x.CreatedAt < last && x.MoveInDate >= entry.Proposal.EndDate);
     }
 
     private static bool ValidDecisions(EarlyEndAgreement entry, Guid? nextAppendixId)
