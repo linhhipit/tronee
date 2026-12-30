@@ -4,6 +4,7 @@ using System.Text.Json;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
+using Tronee.Api.Features.Occupancy;
 using Tronee.IntegrationTests.Rentals;
 
 namespace Tronee.IntegrationTests.Contracts;
@@ -83,6 +84,8 @@ public sealed partial class ContractPostgresTests
         var retained = await InviteAsync(Landlords, owner, test.Landlord.Id, start.AddDays(4));
         var token = await fixture.LoginAtAsync(recipient, test.Clock.Now);
         var hint = await CheckAvailableAsync(old);
+        var invitations = await test.RowsAsync<OccupancyInvitationRow>();
+        Assert.Equal(2, invitations.Count);
 
         await ApplyTransferAsync(test.Tenant, incoming, start.AddDays(1));
         await ApplyTransferAsync(incoming, test.Tenant, start.AddDays(2));
@@ -95,12 +98,43 @@ public sealed partial class ContractPostgresTests
             token, HttpStatusCode.NotFound, unavailable);
         await SendInvitationRequestAsync(client, $"/api/notifications/{old.Id}/confirm-opened",
             token, HttpStatusCode.NotFound, unavailable, new { hint });
+        Assert.Equal("contract_not_found", Text(await ConfirmAsync(old, HttpStatusCode.NotFound), "code"));
+        Assert.Empty(await test.RowsAsync<ContractOccupant>());
+        Assert.Equivalent(invitations, await test.RowsAsync<OccupancyInvitationRow>(), strict: true);
+        var unchanged = await test.RowsAsync<NotificationRow>();
+        Assert.DoesNotContain(unchanged, row => row.Type == NotificationKind.OccupantChanged);
+        Assert.Null(Assert.Single(unchanged, row => row.Id == old.Id).ReadAt);
+        Assert.Null(Assert.Single(unchanged, row => row.Id == retained.Id).ReadAt);
+
         var ownerHint = await CheckAvailableAsync(retained);
         var opened = await SendInvitationRequestAsync(client, $"/api/notifications/{retained.Id}/confirm-opened",
             token, HttpStatusCode.OK, body: new { hint = ownerHint });
         var notices = await test.RowsAsync<NotificationRow>();
         Assert.Null(Assert.Single(notices, row => row.Id == old.Id).ReadAt);
         Assert.Equal(opened.GetProperty("readAt").GetDateTimeOffset(), Assert.Single(notices, row => row.Id == retained.Id).ReadAt);
+
+        var expected = new ContractOccupant(ownerHint.GetProperty("id").GetGuid(), test.Id, recipient.Id,
+            start.AddDays(4), null, test.Clock.Now);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var confirmed = await ConfirmAsync(retained, HttpStatusCode.OK);
+            Assert.Equal(expected.Id, confirmed.GetProperty("occupancyId").GetGuid());
+            Assert.Equal(expected, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+            var changed = Assert.Single(await test.RowsAsync<NotificationRow>(),
+                row => row.Type == NotificationKind.OccupantChanged);
+            Assert.Equal(expected.Id, changed.TargetId);
+            Assert.Equal(recipient.Id, changed.RecipientUserId);
+        }
+
+        async Task<JsonElement> ConfirmAsync(NotificationRow notice, HttpStatusCode status)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{Tenants}/occupancy-invitations/{notice.TargetId}/confirm");
+            request.Headers.Authorization = new("Bearer", token);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(status, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
 
         async Task<NotificationRow> InviteAsync(string path, string bearer, Guid issuer, DateOnly moveInDate)
         {
