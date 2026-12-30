@@ -14,7 +14,8 @@ namespace Tronee.IntegrationTests.Rentals;
 
 public sealed partial class SampleDepositCheckoutTests
 {
-    private static async Task IssueFirstInvoiceAsync(RentalPostgresFixture fixture, ObservedCheckout sample)
+    private static async Task IssueFirstInvoiceAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
+        LoopbackCredit? credit = null)
     {
         const string path = "/api/landlord/invoices";
         var contractId = sample.Key.DepositId;
@@ -103,16 +104,23 @@ public sealed partial class SampleDepositCheckoutTests
         // Only now use the independent HTTP flow in this fixture's own schema.
         await fixture.ExecuteTableAsync("Invoices", "DROP CONSTRAINT \"CK_Invoices_PaymentsClosed\"");
         var paidAt = instant.AddMinutes(1);
-        fixture.Clock.Now = paidAt;
-        var command = new { revision = 1 };
-        var cash = await PostAsync($"/{id}/sample-cash", command, HttpStatusCode.OK);
-        Assert.Equal(id, cash.GetProperty("invoiceId").GetGuid());
-        Assert.True(cash.GetProperty("sampleOnly").GetBoolean());
-        Assert.Equal(paidAt, cash.GetProperty("paidAt").GetDateTimeOffset());
-        Assert.Equal(rent, cash.GetProperty("total").GetDecimal());
-        fixture.Clock.Now = paidAt.AddSeconds(1);
-        var replay = await PostAsync($"/{id}/sample-cash", command, HttpStatusCode.OK);
-        Assert.Equal(cash.GetRawText(), replay.GetRawText());
+        if (credit is not null)
+        {
+            await credit.PayAsync(fixture, sample.Owner.Id, id, tenant, checked((long)rent), paidAt);
+        }
+        else
+        {
+            fixture.Clock.Now = paidAt;
+            var command = new { revision = 1 };
+            var cash = await PostAsync($"/{id}/sample-cash", command, HttpStatusCode.OK);
+            Assert.Equal(id, cash.GetProperty("invoiceId").GetGuid());
+            Assert.True(cash.GetProperty("sampleOnly").GetBoolean());
+            Assert.Equal(paidAt, cash.GetProperty("paidAt").GetDateTimeOffset());
+            Assert.Equal(rent, cash.GetProperty("total").GetDecimal());
+            fixture.Clock.Now = paidAt.AddSeconds(1);
+            var replay = await PostAsync($"/{id}/sample-cash", command, HttpStatusCode.OK);
+            Assert.Equal(cash.GetRawText(), replay.GetRawText());
+        }
         var results = await fixture.QueryAsync(db => db.Set<NotificationRow>().AsNoTracking()
             .Where(row => row.Type == NotificationKind.PaymentResult && row.TargetId == id).ToListAsync());
         Assert.Equal(2, results.Count);

@@ -279,6 +279,10 @@ public sealed partial class SampleDepositCheckoutTests
                 Assert.True(loopback && sampleCash);
                 RegisterSampleSigning(services);
                 payout.Register(services, fund);
+                services.AddSingleton(new SampleInvoiceAccount(Guid.NewGuid(), Guid.NewGuid()));
+                services.AddScoped<ISampleInvoiceQr, SampleInvoiceQr>();
+                services.AddScoped<SampleInvoiceObservation>();
+                services.AddScoped<SampleInvoiceSettlement>();
             }
             if (sampleCash)
             {

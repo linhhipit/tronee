@@ -155,10 +155,13 @@ Bộ thử lấy `total` từ GET của khách đứng tên, đối chiếu vớ
 - **Tiền mặt.** `RentPaymentSimulator.ConfirmCash` kiểm quyền chủ và số tiền VND. Biên nhận ghi `PaidAt` lúc chủ xác nhận. Gửi lại cùng `RequestId` và nội dung vẫn phải qua kiểm tra quyền và trả lại biên nhận cũ. Đổi số tiền với cùng mã gây xung đột. Gửi mã khác sau khi đã ghi nhận thì phải đối soát.
 - **Chuyển khoản mẫu.** Khách đứng tên yêu cầu QR mô phỏng. Khi báo có đã xác minh khớp đích nhận, phiên bản và số tiền, biên nhận ghi `PaidAt` theo giờ tiền vào. Phát lại báo có giữ nguyên biên nhận. Nếu chủ tiếp tục xác nhận tiền mặt, bộ mô phỏng trả `ReviewRequired` với lý do `CashAfterTransfer`, không tạo biên nhận thứ hai.
 
-Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Ngay sau hai kịch bản mô phỏng, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`. Bộ thử tiếp tục bằng [POST xác nhận tiền mặt mẫu](sample-cash.md) trong schema thử riêng. Chỉ sau khi POST này thành công, cả hai GET mới trả `Paid`.
+Biên nhận chỉ tồn tại trong từng bộ mô phỏng. Ngay sau hai kịch bản mô phỏng, PostgreSQL và cả hai GET vẫn trả `status=Unpaid`, `paidAt=null`.
 
-Tách biệt với mô phỏng trong bộ nhớ, [POST giữ chỗ cho yêu cầu QR mẫu](sample-invoice-qr.md) chỉ mở trên `TestServer` trong `Testing` khi đăng ký `ISampleInvoiceQr` qua DI.
-Sổ PostgreSQL thử ghi `Reserved` cho yêu cầu của khách đứng tên. Thao tác này không tạo mã QR, không thu tiền và không chuyển hóa đơn sang `Paid`.
+[POST giữ chỗ cho yêu cầu QR mẫu](sample-invoice-qr.md) chỉ mở trong `Testing` khi đăng ký `ISampleInvoiceQr` qua DI. Bộ thử dùng `TestServer` hoặc Kestrel trên địa chỉ loopback với dữ liệu giả và schema PostgreSQL riêng.
+
+Trong ca Kestrel loopback, khách đứng tên gửi `POST sample-qr` hai lần cho cùng phiên bản hóa đơn kỳ đầu. Cả hai lần đều trả `Reserved` với cùng `paymentRequestId`. Thao tác này không tạo mã QR, không thu tiền và không chuyển hóa đơn sang `Paid`.
+
+Bộ thử [xác minh nội bộ một khoản chuyển mẫu](sample-invoice-transfer.md) cho đúng hóa đơn kỳ đầu. Khi báo có còn là `Candidate`, hóa đơn vẫn là `Unpaid`. Sau khi xác minh khớp và lưu thành công, cả hai GET trả `Paid` với `paidAt` là thời điểm ghi có. Các kỳ sau dùng [POST xác nhận tiền mặt mẫu](sample-cash.md).
 
 ## Sửa, bỏ sửa và hủy
 

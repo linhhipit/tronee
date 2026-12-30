@@ -55,7 +55,9 @@ Ca `SampleCheckoutAndSignaturesShareOneLoopbackHost` dùng một máy chủ Kest
 ### Sau khi ký trên cùng máy chủ Kestrel
 
 1. Fixture chỉnh đồng hồ thử và chạy cập nhật vòng đời nội bộ. Một giây trước 00:00 ngày `startDate` theo giờ Việt Nam (UTC+07), hợp đồng phải còn `Signed`. Đúng 00:00, hợp đồng phải chuyển sang `Active`.
-2. Chủ phát hành từng hóa đơn từ kỳ đầu đến kỳ cuối và [xác nhận thu tiền mặt mẫu](sample-cash.md) qua HTTP theo phiên bản hóa đơn. Chủ và người thuê đọc lại hóa đơn theo vai để kiểm tra `Paid`. Kỳ cuối chỉ được phát hành từ 00:00 ngày `endDate` theo giờ Việt Nam.
+2. Chủ phát hành từng hóa đơn qua HTTP. Kỳ cuối chỉ được phát hành từ 00:00 ngày `endDate` theo giờ Việt Nam. Chủ và người thuê đọc lại từng hóa đơn theo vai để kiểm tra `Paid`.
+   - **Kỳ đầu** — Người thuê gửi hai lần `POST /api/invoices/{id}/sample-qr` với cùng `revision`. Cả hai lần [giữ chỗ QR mẫu](sample-invoice-qr.md) đều trả `Reserved` với cùng `paymentRequestId`. Fixture ghi nhận báo có mẫu ở mức `Candidate`. Hóa đơn vẫn là `Unpaid`, `paidAt` vẫn là `null`. Chỉ sau khi [xác minh khớp và chốt chuyển khoản mẫu](sample-invoice-transfer.md) thành công, hóa đơn mới chuyển sang `Paid` với `paidAt` là thời điểm ghi có. Fixture thực hiện các bước từ báo có đến chốt qua dịch vụ nội bộ, không qua HTTP.
+   - **Các kỳ sau** — Chủ [xác nhận thu tiền mặt mẫu](sample-cash.md) qua HTTP theo phiên bản của từng hóa đơn đến hết kỳ cuối.
 3. Khi hợp đồng ở `AwaitingHandover`, chủ gọi [POST ghi nhận trả phòng mẫu](sample-return.md) rồi gửi lại cùng `evidenceReference`. Lần phát lại phải trả đúng `returnedAt` của lần đầu.
 4. Chủ gọi `GET /api/landlord/contracts/{id}`, người thuê gọi `GET /api/contracts/{id}`. Cả hai phải thấy cùng `returnedAt` như trong POST và `status` là `AwaitingHandover`. Fixture kiểm tra cọc vẫn ở `Held` trong schema thử.
 5. Chủ gửi [đề xuất chia cọc](sample-deposit-proposals.md) bản 1 qua HTTP, dành 3.000.000 đồng cho chủ và 5.000.000 đồng cho người thuê. Người thuê [xác nhận](sample-deposit-confirmations.md) trước, sau đó chủ xác nhận cùng bản bằng token của mình.

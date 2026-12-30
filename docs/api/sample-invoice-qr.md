@@ -2,7 +2,7 @@
 
 `POST /api/invoices/{id:guid}/sample-qr`
 
-Route chỉ có trên `TestServer` trong môi trường `Testing` khi bộ kiểm thử cung cấp `ISampleInvoiceQr`. Chỉ dùng dữ liệu giả. Thao tác này chỉ giữ chỗ trong sổ mẫu, không tạo ảnh QR, không thu tiền và không chuyển hóa đơn sang `Paid`.
+Máy chủ chỉ đăng ký route trong môi trường `Testing` khi bộ kiểm thử đăng ký `ISampleInvoiceQr` qua DI. Ngoài `Testing`, route luôn ẩn kể cả khi có dịch vụ này. Chỉ dùng dữ liệu giả. Thao tác này chỉ giữ chỗ trong sổ mẫu, không tạo ảnh QR, không thu tiền và không chuyển hóa đơn sang `Paid`.
 
 ## Yêu cầu
 
@@ -34,6 +34,12 @@ Khi giữ chỗ thành công, HTTP 200 trả đúng sáu trường. Ví dụ v�
 Nếu mất phản hồi, khách đứng tên gửi lại đúng mã hóa đơn và phiên bản đã giữ chỗ. Máy chủ trả HTTP 200 với cùng `paymentRequestId`, không tạo thêm yêu cầu. Trong thời gian giữ chỗ, máy chủ chặn sửa hóa đơn, hủy hóa đơn và [xác nhận thu tiền mặt mẫu](sample-cash.md).
 
 Trong [ca chuyển khoản mẫu](sample-invoice-transfer.md), báo có ở mức `Candidate` chưa được xác minh và không có giá trị biên nhận. Hóa đơn vẫn là `Unpaid` và `paidAt` vẫn là `null`. Khi xác minh khớp và lưu thành công, hóa đơn chuyển sang `Paid`. `PaidAt` ghi thời điểm ghi có, còn thông báo `PaymentResult` ghi thời điểm xác minh, có thể muộn hơn.
+
+## Phạm vi kiểm thử trên Kestrel loopback
+
+Trong ca [SampleCheckoutAndSignaturesShareOneLoopbackHost](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.LoopbackSigning.cs), dùng cùng máy chủ Kestrel `Testing` tại `127.0.0.1` trên cổng tạm từ bước mở cọc và ký mẫu. Với hóa đơn kỳ đầu, khách đứng tên (`Tenant`) phải gửi hai lần `POST /api/invoices/{id}/sample-qr` qua HTTP đã xác thực với cùng `id` và `revision`. Cả hai lần phải trả HTTP 200, trạng thái `Reserved` và cùng `paymentRequestId`.
+
+Bộ kiểm thử [chốt khoản chuyển mẫu nội bộ sau khi xác minh](sample-invoice-transfer.md). Chủ xác nhận [tiền mặt mẫu](sample-cash.md) cho các kỳ sau. Ca kiểm tra chuyển khoản trên `TestServer` chạy riêng.
 
 ## Lỗi
 
