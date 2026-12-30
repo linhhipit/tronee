@@ -16,14 +16,33 @@ public sealed partial class RentalContract
             return null;
 
         var invitation = invitations.Find(x => x.UserId == user && x.MoveInDate == moveIn);
-        if (invitation is null)
-        {
-            invitation = new(Guid.NewGuid(), user, moveIn, RentalRequestId, issuer, now);
-            invitations.Add(invitation);
-        }
+        if (invitation is not null)
+            return IsCurrentInvitationIssuer(invitation) ? invitation : null;
 
-        // A repeated request must not claim success on behalf of a former party.
-        return IsCurrentParty(invitation.IssuerId) ? invitation : null;
+        invitation = new(Guid.NewGuid(), user, moveIn, RentalRequestId, issuer, now);
+        if (!IsCurrentInvitationIssuer(invitation))
+            return null;
+
+        invitations.Add(invitation);
+        return invitation;
+    }
+
+    internal bool IsCurrentInvitationIssuer(OccupancyInvitation invite)
+    {
+        if (IsManager(invite.IssuerId))
+            return true;
+
+        // At PostgreSQL precision a tie cannot prove the invitation followed the departure.
+        var created = invite.CreatedAt.UtcTicks / TimeSpan.TicksPerMicrosecond;
+        return invite.IssuerId == PrimaryTenantUserId && !appendices.Any(x =>
+            x.Status == AppendixStatus.Applied && x.Changes.Transfer is not null &&
+            x.BeforeTenant == invite.IssuerId && TransferStart(x).UtcTicks / TimeSpan.TicksPerMicrosecond >= created);
+    }
+
+    private static DateTimeOffset TransferStart(ContractAppendix appendix)
+    {
+        var effective = new DateTimeOffset(appendix.EffectiveDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        return appendix.Signatures.Select(x => x.SignedAt).Append(effective).Max();
     }
 
     internal OccupancyInvitation? FindInvitation(Guid id) => invitations.Find(x => x.Id == id);
@@ -38,7 +57,7 @@ public sealed partial class RentalContract
 
     internal ContractOccupant? ConfirmOccupant(OccupancyInvitation invite, DateTimeOffset now)
     {
-        if (!IsCurrentParty(invite.IssuerId) || HasDueTransfer(now))
+        if (!IsCurrentInvitationIssuer(invite) || HasDueTransfer(now))
             return null;
 
         var related = occupants.Where(x => x.Overlaps(invite.MoveInDate, Terms.EndDate)).ToArray();

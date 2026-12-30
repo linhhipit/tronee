@@ -55,4 +55,40 @@ public sealed partial class ContractLifecycleTests
             Assert.Empty(occupants);
         }
     }
+
+    [Fact]
+    public async Task Returning_primary_tenant_cannot_replay_or_revive_an_invitation_from_before_both_transfers()
+    {
+        var f = new ContractFixture();
+        await Activate(f);
+        var occupancy = new OccupancyService(f.Transactions, f.Clock);
+        var appendices = Appendices(f);
+        var moveIn = new DateOnly(2027, 1, 6);
+        var tenantInvite = Assert.IsType<OccupancyInvitation>(
+            await occupancy.InviteAsync(f.Id, f.Tenant, Guid.NewGuid(), moveIn));
+        var landlordInvite = Assert.IsType<OccupancyInvitation>(
+            await occupancy.InviteAsync(f.Id, f.Landlord, Guid.NewGuid(), moveIn));
+
+        var deposit = new TenantTransferDeposit(0, f.Input.DepositAmount, 0);
+        await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 1, 4), deposit);
+        Assert.Equal(f.Other, f.Contract!.PrimaryTenantUserId);
+        await ApplyDepositTransfer(f, appendices, f.Other, f.Tenant, new(2027, 1, 5), deposit);
+        Assert.Equal(f.Tenant, f.Contract!.PrimaryTenantUserId);
+
+        Assert.Null(await occupancy.InviteAsync(f.Id, f.Tenant, tenantInvite.UserId, moveIn));
+        Assert.Null(await occupancy.ConfirmAsync(f.Id, tenantInvite.Id, tenantInvite.UserId));
+        Assert.Equal(tenantInvite, f.Contract!.FindInvitation(tenantInvite.Id));
+        Assert.Empty(await occupancy.ListAsync(f.Id, f.Landlord));
+
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        var newInvite = Assert.IsType<OccupancyInvitation>(
+            await occupancy.InviteAsync(f.Id, f.Tenant, Guid.NewGuid(), moveIn));
+        Assert.Equal(f.Tenant, newInvite.IssuerId);
+        Assert.Equal(newInvite, await occupancy.InviteAsync(f.Id, f.Tenant, newInvite.UserId, moveIn));
+
+        var stay = Assert.IsType<ContractOccupant>(
+            await occupancy.ConfirmAsync(f.Id, landlordInvite.Id, landlordInvite.UserId));
+        Assert.Equal(landlordInvite.Id, stay.Id);
+        Assert.Equal(stay, Assert.Single(await occupancy.ListAsync(f.Id, f.Landlord)));
+    }
 }
