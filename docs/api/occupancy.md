@@ -18,6 +18,10 @@ Từ 00 giờ ngày kết thúc theo giờ Việt Nam, hệ thống từ chối 
 
 Theo [APPX-03](../business-flow.md#6-hợp-đồng-chữ-ký-phụ-lục-và-cư-trú), nếu giá trị cũ không còn khớp, hệ thống bỏ qua toàn bộ phụ lục khi dự phóng và tiếp tục xét các bản sau. Ví dụ, bản đầu đổi giá thuê từ 3 lên 4 triệu đồng. Bản thứ hai cũng lấy giá cũ 3 triệu để đổi lên 5 triệu và giảm từ hai người xuống một. Vì giá đã là 4 triệu, cả hai thay đổi của bản thứ hai đều bị bỏ qua. Nếu bản thứ ba chỉ giảm từ hai người xuống một, hệ thống vẫn từ chối khoảng ở mới trùng với thời gian áp dụng giới hạn một người.
 
+Hệ thống dự phóng hai lịch cư trú, một lịch không có người mới và một lịch có thêm người mới. Nếu phụ lục đã xung đột ở lịch thứ nhất, hệ thống bỏ qua bản đó ở cả hai lịch và vẫn xét các giới hạn hợp lệ về sau. Nếu phụ lục hợp lệ ở lịch thứ nhất nhưng thêm người mới khiến phụ lục không thể áp dụng, hệ thống từ chối xác nhận. Phép so sánh này không kiểm tra chính sách tài chính hay các điều kiện khác ngoài miền cư trú.
+
+Ví dụ, hợp đồng cho phép 4 người, hiện có người thuê chính, B và C. Hai phụ lục đã ký giảm giới hạn xuống 3 người từ 01/04 rồi 2 người từ 15/04. Cả hai cùng chỉ định kết thúc một khoảng ở của C. Ngày 31/03, D vẫn có thể xác nhận vào ở mà không làm đóng sớm khoảng ở của C. Khi áp dụng bản đầu ngày 01/04, hệ thống mới đóng khoảng đó. Đến 15/04, bản sau chuyển sang `Conflict` vì khoảng ở của C đã đóng. Hợp đồng vẫn cho phép 3 người.
+
 Phụ lục `AwaitingDocument` còn chờ tệp cuối nên chưa hoàn tất và chưa giữ chỗ. Sau khi có tệp cuối và phụ lục chuyển sang `Signed`, hệ thống kiểm tra lại các khoảng ở lúc áp dụng. Nếu khoảng ở vừa xác nhận khiến số người vượt giới hạn mới, phụ lục chuyển sang `Conflict`.
 
 ## Quyền tài chính
