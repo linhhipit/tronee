@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
@@ -7,6 +8,7 @@ using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
+using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Features.WorkItems;
 
 namespace Tronee.IntegrationTests.Billing;
@@ -208,6 +210,9 @@ public sealed partial class InvoicePostgresTests
     {
         var contract = Assert.Single(await test.RowsAsync<RentalContractRow>());
         Assert.Equal(RentalContractStatus.Active, contract.Status);
+        var request = Assert.Single(await test.RowsAsync<RentalRequestRow>(), row => row.Id == test.Contract);
+        var previousRules = Assert.IsType<string>(request.RulesTextSnapshot);
+        Assert.NotEqual("Giữ yên tĩnh", previousRules);
         // Only the fixture's private schema can hold these synthetic snapshots. Billing terms stay unchanged.
         await test.Rentals.ExecuteTableAsync("ContractAppendices", "DROP CONSTRAINT \"CK_ContractAppendices_SigningClosed\"");
         await test.Rentals.QueryAsync(db =>
@@ -228,6 +233,7 @@ public sealed partial class InvoicePostgresTests
                 Id = Guid.NewGuid(),
                 ContractAppendixId = id,
                 ChangeKey = AppendixChangeKey.Rules,
+                OldValue = JsonSerializer.Serialize(previousRules, JsonSerializerOptions.Web),
                 NewValue = "\"Giữ yên tĩnh\""
             });
             return db.SaveChangesAsync();
