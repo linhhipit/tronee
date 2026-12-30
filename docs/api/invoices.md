@@ -138,6 +138,25 @@ Ví dụ phản hồi 200 khi đủ dữ liệu, đã lược mảng dòng tiề
 
 Nếu mất phản hồi, giữ nguyên ID, chuỗi chỉ số và thứ tự điều chỉnh khi gửi lại. Lần phát hành thành công trả 201 với `Location: /api/landlord/invoices/8ac069cc-f3e2-4477-a1ea-59c7b59571ec`. Gửi lại cùng lệnh trả 200 và chi tiết **hiện tại** của hóa đơn, kể cả khi đã sửa hoặc hủy. Cùng ID mà đổi nội dung gây `invoice_request_conflict`. Muốn thay hóa đơn đã hủy, xem trước lại và dùng ID mới nếu đủ điều kiện.
 
+### Đối chiếu kỳ cuối khi bàn giao
+
+Web hiển thị `items[].amount`, `total` và `status` từ JSON chi tiết. `Missing` và `ValidZero` là kết quả đối chiếu nội bộ, không xuất hiện trong `status`.
+
+Kỳ cuối là tháng chứa ngày thuê cuối cùng. Hệ thống bỏ qua hóa đơn `Cancelled`. Với mỗi hóa đơn còn hiệu lực, kể cả hóa đơn thay thế, hệ thống chỉ dùng các dòng của `revision` hiện tại. Mỗi người trả phải có hóa đơn riêng khớp với đoạn thuê trong hợp đồng. Hóa đơn phải có đúng một dòng tiền thuê khớp cả hai mốc của đoạn thuê và giá tháng. Mọi dòng đều phải nằm trong đoạn thuê.
+
+Chỉ ở kỳ cuối, bước bàn giao mới tính lại số tiền từng dòng và kiểm tra phân bổ. Tiền thuê bằng giá tháng × số ngày thuê thực tế ÷ số ngày trong tháng. Hệ thống cộng các dòng chưa làm tròn, làm tròn tổng một lần đến đồng gần nhất (đúng nửa đồng thì làm tròn ra xa 0). Để phân bổ tổng này, hệ thống lấy số tiền từng dòng làm tròn xuống đến đồng rồi cộng lần lượt một đồng cho các dòng có phần dư lớn nhất. Khoản giảm (`Deduction`) mang dấu âm, nên −10,20 VND làm tròn xuống thành −11 và phần dư 0,80.
+
+Khi phần dư bằng nhau, tiền thuê được ưu tiên trước dịch vụ, rồi đến điều chỉnh (phụ thu hoặc khoản giảm). Dữ liệu đối chiếu thiếu khóa gốc để kiểm tra thứ tự giữa các dòng cùng nhóm có cùng phần dư.
+
+**Phí theo người-tháng.** Với dịch vụ tính theo tháng (`month`), số lượng bằng số ngày tính phí chia cho số ngày trong tháng. Với phí theo người-tháng (`person-month`), nhân tỷ lệ này với số người theo điều khoản hợp đồng có hiệu lực trong đoạn tính phí. Dịch vụ dùng đồng hồ lấy chỉ số cuối trừ chỉ số đầu.
+
+Ví dụ, điều khoản quy định hai người trong 14 ngày của tháng 4. Với đơn giá 30.000 VND/người-tháng, dòng phí ghi `quantity` là `"0.9333333333"`. Thành tiền tính theo tỷ lệ chính xác 30.000 × 2 × 14/30 = 28.000 VND. Nếu dòng phí chỉ tính một người, 30.000 × 1 × 14/30 = 14.000 VND vẫn đúng về số học nhưng sai số người theo điều khoản. Kết quả đối chiếu là `Missing` vì thiếu bằng chứng hợp lệ cho đoạn thuê đó.
+
+**Ví dụ tháng 4.** Tiền thuê 3.000.000 × 14/30 = 1.400.000 VND. Điện 1 kWh giá 10,50 VND và phụ thu 20,50 VND cùng dư 0,50. Dù đọc phụ thu trước, hệ thống vẫn phân bổ 11 VND cho điện và 20 VND cho phụ thu. Nếu ghi 10 và 21 VND thì tổng vẫn là 1.400.031 VND, nhưng mỗi dòng lệch một đồng.
+
+- `Missing` nghĩa là thiếu căn cứ hợp lệ để xác nhận nghĩa vụ, kể cả khi hóa đơn tồn tại nhưng phân bổ sai như trên. Kết quả cho đoạn thuê đó có tham chiếu bằng chứng rỗng.
+- `ValidZero` cần hóa đơn hợp lệ có `status` là `NoPaymentRequired`, `paidAt=null` và tổng hiển thị bằng 0. Ví dụ, riêng tiền thuê 1.400.000 VND và khoản giảm −1.400.000 VND bù hết cho nhau. Nếu giảm thêm 0,01 VND, tổng chính xác âm nên kết quả là `Missing` dù làm tròn thành 0.
+
 ## Kỳ đầu từ hợp đồng ký mẫu
 
 Trong `Testing`, sau khi hai bên [ký mẫu](sample-signing.md), chờ phiên ký chuyển sang `Completed`. [Xác nhận cọc](sample-deposit-confirmation.md) và đối soát bản ký cuối là việc nội bộ. Chỉ bộ thử chỉnh đồng hồ và gọi xử lý vòng đời hợp đồng. Web không có API cho các bước này.
