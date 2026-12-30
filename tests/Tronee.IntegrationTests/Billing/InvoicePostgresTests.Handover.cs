@@ -94,6 +94,8 @@ public sealed partial class InvoicePostgresTests
                 SET "Details" = "Details" || jsonb_build_object('quantity', {after.Quantity}, 'unitPrice', {after.UnitPrice})
                 WHERE "InvoiceId" = {id} AND "Revision" = 2 AND "Id" = {waste.Id} AND "Amount" = {waste.Amount}
                   AND "Details" ->> 'quantity' = {before.Quantity} AND "Details" ->> 'unitPrice' = {before.UnitPrice}
+                  AND length(current_schema) = 39 AND current_schema ~ '^rental_[0-9a-f]+$'
+                  AND current_setting('search_path') = current_schema::text
                 """));
 
         Task<int> ReallocateAsync(decimal before, decimal after) => test.Rentals.QueryAsync(db =>
