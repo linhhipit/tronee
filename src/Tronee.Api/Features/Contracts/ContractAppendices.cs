@@ -249,10 +249,10 @@ public sealed partial class RentalContract
         {
             var entries = agreements[index];
             earliest = RestoreEarlyEnds(entries, applied, earliest);
-            if (agreements.Count != 0)
-                OrderSameDayChanges(applied, index, entries);
+            if (agreements.Count != 0 && (index == 0 || applied[index - 1].EffectiveDate != applied[index].EffectiveDate))
+                OrderSameDayChanges(applied, index, agreements, earliest);
             var appendix = applied[index];
-            if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix))
+            if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix, Terms))
                 throw new ContractHistoryMismatchException();
             var appliedFrom = AppliedFrom(appendix);
             if (HasEarlyEndHistory && appendix.Changes.EndDate.HasValue &&

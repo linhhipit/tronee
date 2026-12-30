@@ -1,3 +1,4 @@
+using System.Numerics;
 using Tronee.Api.Features.Property;
 
 namespace Tronee.Api.Features.Contracts;
@@ -39,11 +40,11 @@ public sealed partial class RentalContract
             LatestDecision(entry) <= now) &&
         Appendices.All(appendix => appendix.Status != AppendixStatus.Applied || AppliedFrom(appendix) <= now);
 
-    private bool ValidAppliedAppendix(ContractAppendix appendix)
+    private bool ValidAppliedAppendix(ContractAppendix appendix, ContractTerms terms)
     {
-        var end = Terms.EndDate;
+        var end = terms.EndDate;
         return appendix.CreatedBy == Source.LandlordUserId && appendix.Id != Guid.Empty &&
-            appendix.EffectiveDate >= Terms.StartDate && appendix.EffectiveDate <= end &&
+            appendix.EffectiveDate >= terms.StartDate && appendix.EffectiveDate <= end &&
             (appendix.Changes.EndDate is { } extension ? extension > end : appendix.EffectiveDate < end) &&
             appendix.Signing is { } signing && signing.Original.IsValid() && signing.OpenedAt >= appendix.CreatedAt &&
             appendix.FinalDocument is { } final && final.IsValid() &&
@@ -54,39 +55,75 @@ public sealed partial class RentalContract
                 signature.SignedAt >= signing.OpenedAt));
     }
 
-    // Creation order can differ from application order within a day. A superseded proposal
-    // identifies its successor. Otherwise apply the outgoing tenant's matching terms before
-    // switching parties. Replay still validates each chosen change against the full snapshot.
-    private void OrderSameDayChanges(ContractAppendix[] applied, int index,
-        IEnumerable<EarlyEndAgreement> entries)
+    // Plan a whole day before Apply mutates the contract. Two drafts can match the same
+    // old value, but only one of them may leave a path through all remaining changes.
+    private void OrderSameDayChanges(ContractAppendix[] applied, int start,
+        ILookup<int, EarlyEndAgreement> agreements, DateTimeOffset earliest)
     {
-        var id = entries.FirstOrDefault(x => x.SupersededByAppendixId.HasValue)?.SupersededByAppendixId;
-        var day = applied[index].EffectiveDate;
-        var position = -1;
-        for (var i = index; i < applied.Length && applied[i].EffectiveDate == day; i++)
+        var end = start + 1;
+        while (end < applied.Length && applied[end].EffectiveDate == applied[start].EffectiveDate) end++;
+        var count = end - start;
+        if (count == 1)
         {
-            var candidate = applied[i];
-            if (id.HasValue)
+            if (agreements[start].Any(x => x.SupersededByAppendixId is { } id && id != applied[start].Id))
+                throw new ContractHistoryMismatchException();
+            return;
+        }
+
+        var candidates = applied[start..end].OrderBy(x => x.Changes.Transfer is not null).ToArray();
+        var states = new (ContractTerms Terms, Guid Tenant, DateTimeOffset From, BigInteger Used)[count + 1];
+        states[0] = (Terms, PrimaryTenantUserId, earliest, BigInteger.Zero);
+        var next = new int[count];
+        var failed = new HashSet<(ContractTerms, Guid, DateTimeOffset, BigInteger)>();
+        var depth = 0;
+        while (depth < count)
+        {
+            var state = states[depth];
+            var index = start + depth;
+            var entries = agreements[index];
+            var advanced = false;
+            while (next[depth] < count)
             {
-                if (candidate.Id != id) continue;
-                position = i;
+                var choice = next[depth]++;
+                var bit = BigInteger.One << choice;
+                if ((state.Used & bit) != 0) continue;
+                var candidate = candidates[choice];
+                if (entries.Any(x => x.SupersededByAppendixId is { } id && id != candidate.Id) ||
+                    !candidate.Matches(state.Terms, state.Tenant) || !ValidAppliedAppendix(candidate, state.Terms))
+                    continue;
+
+                var terms = candidate.MergeInto(state.Terms);
+                var from = AppliedFrom(candidate);
+                if (from < state.From) from = state.From;
+                var used = state.Used | bit;
+                if (depth + 1 < count && agreements.Contains(index + 1))
+                {
+                    // A proposal between two changes records the exact intermediate snapshot.
+                    var history = agreements[index + 1];
+                    var remaining = candidates.Where((_, i) => (used & (BigInteger.One << i)) == 0)
+                        .Concat(applied.Skip(end));
+                    if (history.Any(x => x.OriginalTerms != terms || x.Tenant != candidate.AfterTenant ||
+                        x.ProposedAt < from || !AllowedAtConfirmation(x, remaining)))
+                        continue;
+                    from = history.Max(LatestDecision);
+                    if (history.FirstOrDefault(x => x.Status == EarlyEndStatus.Agreed) is { } agreed)
+                        terms = terms with { EndDate = agreed.Proposal.EndDate };
+                }
+
+                var following = (terms, candidate.AfterTenant, from, used);
+                if (failed.Contains(following)) continue;
+                states[depth + 1] = following;
+                applied[index] = candidate;
+                depth++;
+                advanced = true;
                 break;
             }
 
-            if (!candidate.Matches(Terms, PrimaryTenantUserId)) continue;
-            if (position < 0) position = i;
-            if (candidate.Changes.Transfer is not null) continue;
-            position = i;
-            break;
+            if (advanced) continue;
+            if (depth == 0) throw new ContractHistoryMismatchException();
+            failed.Add(state);
+            next[depth--] = 0;
         }
-
-        if (position < 0)
-            throw new ContractHistoryMismatchException();
-        if (position == index) return;
-
-        var first = applied[position];
-        Array.Copy(applied, index, applied, index + 1, position - index);
-        applied[index] = first;
     }
 
     // A proposal belongs to the terms and parties in force after exactly AppliedCount changes.
@@ -108,7 +145,7 @@ public sealed partial class RentalContract
                 !PropertySubmission.IsText(proposal.DepositPlan, 1000) ||
                 LocalDate(entry.ProposedAt) < Terms.StartDate || LocalDate(entry.ProposedAt) >= proposal.EndDate ||
                 proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, entry.AppliedCount < applied.Length) ||
-                !AllowedAtConfirmation(entry, applied) ||
+                !AllowedAtConfirmation(entry, applied.Skip(entry.AppliedCount)) ||
                 !earlyEnds.TryAdd(proposal.ProposalId, entry))
                 throw new ContractHistoryMismatchException();
 
@@ -128,7 +165,7 @@ public sealed partial class RentalContract
         return earliest;
     }
 
-    private bool AllowedAtConfirmation(EarlyEndAgreement entry, ContractAppendix[] applied)
+    private bool AllowedAtConfirmation(EarlyEndAgreement entry, IEnumerable<ContractAppendix> remaining)
     {
         // Declining is still allowed after a new obstacle. Check only the proposal and affirmative decisions.
         var last = entry.ProposedAt;
@@ -137,7 +174,7 @@ public sealed partial class RentalContract
 
         // Two actions can share a timestamp. Only an earlier obstacle proves the decision was impossible.
         return !appendices.Any(x => (BlocksEarlyEnd(x) && x.CreatedAt < last) || WasOpenDuringDecision(x, entry)) &&
-            !applied.Skip(entry.AppliedCount).Any(x => x.CreatedAt < last) &&
+            !remaining.Any(x => x.CreatedAt < last) &&
             !occupants.Any(x => x.CreatedAt < last && x.MoveInDate >= entry.Proposal.EndDate);
     }
 
