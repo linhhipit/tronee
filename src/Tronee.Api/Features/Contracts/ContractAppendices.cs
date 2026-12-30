@@ -118,6 +118,10 @@ internal sealed class ContractAppendix(Guid id, Guid landlord, Guid tenant, Date
     internal DateOnly? SignedOn => signatures.Count == RequiredSigners.Count
         ? RentalContract.LocalDate(signatures.Max(signature => signature.SignedAt)) : null;
 
+    internal bool CanSignOn(DateOnly day, DateOnly contractEnd) => day <= EffectiveDate && day < contractEnd;
+
+    internal bool SignedInTime(DateOnly contractEnd) => SignedOn is { } day && CanSignOn(day, contractEnd);
+
     internal void Restore(AppendixStatus status, AppendixSigning? signing, IEnumerable<ContractSignature> stored,
         SigningDocument? final)
     {
@@ -231,16 +235,43 @@ public sealed partial class RentalContract
     }
 
     // The contract row keeps only the current terms. The earlier ones come from replaying the applied appendices.
-    private void Replay(IEnumerable<ContractAppendix> stored)
+    private void Replay(IEnumerable<ContractAppendix> stored, IEnumerable<EarlyEndAgreement> earlyEndHistory)
     {
+        // Replay tracks positions within a day, but an appendix ID identifies one record across all days and states.
+        var ids = new HashSet<Guid>();
+        foreach (var appendix in stored)
+        {
+            if (!ids.Add(appendix.Id))
+                throw new ContractHistoryMismatchException();
+            appendices.Add(appendix);
+        }
+
         var (terms, tenant) = (Terms, PrimaryTenantUserId);
         (Terms, PrimaryTenantUserId) = (Source.Terms, Source.TenantUserId);
-        appendices.AddRange(stored);
-        foreach (var appendix in Appendices.Where(x => x.Status == AppendixStatus.Applied).ToArray())
+        var applied = Appendices.Where(x => x.Status == AppendixStatus.Applied).ToArray();
+        var agreements = earlyEndHistory.ToLookup(x => x.AppliedCount);
+        if (agreements.Any(group => group.Key < 0 || group.Key > applied.Length))
+            throw new ContractHistoryMismatchException();
+        var earliest = SignedFrom;
+        for (var index = 0; index < applied.Length; index++)
         {
-            if (!appendix.Matches(Terms, PrimaryTenantUserId)) throw new ContractHistoryMismatchException();
+            var entries = agreements[index];
+            earliest = RestoreEarlyEnds(entries, applied, earliest);
+            if (agreements.Count != 0 && (index == 0 || applied[index - 1].EffectiveDate != applied[index].EffectiveDate))
+                OrderSameDayChanges(applied, index, agreements, earliest);
+            var appendix = applied[index];
+            if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix, Terms))
+                throw new ContractHistoryMismatchException();
+            var appliedFrom = AppliedFrom(appendix);
+            if (HasEarlyEndHistory && appendix.Changes.EndDate.HasValue &&
+                occupants.Any(x => x.CreatedAt < appliedFrom && x.MoveInDate >= Terms.EndDate))
+                throw new ContractHistoryMismatchException();
+            if (appliedFrom > earliest) earliest = appliedFrom;
             Apply(appendix, appendix.MergeInto(Terms));
         }
+        RestoreEarlyEnds(agreements[applied.Length], applied, earliest);
+        if (HasEarlyEndHistory && occupants.Any(x => x.MoveInDate >= Terms.EndDate))
+            throw new ContractHistoryMismatchException();
 
         // The row has no rules of its own, so the replayed ones are the current ones.
         if (Terms != terms with { Rules = Terms.Rules } || PrimaryTenantUserId != tenant) throw new ContractHistoryMismatchException();
@@ -344,7 +375,7 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
             var now = Clock.GetUtcNow();
             var today = RentalContract.LocalDate(now);
             if (!contract.IsOperational || !appendix.IsReleased || appendix.PartyFor(actor) is not { } party) return null;
-            if (today <= appendix.EffectiveDate && today < contract.Terms.EndDate)
+            if (appendix.CanSignOn(today, contract.Terms.EndDate))
             {
                 appendix.Sign(actor, party, now, documents);
             }
@@ -385,7 +416,7 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         {
             var merged = appendix.MergeInto(contract.Terms);
             if (!contract.IsOperational || contract.HasLaterAppliedTerms(appendix.EffectiveDate) || !appendix.Matches(contract.Terms, contract.PrimaryTenantUserId) ||
-                appendix.SignedOn >= contract.Terms.EndDate ||
+                !appendix.SignedInTime(contract.Terms.EndDate) ||
                 await FindObstacleAsync(tx.Rental, contract, contract.Terms, merged, contract.PrimaryTenantUserId,
                     appendix.EffectiveDate, appendix.Changes, [], cancellationToken) is not null ||
                 !contract.TryChangeOccupants(appendix.EffectiveDate, merged.OccupantCount,

@@ -32,7 +32,7 @@ public sealed partial class RentalContract
     internal static RentalContract Restore(HeldRentalRequest source, Guid primaryTenantUserId, ContractTerms terms,
         RentalContractStatus status, DateTimeOffset? documentIssueAt, bool documentIssueEscalated, SigningSession? session,
         IEnumerable<ContractAppendix> appendices, IEnumerable<ContractOccupant> occupants, PhysicalReturn? physicalReturn = null,
-        IEnumerable<OccupancyInvitation>? invitations = null)
+        IEnumerable<OccupancyInvitation>? invitations = null, IEnumerable<EarlyEndAgreement>? earlyEnds = null)
     {
         var contract = new RentalContract(source)
         {
@@ -44,8 +44,8 @@ public sealed partial class RentalContract
             Session = session,
             PhysicalReturn = physicalReturn
         };
-        contract.Replay(appendices);
         contract.occupants.AddRange(occupants);
+        contract.Replay(appendices, earlyEnds ?? []);
         contract.invitations.AddRange(invitations ?? []);
         var byId = contract.invitations.ToDictionary(x => x.Id);
         if (byId.Values.Any(x => x.RentalContractId != source.RentalRequestId) ||

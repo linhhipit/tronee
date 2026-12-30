@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
@@ -6,6 +8,7 @@ using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
+using Tronee.Api.Features.Rental.Persistence;
 using Tronee.Api.Features.WorkItems;
 
 namespace Tronee.IntegrationTests.Billing;
@@ -82,6 +85,19 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal(invoice, Assert.Single(await test.RowsAsync<InvoiceRow>()));
         Assert.Equal(contract, Assert.Single(await test.RowsAsync<RentalContractRow>()));
         await AssertBlockedAsync();
+
+        // A missing signature also returns 409. Prove that a valid rules-only change can be loaded
+        // and an existing edit discarded before checking that the next edit is blocked.
+        test.Rentals.Clock.Now = before;
+        var existing = await BeginEditAsync(test, path);
+        var rules = Assert.Single(await test.RowsAsync<ContractAppendixRow>());
+        await RecordSignedChangeAsync(test, rules.Id);
+        test.Rentals.Clock.Now = due;
+        await SetAppendixAsync(test, AppendixStatus.Applied);
+        Assert.Equal(existing, await BeginEditAsync(test, path));
+        await WriteAsync(test, DiscardPath(path, existing), null, HttpStatusCode.OK);
+        await AssertBlockedAsync();
+        Assert.Equal(contract, Assert.Single(await test.RowsAsync<RentalContractRow>()));
     }
 
     [FixtureFact(OptIn)]
@@ -93,8 +109,9 @@ public sealed partial class InvoicePostgresTests
         var id = issued.GetProperty("id").GetGuid();
         var path = "/" + id;
         var appendices = $"/api/landlord/contracts/{test.Contract}/appendices";
+        var appendixId = Guid.NewGuid();
         using var draft = await test.Rentals.SendAsync(appendices, test.Landlord.Token,
-            new { id = Guid.NewGuid(), effectiveDate = "2027-05-10", changes = new { monthlyRent = 4500000 } });
+            new { id = appendixId, effectiveDate = "2027-05-10", changes = new { monthlyRent = 4500000 } });
         Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
         await test.Rentals.ExecuteTableAsync("ContractAppendices", "DROP CONSTRAINT \"CK_ContractAppendices_SigningClosed\"");
         await SetAppendixAsync(test, AppendixStatus.AwaitingDocument);
@@ -120,6 +137,7 @@ public sealed partial class InvoicePostgresTests
         var editing = Assert.Single(await test.RowsAsync<InvoiceRow>());
         Assert.NotNull(editing.EditingStartedAt);
         Assert.Equal(invoice with { EditingStartedAt = editing.EditingStartedAt }, editing);
+        await RecordSignedChangeAsync(test, appendixId);
         test.Rentals.Clock.Now = test.Rentals.Clock.Now.AddSeconds(1);
         await SetAppendixAsync(test, AppendixStatus.Applied);
         await test.Rentals.ExecuteTableUpdateAsync("RentalContracts", """ "MonthlyRent" = 4500000 """);
@@ -145,10 +163,56 @@ public sealed partial class InvoicePostgresTests
         await AssertStateAsync(invoice);
     }
 
+    // Keep the original contract session independent of the evidence for its appendix.
+    private static Task<int> RecordSignedChangeAsync(InvoiceTest test, Guid appendixId) =>
+        test.Rentals.QueryAsync(async db =>
+        {
+            var appendix = await db.Set<ContractAppendixRow>().SingleAsync(row =>
+                row.Id == appendixId && row.RentalContractId == test.Contract && row.Status == AppendixStatus.AwaitingDocument);
+            var original = FileForAppendix(ContractFileKind.SigningOriginal);
+            var final = FileForAppendix(ContractFileKind.FullySigned);
+            var sessionId = Guid.NewGuid();
+            db.AddRange(original, final, new ContractSigningSessionRow
+            {
+                Id = sessionId,
+                SigningOriginalFileId = original.Id,
+                FullySignedFileId = final.Id,
+                Status = SigningStage.Completed,
+                CreatedAt = appendix.CreatedAt
+            });
+            db.AddRange(Signature(SignerParty.Landlord, test.Landlord.Id), Signature(SignerParty.Tenant, test.Tenant.Id));
+            return await db.SaveChangesAsync();
+
+            ContractSignatureRow Signature(SignerParty party, Guid userId) => new()
+            {
+                SigningSessionId = sessionId,
+                SignerParty = party,
+                SignerUserId = userId,
+                SignedAt = appendix.CreatedAt
+            };
+
+            ContractFileRow FileForAppendix(ContractFileKind kind)
+            {
+                var id = Guid.NewGuid();
+                return new()
+                {
+                    Id = id,
+                    ContractAppendixId = appendixId,
+                    FileKind = kind,
+                    ObjectKey = $"fixtures/appendices/{id:N}",
+                    Sha256Hash = SHA256.HashData(id.ToByteArray()),
+                    CreatedAt = appendix.CreatedAt
+                };
+            }
+        });
+
     private static async Task<RentalContractRow> SeedAppendixAsync(InvoiceTest test)
     {
         var contract = Assert.Single(await test.RowsAsync<RentalContractRow>());
         Assert.Equal(RentalContractStatus.Active, contract.Status);
+        var request = Assert.Single(await test.RowsAsync<RentalRequestRow>(), row => row.Id == test.Contract);
+        var previousRules = Assert.IsType<string>(request.RulesTextSnapshot);
+        Assert.NotEqual("Giữ yên tĩnh", previousRules);
         // Only the fixture's private schema can hold these synthetic snapshots. Billing terms stay unchanged.
         await test.Rentals.ExecuteTableAsync("ContractAppendices", "DROP CONSTRAINT \"CK_ContractAppendices_SigningClosed\"");
         await test.Rentals.QueryAsync(db =>
@@ -169,6 +233,7 @@ public sealed partial class InvoicePostgresTests
                 Id = Guid.NewGuid(),
                 ContractAppendixId = id,
                 ChangeKey = AppendixChangeKey.Rules,
+                OldValue = JsonSerializer.Serialize(previousRules, JsonSerializerOptions.Web),
                 NewValue = "\"Giữ yên tĩnh\""
             });
             return db.SaveChangesAsync();

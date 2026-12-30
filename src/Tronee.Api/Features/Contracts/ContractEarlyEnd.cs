@@ -6,7 +6,7 @@ internal enum EarlyEndStatus { Pending, Agreed, Declined, Superseded }
 internal enum EarlyEndOutcome { Created, Found, Invalid, Conflict, Unavailable }
 
 internal sealed record EarlyEndTerms(Guid ProposalId, DateOnly EndDate, string PaymentPlan, string DepositPlan);
-internal sealed record EarlyEndAgreement(EarlyEndTerms Proposal, Guid ProposedBy, DateTimeOffset ProposedAt,
+internal sealed record EarlyEndAgreement(Guid RentalContractId, EarlyEndTerms Proposal, Guid ProposedBy, DateTimeOffset ProposedAt,
     ContractTerms OriginalTerms, Guid Tenant, Guid Landlord, int AppliedCount,
     DateTimeOffset? LandlordConfirmedAt = null, DateTimeOffset? TenantConfirmedAt = null,
     Guid? DeclinedBy = null, DateTimeOffset? DeclinedAt = null, Guid? SupersededByAppendixId = null)
@@ -21,6 +21,7 @@ internal sealed record EarlyEndResult(EarlyEndOutcome Outcome, EarlyEndAgreement
 public sealed partial class RentalContract
 {
     private readonly Dictionary<Guid, EarlyEndAgreement> earlyEnds = [];
+    internal IEnumerable<EarlyEndAgreement> EarlyEnds => earlyEnds.Values;
     internal bool HasEarlyEndHistory => earlyEnds.Count != 0;
 
     private void SupersedePendingEarlyEnd(Guid appendixId)
@@ -42,10 +43,11 @@ public sealed partial class RentalContract
             !PropertySubmission.IsText(terms.DepositPlan, 1000) ||
             terms.EndDate <= LocalDate(now) || terms.EndDate >= Terms.EndDate)
             return new(EarlyEndOutcome.Invalid);
-        if (!CanAgree(now, terms.EndDate) || earlyEnds.Values.Any(x => x.Status is EarlyEndStatus.Pending or EarlyEndStatus.Agreed))
+        if (!CanAgree(now, terms.EndDate) || !CanStartProposal(now))
             return new(EarlyEndOutcome.Conflict);
 
-        var agreement = new EarlyEndAgreement(terms, actor, now, Terms, PrimaryTenantUserId, Source.LandlordUserId, termsHistory.Count);
+        var agreement = new EarlyEndAgreement(RentalRequestId, terms, actor, now, Terms, PrimaryTenantUserId,
+            Source.LandlordUserId, termsHistory.Count);
         earlyEnds.Add(terms.ProposalId, agreement);
         return new(EarlyEndOutcome.Created, agreement);
     }
@@ -87,10 +89,13 @@ public sealed partial class RentalContract
 
     private bool CanAgree(DateTimeOffset now, DateOnly end) =>
         !occupants.Any(x => x.MoveInDate >= end) &&
-        Session?.Stage == SigningStage.Completed && PrimaryTenantUserId != Source.LandlordUserId &&
+        HasOriginalSignatures() && PrimaryTenantUserId != Source.LandlordUserId &&
         StatusOn(Status, Terms.StartDate, Terms.EndDate, LocalDate(now)) == RentalContractStatus.Active &&
-        PhysicalReturn is null && !Appendices.Any(x => x.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures
-            or AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict);
+        PhysicalReturn is null && !appendices.Any(BlocksEarlyEnd);
+
+    private static bool BlocksEarlyEnd(ContractAppendix appendix) =>
+        appendix.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures or
+            AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict;
 }
 
 // Fixture only until agreement history and the new end date can commit together.
@@ -101,16 +106,18 @@ internal sealed class ContractEarlyEndService(ContractTransactions transactions,
         ExecuteAsync(contractId, contract => contract.ProposeEarlyEnd(actor, terms, clock.GetUtcNow()), token);
 
     internal ValueTask<EarlyEndResult> GetAsync(Guid contractId, Guid actor, Guid id, CancellationToken token = default) =>
-        ExecuteAsync(contractId, contract => contract.ReadEarlyEnd(actor, id), token);
+        ExecuteAsync(contractId, contract => contract.ReadEarlyEnd(actor, id), token, save: false);
 
     internal ValueTask<EarlyEndResult> DecideAsync(Guid contractId, Guid actor, Guid id, bool confirm,
         CancellationToken token = default) =>
         ExecuteAsync(contractId, contract => contract.DecideEarlyEnd(actor, id, confirm, clock.GetUtcNow()), token);
 
     private ValueTask<EarlyEndResult> ExecuteAsync(Guid contractId, Func<RentalContract, EarlyEndResult> action,
-        CancellationToken token)
+        CancellationToken token, bool save = true)
     {
         var missing = new EarlyEndResult(EarlyEndOutcome.Unavailable);
-        return transactions.TransactAsync(contractId, tx => tx.Contract is { } contract ? action(contract) : missing, token, missing);
+        return transactions.TransactLockedAsync(contractId,
+            (tx, _) => Task.FromResult(tx.Contract is { } contract ? action(contract) : missing),
+            token, missing, requireMatchingDeadline: true, saveContract: save);
     }
 }

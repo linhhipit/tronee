@@ -91,7 +91,7 @@ public sealed partial class RentalContract
         {
             // ApplyDueAsync marks stale changes as conflicts and continues with unchanged terms.
             if (HasLaterAppliedTerms(change.EffectiveDate) || !change.Matches(terms, tenant) ||
-                change.SignedOn >= terms.EndDate)
+                !change.SignedInTime(terms.EndDate))
                 continue;
 
             var next = change.MergeInto(terms);

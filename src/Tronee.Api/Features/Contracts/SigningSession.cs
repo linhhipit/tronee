@@ -212,7 +212,7 @@ internal sealed class SigningSession
         signatures.TryGetValue(party, out var accepted) &&
         accepted.SignerUserId == receipt.SignerUserId && accepted.SignedAt == receipt.SignedAt;
 
-    private bool IsInSigningWindow(DateTimeOffset at) =>
+    internal bool IsInSigningWindow(DateTimeOffset at) =>
         signingWindows.Any(window => window.OpensAt <= at && at <= window.Deadline);
 
     private void AddEvidence(SignerParty party, SimulatedSignature receipt, DateTimeOffset now)
