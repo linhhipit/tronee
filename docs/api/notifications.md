@@ -54,7 +54,7 @@ Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. L�
 
 ### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
 
-Các đích dưới đây chỉ mở trên `TestServer` riêng trong môi trường `Testing` khi bộ thử đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và mọi môi trường ngoài `Testing` không mở thêm các đích này. Riêng phản đối cần đăng ký thêm cả `ISampleConfirmationStore` và `ISampleObjectionStore`.
+Các đích dưới đây chỉ mở trong môi trường `Testing` khi bộ thử đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và mọi môi trường ngoài `Testing` không mở thêm các đích này. Riêng phản đối cần đăng ký thêm cả `ISampleConfirmationStore` và `ISampleObjectionStore`.
 
 Đối chiếu `kind` của mục trong hộp thư với `hint.type` từ `resolve`. Sau khi kiểm tra quyền thành công, chuyển sang `workspace` mà `resolve` trả về, giữ nguyên workspace mặc định. Với cả bốn loại thông báo, `hint.id` là UUID hợp đồng mẫu, cũng là mã yêu cầu thuê.
 
@@ -70,6 +70,17 @@ Các đích dưới đây chỉ mở trên `TestServer` riêng trong môi trư�
 - Với `deposit-objected`, sau khi đọc đề xuất, nối `/{proposalId}/objections` vào đường dẫn GET tương ứng trong bảng để đọc [trạng thái phản đối](sample-deposit-objections.md) của bản hiện hành. Chỉ hiển thị khi `contractId`, `proposalId` và `revision` khớp với đề xuất vừa đọc. Nếu bản đã đổi, tải lại đề xuất trước khi đọc lại phản đối.
 - Với `deposit-settled`, sau khi đọc đề xuất hiện hành, nối `/{proposalId}/review` vào đường dẫn GET của cùng vai trò. Dùng `proposalId` vừa nhận. Chỉ hiển thị [kết quả tất toán mẫu](sample-proposal-review.md#tất-toán-bản-8) khi `contractId`, `proposalId` và `revision` khớp với đề xuất và `payoutStatus` là `Paid`. Nếu bản đã đổi, tải lại từ bước đọc đề xuất.
 - Với `handover-changed`, đọc `returnedAt` ở cấp ngoài cùng của [chi tiết hợp đồng](sample-return.md) để hiển thị giờ trả phòng.
+
+### Kiểm tra hộp thư trên Kestrel loopback
+
+Sau [hai lệnh chi mẫu của bản 1](sample-payout-cases.md#tất-toán-bản-1-trên-kestrel-loopback), tiếp tục trên cùng máy chủ `Testing`. Với hợp đồng vừa tất toán, cần đúng hai thông báo `DepositSettled`, một cho chủ (`landlord`) và một cho khách (`tenant`). Mỗi bên dùng token của mình và chỉ thực hiện hai thao tác sau.
+
+1. Gọi `GET /api/notifications?workspace={workspace}&limit=100` với vai trò tương ứng. Tìm đúng một mục `kind = deposit-settled`, đúng `workspace`, `context = rental`, `readAt = null` và không có `hint`.
+2. Lấy `id` của mục đó làm `noticeId` cho `GET /api/notifications/{noticeId}/resolve`. Kiểm tra `status = available`, đúng `workspace`, `hint.type = deposit` và `hint.id` trùng mã hợp đồng.
+
+Dừng ở `resolve`. Cả hai thông báo vẫn có `readAt = null`. Các ca trên [TestServer](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.SettledInbox.cs) tiếp tục kiểm tra việc mở đích, lỗi sai người nhận hoặc sai `hint` và ghi thời điểm đọc qua `confirm-opened`.
+
+### Mở kết quả tất toán trên Web
 
 Khi mở [thông báo tất toán mẫu](sample-payout-attempts.md#thông-báo-tất-toán-mẫu), máy chủ kiểm tra lại quyền hiện tại và dữ liệu sổ cọc ở cả `resolve` và `confirm-opened`. Nếu người nhận mất quyền hoặc sổ thiếu chứng từ, sai liên kết lệnh cuối hay không khớp số tiền đã chi, máy chủ trả lỗi và giữ nguyên trạng thái đọc.
 

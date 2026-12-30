@@ -1,6 +1,8 @@
 # Đề xuất chia cọc mẫu
 
-Ba route chỉ mở khi bộ thử chạy `TestServer` riêng trong môi trường `Testing` và đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và DEV không mở các route này. Web chỉ dùng dữ liệu giả trong bộ thử cô lập.
+Các đường dẫn này chỉ mở trong môi trường `Testing` khi fixture đăng ký `ISampleProposalStore` qua DI. Chỉ dùng dữ liệu giả trong fixture cô lập trên `TestServer` riêng hoặc Kestrel tại `127.0.0.1` trên cổng tạm. Cấu hình mặc định và DEV không mở các đường dẫn này. Không dùng tiền thật hoặc chữ ký thật.
+
+Trong ca [ký mẫu](sample-signing.md) qua Kestrel, dùng cùng một máy chủ từ lúc mở cọc đến sau [trả phòng](sample-return.md). Khi fixture đăng ký thêm `ISampleConfirmationStore` và `ISampleObjectionStore`, chủ lập đề xuất bản 1 cho khoản cọc 8.000.000 đồng. Chủ hưởng 3.000.000 đồng và khách hưởng 5.000.000 đồng. Hai bên [xác nhận](sample-deposit-confirmations.md) cùng bản và đọc [kết quả chi mẫu](sample-proposal-review.md#bản-1-với-sổ-chi-ban-đầu-trống) trên máy chủ đó.
 
 ## Quyền và phạm vi
 

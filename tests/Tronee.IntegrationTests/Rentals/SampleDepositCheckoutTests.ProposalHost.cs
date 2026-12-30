@@ -17,14 +17,7 @@ public sealed partial class SampleDepositCheckoutTests
     private static async Task ExerciseProposalsAsync(RentalPostgresFixture fixture, ObservedCheckout sample,
         SampleDepositFund fund, string owner, string tenant, PayoutPath path)
     {
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ConfirmationSchema));
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ObjectionSchema));
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ReceiptSchema));
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.AttemptSchema));
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.AuditSchema));
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.SettlementSchema));
-        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleInvoiceDisputes.Schema));
+        await CreateProposalSchemaAsync(fixture);
         var history = new SamplePayoutHistory([]);
         WebApplication? host = null;
 
@@ -36,12 +29,8 @@ public sealed partial class SampleDepositCheckoutTests
             {
                 services.Remove(services.Single(s => s.ImplementationType == typeof(RentalExpiryHost)));
                 services.AddScoped<ISampleInvoiceDisputes, SampleInvoiceDisputes>();
-                services.AddScoped<INotificationTargetAccess, SampleProposalTargets>();
-                services.AddScoped(provider =>
+                RegisterProposalServices(services, provider =>
                     ActivatorUtilities.CreateInstance<SampleProposalStore>(provider, fund, sample.Key, sample.History, history));
-                services.AddScoped<ISampleProposalStore>(provider => provider.GetRequiredService<SampleProposalStore>());
-                services.AddScoped<ISampleConfirmationStore>(provider => provider.GetRequiredService<SampleProposalStore>());
-                services.AddScoped<ISampleObjectionStore>(provider => provider.GetRequiredService<SampleProposalStore>());
             });
             await host.StartAsync();
             var options = host.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>();
@@ -152,5 +141,26 @@ public sealed partial class SampleDepositCheckoutTests
             else
                 await CheckAttemptsAsync(fixture, sample, owner, tenant, history, RestartWithAsync, RunAsync);
         }
+    }
+
+    private static async Task CreateProposalSchemaAsync(RentalPostgresFixture fixture)
+    {
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.Schema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ConfirmationSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ObjectionSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.ReceiptSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.AttemptSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.AuditSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleProposalStore.SettlementSchema));
+        await fixture.QueryAsync(db => db.Database.ExecuteSqlRawAsync(SampleInvoiceDisputes.Schema));
+    }
+
+    private static void RegisterProposalServices(IServiceCollection services, Func<IServiceProvider, SampleProposalStore> create)
+    {
+        services.AddScoped<INotificationTargetAccess, SampleProposalTargets>();
+        services.AddScoped(create);
+        services.AddScoped<ISampleProposalStore>(provider => provider.GetRequiredService<SampleProposalStore>());
+        services.AddScoped<ISampleConfirmationStore>(provider => provider.GetRequiredService<SampleProposalStore>());
+        services.AddScoped<ISampleObjectionStore>(provider => provider.GetRequiredService<SampleProposalStore>());
     }
 }

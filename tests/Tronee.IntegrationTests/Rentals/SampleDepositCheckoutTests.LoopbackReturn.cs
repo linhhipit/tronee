@@ -36,6 +36,7 @@ public sealed partial class SampleDepositCheckoutTests
         })
         {
             var view = await fixture.ReadAsync(path, token);
+            Assert.Equal(id, view.GetProperty("id").GetGuid());
             Assert.Equal("AwaitingHandover", view.GetProperty("status").GetString());
             CheckReturnedAt(view);
         }

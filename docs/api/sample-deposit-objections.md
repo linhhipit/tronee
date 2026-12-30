@@ -1,6 +1,8 @@
 # Phản đối đề xuất chia cọc mẫu
 
-Chỉ dùng dữ liệu giả trên `TestServer` riêng trong môi trường `Testing`, với đủ ba dịch vụ đăng ký qua DI gồm `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore`. Cấu hình mặc định và DEV không mở các route này. Không dùng tiền thật hay chữ ký thật.
+Các đường dẫn này chỉ mở trong môi trường `Testing` khi fixture đăng ký `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI. Chỉ dùng dữ liệu giả trong fixture cô lập trên `TestServer` riêng hoặc Kestrel tại `127.0.0.1` trên cổng tạm. Cấu hình mặc định và DEV không mở các đường dẫn này. Không dùng tiền thật hoặc chữ ký thật.
+
+Phản đối đề xuất và [tranh chấp hóa đơn](sample-invoice-disputes.md) là hai thao tác riêng. Kestrel của ca ký mẫu không đăng ký `ISampleInvoiceDisputes` nên không mở các đường dẫn tranh chấp hóa đơn.
 
 ## Quyền và đường dẫn
 

@@ -1,6 +1,6 @@
 # Xác nhận đề xuất chia cọc mẫu
 
-Chỉ dùng dữ liệu giả trong fixture có `TestServer` riêng ở môi trường `Testing`, đăng ký cả `ISampleConfirmationStore` và `ISampleProposalStore`. Các route này không mở trong cấu hình mặc định hay DEV. Không dùng tiền thật hoặc chữ ký thật.
+Các đường dẫn này chỉ mở trong môi trường `Testing` khi fixture đăng ký `ISampleProposalStore` và `ISampleConfirmationStore` qua DI. Chỉ dùng dữ liệu giả trong fixture cô lập trên `TestServer` riêng hoặc Kestrel tại `127.0.0.1` trên cổng tạm. Cấu hình mặc định và DEV không mở các đường dẫn này. Không dùng tiền thật hoặc chữ ký thật.
 
 ## Quyền và đường dẫn
 
