@@ -7,25 +7,40 @@ public sealed partial class RentalContract
     private readonly List<OccupancyInvitation> invitations = [];
     private readonly List<ContractOccupant> occupants = [];
 
+    internal IReadOnlyList<OccupancyInvitation> Invitations => invitations.AsReadOnly();
     internal IReadOnlyList<ContractOccupant> Occupants => occupants.AsReadOnly();
 
-    internal OccupancyInvitation InviteOccupant(Guid user, DateOnly moveIn)
+    internal OccupancyInvitation? InviteOccupant(Guid user, DateOnly moveIn, Guid issuer, DateTimeOffset now)
     {
+        if (HasDueTransfer(now))
+            return null;
+
         var invitation = invitations.Find(x => x.UserId == user && x.MoveInDate == moveIn);
         if (invitation is null)
         {
-            invitation = new(Guid.NewGuid(), user, moveIn);
+            invitation = new(Guid.NewGuid(), user, moveIn, RentalRequestId, issuer, now);
             invitations.Add(invitation);
         }
 
-        return invitation;
+        // A repeated request must not claim success on behalf of a former party.
+        return IsCurrentParty(invitation.IssuerId) ? invitation : null;
     }
 
     internal OccupancyInvitation? FindInvitation(Guid id) => invitations.Find(x => x.Id == id);
     internal ContractOccupant? FindOccupant(Guid id) => occupants.Find(x => x.Id == id);
 
+    internal bool HasDueTransfer(DateTimeOffset now)
+    {
+        var today = LocalDate(now);
+        return Appendices.Any(x => x.Status == AppendixStatus.Signed &&
+            x.Changes.Transfer is not null && x.EffectiveDate <= today);
+    }
+
     internal ContractOccupant? ConfirmOccupant(OccupancyInvitation invite, DateTimeOffset now)
     {
+        if (!IsCurrentParty(invite.IssuerId) || HasDueTransfer(now))
+            return null;
+
         var related = occupants.Where(x => x.Overlaps(invite.MoveInDate, Terms.EndDate)).ToArray();
         if (related.Any(x => x.UserId == invite.UserId) ||
             BillingTerms(invite.MoveInDate, Terms.EndDate).Any(slice => slice.BillToUserId == invite.UserId ||

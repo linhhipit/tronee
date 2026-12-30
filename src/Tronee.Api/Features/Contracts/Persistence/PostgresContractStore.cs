@@ -21,7 +21,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         var row = await db.Set<RentalContractRow>().AsNoTracking()
             .SingleOrDefaultAsync(contract => contract.RentalRequestId == rentalRequestId, cancellationToken);
         if (row is null)
-            return new Transaction(db, notifications, clock, rental, rentalRequestId, null, null, null, []);
+            return new Transaction(db, notifications, clock, rental, rentalRequestId, null, null, null);
 
         var request = await rental.GetRequestAsync(rentalRequestId, cancellationToken)
             ?? throw new InvalidOperationException("The contract must belong to a rental request of this place.");
@@ -31,10 +31,15 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         var appendices = await AppendicesAsync(rentalRequestId, cancellationToken);
         var occupants = await db.Set<ContractOccupant>().AsNoTracking().Where(occupant => occupant.RentalContractId == rentalRequestId)
             .OrderBy(occupant => occupant.CreatedAt).ThenBy(occupant => occupant.Id).ToListAsync(cancellationToken);
+        var invitations = await db.Set<OccupancyInvitationRow>().AsNoTracking()
+            .Where(invitation => invitation.RentalContractId == rentalRequestId)
+            .OrderBy(invitation => invitation.CreatedAt).ThenBy(invitation => invitation.Id)
+            .Select(row => new OccupancyInvitation(row.Id, row.UserId, row.MoveInDate, row.RentalContractId,
+                row.IssuerId, row.CreatedAt)).ToListAsync(cancellationToken);
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
-            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn());
-        return new Transaction(db, notifications, clock, rental, rentalRequestId, contract, row, stored, occupants);
+            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn(), invitations);
+        return new Transaction(db, notifications, clock, rental, rentalRequestId, contract, row, stored);
     }
 
     private async Task<List<ContractAppendix>> AppendicesAsync(Guid rentalRequestId, CancellationToken token)
@@ -84,13 +89,13 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
 
     private sealed class Transaction(TroneeDbContext db, BusinessNotificationPublisher notifications, TimeProvider clock,
         IRentalTransaction rental, Guid rentalRequestId, RentalContract? contract, RentalContractRow? savedContract,
-        ContractSigningSessionRow? savedSession, IReadOnlyList<ContractOccupant> savedOccupants)
+        ContractSigningSessionRow? savedSession)
         : IContractTransaction
     {
         private readonly List<ContractEvent> events = [];
         private readonly Dictionary<Guid, SavedAppendix> savedAppendices =
             contract?.Appendices.ToDictionary(appendix => appendix.Id, SavedAppendix.Of) ?? [];
-        private IReadOnlyList<ContractOccupant> savedOccupants = savedOccupants;
+        private readonly OccupancyHistory occupancy = new(contract);
         private readonly HashSet<SignerParty> savedSignatures = [.. contract?.Session?.Signatures.Select(signature => signature.Party) ?? []];
 
         public Guid RentalRequestId => rentalRequestId;
@@ -111,6 +116,8 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         {
             if (Contract is not { } current)
                 return;
+            if (current.RentalRequestId != rentalRequestId)
+                throw new InvalidOperationException("Unexpected contract in the current transaction.");
             if (current.HasUnstoredState)
                 throw new NotSupportedException("The contract has signing evidence or later changes that have no storage yet.");
 
@@ -118,7 +125,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             await SaveChangesAsync(current, now, cancellationToken);
             foreach (var appendix in current.Appendices)
                 await SaveAppendixAsync(current.RentalRequestId, appendix, now, cancellationToken);
-            await SaveOccupantsAsync(current.Occupants, cancellationToken);
+            await occupancy.SaveAsync(current, db, InsertAsync, cancellationToken);
             foreach (var intent in events)
                 await notifications.PublishAsync(intent, current, now, cancellationToken);
             events.Clear();
@@ -262,19 +269,6 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             }
 
             savedAppendices[appendix.Id] = current;
-        }
-
-        // An occupant is added only through an invitation, which has no storage yet. An appendix can only end a stay.
-        private async Task SaveOccupantsAsync(IReadOnlyList<ContractOccupant> occupants, CancellationToken token)
-        {
-            foreach (var occupant in occupants.Except(savedOccupants))
-            {
-                if (await db.Set<ContractOccupant>().Where(row => row.Id == occupant.Id)
-                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.MoveOutDate, occupant.MoveOutDate), token) != 1)
-                    throw new NotSupportedException("A new occupant has no storage yet.");
-            }
-
-            savedOccupants = [.. occupants];
         }
 
         private static ContractSignatureRow SignatureRow(Guid sessionId, ContractSignature signature) => new()

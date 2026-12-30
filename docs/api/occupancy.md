@@ -1,6 +1,14 @@
 # Người ở cùng và khoảng cư trú cho Web
 
-**Chưa có route HTTP để mời, xác nhận hoặc liệt kê người ở cùng.** Các thao tác này mới có trong `OccupancyService` nội bộ. Web chưa thể gọi các thao tác này. Trường `occupants` của dự thảo phụ lục chỉ là tổng số người theo thỏa thuận. Lưu dự thảo không thêm tài khoản hay kết thúc khoảng ở.
+**Chưa có route HTTP để mời, xác nhận hoặc liệt kê người ở cùng.** Ứng dụng chưa đăng ký dịch vụ nội bộ `OccupancyService` trong DI nên Web chưa thể gọi các thao tác này. Trường `occupants` của dự thảo phụ lục chỉ là tổng số người theo thỏa thuận. Lưu dự thảo không thêm tài khoản hay kết thúc khoảng ở.
+
+## Lưu lời mời trong schema thử nghiệm
+
+Migration thứ 22 (`20261230010800_AddOccupancyInvitations`) tạo bảng `ContractOccupancyInvitations`. Vai trò `tronee_runtime` chỉ có quyền `SELECT` và `INSERT` trên bảng này. Với `ContractOccupants`, vai trò này chỉ được đọc.
+
+Mỗi lời mời chỉ được ghi một lần cho cùng hợp đồng, tài khoản được mời và ngày vào. Khi tải lại hợp đồng, lời mời giữ nguyên ID, người mời (`IssuerId`), thời điểm tạo (`CreatedAt` theo UTC) và ngày vào (`MoveInDate`). Khi xác nhận, khoảng ở trong `ContractOccupants` dùng cùng ID với lời mời. Các khoảng ở cũ không có lời mời vẫn được giữ nguyên.
+
+Khi chạy `Down`, migration khóa bảng lời mời và kiểm tra dữ liệu. Nếu còn bất kỳ lời mời nào, migration dừng trước khi xóa bảng.
 
 ## Quy tắc trong miền hợp đồng
 
@@ -25,6 +33,8 @@ Hệ thống dự phóng hai lịch cư trú, một lịch không có người m
 Ví dụ, hợp đồng cho phép 4 người, hiện có người thuê chính, B và C. Hai phụ lục đã ký giảm giới hạn xuống 3 người từ 01/04 rồi 2 người từ 15/04. Cả hai cùng chỉ định kết thúc một khoảng ở của C. Ngày 31/03, D vẫn có thể xác nhận vào ở mà không làm đóng sớm khoảng ở của C. Khi áp dụng bản đầu ngày 01/04, hệ thống mới đóng khoảng đó. Đến 15/04, bản sau chuyển sang `Conflict` vì khoảng ở của C đã đóng. Hợp đồng vẫn cho phép 3 người.
 
 Phụ lục `AwaitingDocument` còn chờ tệp cuối nên chưa hoàn tất và chưa giữ chỗ. Sau khi có tệp cuối và phụ lục chuyển sang `Signed`, hệ thống kiểm tra lại các khoảng ở lúc áp dụng. Nếu khoảng ở vừa xác nhận khiến số người vượt giới hạn mới, phụ lục chuyển sang `Conflict`.
+
+Khi đã tới ngày chuyển giao nhưng phụ lục đã ký chưa được áp dụng, chỉ chủ xem được toàn bộ danh sách. Các tài khoản khác chỉ thấy khoảng ở của chính mình. Hệ thống tạm chặn mời và xác nhận mới. Sau khi áp dụng, người thuê mới xem được danh sách. Lời mời đang chờ của người thuê cũ không còn dùng được. Gửi lại cùng tài khoản và ngày vào bị từ chối để giữ nguyên người mời ban đầu. Chưa có luồng cấp lại lời mời này.
 
 ## Quyền tài chính
 

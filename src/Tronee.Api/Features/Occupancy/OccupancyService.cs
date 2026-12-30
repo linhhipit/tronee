@@ -2,7 +2,8 @@ using Tronee.Api.Features.Contracts;
 
 namespace Tronee.Api.Features.Occupancy;
 
-public sealed record OccupancyInvitation(Guid Id, Guid UserId, DateOnly MoveInDate);
+public sealed record OccupancyInvitation(Guid Id, Guid UserId, DateOnly MoveInDate,
+    Guid RentalContractId, Guid IssuerId, DateTimeOffset CreatedAt);
 public sealed record ContractOccupant(Guid Id, Guid RentalContractId, Guid UserId, DateOnly MoveInDate,
     DateOnly? MoveOutDate, DateTimeOffset CreatedAt)
 {
@@ -24,12 +25,14 @@ internal sealed class OccupancyService(ContractTransactions repository, TimeProv
         repository.TransactAsync<OccupancyInvitation?>(contractId, tx =>
         {
             var contract = tx.Contract;
-            if (contract is null || !contract.IsCurrentParty(actor) || !CanLink(contract, invitee, moveIn, clock.GetUtcNow()))
+            if (contract is null || !contract.IsCurrentParty(actor))
             {
                 return null;
             }
 
-            return contract.InviteOccupant(invitee, moveIn);
+            var now = clock.GetUtcNow();
+            return CanLink(contract, invitee, moveIn, now)
+                ? contract.InviteOccupant(invitee, moveIn, actor, now) : null;
         }, cancellationToken);
 
     public ValueTask<ContractOccupant?> ConfirmAsync(Guid contractId, Guid invitationId, Guid actor,
@@ -55,8 +58,15 @@ internal sealed class OccupancyService(ContractTransactions repository, TimeProv
     public ValueTask<IReadOnlyList<ContractOccupant>> ListAsync(Guid contractId, Guid actor,
         CancellationToken cancellationToken = default) =>
         repository.TransactAsync<IReadOnlyList<ContractOccupant>>(contractId,
-            tx => tx.Contract?.Occupants.Where(occupant =>
-                tx.Contract.IsCurrentParty(actor) || occupant.UserId == actor).ToArray() ?? [], cancellationToken, unavailable: []);
+            tx =>
+            {
+                if (tx.Contract is not { } contract)
+                    return [];
+
+                var all = contract.IsManager(actor) ||
+                    (actor == contract.PrimaryTenantUserId && !contract.HasDueTransfer(clock.GetUtcNow()));
+                return contract.Occupants.Where(occupant => all || occupant.UserId == actor).ToArray();
+            }, cancellationToken, unavailable: []);
 
     private static bool CanLink(RentalContract contract, Guid user, DateOnly moveIn, DateTimeOffset now) =>
         contract.IsOperational && RentalContract.LocalDate(now) < contract.Terms.EndDate &&

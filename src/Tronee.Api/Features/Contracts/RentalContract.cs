@@ -25,13 +25,14 @@ public sealed partial class RentalContract
     internal SigningResolution SigningResolution =>
         ResolutionOf(Status, Session?.Stage, DocumentIssueAt is not null, DocumentIssueEscalated);
 
-    // The tables hold one signing session of the contract, and no invitations or deposit proposals yet.
+    // The tables hold one signing session of the contract, and no deposit proposals yet.
     internal bool HasUnstoredState => HasEarlyEndHistory || Session is { HasUnstoredState: true } || previousSessions.Count != 0 ||
-        invitations.Count != 0 || depositProposals.Count != 0;
+        depositProposals.Count != 0;
 
     internal static RentalContract Restore(HeldRentalRequest source, Guid primaryTenantUserId, ContractTerms terms,
         RentalContractStatus status, DateTimeOffset? documentIssueAt, bool documentIssueEscalated, SigningSession? session,
-        IEnumerable<ContractAppendix> appendices, IEnumerable<ContractOccupant> occupants, PhysicalReturn? physicalReturn = null)
+        IEnumerable<ContractAppendix> appendices, IEnumerable<ContractOccupant> occupants, PhysicalReturn? physicalReturn = null,
+        IEnumerable<OccupancyInvitation>? invitations = null)
     {
         var contract = new RentalContract(source)
         {
@@ -45,6 +46,12 @@ public sealed partial class RentalContract
         };
         contract.Replay(appendices);
         contract.occupants.AddRange(occupants);
+        contract.invitations.AddRange(invitations ?? []);
+        var byId = contract.invitations.ToDictionary(x => x.Id);
+        if (byId.Values.Any(x => x.RentalContractId != source.RentalRequestId) ||
+            contract.occupants.Any(stay => stay.RentalContractId != source.RentalRequestId ||
+                byId.TryGetValue(stay.Id, out var invite) && (invite.UserId != stay.UserId || invite.MoveInDate != stay.MoveInDate)))
+            throw new InvalidOperationException("Inconsistent occupancy history.");
         return contract;
     }
 

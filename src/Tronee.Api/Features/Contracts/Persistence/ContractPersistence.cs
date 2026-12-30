@@ -8,6 +8,9 @@ using Tronee.Api.Infrastructure;
 
 namespace Tronee.Api.Features.Contracts.Persistence;
 
+internal sealed record OccupancyInvitationRow(Guid Id, Guid RentalContractId, Guid IssuerId, Guid UserId,
+    DateOnly MoveInDate, DateTimeOffset CreatedAt);
+
 internal static class ContractPersistence
 {
     public static bool IsAppendixIdTaken(Exception error) => error is DbUpdateException
@@ -125,6 +128,24 @@ internal static class ContractPersistence
         changes.HasIndex(row => new { row.ContractAppendixId, row.ChangeKey }).IsUnique()
             .HasFilter("\"ChangeKey\" <> 'Occupant'").HasDatabaseName("IX_ContractAppendixChanges_OnePerTerm");
         changes.HasOne<ContractAppendixRow>().WithMany().HasForeignKey(row => row.ContractAppendixId).OnDelete(DeleteBehavior.Restrict);
+
+        var invitations = model.Entity<OccupancyInvitationRow>();
+        invitations.ToTable("ContractOccupancyInvitations", table =>
+            table.HasCheckConstraint("CK_ContractOccupancyInvitations_Valid", """
+                "IssuerId" <> "UserId" AND isfinite("MoveInDate") AND isfinite("CreatedAt")
+                """));
+        invitations.HasKey(row => row.Id);
+        invitations.Property(row => row.Id).ValueGeneratedNever();
+        invitations.HasOne<RentalContractRow>().WithMany().HasForeignKey(row => row.RentalContractId)
+            .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_StayInvites_Contract");
+        invitations.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.IssuerId)
+            .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_StayInvites_Issuer");
+        invitations.HasOne<AuthUser>().WithMany().HasForeignKey(row => row.UserId)
+            .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_StayInvites_User");
+        invitations.HasIndex(row => new { row.RentalContractId, row.UserId, row.MoveInDate })
+            .IsUnique().HasDatabaseName("IX_StayInvites_Contract_User_Date");
+        invitations.HasIndex(row => row.IssuerId).HasDatabaseName("IX_StayInvites_Issuer");
+        invitations.HasIndex(row => row.UserId).HasDatabaseName("IX_StayInvites_User");
 
         var occupants = model.Entity<ContractOccupant>();
         occupants.ToTable("ContractOccupants", table => table.HasCheckConstraint("CK_ContractOccupants_Dates", """
