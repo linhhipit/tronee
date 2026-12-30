@@ -52,6 +52,10 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
                                               stay.RentalContractId == source.RentalRequestId =>
                 publisher.StageAsync($"occupancy-confirmed:{stay.Id:N}", NotificationKind.OccupantChanged,
                     stay.Id, stay.UserId, NotificationWorkspace.Tenant, stay.CreatedAt, null, token),
+            OccupancyEnded ended when contract.FindOccupant(ended.OccupancyId) is { } closed &&
+                                      closed.RentalContractId == source.RentalRequestId && closed.MoveOutDate == ended.End =>
+                publisher.StageAsync(FormattableString.Invariant($"occupancy-ended:{closed.Id:N}:{ended.End:yyyyMMdd}"),
+                    NotificationKind.OccupantChanged, closed.Id, closed.UserId, NotificationWorkspace.Tenant, occurredAt, null, token),
             SigningReady ready => PublishAsync(ready, occurredAt, token),
             SigningAttention attention => PublishAsync(attention, token),
             AppendixSigningReady ready => PublishAsync(ready, occurredAt, token),

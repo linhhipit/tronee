@@ -1,0 +1,102 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Tronee.Api.Features.Communication.Notifications;
+using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Contracts.Persistence;
+using Tronee.Api.Features.Occupancy;
+
+namespace Tronee.IntegrationTests.Contracts;
+
+public sealed partial class ContractPostgresTests
+{
+    [FixtureFact(OptIn)]
+    public async Task OccupancyEndsWithContractAndKeepsHistory()
+    {
+        await using var test = await ContractTest.StartWithAppendicesAsync(signingOpen: false);
+        using var client = test.Rentals.NewTestClient();
+        var fixture = test.Rentals;
+        var tenant = await fixture.LoginAtAsync(test.Tenant, test.Clock.Now);
+        var recipient = await fixture.AccountAsync(verified: false);
+        var other = await fixture.AccountAsync();
+        var end = (await test.ContractAsync())!.EndDate;
+        using var invite = new HttpRequestMessage(HttpMethod.Post, $"{Tenants}/{test.Id}/occupancy-invitations")
+        {
+            Content = JsonContent.Create(new { userId = recipient.Id, moveInDate = fixture.Start })
+        };
+        invite.Headers.Authorization = new("Bearer", tenant);
+        using var response = await client.SendAsync(invite);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+
+        var id = Assert.Single(await test.RowsAsync<OccupancyInvitationRow>()).Id;
+        var confirm = $"{Tenants}/occupancy-invitations/{id}/confirm";
+        var stay = $"{Tenants}/occupancies/{id}";
+        var first = await SendAsync(HttpMethod.Post, confirm, recipient.Token);
+        Assert.Equal(JsonValueKind.Null, first.GetProperty("moveOutDate").ValueKind);
+        var open = new ContractOccupant(id, test.Id, recipient.Id, fixture.Start, null, test.Clock.Now);
+        Assert.Equal(open, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+        var confirmation = Assert.Single(await ChangesAsync());
+
+        test.GoTo(end.AddDays(1));
+        Assert.Empty(await test.ApplyDueAsync());
+        Assert.Equal(RentalContractStatus.AwaitingHandover, (await test.ContractAsync())!.Status);
+        var closed = open with { MoveOutDate = end };
+        Assert.Equal(closed, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+        var changes = await ChangesAsync();
+        Assert.Single(changes, row => row.Id == confirmation.Id);
+        var closure = Assert.Single(changes, row => row.Id != confirmation.Id);
+        Assert.Null(closure.ReadAt);
+
+        Assert.Empty(await test.ApplyDueAsync());
+        var token = await fixture.LoginAtAsync(recipient, test.Clock.Now);
+        var outsider = await fixture.LoginAtAsync(other, test.Clock.Now);
+        var resolve = $"/api/notifications/{closure.Id}/resolve";
+        await SendAsync(HttpMethod.Get, resolve, outsider, "notification_target_unavailable");
+        var resolved = await SendAsync(HttpMethod.Get, resolve, token);
+        Assert.Equal("available", Text(resolved, "status"));
+        Assert.Equal("tenant", Text(resolved, "workspace"));
+        var hint = resolved.GetProperty("hint");
+        Assert.Equal("occupancy", Text(hint, "type"));
+        Assert.Equal(id, hint.GetProperty("id").GetGuid());
+
+        foreach (var (method, path) in new[] { (HttpMethod.Get, stay), (HttpMethod.Post, confirm) })
+        {
+            await SendAsync(method, path, outsider, "contract_not_found");
+            var detail = await SendAsync(method, path, token);
+            Assert.Equal(id, detail.GetProperty("occupancyId").GetGuid());
+            Assert.Equal(test.Id, detail.GetProperty("contractId").GetGuid());
+            Assert.Equal(open.CreatedAt, detail.GetProperty("createdAt").GetDateTimeOffset());
+            Assert.Equal(open.MoveInDate, detail.GetProperty("moveInDate").Deserialize<DateOnly>());
+            Assert.Equal(end, detail.GetProperty("moveOutDate").Deserialize<DateOnly>());
+        }
+
+        Assert.Equal(closed, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+        Assert.Equal(changes.Select(row => row.Id).Order(), (await ChangesAsync()).Select(row => row.Id).Order());
+
+        async Task<NotificationRow[]> ChangesAsync()
+        {
+            var rows = (await test.RowsAsync<NotificationRow>())
+                .Where(row => row.Type == NotificationKind.OccupantChanged).ToArray();
+            Assert.All(rows, row =>
+            {
+                Assert.Equal(recipient.Id, row.RecipientUserId);
+                Assert.Equal(NotificationWorkspace.Tenant, row.Workspace);
+                Assert.Equal(id, row.TargetId);
+            });
+            return rows;
+        }
+
+        async Task<JsonElement> SendAsync(HttpMethod method, string path, string bearer, string? error = null)
+        {
+            using var request = new HttpRequestMessage(method, path);
+            request.Headers.Authorization = new("Bearer", bearer);
+            using var result = await client.SendAsync(request);
+            Assert.Equal(error is null ? HttpStatusCode.OK : HttpStatusCode.NotFound, result.StatusCode);
+            Assert.True(result.Headers.CacheControl?.NoStore);
+            var json = await result.Content.ReadFromJsonAsync<JsonElement>();
+            if (error is not null)
+                Assert.Equal(error, Text(json, "code"));
+            return json;
+        }
+    }
+}

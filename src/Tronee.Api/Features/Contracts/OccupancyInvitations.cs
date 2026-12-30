@@ -8,6 +8,7 @@ namespace Tronee.Api.Features.Contracts;
 
 internal sealed record OccupancyInvited(Guid RentalRequestId, Guid InvitationId) : ContractEvent(RentalRequestId);
 internal sealed record OccupancyConfirmed(Guid RentalRequestId, Guid OccupancyId) : ContractEvent(RentalRequestId);
+internal sealed record OccupancyEnded(Guid RentalRequestId, Guid OccupancyId, DateOnly End) : ContractEvent(RentalRequestId);
 internal sealed record OccupancyView(Guid OccupancyId, Guid ContractId, DateOnly MoveInDate, DateOnly? MoveOutDate,
     DateTimeOffset CreatedAt);
 internal sealed record InvitationView(Guid InvitationId, Guid ContractId, DateOnly MoveInDate, DateTimeOffset CreatedAt);

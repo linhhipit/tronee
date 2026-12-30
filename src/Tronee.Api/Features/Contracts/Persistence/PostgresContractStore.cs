@@ -125,7 +125,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             await SaveChangesAsync(current, now, cancellationToken);
             foreach (var appendix in current.Appendices)
                 await SaveAppendixAsync(current.RentalRequestId, appendix, now, cancellationToken);
-            await occupancy.SaveAsync(current, db, InsertAsync, cancellationToken);
+            await occupancy.SaveAsync(current, db, InsertAsync, Enqueue, cancellationToken);
             foreach (var intent in events)
                 await notifications.PublishAsync(intent, current, now, cancellationToken);
             events.Clear();
