@@ -28,6 +28,40 @@ public sealed partial class ContractPostgresTests
         var notices = await test.RowsAsync<NotificationRow>();
         var path = $"{Tenants}/occupancy-invitations/{invitation.Id}";
         client.DefaultRequestHeaders.Authorization = new("Bearer", recipient.Token);
+
+        var contract = (await test.ContractAsync())!;
+        var deadline = contract.SigningDeadlineAt!.Value;
+        var shifted = deadline.AddHours(1);
+
+        Task<int> SetDeadlineAsync(DateTimeOffset value) =>
+            test.Rentals.QueryAsync(db => db.Set<RentalContractRow>().Where(row => row.RentalRequestId == test.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.SigningDeadlineAt, value)));
+
+        async Task AssertRejectedAsync(HttpResponseMessage response)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.Equal(contract with { SigningDeadlineAt = shifted }, await test.ContractAsync());
+            Assert.Empty(await test.RowsAsync<ContractOccupant>());
+            Assert.Equal(invitation, Assert.Single(await test.RowsAsync<OccupancyInvitationRow>()));
+            Assert.Equivalent(notices, await test.RowsAsync<NotificationRow>(), strict: true);
+        }
+
+        try
+        {
+            Assert.Equal(1, await SetDeadlineAsync(shifted));
+            using var hidden = await client.GetAsync(path);
+            await AssertRejectedAsync(hidden);
+            using var rejected = await client.PostAsync($"{path}/confirm", null);
+            await AssertRejectedAsync(rejected);
+        }
+        finally
+        {
+            Assert.Equal(1, await SetDeadlineAsync(deadline));
+        }
+
+        Assert.Equal(contract, await test.ContractAsync());
+
         const string guard = """
             DO $guard$
             BEGIN
