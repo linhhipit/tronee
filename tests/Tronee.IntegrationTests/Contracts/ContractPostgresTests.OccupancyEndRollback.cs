@@ -33,8 +33,18 @@ public sealed partial class ContractPostgresTests
         var contract = (await test.ContractAsync())!;
         var open = new ContractOccupant(invitation.Id, test.Id, recipient.Id, moveIn, null, test.Clock.Now);
         Assert.Equal(open, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+        var initial = Assert.Single(await test.RowsAsync<NotificationRow>(), row => row.Type == NotificationKind.OccupantChanged);
+        Assert.Equal(open.CreatedAt, initial.CreatedAt);
+        Assert.Null(initial.ReadAt);
+        test.Clock.Now = test.Clock.Now.AddSeconds(1);
+        using var opened = await client.PostAsJsonAsync($"/api/notifications/{initial.Id}/confirm-opened",
+            new { hint = new { type = "occupancy", id = invitation.Id } });
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
         var notices = await test.RowsAsync<NotificationRow>();
         var confirmation = Assert.Single(notices, row => row.Type == NotificationKind.OccupantChanged);
+        Assert.Equal(initial.Id, confirmation.Id);
+        Assert.Equal(initial.CreatedAt, confirmation.CreatedAt);
+        Assert.Equal(test.Clock.Now, confirmation.ReadAt);
 
         test.GoTo(contract.EndDate.AddDays(1));
         const string guard = """
@@ -72,13 +82,16 @@ public sealed partial class ContractPostgresTests
                 """));
         }
 
+        Assert.Equal(invitation, Assert.Single(await test.RowsAsync<OccupancyInvitationRow>()));
         Assert.Equal(contract.Status, (await test.ContractAsync())!.Status);
         Assert.Equal(open, Assert.Single(await test.RowsAsync<ContractOccupant>()));
         Assert.Equivalent(notices, await test.RowsAsync<NotificationRow>(), strict: true);
 
-        Assert.Empty(await test.ApplyDueAsync());
+        var retries = await Task.WhenAll(test.ApplyDueAsync(), test.ApplyDueAsync());
+        Assert.All(retries, result => Assert.Empty(result));
         Assert.Equal(RentalContractStatus.AwaitingHandover, (await test.ContractAsync())!.Status);
         var closed = open with { MoveOutDate = contract.EndDate };
+        Assert.Equal(invitation, Assert.Single(await test.RowsAsync<OccupancyInvitationRow>()));
         Assert.Equal(closed, Assert.Single(await test.RowsAsync<ContractOccupant>()));
         var after = await test.RowsAsync<NotificationRow>();
         Assert.Equivalent(confirmation, Assert.Single(after, row => row.Id == confirmation.Id), strict: true);
@@ -86,9 +99,12 @@ public sealed partial class ContractPostgresTests
         Assert.Equal(recipient.Id, closure.RecipientUserId);
         Assert.Equal(NotificationWorkspace.Tenant, closure.Workspace);
         Assert.Equal(invitation.Id, closure.TargetId);
+        Assert.Equal(test.Clock.Now, closure.CreatedAt);
         Assert.Null(closure.ReadAt);
 
+        test.Clock.Now = test.Clock.Now.AddSeconds(1);
         Assert.Empty(await test.ApplyDueAsync());
+        Assert.Equal(invitation, Assert.Single(await test.RowsAsync<OccupancyInvitationRow>()));
         Assert.Equal(closed, Assert.Single(await test.RowsAsync<ContractOccupant>()));
         Assert.Equivalent(after, await test.RowsAsync<NotificationRow>(), strict: true);
     }
