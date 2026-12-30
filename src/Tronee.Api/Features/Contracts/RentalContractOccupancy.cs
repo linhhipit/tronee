@@ -44,11 +44,12 @@ public sealed partial class RentalContract
         return occupant;
     }
 
-    // A confirmation must not invalidate a signed change. Simulate exactly the same
-    // closures on a private copy, leaving the real stays open until the effective day.
+    // Only block a confirmation that would invalidate a change the existing stays allow.
+    // Both projections keep the real stays open until the effective day.
     private bool FitsSignedChanges(ContractOccupant candidate)
     {
-        List<ContractOccupant> projected = [.. occupants, candidate];
+        List<ContractOccupant> existing = [.. occupants];
+        List<ContractOccupant> proposed = [.. occupants, candidate];
         var terms = Terms;
         var tenant = PrimaryTenantUserId;
         foreach (var change in Appendices.Where(x => x.Status == AppendixStatus.Signed))
@@ -58,11 +59,19 @@ public sealed partial class RentalContract
                 change.SignedOn >= terms.EndDate)
                 continue;
 
-            terms = change.MergeInto(terms);
-            tenant = change.AfterTenant;
-            if (!TryChangeOccupants(projected, change.EffectiveDate, terms.OccupantCount,
-                tenant, terms.EndDate, change.Changes.EndOccupantIds!))
+            var next = change.MergeInto(terms);
+            var endIds = change.Changes.EndOccupantIds!;
+            // An earlier change may already have closed a stay named by this one.
+            // TryChangeOccupants only closes stays after all its checks pass.
+            if (!TryChangeOccupants(existing, change.EffectiveDate, next.OccupantCount,
+                change.AfterTenant, next.EndDate, endIds))
+                continue;
+            if (!TryChangeOccupants(proposed, change.EffectiveDate, next.OccupantCount,
+                change.AfterTenant, next.EndDate, endIds))
                 return false;
+
+            terms = next;
+            tenant = change.AfterTenant;
         }
 
         return true;
