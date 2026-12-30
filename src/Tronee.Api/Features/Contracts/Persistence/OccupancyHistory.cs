@@ -12,7 +12,7 @@ internal sealed class OccupancyHistory(RentalContract? original)
     private Dictionary<Guid, ContractOccupant> stays = original?.Occupants.ToDictionary(x => x.Id) ?? [];
 
     internal async Task SaveAsync(RentalContract contract, TroneeDbContext db,
-        Func<object, CancellationToken, Task> insert, CancellationToken token)
+        Func<object, CancellationToken, Task> insert, Action<ContractEvent> enqueue, CancellationToken token)
     {
         var currentInvitations = contract.Invitations.ToDictionary(x => x.Id);
         var currentStays = contract.Occupants.ToDictionary(x => x.Id);
@@ -56,6 +56,7 @@ internal sealed class OccupancyHistory(RentalContract? original)
                 .ExecuteUpdateAsync(update => update.SetProperty(row => row.MoveOutDate, stay.MoveOutDate), token);
             if (count != 1)
                 throw new DbUpdateConcurrencyException("The stored stay changed during confirmation.");
+            enqueue(new OccupancyEnded(contract.RentalRequestId, stay.Id, end));
         }
 
         invitations = currentInvitations;

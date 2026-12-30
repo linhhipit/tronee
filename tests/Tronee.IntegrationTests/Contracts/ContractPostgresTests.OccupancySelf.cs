@@ -85,7 +85,8 @@ public sealed partial class ContractPostgresTests
         CheckStay(await SendAsync(HttpMethod.Get, stay, recipient.Token), closed);
         CheckStay(await ConfirmAsync(), closed);
         await SendAsync(HttpMethod.Get, stay, other.Token, HttpStatusCode.NotFound, missing);
-        Assert.Single(await test.RowsAsync<NotificationRow>(), row => row.Type == NotificationKind.OccupantChanged);
+        var changes = (await test.RowsAsync<NotificationRow>()).Where(row => row.Type == NotificationKind.OccupantChanged);
+        Assert.Collection(changes, row => Assert.Equal(invitationId, row.TargetId), row => Assert.Equal(invitationId, row.TargetId));
 
         async Task<JsonElement> ChunkedAsync(byte[] bytes, HttpStatusCode status)
         {
