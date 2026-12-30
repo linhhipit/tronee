@@ -45,11 +45,18 @@ Bộ thử này bắt đầu từ cọc đã giữ sẵn. Không dùng nó để
 
 ### Từ mở cọc đến hoàn tất phiên trên loopback
 
-Ca `SampleCheckoutAndSignaturesShareOneLoopbackHost` dùng một máy chủ Kestrel `Testing` tại `127.0.0.1` trên cổng tạm từ lúc đăng nhập và [mở yêu cầu cọc mẫu](rental-deposit.md#kiểm-thử-qua-kestrel-trên-loopback) đến lần GET cuối. Sau khi fixture ghi nhận và đối soát khoản thu mẫu nội bộ, hai bên kiểm tra phiên ký của hợp đồng vừa tạo.
+Ca `SampleCheckoutAndSignaturesShareOneLoopbackHost` dùng một máy chủ Kestrel `Testing` tại `127.0.0.1` trên cổng tạm từ lúc đăng nhập và [mở yêu cầu cọc mẫu](rental-deposit.md#kiểm-thử-qua-kestrel-trên-loopback) đến lần GET chi tiết hợp đồng sau khi trả phòng. Bộ thử không khởi động thêm ứng dụng hay TestServer cho ca này. Sau khi fixture ghi nhận và đối soát khoản thu mẫu nội bộ, hai bên kiểm tra phiên ký của hợp đồng vừa tạo.
 
 1. Người thuê gọi `GET /api/contracts/{id}/signing`, chủ gọi `GET /api/landlord/contracts/{id}/signing`. Hai phản hồi phải có cùng `sessionId`.
 2. Mỗi bên dùng token riêng gửi một POST theo vai trong bảng trên với cùng `sessionId` và body `{}`. Sau xác nhận thứ hai, phiên ở `Finalizing`.
 3. Fixture cung cấp tài liệu cuối mẫu và đối soát hai chữ ký mẫu đúng phiên qua dịch vụ nội bộ. Không gửi tài liệu cuối hay kết quả đối soát qua HTTP.
 4. Hai bên gọi lại GET theo vai. Cả hai phản hồi phải giữ nguyên `sessionId` ở bước 1 và trả `stage` là `Completed`.
 
-Ca này chỉ dùng dữ liệu tổng hợp, không thu tiền hay ký thật.
+### Sau khi ký trên cùng máy chủ Kestrel
+
+1. Fixture chỉnh đồng hồ thử và chạy cập nhật vòng đời nội bộ. Một giây trước 00:00 ngày `startDate` theo giờ Việt Nam (UTC+07), hợp đồng phải còn `Signed`. Đúng 00:00, hợp đồng phải chuyển sang `Active`.
+2. Chủ phát hành từng hóa đơn từ kỳ đầu đến kỳ cuối và [xác nhận thu tiền mặt mẫu](sample-cash.md) qua HTTP theo phiên bản hóa đơn. Chủ và người thuê đọc lại hóa đơn theo vai để kiểm tra `Paid`. Kỳ cuối chỉ được phát hành từ 00:00 ngày `endDate` theo giờ Việt Nam.
+3. Khi hợp đồng ở `AwaitingHandover`, chủ gọi [POST ghi nhận trả phòng mẫu](sample-return.md) rồi gửi lại cùng `evidenceReference`. Lần phát lại phải trả đúng `returnedAt` của lần đầu.
+4. Chủ gọi `GET /api/landlord/contracts/{id}`, người thuê gọi `GET /api/contracts/{id}`. Cả hai phải thấy cùng `returnedAt` như trong POST và `status` là `AwaitingHandover`. Fixture kiểm tra cọc vẫn ở `Held` trong schema thử.
+
+`Completed` ở bước ký chỉ áp dụng cho phiên ký. Ghi nhận trả phòng chưa hoàn tất hợp đồng hay tất toán cọc. Ca này chỉ dùng dữ liệu tổng hợp, không thu tiền hay ký thật.
