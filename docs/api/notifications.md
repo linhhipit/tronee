@@ -83,9 +83,11 @@ Chỉ hiển thị “Đã hết hạn” khi nhận 410. Ví dụ, khi A chuy�
 
 ### Mở khoảng cư trú
 
-Sau lần xác nhận thành công đầu tiên, máy chủ gửi riêng cho người xác nhận một thông báo mới `OccupantChanged`. Gửi lại xác nhận không tạo thêm thông báo. Tìm mục có `workspace` là `tenant`, `context` là `occupancy` và `kind` là `occupant-changed`. Bản xem trước không chứa `hint`.
+Sau lần xác nhận thành công đầu tiên, máy chủ gửi riêng cho người xác nhận một thông báo mới `OccupantChanged`. Gửi lại xác nhận không tạo thêm thông báo. Khi [luồng nội bộ trong fixture ghi ngày ra](occupancy.md#ghi-ngày-ra-trong-fixture), chỉ người ở cùng của khoảng vừa đóng nhận thêm một `OccupantChanged` trong ứng dụng. Phát lại cùng thay đổi không tạo thêm mục.
 
-Dùng `id` của **thông báo mới** làm `noticeId` cho `GET /api/notifications/{noticeId}/resolve`. Ví dụ phản hồi 200
+Cả mục xác nhận và mục đóng đều có `workspace` là `tenant`, `context` là `occupancy` và `kind` là `occupant-changed`. Bản xem trước không chứa `hint`. **Giữ riêng từng mục theo `items[].id`** vì hai thông báo có `noticeId` khác nhau dù cùng trỏ tới một khoảng ở.
+
+Mỗi lần mở, gọi `GET /api/notifications/{noticeId}/resolve` với ID của mục được chọn. Ví dụ phản hồi 200 cho cả hai mục khi người nhận còn quyền xem
 
 ```json
 {
@@ -97,13 +99,15 @@ Dùng `id` của **thông báo mới** làm `noticeId` cho `GET /api/notificatio
 
 Khi `status`, `workspace` và `hint.type` khớp ví dụ, dùng `hint.id` làm `occupancyId` cho [GET chi tiết cá nhân](occupancy.md#xác-nhận-và-xem-khoảng-cư-trú) tại `/api/contracts/occupancies/{occupancyId}`, kể cả khi khoảng ở đã đóng. Dù ID trùng với mã lời mời, đích `occupancy-invitation` cũ đã mất hiệu lực.
 
-Chỉ sau khi hiển thị thành công khoảng ở có `occupancyId` khớp, gọi `POST /api/notifications/{noticeId}/confirm-opened` với mã thông báo mới và nguyên `hint` của nó.
+Chỉ sau khi hiển thị thành công khoảng ở có `occupancyId` khớp, gọi `POST /api/notifications/{noticeId}/confirm-opened` với `noticeId` của chính mục đã chọn và nguyên `hint` vừa nhận.
 
 ```json
 {"hint":{"type":"occupancy","id":"ff9fddea-60e7-47cb-a237-1c799096cbcf"}}
 ```
 
-Nếu GET thất bại, dừng trước khi đánh dấu đã đọc. Với tài khoản Tenant khác, GET chi tiết trả 404 `contract_not_found`, còn `resolve` và `confirm-opened` trả 404 `notification_target_unavailable` và giữ nguyên `readAt`.
+Máy chủ kiểm tra lại người nhận, quyền vào workspace Tenant và quyền xem khoảng ở của chính mình ở cả `resolve` và `confirm-opened`. Nếu GET thất bại, dừng trước khi đánh dấu đã đọc. Nếu quyền thay đổi sau `resolve` và `confirm-opened` bị từ chối, giữ nguyên `readAt`. Với tài khoản Tenant khác, GET chi tiết trả 404 `contract_not_found`, còn `resolve` và `confirm-opened` trả 404 `notification_target_unavailable` và giữ nguyên `readAt`.
+
+Ví dụ, nếu cả hai mục đều chưa đọc, Web mở mục đóng rồi gọi `confirm-opened` thành công. Máy chủ chỉ ghi `readAt` cho mục đóng. Gửi lại cùng `noticeId` và `hint` khi còn quyền trả về thời điểm đọc đầu tiên. Mục xác nhận vẫn chưa đọc. Mở mục đó sau này vẫn hiển thị ngày ra hiện tại từ GET chi tiết. Cả hai thông báo đều không cấp thêm quyền ký hay quyền tài chính.
 
 ### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
 

@@ -85,6 +85,16 @@ Liệt kê người ở cùng và đóng khoảng ở là thao tác nội bộ, 
 
 Trường `occupants` của dự thảo phụ lục chỉ là tổng số người theo thỏa thuận. Lưu dự thảo không thêm tài khoản hay kết thúc khoảng ở.
 
+### Ghi ngày ra trong fixture
+
+Trong fixture kiểm thử, luồng nội bộ `ApplyDueAsync` áp dụng phụ lục đã ký đến ngày hiệu lực hoặc xử lý hợp đồng hết hạn. Web không tự đặt ngày ra và không nên suy ra khoảng ở đã đóng chỉ vì đã đến hạn. Chưa có tác vụ chạy theo lịch cho luồng này trong môi trường thực. Trong CI, `tronee_runtime` không có quyền `UPDATE` trên `ContractOccupants` để ghi ngày ra.
+
+Khi lưu một khoảng đã có, hệ thống chỉ cho phép ghi ngày ra sau ngày vào và sớm hơn ngày ra cũ nếu đã có. Mỗi thay đổi ngày ra được lưu tạo một [thông báo đóng khoảng ở](notifications.md#mở-khoảng-cư-trú) trong ứng dụng cho chính người ở cùng. Xử lý lại cùng `occupancyId` và cùng ngày ra giữ nguyên ID các thông báo.
+
+Ví dụ, [fixture hết hạn hợp đồng](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.OccupancyEnd.cs) xử lý muộn một ngày. Hợp đồng chuyển sang `AwaitingHandover`, còn `moveOutDate` là ngày kết thúc hợp đồng. Web dùng [GET chi tiết](#xác-nhận-và-xem-khoảng-cư-trú) với cùng `occupancyId` để đọc ngày này.
+
+Nếu [ghi thông báo đóng thất bại](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.OccupancyEndRollback.cs), toàn bộ giao dịch bị hoàn tác. Trong ví dụ hết hạn, hợp đồng giữ trạng thái cũ, `moveOutDate` vẫn là `null` và hộp thư giữ nguyên thông báo xác nhận. Khi xử lý lại thành công, hệ thống ghi ngày ra và thêm đúng một thông báo đóng chưa đọc.
+
 ## Lưu lời mời và bảo toàn lịch sử
 
 Migration thứ 22 (`20261230010800_AddOccupancyInvitations`) tạo bảng `ContractOccupancyInvitations`. Trong CI, vai trò `tronee_runtime` chỉ có quyền `SELECT` và `INSERT` trên cả `ContractOccupancyInvitations` và `ContractOccupants`.
