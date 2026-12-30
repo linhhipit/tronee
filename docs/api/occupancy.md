@@ -1,6 +1,6 @@
 # Người ở cùng và khoảng cư trú cho Web
 
-## Hợp đồng HTTP cho lời mời
+## Hợp đồng HTTP cho lời mời và khoảng cư trú
 
 Dùng `Authorization: Bearer <token>`. Mọi phản hồi, kể cả lỗi, đều có `Cache-Control: no-store`. Các ID trong ví dụ là GUID giả.
 
@@ -8,11 +8,13 @@ Dùng `Authorization: Bearer <token>`. Mọi phản hồi, kể cả lỗi, đ�
 |---|---|---|
 | `POST /api/contracts/{id}/occupancy-invitations` | Tenant là người thuê chính hiện tại của hợp đồng | 202, không có body |
 | `POST /api/landlord/contracts/{id}/occupancy-invitations` | Landlord là chủ trọ quản lý hợp đồng | 202, không có body |
-| `GET /api/contracts/occupancy-invitations/{invitationId}` | Tenant được mời, khi lời mời còn hợp lệ | 200, đúng bốn trường bên dưới |
+| `GET /api/contracts/occupancy-invitations/{invitationId}` | Tenant được mời, khi lời mời còn hợp lệ | 200, đúng bốn trường của lời mời |
+| `POST /api/contracts/occupancy-invitations/{invitationId}/confirm` | Tenant được mời | 200, khoảng cư trú |
+| `GET /api/contracts/occupancies/{occupancyId}` | Tenant xem khoảng cư trú của chính mình | 200, kể cả khi khoảng ở đã đóng |
 
 ### Gửi lời mời
 
-Cả hai route POST dùng `{id}` của hợp đồng và `Content-Type: application/json`. Không gửi query string. Body chỉ gồm hai trường bắt buộc, đúng tên và không lặp. `userId` là GUID khác giá trị toàn số 0 của tài khoản được mời. `moveInDate` là ngày vào theo định dạng `yyyy-MM-dd`.
+Hai route POST gửi lời mời dùng `{id}` của hợp đồng và `Content-Type: application/json`. Không gửi query string. Body chỉ gồm hai trường bắt buộc, đúng tên và không lặp. `userId` là GUID khác giá trị toàn số 0 của tài khoản được mời. `moveInDate` là ngày vào theo định dạng `yyyy-MM-dd`.
 
 ```json
 {
@@ -38,33 +40,54 @@ Ví dụ `GET /api/contracts/occupancy-invitations/ff9fddea-60e7-47cb-a237-1c799
 }
 ```
 
+### Xác nhận và xem khoảng cư trú
+
+Khi người được mời đồng ý, gọi `POST /api/contracts/occupancy-invitations/{invitationId}/confirm` **không có query string và không có body**, kể cả `{}` hay một dấu cách. Máy chủ kiểm tra lại quyền và sức chứa khi giữ khóa. Xem được lời mời không có nghĩa là đã giữ chỗ.
+
+Lần xác nhận đầu tiên thành công tạo một khoảng ở và một [thông báo OccupantChanged](notifications.md#mở-khoảng-cư-trú) cho chính người xác nhận. GET lời mời lúc này trả 404 `contract_not_found`. Dùng `occupancyId` (bằng `invitationId`) để xem lại qua `GET /api/contracts/occupancies/{occupancyId}`. Người gửi lời mời không được xem khoảng ở của người khác qua API này.
+
+POST xác nhận và GET chi tiết đều trả 200 với đúng năm trường. Ví dụ cho lời mời ở trên, `createdAt` là thời điểm xác nhận lần đầu theo UTC. Các ngày dùng định dạng `yyyy-MM-dd`. Khi khoảng ở còn mở, `moveOutDate` có giá trị `null`.
+
+```json
+{
+  "occupancyId": "ff9fddea-60e7-47cb-a237-1c799096cbcf",
+  "contractId": "fee1abe5-3eca-45de-aec8-16d817a57c12",
+  "moveInDate": "2027-04-01",
+  "moveOutDate": null,
+  "createdAt": "2027-03-28T09:00:00Z"
+}
+```
+
+Nếu mất phản hồi, người được mời có thể gửi lại cùng POST xác nhận. Hai lần xác nhận cùng một lời mời, kể cả đồng thời, chỉ tạo một khoảng ở và một thông báo. Sau khi khoảng ở đóng, cả POST gửi lại và GET chi tiết vẫn trả 200 với ngày ra đã lưu (ví dụ `"moveOutDate": "2027-04-02"`) và `createdAt` ban đầu. Gửi lại không mở lại khoảng ở.
+
 ### Mã lỗi
 
 | HTTP | Mã | Khi nào |
 |---|---|---|
-| 400 | `contract_invalid_occupancy_invitation` | POST có query string, thiếu kiểu nội dung JSON, sai cấu trúc JSON, thiếu hoặc thừa trường, GUID không hợp lệ hoặc ngày sai định dạng hay không tồn tại. |
+| 400 | `contract_invalid_occupancy_invitation` | POST gửi lời mời có query string, thiếu kiểu nội dung JSON, sai cấu trúc JSON, thiếu hoặc thừa trường, GUID không hợp lệ hoặc ngày sai định dạng hay không tồn tại. |
+| 400 | `contract_invalid_occupancy_confirmation` | POST xác nhận có query string hoặc body không rỗng. |
 | 401 | `contract_sign_in_required` | Cần đăng nhập lại. |
 | 403 | `contract_action_forbidden` | Tài khoản không có quyền vào workspace của tuyến đã gọi. |
-| 404 | `contract_not_found` | POST với hợp đồng không tồn tại hoặc ngoài phạm vi của người gửi. GET khi lời mời không tồn tại, không còn hợp lệ hoặc không thuộc người xem. |
-| 409 | `contract_occupancy_unavailable` | POST khi hợp đồng chưa sẵn sàng hoặc ngày vào hợp lệ nhưng trước ngày bắt đầu hay từ ngày kết thúc hợp đồng trở đi. |
+| 404 | `contract_not_found` | Gửi lời mời cho hợp đồng không tồn tại hoặc ngoài phạm vi của người gửi. GET lời mời, POST xác nhận hoặc GET khoảng ở với ID không tồn tại hoặc thuộc người khác. GET lời mời đã xác nhận. GET hoặc xác nhận lần đầu với lời mời hết hạn hoặc người mời mất quyền. |
+| 409 | `contract_occupancy_unavailable` | POST gửi lời mời khi hợp đồng chưa sẵn sàng hoặc ngày vào hợp lệ nhưng trước ngày bắt đầu hay từ ngày kết thúc hợp đồng trở đi. POST xác nhận khi xung đột sức chứa hoặc trùng khoảng ở. Nếu hai người cùng xác nhận cho chỗ cuối, một người nhận 200, người kia nhận 409 mà không thấy thông tin của người được nhận. |
 
 ### Quyền theo từng đợt đứng tên
 
-Web phải kiểm tra lại bằng GET mỗi lần mở, kể cả khi đã có mã lời mời. Ví dụ trong fixture, A mời C, chuyển giao cho B rồi nhận lại hợp đồng từ B. C không thể mở lời mời của A từ đợt đầu. GET trả 404 `contract_not_found` cả khi A đã quay lại. Nếu A gửi lại cho C cùng ngày vào, POST hợp lệ vẫn trả 202 trống và không tạo lời mời hay thông báo mới. A có thể mời người khác trong đợt mới. Lời mời riêng của chủ trọ cho D vẫn được xét độc lập nếu chủ còn quản lý hợp đồng và D còn đủ điều kiện.
+Web phải kiểm tra lại bằng GET mỗi lần mở, kể cả khi đã có mã lời mời. Ví dụ trong fixture, A mời C, chuyển giao cho B rồi nhận lại hợp đồng từ B. C không thể mở lời mời của A từ đợt đầu. Cả GET lời mời và POST xác nhận lần đầu đều trả 404 `contract_not_found` khi A đã quay lại, kể cả nếu còn chỗ. Nếu A gửi lại cho C cùng ngày vào, POST gửi lời mời hợp lệ vẫn trả 202 trống và không tạo lời mời hay thông báo mới. A có thể mời người khác trong đợt mới. Lời mời riêng của chủ trọ cho D vẫn được xét độc lập nếu chủ còn quản lý hợp đồng và D còn đủ điều kiện.
 
-Trong lúc phụ lục chuyển giao đã ký tới ngày hiệu lực nhưng chưa áp dụng, POST của người thuê chính trả 404 `contract_not_found`, POST của chủ quản lý trả 409 `contract_occupancy_unavailable` và GET lời mời trả 404. Chuyển giao trong ví dụ chỉ được dựng trong fixture kiểm thử.
+Trong lúc phụ lục chuyển giao đã ký tới ngày hiệu lực nhưng chưa áp dụng, POST gửi lời mời của người thuê chính trả 404 `contract_not_found`, POST của chủ quản lý trả 409 `contract_occupancy_unavailable` và cả GET lời mời lẫn POST xác nhận lần đầu đều trả 404. Chuyển giao trong ví dụ chỉ được dựng trong fixture kiểm thử.
 
 Khi kiểm thử luồng này, cần kiểm tra cả GET và hai lần kiểm tra đích ở [hộp thư](notifications.md#mở-lời-mời-ở-cùng). Sau khi khóa đối tượng thuê và yêu cầu thuê, máy chủ phải đối chiếu lịch sử chuyển giao, hạn ký và quyền Tenant hiện tại của người nhận. Cả ba lần đọc đều phải giữ nguyên hợp đồng, không gọi `SaveAsync` trên hợp đồng. Không dùng kết quả kiểm tra trước khi chờ khóa để cấp quyền.
 
 ## Phạm vi nội bộ
 
-HTTP chỉ bao gồm gửi và xem lời mời. Chưa có route HTTP để xác nhận hoặc liệt kê người ở cùng. Ứng dụng chưa đăng ký `OccupancyService` trong DI. Các quy tắc xác nhận và đọc danh sách dưới đây mô tả xử lý nội bộ.
+Liệt kê người ở cùng và đóng khoảng ở là thao tác nội bộ, chưa có route HTTP. Quyền xem danh sách nội bộ không mở rộng quyền GET chi tiết cá nhân.
 
 Trường `occupants` của dự thảo phụ lục chỉ là tổng số người theo thỏa thuận. Lưu dự thảo không thêm tài khoản hay kết thúc khoảng ở.
 
 ## Lưu lời mời và bảo toàn lịch sử
 
-Migration thứ 22 (`20261230010800_AddOccupancyInvitations`) tạo bảng `ContractOccupancyInvitations`. Vai trò `tronee_runtime` chỉ có quyền `SELECT` và `INSERT` trên bảng này. Với `ContractOccupants`, vai trò này chỉ được đọc.
+Migration thứ 22 (`20261230010800_AddOccupancyInvitations`) tạo bảng `ContractOccupancyInvitations`. Trong CI, vai trò `tronee_runtime` chỉ có quyền `SELECT` và `INSERT` trên cả `ContractOccupancyInvitations` và `ContractOccupants`.
 
 Mỗi lời mời chỉ được ghi một lần cho cùng hợp đồng, tài khoản được mời và ngày vào. Khi tải lại hợp đồng, lời mời giữ nguyên ID, người mời (`IssuerId`), thời điểm tạo (`CreatedAt` theo UTC) và ngày vào (`MoveInDate`). Khi xác nhận, khoảng ở trong `ContractOccupants` dùng cùng ID với lời mời. Các khoảng ở cũ không có lời mời vẫn được giữ nguyên.
 
@@ -76,7 +99,7 @@ Khi giữ khóa đối tượng thuê và yêu cầu thuê, dịch vụ đối c
 
 - Chủ trọ hoặc người thuê chính hiện tại có thể mời khi hợp đồng ở trạng thái `Signed` hoặc `Active` và chưa đến ngày kết thúc. Ngày vào phải thuộc thời hạn hợp đồng. Không mời chủ trọ hoặc người thuê chính hiện tại.
 - Chỉ tài khoản được mời mới có thể xác nhận. Lời mời chưa tạo liên kết. Mời lại cùng tài khoản, cùng ngày vào trên cùng hợp đồng hoặc xác nhận lại cùng lời mời không tạo bản ghi trùng.
-- Chủ trọ và người thuê chính hiện tại xem được các liên kết của hợp đồng. Tài khoản khác chỉ thấy khoảng ở của mình. `ContractOccupants` lưu người ở cùng đã xác nhận, có cả lịch sử. Danh sách này không cho biết tổng số người thực tế.
+- Trong danh sách nội bộ, chủ trọ và người thuê chính hiện tại xem được các liên kết của hợp đồng. Tài khoản khác chỉ thấy khoảng ở của mình. `ContractOccupants` lưu người ở cùng đã xác nhận, có cả lịch sử. Danh sách này không cho biết tổng số người thực tế.
 - Tính từ `MoveInDate` đến trước `MoveOutDate`. Ngày ra để trống khi khoảng ở còn mở. Cùng tài khoản không được ở chồng khoảng trên một hợp đồng. Phụ lục giảm người đóng khoảng ở được chỉ định từ ngày hiệu lực. Khi hợp đồng kết thúc, đóng các khoảng còn mở kể cả khi bàn giao muộn.
 
 ## Kiểm tra khi xác nhận

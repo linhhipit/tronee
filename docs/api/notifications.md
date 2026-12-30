@@ -72,7 +72,7 @@ Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. L�
 {"hint":{"type":"occupancy-invitation","id":"ff9fddea-60e7-47cb-a237-1c799096cbcf"}}
 ```
 
-Thao tác này chỉ đánh dấu đã đọc. Chưa có HTTP xác nhận cư trú. Nếu GET thất bại, dừng trước bước 3. Nếu máy chủ từ chối đích ở bất kỳ bước nào, giữ nguyên `readAt`, kể cả khi Web đã lấy được `hint` trước đó.
+Thao tác này chỉ đánh dấu đã đọc. Khi người nhận đồng ý ở cùng, gọi riêng [POST xác nhận cư trú](occupancy.md#xác-nhận-và-xem-khoảng-cư-trú) với `invitationId` và không gửi body. Nếu GET thất bại, dừng trước bước 3. Nếu máy chủ từ chối đích ở bất kỳ bước nào, giữ nguyên `readAt`, kể cả khi Web đã lấy được `hint` trước đó.
 
 | Tình huống | GET lời mời | `resolve` và `confirm-opened` (gửi đúng `hint` ở bước 3) |
 | --- | --- | --- |
@@ -80,6 +80,30 @@ Thao tác này chỉ đánh dấu đã đọc. Chưa có HTTP xác nhận cư tr
 | Sai người nhận, lời mời đã xác nhận hoặc người mời không còn quyền theo [đợt đứng tên](occupancy.md#quyền-theo-từng-đợt-đứng-tên) | 404 `contract_not_found` | 404 `notification_target_unavailable` |
 
 Chỉ hiển thị “Đã hết hạn” khi nhận 410. Ví dụ, khi A chuyển giao cho B rồi lại đứng tên, lời mời cũ của A vẫn bị ẩn, kể cả sau ngày hết hợp đồng. Xét riêng lời mời của chủ trọ. Nếu lớp phân quyền từ chối truy cập workspace Tenant, xem lỗi 403 của từng API.
+
+### Mở khoảng cư trú
+
+Sau lần xác nhận thành công đầu tiên, máy chủ gửi riêng cho người xác nhận một thông báo mới `OccupantChanged`. Gửi lại xác nhận không tạo thêm thông báo. Tìm mục có `workspace` là `tenant`, `context` là `occupancy` và `kind` là `occupant-changed`. Bản xem trước không chứa `hint`.
+
+Dùng `id` của **thông báo mới** làm `noticeId` cho `GET /api/notifications/{noticeId}/resolve`. Ví dụ phản hồi 200
+
+```json
+{
+  "status": "available",
+  "workspace": "tenant",
+  "hint": {"type": "occupancy", "id": "ff9fddea-60e7-47cb-a237-1c799096cbcf"}
+}
+```
+
+Khi `status`, `workspace` và `hint.type` khớp ví dụ, dùng `hint.id` làm `occupancyId` cho [GET chi tiết cá nhân](occupancy.md#xác-nhận-và-xem-khoảng-cư-trú) tại `/api/contracts/occupancies/{occupancyId}`, kể cả khi khoảng ở đã đóng. Dù ID trùng với mã lời mời, đích `occupancy-invitation` cũ đã mất hiệu lực.
+
+Chỉ sau khi hiển thị thành công khoảng ở có `occupancyId` khớp, gọi `POST /api/notifications/{noticeId}/confirm-opened` với mã thông báo mới và nguyên `hint` của nó.
+
+```json
+{"hint":{"type":"occupancy","id":"ff9fddea-60e7-47cb-a237-1c799096cbcf"}}
+```
+
+Nếu GET thất bại, dừng trước khi đánh dấu đã đọc. Với tài khoản Tenant khác, GET chi tiết trả 404 `contract_not_found`, còn `resolve` và `confirm-opened` trả 404 `notification_target_unavailable` và giữ nguyên `readAt`.
 
 ### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
 
