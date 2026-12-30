@@ -47,6 +47,71 @@ public sealed partial class AppendixCatchUpTests
         Assert.Equal((4_000_000m, 1), (current.Terms.MonthlyRent, current.Terms.OccupantCount));
     }
 
+    [Fact]
+    public async Task Appx03_duplicate_move_out_allows_confirmation_and_keeps_the_first_move_out_date()
+    {
+        f.Input = f.Input with { Terms = f.Input.Terms with { OccupantCount = 4 } };
+        var service = await Activate();
+        var occupancy = new OccupancyService(f.Transactions, f.Clock);
+        var inviteC = (await occupancy.InviteAsync(f.Id, f.Tenant, f.Other, Early.AddDays(-2)))!;
+        var stayC = Assert.IsType<ContractOccupant>(await occupancy.ConfirmAsync(f.Id, inviteC.Id, f.Other));
+        Assert.Null(stayC.MoveOutDate);
+
+        var earlier = await Sign(service, Early, new(OccupantCount: 3, EndOccupantIds: [stayC.Id]));
+        Assert.Equal(4, earlier.Previous.OccupantCount);
+        var duplicate = await Sign(service, Late, new(OccupantCount: 2, EndOccupantIds: [stayC.Id]));
+        Assert.Equal(3, duplicate.Previous.OccupantCount);
+
+        var userD = Guid.NewGuid();
+        var moveIn = Early.AddDays(-1);
+        var inviteD = (await occupancy.InviteAsync(f.Id, f.Tenant, userD, moveIn))!;
+        var stayD = Assert.IsType<ContractOccupant>(await occupancy.ConfirmAsync(f.Id, inviteD.Id, userD));
+        Assert.Equal((userD, moveIn), (stayD.UserId, stayD.MoveInDate));
+        Assert.Null(stayD.MoveOutDate);
+        Assert.Equal(stayC, Assert.Single(await occupancy.ListAsync(f.Id, f.Other)));
+
+        AtMidnight(Late);
+        Assert.Collection(await service.ApplyDueAsync(f.Id),
+            first => Assert.Equal((earlier.Id, AppendixStatus.Applied), (first.Id, first.Status)),
+            second => Assert.Equal((duplicate.Id, AppendixStatus.Conflict), (second.Id, second.Status)));
+        var current = (await service.GetCurrentAsync(f.Id, f.Tenant))!;
+        Assert.Equal(3, current.Terms.OccupantCount);
+        Assert.Equal(stayC with { MoveOutDate = Early }, Assert.Single(await occupancy.ListAsync(f.Id, f.Other)));
+        Assert.Equal(stayD, Assert.Single(await occupancy.ListAsync(f.Id, userD)));
+    }
+
+    [Fact]
+    public async Task Appx03_signed_reduction_after_duplicate_move_out_still_blocks_confirmation()
+    {
+        f.Input = f.Input with { Terms = f.Input.Terms with { OccupantCount = 4 } };
+        var service = await Activate();
+        var occupancy = new OccupancyService(f.Transactions, f.Clock);
+        var inviteC = (await occupancy.InviteAsync(f.Id, f.Tenant, f.Other, Early.AddDays(-2)))!;
+        var stayC = Assert.IsType<ContractOccupant>(await occupancy.ConfirmAsync(f.Id, inviteC.Id, f.Other));
+        Assert.Null(stayC.MoveOutDate);
+
+        var earlier = await Sign(service, Early, new(OccupantCount: 3, EndOccupantIds: [stayC.Id]));
+        Assert.Equal(4, earlier.Previous.OccupantCount);
+        var duplicate = await Sign(service, Late, new(Rules: "Updated rules", EndOccupantIds: [stayC.Id]));
+        var effective = Late.AddDays(1);
+        var reduction = await Sign(service, effective, new(OccupantCount: 1));
+        Assert.Equal(3, reduction.Previous.OccupantCount);
+
+        var userD = Guid.NewGuid();
+        var inviteD = (await occupancy.InviteAsync(f.Id, f.Tenant, userD, Early.AddDays(-1)))!;
+        Assert.Null(await occupancy.ConfirmAsync(f.Id, inviteD.Id, userD));
+        Assert.Equal(stayC, Assert.Single(await occupancy.ListAsync(f.Id, f.Landlord)));
+
+        AtMidnight(effective);
+        Assert.Collection(await service.ApplyDueAsync(f.Id),
+            first => Assert.Equal((earlier.Id, AppendixStatus.Applied), (first.Id, first.Status)),
+            second => Assert.Equal((duplicate.Id, AppendixStatus.Conflict), (second.Id, second.Status)),
+            third => Assert.Equal((reduction.Id, AppendixStatus.Applied), (third.Id, third.Status)));
+        var current = (await service.GetCurrentAsync(f.Id, f.Tenant))!;
+        Assert.Equal((1, f.Input.Terms.Rules), (current.Terms.OccupantCount, current.Terms.Rules));
+        Assert.Equal(stayC with { MoveOutDate = Early }, Assert.Single(await occupancy.ListAsync(f.Id, f.Landlord)));
+    }
+
     private async Task<(ContractAppendixView Earlier, ContractAppendixView Later)> SignConflictingRents(
         ContractAppendixService service)
     {
