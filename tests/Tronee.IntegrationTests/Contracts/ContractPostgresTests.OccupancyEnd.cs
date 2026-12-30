@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
@@ -38,6 +39,23 @@ public sealed partial class ContractPostgresTests
         var confirmation = Assert.Single(await ChangesAsync());
 
         test.GoTo(end.AddDays(1));
+        var before = (await test.ContractAsync())!;
+        Assert.NotNull(before.SigningDeadlineAt);
+        var deadline = before.SigningDeadlineAt.Value;
+        var shifted = deadline.AddHours(1);
+        try
+        {
+            await SetDeadlineAsync(shifted);
+            Assert.Empty(await test.ApplyDueAsync());
+            Assert.Equal(before with { SigningDeadlineAt = shifted }, await test.ContractAsync());
+            Assert.Equal(open, Assert.Single(await test.RowsAsync<ContractOccupant>()));
+            Assert.Equal(confirmation.Id, Assert.Single(await ChangesAsync()).Id);
+        }
+        finally
+        {
+            await SetDeadlineAsync(deadline);
+        }
+
         Assert.Empty(await test.ApplyDueAsync());
         Assert.Equal(RentalContractStatus.AwaitingHandover, (await test.ContractAsync())!.Status);
         var closed = open with { MoveOutDate = end };
@@ -72,6 +90,11 @@ public sealed partial class ContractPostgresTests
 
         Assert.Equal(closed, Assert.Single(await test.RowsAsync<ContractOccupant>()));
         Assert.Equal(changes.Select(row => row.Id).Order(), (await ChangesAsync()).Select(row => row.Id).Order());
+
+        async Task SetDeadlineAsync(DateTimeOffset value) =>
+            Assert.Equal(1, await fixture.QueryAsync(db => db.Set<RentalContractRow>()
+                .Where(row => row.RentalRequestId == test.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.SigningDeadlineAt, value))));
 
         async Task<NotificationRow[]> ChangesAsync()
         {
