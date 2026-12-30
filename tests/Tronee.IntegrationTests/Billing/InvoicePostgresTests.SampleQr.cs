@@ -26,27 +26,7 @@ public sealed partial class InvoicePostgresTests
             });
         var fixture = test.Rentals;
         var id = await IssueCashAsync(test);
-        await fixture.QueryAsync(async db =>
-        {
-            db.Add(new BankAccountRow
-            {
-                Id = account.AccountId,
-                OwnerUserId = test.Landlord.Id,
-                BankBin = SampleInvoiceAccount.Bin,
-                AccountNumberEncrypted = [1],
-                AccountHolderName = "Fixture",
-                VerifiedAt = fixture.Clock.Now
-            });
-            db.Add(new BankAccountConnectionRow
-            {
-                Id = account.ConnectionId,
-                BankAccountId = account.AccountId,
-                Provider = SampleInvoiceAccount.Provider,
-                ExternalConnectionId = account.ConnectionId.ToString("N"),
-                Status = "Active"
-            });
-            return await db.SaveChangesAsync();
-        });
+        await SeedSampleAccountAsync(test, account);
         var other = await fixture.AccountAsync();
         var admin = await fixture.AccountAsync(AuthRoles.Admin);
         using var client = await fixture.ServiceAsync<IServer, HttpClient>(server =>
@@ -95,5 +75,30 @@ public sealed partial class InvoicePostgresTests
             var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("invoice_qr_unavailable", Text(problem, "code"));
         }
+    }
+
+    private static async Task SeedSampleAccountAsync(InvoiceTest test, SampleInvoiceAccount account)
+    {
+        await test.Rentals.QueryAsync(async db =>
+        {
+            db.Add(new BankAccountRow
+            {
+                Id = account.AccountId,
+                OwnerUserId = test.Landlord.Id,
+                BankBin = SampleInvoiceAccount.Bin,
+                AccountNumberEncrypted = [1],
+                AccountHolderName = "Fixture",
+                VerifiedAt = test.Rentals.Clock.Now
+            });
+            db.Add(new BankAccountConnectionRow
+            {
+                Id = account.ConnectionId,
+                BankAccountId = account.AccountId,
+                Provider = SampleInvoiceAccount.Provider,
+                ExternalConnectionId = account.ConnectionId.ToString("N"),
+                Status = "Active"
+            });
+            return await db.SaveChangesAsync();
+        });
     }
 }

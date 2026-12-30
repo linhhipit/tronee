@@ -1,0 +1,31 @@
+# Xác minh chuyển khoản mẫu cho hóa đơn
+
+Ca `SampleInvoiceTransferSettlesOnlyAfterVerification` tiếp nối bước [giữ chỗ QR mẫu](sample-invoice-qr.md) trên `TestServer` trong môi trường `Testing`. Ca này chỉ dùng dữ liệu và tiền giả, không có giao diện và không mở thêm route công khai. Bộ kiểm thử gọi trực tiếp các bước ghi nhận và xác minh.
+
+## Đọc hóa đơn trước và sau xác minh
+
+Sau khi khách đứng tên nhận `Reserved`, bộ kiểm thử gửi một báo có mẫu cho `PaymentStore.ObserveAsync`. Bước này chỉ ghi nhận giao dịch ở mức `Candidate`. Khách đứng tên gọi `GET /api/invoices/{id}`, còn chủ hiện tại gọi `GET /api/landlord/invoices/{id}`.
+
+Cả hai [GET chi tiết](invoices.md) trả cùng `id`, `revision` và `total` của hóa đơn trong suốt ca thử. Đối chiếu hai trường sau ở mỗi lần đọc.
+
+| Thời điểm đọc | `status` | `paidAt` |
+|---|---|---|
+| Đã ghi nhận `Candidate`, chưa xác minh | `Unpaid` | `null` |
+| Đã xác minh khớp và lưu thành công | `Paid` | Thời điểm ghi có |
+| Phát lại cùng giao dịch đã chốt | `Paid` | Giữ nguyên thời điểm ghi có ban đầu |
+
+## Điều kiện và kết quả chốt
+
+Bộ kiểm thử tra cứu nội bộ độc lập theo đúng kết nối nhận tiền và mã giao dịch. Kết quả phải là tiền vào (`Incoming`) bằng VND, khớp mã tham chiếu và đúng toàn bộ số tiền của yêu cầu QR cho phiên bản hóa đơn đó. Các mốc thời gian phải thỏa mãn thứ tự sau.
+
+**Mở yêu cầu QR ≤ ghi có ≤ xác minh ≤ tiếp nhận kết quả xác minh tại hệ thống.**
+
+Khi đủ điều kiện, hệ thống lưu ba thay đổi trong cùng một giao dịch cơ sở dữ liệu.
+
+1. Chuyển hóa đơn sang `Paid` và đặt `PaidAt` bằng giờ ghi có, kể cả khi xác minh muộn hơn.
+2. Ghi một biên nhận vào `SampleInvoiceReceipts`.
+3. Tạo hai thông báo `PaymentResult`, một cho khách đứng tên và một cho chủ.
+
+Nếu một bước ghi lỗi, hệ thống hoàn tác cả ba thay đổi. Hóa đơn vẫn là `Unpaid`, `paidAt` vẫn là `null` và không có biên nhận hay thông báo mới. Sau khi chốt thành công, phát lại cùng giao dịch vẫn chỉ có một biên nhận và hai thông báo.
+
+Ca này chỉ xét một khoản chuyển khớp đủ tiền. Ca chưa xử lý các tình huống đối soát theo PAY-20 và PAY-21 như trùng mã sự kiện gây mâu thuẫn, thời gian không hợp lệ, thiếu hoặc thừa tiền và chuyển việc cho Admin.
