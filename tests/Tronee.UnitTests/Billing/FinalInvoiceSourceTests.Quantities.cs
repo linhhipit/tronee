@@ -29,6 +29,21 @@ public sealed partial class FinalInvoiceSourceTests
             Assert.Equal(BillingState.Missing, missing.State);
             Assert.Empty(missing.EvidenceReference);
         }
+
+        foreach (var (people, quantity, amount) in new[] { (1, "0.4666666667", 14_000), (3, "1.4", 42_000) })
+        {
+            var changed = service with
+            {
+                Details = service.Details with { Quantity = quantity },
+                Amount = amount
+            };
+            var missing = Assert.Single(Project([paid], lines: [rent, changed]).Facts.FinalInvoices);
+            Assert.Equal(BillingState.Missing, missing.State);
+            Assert.Empty(missing.EvidenceReference);
+
+            var matching = Project([paid], [Terms with { OccupantCount = people }], [rent, changed]);
+            Assert.Equal(BillingState.Paid, Assert.Single(matching.Facts.FinalInvoices).State);
+        }
     }
 
     [Fact]

@@ -103,7 +103,7 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
         if (rents.Length == 0) return BillingState.Missing;
         if (start == month)
         {
-            var allocation = new InvoiceAllocation(checkGroupOrder: true);
+            var allocation = new InvoiceAllocation(checkGroupOrder: true, terms: terms);
             foreach (var line in lines)
             {
                 if (allocation.Add(line.Type, line.Start, line.End, line.Details, line.Amount) is null)

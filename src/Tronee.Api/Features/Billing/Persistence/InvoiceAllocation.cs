@@ -2,11 +2,12 @@ using System.Buffers;
 using System.Numerics;
 using System.Text;
 using Tronee.Api.Features.Billing.Domain;
+using Tronee.Api.Features.Contracts;
 
 namespace Tronee.Api.Features.Billing.Persistence;
 
 // Reconstruct the exact charges before accepting the integer VND allocated to each line.
-internal sealed class InvoiceAllocation(bool checkGroupOrder = false)
+internal sealed class InvoiceAllocation(bool checkGroupOrder = false, IReadOnlyList<BillingTermSlice>? terms = null)
 {
     private readonly record struct Input(InvoiceItemType ItemType, DateOnly PeriodStart, DateOnly PeriodEnd,
         InvoiceItemDetails Details);
@@ -91,7 +92,7 @@ internal sealed class InvoiceAllocation(bool checkGroupOrder = false)
         return !string.IsNullOrWhiteSpace(unit);
     }
 
-    private static ExactNumber? ReadQuantity(Input item)
+    private ExactNumber? ReadQuantity(Input item)
     {
         var details = item.Details;
         var text = details.Quantity.AsSpan();
@@ -137,6 +138,11 @@ internal sealed class InvoiceAllocation(bool checkGroupOrder = false)
             if (people < 1 || people > InvoiceCalculation.MaxOccupants)
                 return null;
 
+            // Handover has the contract slices. The stored quantity alone cannot prove the headcount.
+            if (terms is not null && !terms.Any(term => term.Start == item.PeriodStart &&
+                term.EndExclusive == item.PeriodEnd && term.OccupantCount == people))
+                return null;
+
             exact = new(months.Numerator * people, months.Denominator);
         }
         else if (details.Unit != InvoiceUnits.Month)
@@ -145,7 +151,7 @@ internal sealed class InvoiceAllocation(bool checkGroupOrder = false)
         return InvoiceItemRow.Decimal(exact.ToDecimalText(InvoiceItemRow.QuantityFractionDigits)) == quantity ? exact : null;
     }
 
-    private static ExactNumber? ReadAmount(Input item)
+    private ExactNumber? ReadAmount(Input item)
     {
         if (item.Details is not { Inputs: { } inputs } details || string.IsNullOrWhiteSpace(details.UnitPrice) ||
             string.IsNullOrWhiteSpace(details.Quantity) || details.Unit is null ||

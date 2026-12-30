@@ -60,6 +60,42 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal(evidence, Assert.Single(restored.Evidence));
         Assert.Equal(final, Assert.Single(restored.Facts.FinalInvoices));
 
+        // A half-month for one person at twice the price leaves both the line and invoice totals intact.
+        var waste = Assert.Single(latest, row => row.ItemType == InvoiceItemType.Service &&
+            row.ServiceTypeId == test.Unmetered);
+        Assert.Equal(2, final.Terms.OccupantCount);
+        Assert.Equal((April, April.AddDays(15)), (waste.PeriodStart, waste.PeriodEnd));
+        Assert.Equal((InvoiceUnits.PersonMonth, "1", "30000.00", 30_000m),
+            (waste.Details.Unit, waste.Details.Quantity, waste.Details.UnitPrice, waste.Amount));
+        Assert.Null(waste.Details.Inputs.StartReading);
+        Assert.Null(waste.Details.Inputs.EndReading);
+        var changed = waste with { Details = waste.Details with { Quantity = "0.5", UnitPrice = "60000.00" } };
+        Assert.Equal(1, await ChangePeopleAsync(waste.Details, changed.Details));
+        try
+        {
+            Assert.Equal(items.Select(row => row.Id == waste.Id ? changed : row), await test.ItemsAsync());
+            var missing = Assert.Single((await HandoverAsync(test)).Facts.FinalInvoices);
+            Assert.Equal(BillingState.Missing, missing.State);
+            Assert.Empty(missing.EvidenceReference);
+        }
+        finally
+        {
+            Assert.Equal(1, await ChangePeopleAsync(changed.Details, waste.Details));
+            Assert.Equal(items, await test.ItemsAsync());
+        }
+
+        var verified = await HandoverAsync(test);
+        Assert.Equal(evidence, Assert.Single(verified.Evidence));
+        Assert.Equal(final, Assert.Single(verified.Facts.FinalInvoices));
+
+        Task<int> ChangePeopleAsync(InvoiceItemDetails before, InvoiceItemDetails after) => test.Rentals.QueryAsync(db =>
+            db.Database.ExecuteSqlAsync($"""
+                UPDATE "InvoiceItems"
+                SET "Details" = "Details" || jsonb_build_object('quantity', {after.Quantity}, 'unitPrice', {after.UnitPrice})
+                WHERE "InvoiceId" = {id} AND "Revision" = 2 AND "Id" = {waste.Id} AND "Amount" = {waste.Amount}
+                  AND "Details" ->> 'quantity' = {before.Quantity} AND "Details" ->> 'unitPrice' = {before.UnitPrice}
+                """));
+
         Task<int> ReallocateAsync(decimal before, decimal after) => test.Rentals.QueryAsync(db =>
             db.Database.ExecuteSqlAsync($"""
                 UPDATE "InvoiceItems"

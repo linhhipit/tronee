@@ -148,6 +148,10 @@ Chỉ ở kỳ cuối, bước bàn giao mới tính lại số tiền từng d�
 
 Khi phần dư bằng nhau, tiền thuê được ưu tiên trước dịch vụ, rồi đến điều chỉnh (phụ thu hoặc khoản giảm). Dữ liệu đối chiếu thiếu khóa gốc để kiểm tra thứ tự giữa các dòng cùng nhóm có cùng phần dư.
 
+**Phí theo người-tháng.** Với dịch vụ tính theo tháng (`month`), số lượng bằng số ngày tính phí chia cho số ngày trong tháng. Với phí theo người-tháng (`person-month`), nhân tỷ lệ này với số người theo điều khoản hợp đồng có hiệu lực trong đoạn tính phí. Dịch vụ dùng đồng hồ lấy chỉ số cuối trừ chỉ số đầu.
+
+Ví dụ, điều khoản quy định hai người trong 14 ngày của tháng 4. Với đơn giá 30.000 VND/người-tháng, dòng phí ghi `quantity` là `"0.9333333333"`. Thành tiền tính theo tỷ lệ chính xác 30.000 × 2 × 14/30 = 28.000 VND. Nếu dòng phí chỉ tính một người, 30.000 × 1 × 14/30 = 14.000 VND vẫn đúng về số học nhưng sai số người theo điều khoản. Kết quả đối chiếu là `Missing` vì thiếu bằng chứng hợp lệ cho đoạn thuê đó.
+
 **Ví dụ tháng 4.** Tiền thuê 3.000.000 × 14/30 = 1.400.000 VND. Điện 1 kWh giá 10,50 VND và phụ thu 20,50 VND cùng dư 0,50. Dù đọc phụ thu trước, hệ thống vẫn phân bổ 11 VND cho điện và 20 VND cho phụ thu. Nếu ghi 10 và 21 VND thì tổng vẫn là 1.400.031 VND, nhưng mỗi dòng lệch một đồng.
 
 - `Missing` nghĩa là thiếu căn cứ hợp lệ để xác nhận nghĩa vụ, kể cả khi hóa đơn tồn tại nhưng phân bổ sai như trên. Kết quả cho đoạn thuê đó có tham chiếu bằng chứng rỗng.
