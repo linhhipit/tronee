@@ -103,6 +103,15 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
         if (rents.Length == 0) return BillingState.Missing;
         if (start == month)
         {
+            var allocation = new InvoiceAllocation(checkGroupOrder: true);
+            foreach (var line in lines)
+            {
+                if (allocation.Add(line.Type, line.Start, line.End, line.Details, line.Amount) is null)
+                    return BillingState.Missing;
+            }
+            if (!allocation.Matches)
+                return BillingState.Missing;
+
             // A monthly invoice cannot establish multiple responsibilities. Never split a total between tenants.
             if (terms.Where(t => t.BillToUserId == row.BillToUserId).ToArray() is not [var term] ||
                 rents is not [var rent] ||

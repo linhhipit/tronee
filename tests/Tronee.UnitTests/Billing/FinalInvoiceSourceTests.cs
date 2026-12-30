@@ -4,7 +4,7 @@ using Tronee.Api.Features.Contracts;
 
 namespace Tronee.UnitTests.Billing;
 
-public sealed class FinalInvoiceSourceTests
+public sealed partial class FinalInvoiceSourceTests
 {
     private static readonly Guid Contract = Guid.NewGuid();
     private static readonly DateOnly April = new(2027, 4, 1);
@@ -67,7 +67,7 @@ public sealed class FinalInvoiceSourceTests
         foreach (var payer in new[] { Terms.BillToUserId, Guid.NewGuid() })
         {
             var result = Project([final], [Terms with { EndExclusive = cut }, Terms with { Start = cut, BillToUserId = payer }],
-                [Line(final) with { End = cut }]);
+                [Week(final, April, cut)]);
             Assert.Equal(2, result.Facts.FinalInvoices.Count);
             Assert.All(result.Facts.FinalInvoices, x => Assert.Equal(BillingState.Missing, x.State));
         }
@@ -80,8 +80,8 @@ public sealed class FinalInvoiceSourceTests
         var second = Terms with { Start = first.EndExclusive, BillToUserId = Guid.NewGuid() };
         var a = Invoice(April, InvoiceStatus.Paid);
         var b = Invoice(April, InvoiceStatus.Unpaid) with { BillToUserId = second.BillToUserId, InvoiceNumber = "HD2704BCDEFGHJ" };
-        var left = Line(a) with { End = first.EndExclusive };
-        var right = Line(b) with { Start = second.Start };
+        var left = Week(a, first.Start, first.EndExclusive);
+        var right = Week(b, second.Start, second.EndExclusive);
         var result = Project([b, a], [first, second], [right, left]);
         Assert.Equal([BillingState.Paid, BillingState.Outstanding], result.Facts.FinalInvoices.Select(x => x.State));
         Assert.Equal(2, result.Facts.FinalInvoices.Select(x => x.EvidenceReference).Distinct().Count());
@@ -104,7 +104,8 @@ public sealed class FinalInvoiceSourceTests
             DueDate = new DateOnly(9999, 12, month == 11 ? 5 : 31)
         };
         var rent = new InvoiceLineEvidence(row.Id, row.Revision, row.IssuedAt, row.DueDate, InvoiceItemType.Rent,
-            start, end, new("1", "month", "3000000.00", new(null, null)), month == 11 ? 2_900_000 : 2_806_452);
+            start, end, new(month == 11 ? "0.9666666667" : "0.935483871", InvoiceUnits.Month, "3000000.00", new(null, null)),
+            month == 11 ? 2_900_000 : 2_806_452);
 
         var result = FinalInvoiceSource.Project(Contract, start, [term], [row], [rent]);
 
@@ -127,10 +128,15 @@ public sealed class FinalInvoiceSourceTests
         PaidAt = status == InvoiceStatus.Paid ? new DateTimeOffset(2027, 5, 2, 0, 0, 0, TimeSpan.Zero) : null
     };
 
+    private static InvoiceLineEvidence Week(InvoiceRow invoice, DateOnly start, DateOnly end) =>
+        new(invoice.Id, invoice.Revision, invoice.IssuedAt, invoice.DueDate, InvoiceItemType.Rent,
+            start, end, new("0.2333333333", InvoiceUnits.Month, "3000000.00", new(null, null)), 700_000);
+
     private static InvoiceLineEvidence Line(InvoiceRow invoice) =>
         new(invoice.Id, invoice.Revision, invoice.IssuedAt, invoice.DueDate, InvoiceItemType.Rent,
             invoice.BillingMonth, invoice.BillingMonth == April ? Terms.EndExclusive : invoice.BillingMonth.AddMonths(1),
-            new("1", "month", "3000000.00", new(null, null)), invoice.Status == InvoiceStatus.NoPaymentRequired ? 0 : 1_400_000);
+            new(invoice.BillingMonth == April ? "0.4666666667" : "1", InvoiceUnits.Month, "3000000.00", new(null, null)),
+            invoice.BillingMonth == April ? 1_400_000 : invoice.Status == InvoiceStatus.NoPaymentRequired ? 0 : 3_000_000);
 
     private static HandoverInvoices Project(InvoiceRow[] invoices, BillingTermSlice[]? terms = null,
         InvoiceLineEvidence[]? lines = null) =>

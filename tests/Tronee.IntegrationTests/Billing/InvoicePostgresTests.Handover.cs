@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Tronee.Api.Features.Billing.Domain;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Infrastructure;
@@ -32,6 +33,43 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal(April.AddDays(15), final.Terms.EndExclusive);
         Assert.Equal(BillingState.ValidZero, final.State);
         Assert.Equal($"invoice/{id:D}/revision/2", final.EvidenceReference);
+
+        var items = await test.ItemsAsync();
+        var latest = items.Where(row => row.InvoiceId == id && row.Revision == 2).ToArray();
+        var rent = Assert.Single(latest, row => row.ItemType == InvoiceItemType.Rent && row.Amount > 1);
+        var power = Assert.Single(latest, row => row.ItemType == InvoiceItemType.Service &&
+            row.ServiceTypeId == test.Power && row.Amount > 0);
+
+        try
+        {
+            Assert.Equal(2, await ReallocateAsync(0, 1));
+            var expected = items.Select(row => row.Id == rent.Id ? rent with { Amount = rent.Amount - 1 } :
+                row.Id == power.Id ? power with { Amount = power.Amount + 1 } : row);
+            Assert.Equal(expected, await test.ItemsAsync());
+            var missing = Assert.Single((await HandoverAsync(test)).Facts.FinalInvoices);
+            Assert.Equal(BillingState.Missing, missing.State);
+            Assert.Empty(missing.EvidenceReference);
+        }
+        finally
+        {
+            Assert.Equal(2, await ReallocateAsync(1, 0));
+            Assert.Equal(items, await test.ItemsAsync());
+        }
+
+        var restored = await HandoverAsync(test);
+        Assert.Equal(evidence, Assert.Single(restored.Evidence));
+        Assert.Equal(final, Assert.Single(restored.Facts.FinalInvoices));
+
+        Task<int> ReallocateAsync(decimal before, decimal after) => test.Rentals.QueryAsync(db =>
+            db.Database.ExecuteSqlAsync($"""
+                UPDATE "InvoiceItems"
+                SET "Amount" = CASE WHEN "Id" = {rent.Id} THEN {rent.Amount - after} ELSE {power.Amount + after} END
+                WHERE "InvoiceId" = {id} AND "Revision" = 2
+                  AND (("Id" = {rent.Id} AND "Amount" = {rent.Amount - before})
+                    OR ("Id" = {power.Id} AND "Amount" = {power.Amount + before}))
+                  AND length(current_schema) = 39 AND current_schema ~ '^rental_[0-9a-f]+$'
+                  AND current_setting('search_path') = current_schema::text
+                """));
     }
 
     [FixtureFact(OptIn)]
