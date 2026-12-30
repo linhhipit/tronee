@@ -7,8 +7,14 @@ namespace Tronee.UnitTests.Contracts;
 internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractStore
 {
     internal Dictionary<Guid, RentalContract> Contracts { get; } = [];
+    internal bool ShiftStoredSigningDeadline { get; set; }
     internal int Saves { get; private set; }
     internal List<ContractEvent> Events { get; } = [];
+
+    internal static async ValueTask<ContractStoreFixture> FromAsync(ContractFixture fixture) =>
+        await fixture.Transactions.TransactLockedAsync(fixture.Id,
+            (tx, _) => Task.FromResult<ContractStoreFixture?>(((Transaction)tx).Store), default, saveContract: false)
+        ?? throw new InvalidOperationException("The fixture contract store is unavailable.");
 
     public Task<IContractTransaction> LoadAsync(IRentalTransaction rental, Guid rentalRequestId,
         CancellationToken cancellationToken)
@@ -21,9 +27,11 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
     private sealed class Transaction(ContractStoreFixture store, IRentalTransaction rental, RentalFixture rentals,
         Guid id) : IContractTransaction
     {
+        internal ContractStoreFixture Store => store;
         public Guid RentalRequestId => id;
         public IRentalTransaction Rental => rental;
-        public DateTimeOffset? StoredSigningDeadline => Contract?.Session?.Deadline;
+        public DateTimeOffset? StoredSigningDeadline => Contract?.Session?.Deadline +
+            (store.ShiftStoredSigningDeadline ? TimeSpan.FromHours(1) : TimeSpan.Zero);
         public RentalContract? Contract => store.Contracts.GetValueOrDefault(id);
 
         public void Create(RentalContract contract) => store.Contracts.Add(id, contract);

@@ -7,25 +7,60 @@ public sealed partial class RentalContract
     private readonly List<OccupancyInvitation> invitations = [];
     private readonly List<ContractOccupant> occupants = [];
 
+    internal IReadOnlyList<OccupancyInvitation> Invitations => invitations.AsReadOnly();
     internal IReadOnlyList<ContractOccupant> Occupants => occupants.AsReadOnly();
 
-    internal OccupancyInvitation InviteOccupant(Guid user, DateOnly moveIn)
+    internal OccupancyInvitation? InviteOccupant(Guid user, DateOnly moveIn, Guid issuer, DateTimeOffset now)
     {
-        var invitation = invitations.Find(x => x.UserId == user && x.MoveInDate == moveIn);
-        if (invitation is null)
-        {
-            invitation = new(Guid.NewGuid(), user, moveIn);
-            invitations.Add(invitation);
-        }
+        if (HasDueTransfer(now))
+            return null;
 
+        var invitation = invitations.Find(x => x.UserId == user && x.MoveInDate == moveIn);
+        if (invitation is not null)
+            return IsCurrentInvitationIssuer(invitation) ? invitation : null;
+
+        invitation = new(Guid.NewGuid(), user, moveIn, RentalRequestId, issuer, now);
+        if (!IsCurrentInvitationIssuer(invitation))
+            return null;
+
+        invitations.Add(invitation);
         return invitation;
+    }
+
+    internal bool IsCurrentInvitationIssuer(OccupancyInvitation invite)
+    {
+        if (IsManager(invite.IssuerId))
+            return true;
+
+        // At PostgreSQL precision a tie cannot prove the invitation followed the departure.
+        var created = invite.CreatedAt.UtcTicks / TimeSpan.TicksPerMicrosecond;
+        return invite.IssuerId == PrimaryTenantUserId && !appendices.Any(x =>
+            x.Status == AppendixStatus.Applied && x.Changes.Transfer is not null &&
+            x.BeforeTenant == invite.IssuerId && TransferStart(x).UtcTicks / TimeSpan.TicksPerMicrosecond >= created);
+    }
+
+    private static DateTimeOffset TransferStart(ContractAppendix appendix)
+    {
+        var effective = new DateTimeOffset(appendix.EffectiveDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        return appendix.Signatures.Select(x => x.SignedAt).Append(effective).Max();
     }
 
     internal OccupancyInvitation? FindInvitation(Guid id) => invitations.Find(x => x.Id == id);
     internal ContractOccupant? FindOccupant(Guid id) => occupants.Find(x => x.Id == id);
 
+    internal bool HasDueTransfer(DateTimeOffset now)
+    {
+        var today = LocalDate(now);
+        // A delayed final file cannot extend the outgoing tenant's invitation rights.
+        return Appendices.Any(x => (x.Status is AppendixStatus.Signed or AppendixStatus.AwaitingDocument) &&
+            x.Changes.Transfer is not null && x.EffectiveDate <= today);
+    }
+
     internal ContractOccupant? ConfirmOccupant(OccupancyInvitation invite, DateTimeOffset now)
     {
+        if (!IsCurrentInvitationIssuer(invite) || HasDueTransfer(now))
+            return null;
+
         var related = occupants.Where(x => x.Overlaps(invite.MoveInDate, Terms.EndDate)).ToArray();
         if (related.Any(x => x.UserId == invite.UserId) ||
             BillingTerms(invite.MoveInDate, Terms.EndDate).Any(slice => slice.BillToUserId == invite.UserId ||

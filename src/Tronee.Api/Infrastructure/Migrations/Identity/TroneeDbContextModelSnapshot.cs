@@ -1007,6 +1007,44 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         });
                 });
 
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.OccupancyInvitationRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("IssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("MoveInDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("RentalContractId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IssuerId")
+                        .HasDatabaseName("IX_StayInvites_Issuer");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("IX_StayInvites_User");
+
+                    b.HasIndex("RentalContractId", "UserId", "MoveInDate")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StayInvites_Contract_User_Date");
+
+                    b.ToTable("ContractOccupancyInvitations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractOccupancyInvitations_Valid", "\"IssuerId\" <> \"UserId\" AND isfinite(\"MoveInDate\") AND isfinite(\"CreatedAt\")");
+                        });
+                });
+
             modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", b =>
                 {
                     b.Property<Guid>("RentalRequestId")
@@ -2647,6 +2685,30 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         .HasForeignKey("SigningOriginalFileId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.OccupancyInvitationRow", b =>
+                {
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("IssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_StayInvites_Issuer");
+
+                    b.HasOne("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", null)
+                        .WithMany()
+                        .HasForeignKey("RentalContractId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_StayInvites_Contract");
+
+                    b.HasOne("Tronee.Api.Features.Auth.Persistence.AuthUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_StayInvites_User");
                 });
 
             modelBuilder.Entity("Tronee.Api.Features.Contracts.Persistence.RentalContractRow", b =>

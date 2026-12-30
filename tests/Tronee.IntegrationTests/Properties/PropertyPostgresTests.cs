@@ -60,11 +60,48 @@ public sealed partial class PropertyPostgresTests
         var instants = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_PreservePaymentInstants", StringComparison.Ordinal));
         var conflicts = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RetainBankTransactionConflicts", StringComparison.Ordinal));
         var returns = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RecordPhysicalReturn", StringComparison.Ordinal));
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts, returns], db.Database.GetMigrations());
+        const string invitations = "20261230010800_AddOccupancyInvitations";
+        Assert.Equal("20261229080321_RecordPhysicalReturn", returns);
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts, returns, invitations], db.Database.GetMigrations());
         var returnSql = db.GetService<IMigrator>().GenerateScript(conflicts, returns);
         Assert.Contains("CK_RentalContracts_PhysicalReturn", returnSql, StringComparison.Ordinal);
         Assert.Contains("ReturnEvidenceReference", returnSql, StringComparison.Ordinal);
         Assert.Contains("ReturnedAt", returnSql, StringComparison.Ordinal);
+
+        var invitationSql = db.GetService<IMigrator>().GenerateScript(returns, invitations);
+        foreach (var fragment in new[]
+        {
+            "CREATE TABLE \"ContractOccupancyInvitations\"",
+            "\"Id\" uuid NOT NULL",
+            "\"RentalContractId\" uuid NOT NULL",
+            "\"IssuerId\" uuid NOT NULL",
+            "\"UserId\" uuid NOT NULL",
+            "\"MoveInDate\" date NOT NULL",
+            "\"CreatedAt\" timestamp with time zone NOT NULL",
+            "PRIMARY KEY (\"Id\")",
+            "CONSTRAINT \"CK_ContractOccupancyInvitations_Valid\" CHECK",
+            "\"IssuerId\" <> \"UserId\"",
+            "isfinite(\"MoveInDate\")",
+            "isfinite(\"CreatedAt\")",
+            "CONSTRAINT \"FK_StayInvites_Contract\" FOREIGN KEY (\"RentalContractId\") REFERENCES \"RentalContracts\" (\"RentalRequestId\") ON DELETE RESTRICT",
+            "CONSTRAINT \"FK_StayInvites_Issuer\" FOREIGN KEY (\"IssuerId\") REFERENCES \"AuthUsers\" (\"Id\") ON DELETE RESTRICT",
+            "CONSTRAINT \"FK_StayInvites_User\" FOREIGN KEY (\"UserId\") REFERENCES \"AuthUsers\" (\"Id\") ON DELETE RESTRICT",
+            "CREATE UNIQUE INDEX \"IX_StayInvites_Contract_User_Date\" ON \"ContractOccupancyInvitations\" (\"RentalContractId\", \"UserId\", \"MoveInDate\")",
+            "CREATE INDEX \"IX_StayInvites_Issuer\" ON \"ContractOccupancyInvitations\" (\"IssuerId\")",
+            "CREATE INDEX \"IX_StayInvites_User\" ON \"ContractOccupancyInvitations\" (\"UserId\")"
+        })
+        {
+            Assert.Contains(fragment, invitationSql, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("\"ContractOccupants\"", invitationSql, StringComparison.Ordinal);
+        var invitationDown = db.GetService<IMigrator>().GenerateScript(invitations, returns);
+        var lockAt = invitationDown.IndexOf("LOCK TABLE \"ContractOccupancyInvitations\" IN ACCESS EXCLUSIVE MODE", StringComparison.Ordinal);
+        var guardAt = invitationDown.IndexOf("RAISE EXCEPTION 'Cannot downgrade while occupancy invitations exist.'", StringComparison.Ordinal);
+        var dropAt = invitationDown.IndexOf("DROP TABLE \"ContractOccupancyInvitations\"", StringComparison.Ordinal);
+        Assert.True(lockAt >= 0 && lockAt < guardAt && guardAt < dropAt, invitationDown);
+        Assert.Matches("""IF\s+EXISTS\s*\(\s*SELECT\s+(?:1\s+)?FROM\s+"ContractOccupancyInvitations"\s*\)\s+THEN\s*\z""", invitationDown[lockAt..guardAt]);
+
         var paymentSql = db.GetService<IMigrator>().GenerateScript(appendices, payments);
         Assert.Contains("CREATE TABLE \"BankAccounts\"", paymentSql, StringComparison.Ordinal);
         Assert.Contains("CREATE TABLE \"BankAccountConnections\"", paymentSql, StringComparison.Ordinal);

@@ -13,7 +13,7 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
     public async ValueTask<TResult> TransactLockedAsync<TResult>(Guid rentalRequestId,
         Func<IContractTransaction, RentalRequest, Task<TResult>> change, CancellationToken cancellationToken,
         TResult unavailable = default!, Func<RentalTarget, Task<TResult>>? onHistoryMismatch = null,
-        bool requireMatchingDeadline = false)
+        bool requireMatchingDeadline = false, bool saveContract = true)
     {
         var target = await rentals.FindTargetAsync(rentalRequestId, cancellationToken);
         if (target is null)
@@ -47,7 +47,8 @@ internal sealed class ContractTransactions(IRentalRepository rentals, IContractS
                 return unavailable;
 
             var result = await change(contract, request);
-            await contract.SaveAsync(cancellationToken);
+            if (saveContract)
+                await contract.SaveAsync(cancellationToken);
             return result;
         }, cancellationToken);
     }

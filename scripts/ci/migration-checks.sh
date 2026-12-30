@@ -11,7 +11,7 @@ DECLARE
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'Amenities', 'AuthSessions', 'AuthUsers', 'BankAccountConnections', 'BankAccounts', 'BankTransactionConflicts', 'BankTransactions',
         'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
-        'ContractAppendices', 'ContractAppendixChanges', 'ContractFiles', 'ContractOccupants',
+        'ContractAppendices', 'ContractAppendixChanges', 'ContractFiles', 'ContractOccupancyInvitations', 'ContractOccupants',
         'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
         'IdentityDocumentClaims', 'InvoiceItems', 'InvoiceRevisions', 'Invoices', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
@@ -49,7 +49,8 @@ BEGIN
             '20261227015548_CreatePayments',
             '20261227055358_PreservePaymentInstants',
             '20261227112315_RetainBankTransactionConflicts',
-            '20261229080321_RecordPhysicalReturn'
+            '20261229080321_RecordPhysicalReturn',
+            '20261230010800_AddOccupancyInvitations'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -105,6 +106,7 @@ BEGIN
         ('ContractFiles', 'CK_ContractFiles_Values', 'c'),
         ('ContractFiles', 'FK_ContractFiles_ContractAppendices_ContractAppendixId', 'f'),
         ('ContractFiles', 'FK_ContractFiles_RentalContracts_RentalContractId', 'f'),
+        ('ContractOccupancyInvitations', 'CK_ContractOccupancyInvitations_Valid', 'c'),
         ('ContractOccupants', 'CK_ContractOccupants_Dates', 'c'),
         ('ContractOccupants', 'FK_ContractOccupants_AuthUsers_UserId', 'f'),
         ('ContractOccupants', 'FK_ContractOccupants_RentalContracts_RentalContractId', 'f'),
@@ -422,6 +424,60 @@ BEGIN
 END;
 $check$;
 
+DO $check$
+DECLARE
+    tbl oid := 'public."ContractOccupancyInvitations"'::regclass;
+    want record;
+BEGIN
+    IF (SELECT array_agg(attname::text || ':' || atttypid::regtype::text ORDER BY attname COLLATE "C")
+        FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped)
+        IS DISTINCT FROM ARRAY['CreatedAt:timestamp with time zone', 'Id:uuid', 'IssuerId:uuid',
+                               'MoveInDate:date', 'RentalContractId:uuid', 'UserId:uuid']
+        OR EXISTS (SELECT FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped AND NOT attnotnull)
+        OR NOT EXISTS (
+            SELECT FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = tbl AND a.attname = 'Id'
+            WHERE c.conrelid = tbl AND c.contype = 'p' AND c.conkey = ARRAY[a.attnum]
+        ) THEN
+        RAISE EXCEPTION 'Unexpected occupancy invitation columns or primary key';
+    END IF;
+
+    FOR want IN SELECT * FROM (VALUES
+        ('FK_StayInvites_Contract', 'RentalContractId', 'RentalContracts', 'RentalRequestId'),
+        ('FK_StayInvites_Issuer', 'IssuerId', 'AuthUsers', 'Id'),
+        ('FK_StayInvites_User', 'UserId', 'AuthUsers', 'Id')
+    ) AS fk(name, col, parent, target) LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = tbl AND a.attname = want.col
+            JOIN pg_attribute b ON b.attrelid = c.confrelid AND b.attname = want.target
+            WHERE c.conrelid = tbl AND c.conname = want.name AND c.contype = 'f'
+              AND c.convalidated AND c.confdeltype = 'r'
+              AND c.confrelid = format('public.%I', want.parent)::regclass
+              AND c.conkey = ARRAY[a.attnum] AND c.confkey = ARRAY[b.attnum]
+        ) THEN
+            RAISE EXCEPTION 'Missing or incorrect occupancy invitation FK %', want.name;
+        END IF;
+    END LOOP;
+
+    FOR want IN SELECT * FROM (VALUES
+        ('IX_StayInvites_Contract_User_Date', true, ARRAY['RentalContractId', 'UserId', 'MoveInDate']),
+        ('IX_StayInvites_Issuer', false, ARRAY['IssuerId']),
+        ('IX_StayInvites_User', false, ARRAY['UserId'])
+    ) AS idx(name, is_unique, cols) LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_index i
+            WHERE i.indrelid = tbl AND i.indexrelid = to_regclass(format('public.%I', want.name))
+              AND i.indisvalid AND i.indisready AND i.indisunique = want.is_unique
+              AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts = cardinality(want.cols)
+              AND ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY AS k(num, pos)
+                        JOIN pg_attribute a ON a.attrelid = tbl AND a.attnum = k.num ORDER BY k.pos) = want.cols
+        ) THEN
+            RAISE EXCEPTION 'Missing or incorrect occupancy invitation index %', want.name;
+        END IF;
+    END LOOP;
+END;
+$check$;
+
 SELECT * FROM public."__EFMigrationsHistory" ORDER BY "MigrationId";
 SQL
 }
@@ -465,6 +521,8 @@ BEGIN
         'DELETE FROM "ContractAppendices"',
         'UPDATE "ContractAppendixChanges" SET "NewValue" = NULL',
         'DELETE FROM "ContractAppendixChanges"',
+        'UPDATE "ContractOccupancyInvitations" SET "MoveInDate" = CURRENT_DATE',
+        'DELETE FROM "ContractOccupancyInvitations"',
         'INSERT INTO "ContractOccupants" DEFAULT VALUES',
         'UPDATE "ContractOccupants" SET "MoveOutDate" = NULL',
         'DELETE FROM "ContractOccupants"',
@@ -560,6 +618,57 @@ BEGIN
         OR has_any_column_privilege('tronee_runtime',tbl,'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION') THEN
         RAISE EXCEPTION 'Unexpected conflict column privileges';
     END IF;
+END;
+$check$;
+
+DO $check$
+DECLARE
+    tbl regclass;
+    can_insert boolean;
+    op text;
+BEGIN
+    FOR tbl, can_insert IN VALUES ('public."ContractOccupancyInvitations"'::regclass, true),
+                                  ('public."ContractOccupants"'::regclass, false) LOOP
+        FOREACH op IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] LOOP
+            IF has_table_privilege(tbl, op) IS DISTINCT FROM (op = 'SELECT' OR (can_insert AND op = 'INSERT'))
+                OR has_table_privilege(tbl, op || ' WITH GRANT OPTION') THEN
+                RAISE EXCEPTION 'Unexpected runtime privilege % on %', op, tbl;
+            END IF;
+        END LOOP;
+        IF has_any_column_privilege(tbl, 'UPDATE, REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION')
+            OR (NOT can_insert AND has_any_column_privilege(tbl, 'INSERT')) THEN
+            RAISE EXCEPTION 'Unexpected runtime column privileges on %', tbl;
+        END IF;
+    END LOOP;
+END;
+$check$;
+
+-- The row check must reject each invalid invitation before FK triggers inspect the synthetic IDs.
+DO $check$
+DECLARE
+    issuer uuid := gen_random_uuid();
+    invitee uuid := gen_random_uuid();
+    probe record;
+    violated text;
+BEGIN
+    FOR probe IN SELECT * FROM (VALUES
+        (issuer, CURRENT_DATE, now()),
+        (invitee, 'infinity'::date, now()),
+        (invitee, '-infinity'::date, now()),
+        (invitee, CURRENT_DATE, 'infinity'::timestamptz),
+        (invitee, CURRENT_DATE, '-infinity'::timestamptz)
+    ) AS invalid(recipient, move_in, created_at) LOOP
+        BEGIN
+            INSERT INTO "ContractOccupancyInvitations" ("Id", "RentalContractId", "IssuerId", "UserId", "MoveInDate", "CreatedAt")
+            VALUES (gen_random_uuid(), gen_random_uuid(), issuer, probe.recipient, probe.move_in, probe.created_at);
+            RAISE EXCEPTION 'Runtime stored an invalid occupancy invitation';
+        EXCEPTION WHEN check_violation THEN
+            GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+            IF violated IS DISTINCT FROM 'CK_ContractOccupancyInvitations_Valid' THEN
+                RAISE EXCEPTION 'Unexpected occupancy invitation constraint %', violated;
+            END IF;
+        END;
+    END LOOP;
 END;
 $check$;
 

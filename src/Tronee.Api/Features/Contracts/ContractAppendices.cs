@@ -374,7 +374,7 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         CancellationToken cancellationToken = default) =>
         Repository.TransactLockedAsync<IReadOnlyList<ContractAppendixView>>(contractId, async (tx, _) => tx.Contract is { } contract
             ? await ApplyDueAsync(tx, contract, RentalContract.LocalDate(Clock.GetUtcNow()), cancellationToken) : [],
-            cancellationToken, unavailable: []);
+            cancellationToken, unavailable: [], requireMatchingDeadline: true);
 
     internal async Task<IReadOnlyList<ContractAppendixView>> ApplyDueAsync(IContractTransaction tx, RentalContract contract,
         DateOnly today, CancellationToken cancellationToken)
