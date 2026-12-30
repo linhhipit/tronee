@@ -54,9 +54,27 @@ public sealed partial class RentalContract
                 signature.SignedAt >= signing.OpenedAt));
     }
 
+    // Creation order can differ from application order within a day. A superseded proposal
+    // identifies the first change applied after its snapshot. Preserve all other tie-breaks.
+    private static void OrderSupersedingAppendix(ContractAppendix[] applied, int index,
+        IEnumerable<EarlyEndAgreement> entries)
+    {
+        var id = entries.FirstOrDefault(x => x.SupersededByAppendixId.HasValue)?.SupersededByAppendixId;
+        if (id is null || applied[index].Id == id)
+            return;
+
+        var position = Array.FindIndex(applied, index + 1, x => x.Id == id);
+        if (position < 0 || applied[position].EffectiveDate != applied[index].EffectiveDate)
+            throw new ContractHistoryMismatchException();
+
+        var first = applied[position];
+        Array.Copy(applied, index, applied, index + 1, position - index);
+        applied[index] = first;
+    }
+
     // A proposal belongs to the terms and parties in force after exactly AppliedCount changes.
     // Rebuild that snapshot before comparing the final terms with the stored contract row.
-    private DateTimeOffset RestoreEarlyEnds(IEnumerable<EarlyEndAgreement> history, ContractAppendix? nextAppendix,
+    private DateTimeOffset RestoreEarlyEnds(IEnumerable<EarlyEndAgreement> history, ContractAppendix[] applied,
         DateTimeOffset earliest)
     {
         EarlyEndAgreement? agreed = null;
@@ -72,8 +90,8 @@ public sealed partial class RentalContract
                 !PropertySubmission.IsText(proposal.PaymentPlan, 1000) ||
                 !PropertySubmission.IsText(proposal.DepositPlan, 1000) ||
                 LocalDate(entry.ProposedAt) < Terms.StartDate || LocalDate(entry.ProposedAt) >= proposal.EndDate ||
-                proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, nextAppendix?.Id) ||
-                !AllowedAtConfirmation(entry, nextAppendix) ||
+                proposal.EndDate >= Terms.EndDate || !ValidDecisions(entry, applied.ElementAtOrDefault(entry.AppliedCount)?.Id) ||
+                !AllowedAtConfirmation(entry, applied) ||
                 !earlyEnds.TryAdd(proposal.ProposalId, entry))
                 throw new ContractHistoryMismatchException();
 
@@ -93,7 +111,7 @@ public sealed partial class RentalContract
         return earliest;
     }
 
-    private bool AllowedAtConfirmation(EarlyEndAgreement entry, ContractAppendix? nextAppendix)
+    private bool AllowedAtConfirmation(EarlyEndAgreement entry, ContractAppendix[] applied)
     {
         // Declining is still allowed after a new obstacle. Check only the proposal and affirmative decisions.
         var last = entry.ProposedAt;
@@ -101,7 +119,8 @@ public sealed partial class RentalContract
         if (entry.TenantConfirmedAt is { } tenant && tenant > last) last = tenant;
 
         // Two actions can share a timestamp. Only an earlier obstacle proves the decision was impossible.
-        return !(nextAppendix?.CreatedAt < last) &&
+        return !appendices.Any(x => BlocksEarlyEnd(x) && x.CreatedAt < last) &&
+            !applied.Skip(entry.AppliedCount).Any(x => x.CreatedAt < last) &&
             !occupants.Any(x => x.CreatedAt < last && x.MoveInDate >= entry.Proposal.EndDate);
     }
 

@@ -91,8 +91,11 @@ public sealed partial class RentalContract
         !occupants.Any(x => x.MoveInDate >= end) &&
         HasOriginalSignatures() && PrimaryTenantUserId != Source.LandlordUserId &&
         StatusOn(Status, Terms.StartDate, Terms.EndDate, LocalDate(now)) == RentalContractStatus.Active &&
-        PhysicalReturn is null && !Appendices.Any(x => x.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures
-            or AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict);
+        PhysicalReturn is null && !appendices.Any(BlocksEarlyEnd);
+
+    private static bool BlocksEarlyEnd(ContractAppendix appendix) =>
+        appendix.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures or
+            AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict;
 }
 
 // Fixture only until agreement history and the new end date can commit together.

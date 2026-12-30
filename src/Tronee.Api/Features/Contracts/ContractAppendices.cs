@@ -245,9 +245,12 @@ public sealed partial class RentalContract
         if (agreements.Any(group => group.Key < 0 || group.Key > applied.Length))
             throw new ContractHistoryMismatchException();
         var earliest = SignedFrom;
-        foreach (var appendix in applied)
+        for (var index = 0; index < applied.Length; index++)
         {
-            earliest = RestoreEarlyEnds(agreements[termsHistory.Count], appendix, earliest);
+            var entries = agreements[index];
+            OrderSupersedingAppendix(applied, index, entries);
+            var appendix = applied[index];
+            earliest = RestoreEarlyEnds(entries, applied, earliest);
             if (!appendix.Matches(Terms, PrimaryTenantUserId) || !ValidAppliedAppendix(appendix))
                 throw new ContractHistoryMismatchException();
             var appliedFrom = AppliedFrom(appendix);
@@ -257,7 +260,7 @@ public sealed partial class RentalContract
             if (appliedFrom > earliest) earliest = appliedFrom;
             Apply(appendix, appendix.MergeInto(Terms));
         }
-        RestoreEarlyEnds(agreements[termsHistory.Count], null, earliest);
+        RestoreEarlyEnds(agreements[applied.Length], applied, earliest);
         if (HasEarlyEndHistory && occupants.Any(x => x.MoveInDate >= Terms.EndDate))
             throw new ContractHistoryMismatchException();
 

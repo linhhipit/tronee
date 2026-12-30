@@ -66,7 +66,8 @@ Mỗi phần hướng dẫn xử lý tiền bắt buộc có nội dung, tối �
 Miền hợp đồng dựng lại điều khoản và người thuê từ hợp đồng gốc, lần lượt áp dụng các phụ lục. Tại mỗi bước, hệ thống kiểm các đề nghị có đúng số phụ lục đã áp dụng (`AppliedCount`), đối chiếu mã hợp đồng, hai bên, người lập và điều khoản tại bước đó.
 
 - Trong cùng một nhóm, hệ thống xếp theo thời điểm lập, rồi theo thời điểm từ chối nếu trùng lúc lập. Đề nghị bị từ chối đứng trước đề nghị chưa bị từ chối khi cùng lúc lập. Thứ tự bản ghi đầu vào không làm thay đổi mốc cho phép lập lại.
-- Hệ thống kiểm thời điểm từng xác nhận và từ chối. Đề nghị bị thay thế phải trỏ đúng phụ lục áp dụng kế tiếp. Đề nghị chưa đủ hai xác nhận không rút ngắn kỳ.
+- Hệ thống kiểm thời điểm từng xác nhận và từ chối. Đề nghị bị thay thế phải trỏ đúng phụ lục áp dụng kế tiếp. Nếu nhiều phụ lục cùng ngày hiệu lực, mã thay thế xác định bản đã áp dụng trước, kể cả khi bản đó được tạo sau. Không dùng mã này để đảo thứ tự giữa hai ngày hiệu lực khác nhau. Đề nghị chưa đủ hai xác nhận không rút ngắn kỳ.
+- Khi lập hoặc xác nhận, hệ thống kiểm cả phụ lục đang mở, xung đột và mọi phụ lục áp dụng sau bước đó. Nếu một trong các bản này đã được tạo trước thao tác, lịch sử bị từ chối. Hai mốc trùng nhau có thể do độ chính xác của thời gian lưu. Một bên vẫn có thể từ chối đề nghị sau khi phát sinh trở ngại.
 - Sau `Agreed`, ngày mới là mốc để kiểm phụ lục tiếp theo. Phụ lục gia hạn phải ký đủ trước 00:00 giờ Việt Nam ngày kết thúc đang có hiệu lực. Người ở cùng xác nhận sau khi gia hạn được kiểm theo hạn mới.
 
 Nếu thiếu chứng từ, lịch sử mâu thuẫn hoặc ngày kết thúc hay người thuê chính dựng lại không khớp với hợp đồng, quá trình khôi phục dừng.
