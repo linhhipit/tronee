@@ -25,8 +25,10 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
 
         var request = await rental.GetRequestAsync(rentalRequestId, cancellationToken)
             ?? throw new InvalidOperationException("The contract must belong to a rental request of this place.");
-        var stored = await ContractPersistence.Sessions(db, rentalRequestId).SingleOrDefaultAsync(cancellationToken);
-        var session = stored is null ? null : await RestoreAsync(stored, cancellationToken);
+        var sessions = await ContractPersistence.Sessions(db, rentalRequestId).Take(2).ToListAsync(cancellationToken);
+        if (sessions.Count > 1)
+            throw new ContractHistoryMismatchException();
+        var stored = sessions.SingleOrDefault();
         var source = HeldRentalRequest.From(request);
         var appendices = await AppendicesAsync(rentalRequestId, cancellationToken);
         var occupants = await db.Set<ContractOccupant>().AsNoTracking().Where(occupant => occupant.RentalContractId == rentalRequestId)
@@ -38,6 +40,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
                 row.IssuerId, row.CreatedAt)).ToListAsync(cancellationToken);
         var earlyEnds = await db.Set<EarlyEndRow>().AsNoTracking().Where(x => x.RentalContractId == rentalRequestId)
             .ToListAsync(cancellationToken);
+        var session = stored is null ? null : await RestoreAsync(stored, earlyEnds.Count == 0 ? null : rentalRequestId, cancellationToken);
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
             row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn(),
@@ -79,15 +82,28 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         })];
     }
 
-    private async Task<SigningSession> RestoreAsync(ContractSigningSessionRow stored, CancellationToken token)
+    private async Task<SigningSession> RestoreAsync(ContractSigningSessionRow stored, Guid? earlyEndContractId,
+        CancellationToken token)
     {
         var files = await db.Set<ContractFileRow>().AsNoTracking()
             .Where(file => file.Id == stored.SigningOriginalFileId || file.Id == stored.FullySignedFileId)
-            .ToDictionaryAsync(file => file.Id, file => file.ToDocument(), token);
+            .ToDictionaryAsync(file => file.Id, token);
+        if (!files.TryGetValue(stored.SigningOriginalFileId, out var original))
+            throw new ContractHistoryMismatchException();
+        var final = stored.FullySignedFileId is { } finalId ? files.GetValueOrDefault(finalId) : null;
+        if (stored.FullySignedFileId.HasValue && final is null)
+            throw new ContractHistoryMismatchException();
+
+        // Q16 depends on the signed pair of this contract, never an appendix or another contract.
+        if (earlyEndContractId is { } id &&
+            (original.RentalContractId != id || original.FileKind != ContractFileKind.SigningOriginal ||
+             final is null || final.RentalContractId != id || final.FileKind != ContractFileKind.FullySigned))
+            throw new ContractHistoryMismatchException();
+
         var signatures = await db.Set<ContractSignatureRow>().AsNoTracking().Where(row => row.SigningSessionId == stored.Id)
             .Select(row => new ContractSignature(row.SignerParty, row.SignerUserId, row.SignedAt)).ToListAsync(token);
-        return SigningSession.Restore(stored.Id, files[stored.SigningOriginalFileId], stored.CreatedAt, stored.Status,
-            stored.FirstIssueAt, signatures, stored.FullySignedFileId is { } final ? files[final] : null);
+        return SigningSession.Restore(stored.Id, original.ToDocument(), stored.CreatedAt, stored.Status,
+            stored.FirstIssueAt, signatures, final?.ToDocument());
     }
 
     private sealed class Transaction(TroneeDbContext db, BusinessNotificationPublisher notifications, TimeProvider clock,

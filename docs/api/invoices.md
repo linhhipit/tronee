@@ -138,6 +138,33 @@ Ví dụ phản hồi 200 khi đủ dữ liệu, đã lược mảng dòng tiề
 
 Nếu mất phản hồi, giữ nguyên ID, chuỗi chỉ số và thứ tự điều chỉnh khi gửi lại. Lần phát hành thành công trả 201 với `Location: /api/landlord/invoices/8ac069cc-f3e2-4477-a1ea-59c7b59571ec`. Gửi lại cùng lệnh trả 200 và chi tiết **hiện tại** của hóa đơn, kể cả khi đã sửa hoặc hủy. Cùng ID mà đổi nội dung gây `invoice_request_conflict`. Muốn thay hóa đơn đã hủy, xem trước lại và dùng ID mới nếu đủ điều kiện.
 
+### Kỳ cuối theo thỏa thuận Q16
+
+[Đề nghị Q16](early-end.md) được tạo qua dịch vụ nội bộ trong fixture, chưa có route HTTP. Khi còn `Pending` hoặc đã `Declined`, ngày đề xuất không mở kỳ sớm. Với `Agreed`, máy chủ đối chiếu lịch sử và điều khoản gốc. Chỉ ngày kết thúc được rút ngắn, người trả và giá thuê không đổi. Các điều kiện về phụ lục ở trên vẫn áp dụng.
+
+Trong [ca kỳ cuối](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndFinal.cs), hợp đồng từ 01/04 đến trước 01/06/2027 được rút ngắn đến trước 15/04/2027. Với chỉ số điện từ `120` đến `145.5`, xem trước và hóa đơn cùng tính 14 ngày thuê. Riêng dòng `Rent` là 3.000.000 × 14/30 = 1.400.000 đồng.
+
+| Giờ Việt Nam (UTC+7) | Xem trước tháng 04 | Phát hành và việc của chủ hiện tại |
+|---|---|---|
+| 14/04 lúc 23:59:59 | 200, `canIssue=false`, lỗi `not_yet_issuable` trong `issues` | Chưa có việc. Phát hành trả 409 `invoice_too_early` với `issuableFrom=2027-04-15`, không tạo hóa đơn. |
+| 15/04 lúc 00:00 (`2027-04-14T17:00:00Z`) | 200, `canIssue=true` | `GET /api/landlord/work-items` có một việc `invoice-issue:{contractId}:2027-04` mức P3, `expectedDueDate=2027-05-05`. Phát hành trả 201 và việc này biến mất. |
+
+Trích kết quả xem trước lúc mở kỳ với ngày thanh toán là ngày 5. Khi phát hành ngay, các dòng hóa đơn giữ cùng khoảng ngày.
+
+```json
+{
+  "canIssue": true, "issuableFrom": "2027-04-15",
+  "periodStart": "2027-04-01", "periodEnd": "2027-04-15",
+  "dueDate": "2027-05-05",
+  "items": [{"type": "Rent", "amount": 1400000}]
+}
+```
+
+- **Tháng ngoài hợp đồng.** Trong ví dụ trên, cả xem trước và phát hành cho `2027-05` trả 409 `invoice_period_unavailable`. Chỉ có hóa đơn tháng 04.
+- **Không xác minh được lịch sử.** Hai fixture khác mở kỳ cuối lúc 00:00 ngày 05/05/2027. Nếu [nội quy gốc lưu trong đề nghị bị lệch](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndMismatch.cs) hoặc [chữ ký người thuê gốc sai tài khoản hay bị thiếu](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndSignature.cs), chủ không thấy việc phát hành. Xem trước và phát hành đều trả 409 `invoice_terms_changed`. Không ghi hóa đơn, phiên bản, dòng tiền hay thông báo. Khi khôi phục dữ liệu gốc, việc xuất hiện lại và có thể xem trước để phát hành.
+
+**Cửa sổ ký gốc.** Hai bên có chung 48 giờ kể từ khi phiên sẵn sàng cho cả hai ký. Đang kiểm ghép hai trường hợp cho lời nhắc Q16. Ký đúng hạn chót vẫn đủ điều kiện, ký quá hạn thì phải ẩn lời nhắc. Mốc này độc lập với hạn xác nhận đề nghị Q16.
+
 ### Đối chiếu kỳ cuối khi bàn giao
 
 Web hiển thị `items[].amount`, `total` và `status` từ JSON chi tiết. `Missing` và `ValidZero` là kết quả đối chiếu nội bộ, không xuất hiện trong `status`.
@@ -191,6 +218,10 @@ Bộ thử [xác minh nội bộ một khoản chuyển mẫu](sample-invoice-tr
 ```json
 {"id":"8ac069cc-f3e2-4477-a1ea-59c7b59571ec","revision":1,"status":"Unpaid","isBeingEdited":true,"editToken":"<token>"}
 ```
+
+**Đối chiếu hồ sơ ký Q16.** Hợp đồng cần đúng một phiên ký gốc. Tệp gốc và tệp đã ký phải khác nhau, đúng loại và cùng thuộc hợp đồng đó. Nếu có phiên trùng, tệp sai loại hoặc tệp cuối thuộc hợp đồng khác, chủ không thấy lời nhắc và cả xem trước lẫn phát hành đều trả 409 `invoice_terms_changed`. Web cần tải lại hồ sơ sau khi dữ liệu được đối chiếu.
+
+**Phiên sửa đang mở cho kỳ trước.** Trong [ca sửa hóa đơn tháng 04](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndEditing.cs), chủ đã mở phiên sửa trước khi hai bên đổi ngày kết thúc từ 01/06 sang 15/05/2027. Mở lại với `revision=1` trả cùng `editToken`. Xem trước với chỉ số điện từ `120` đến `146` cho tổng mới, vẫn tính từ 01/04 đến trước 01/05. Bỏ sửa trả 200, chỉ xóa mốc mở phiên. Hóa đơn đã công bố giữ nguyên người trả, phiên bản và các dòng tiền. Ca này không thực hiện lưu bản sửa.
 
 **Xem trước bản sửa** bằng `POST /api/landlord/invoices/preview`. Dùng `invoiceId` để chọn nhánh sửa. Gửi đủ hai mảng vì bỏ mảng được hiểu là danh sách rỗng. Phản hồi có thêm `currentDueDate` nếu có hạn cũ. `dueDate` là hạn dự kiến khi phát hành bản sửa.
 

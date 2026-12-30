@@ -15,9 +15,12 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
         if (query.Workspace != WorkItemWorkspace.Landlord)
             return new([]);
 
+        // Match SigningDocument.IsValid independently of the database locale.
+        const string whitespace = "\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003" +
+            "\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000";
         var today = VietnamCalendar.Today(query.Now);
-        // Match InvoiceStore.IsBillable and HasChangedTerms. The schema still blocks applied appendices,
-        // so only the original payer and terms are supported. Expand months and exclude issued ones before the cap.
+        // Match InvoiceStore.IsBillable and HasChangedTerms. Only a verified early end may change the original terms.
+        // Validate history, expand months and exclude issued ones before the cap.
         var periods = await db.Database.SqlQuery<Period>($"""
             SELECT c."RentalRequestId" AS "ContractId", c."PaymentDay", p."Id" AS "PropertyId",
                    p."Name" AS "PropertyName", r."RoomId", room."RoomNumber",
@@ -26,6 +29,38 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
             JOIN "RentalRequests" r ON r."Id" = c."RentalRequestId"
             LEFT JOIN "Rooms" room ON room."Id" = r."RoomId"
             JOIN "RentalProperties" p ON p."Id" = COALESCE(r."RentalPropertyId", room."RentalPropertyId")
+            -- EarlyEndPersistence checks individual decisions, plans and instants. Replay the sequence
+            -- without applied appendices, keeping one row per contract even after several refusals.
+            CROSS JOIN LATERAL (
+                SELECT min(e."ProposedAt") AS first_proposal,
+                       count(*) FILTER (WHERE e."DeclinedBy" IS NULL) AS active_count,
+                       count(*) FILTER (WHERE e.agreed) AS agreed_count,
+                       count(*) FILTER (WHERE (
+                           e."AppliedCount" = 0 AND e."SupersededByAppendixId" IS NULL
+                           AND e."Landlord" = p."OwnerUserId" AND e."Tenant" = r."ApplicantUserId"
+                           AND e."OriginalStartDate" = r."DesiredStartDate"
+                           AND e."OriginalEndDate" = r."ExpectedEndDate"
+                           AND e."OriginalMonthlyRent" = r."MonthlyRentSnapshot"
+                           AND e."OriginalPaymentDay" = r."PaymentDaySnapshot"
+                           AND e."OriginalOccupantCount" = r."ExpectedOccupantCount"
+                           AND e."OriginalRules" IS NOT DISTINCT FROM r."RulesTextSnapshot"
+                           AND (NOT e.agreed OR (e."DeclinedBy" IS NULL AND e."EndDate" = c."EndDate"))
+                           AND (e.next_at IS NULL OR (e."DeclinedAt", e."DeclinedAtTicks") <= (e.next_at, e.next_ticks))
+                       ) IS NOT TRUE) AS invalid_count
+                FROM (
+                    SELECT h."ProposedAt", h."AppliedCount", h."SupersededByAppendixId", h."Landlord", h."Tenant",
+                           h."OriginalStartDate", h."OriginalEndDate", h."OriginalMonthlyRent", h."OriginalPaymentDay",
+                           h."OriginalOccupantCount", h."OriginalRules", h."EndDate",
+                           h."DeclinedBy", h."DeclinedAt", h."DeclinedAtTicks",
+                           h."LandlordConfirmedAt" IS NOT NULL AND h."TenantConfirmedAt" IS NOT NULL AS agreed,
+                           lead(h."ProposedAt") OVER timeline AS next_at,
+                           lead(h."ProposedAtTicks") OVER timeline AS next_ticks
+                    FROM "ContractEarlyEnds" h
+                    WHERE h."RentalContractId" = c."RentalRequestId"
+                    WINDOW timeline AS (ORDER BY h."ProposedAt", h."ProposedAtTicks",
+                                                 h."DeclinedAt" NULLS LAST, h."DeclinedAtTicks", h."ProposalId")
+                ) e
+            ) history
             CROSS JOIN LATERAL generate_series(date_trunc('month', c."StartDate"::timestamp),
                 (LEAST(c."EndDate", {today}) - 1)::timestamp, interval '1 month') AS m(start_date)
             CROSS JOIN LATERAL (SELECT LEAST(c."EndDate", (m.start_date + interval '1 month')::date) AS end_date) period
@@ -33,9 +68,45 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
               AND c."Status" <> 'Completed'
               AND EXISTS (SELECT 1 FROM "ContractFiles" f
                           JOIN "ContractSigningSessions" s ON s."SigningOriginalFileId" = f."Id"
-                          WHERE f."RentalContractId" = c."RentalRequestId" AND s."Status" = 'Completed')
+                          WHERE f."RentalContractId" = c."RentalRequestId" AND f."ContractAppendixId" IS NULL
+                            AND s."Status" = 'Completed'
+                            AND (history.first_proposal IS NULL OR
+                                 (c."Status" NOT IN ('Preparing', 'PendingSignatures', 'SigningExpired')
+                                  AND history.first_proposal >= s."CreatedAt"
+                                  AND f."FileKind" = 'SigningOriginal'
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM "ContractSigningSessions" other_session
+                                      JOIN "ContractFiles" other_file ON other_file."Id" = other_session."SigningOriginalFileId"
+                                      WHERE other_file."RentalContractId" = c."RentalRequestId"
+                                        AND other_session."Id" <> s."Id")
+                                  AND f."Id" <> {Guid.Empty} AND btrim(f."ObjectKey", {whitespace}) <> ''
+                                  AND EXISTS (
+                                      SELECT 1 FROM "ContractFiles" sf
+                                      WHERE sf."Id" = s."FullySignedFileId"
+                                        AND sf."RentalContractId" = f."RentalContractId"
+                                        AND sf."ContractAppendixId" IS NULL AND sf."FileKind" = 'FullySigned'
+                                        AND sf."Id" <> {Guid.Empty} AND sf."Id" <> f."Id"
+                                        AND btrim(sf."ObjectKey", {whitespace}) <> ''
+                                        AND sf."ObjectKey" <> f."ObjectKey")
+                                  AND EXISTS (
+                                     SELECT 1 FROM "ContractSignatures" sig
+                                     WHERE sig."SigningSessionId" = s."Id"
+                                     HAVING count(*) = 2
+                                        AND count(*) FILTER (WHERE sig."SignerParty" = 'Tenant'
+                                            AND sig."SignerUserId" = r."ApplicantUserId") = 1
+                                        AND count(*) FILTER (WHERE sig."SignerParty" = 'Landlord'
+                                            AND sig."SignerUserId" = p."OwnerUserId") = 1
+                                        AND min(sig."SignedAt") >= s."CreatedAt"
+                                        AND max(sig."SignedAt") <= s."CreatedAt" + interval '48 hours'
+                                        AND max(sig."SignedAt") <= history.first_proposal))))
               AND c."PrimaryTenantUserId" = r."ApplicantUserId"
-              AND c."StartDate" = r."DesiredStartDate" AND c."EndDate" = r."ExpectedEndDate"
+              AND c."StartDate" = r."DesiredStartDate"
+              AND history.invalid_count = 0 AND history.active_count <= 1
+              AND ((history.agreed_count = 0 AND c."EndDate" = r."ExpectedEndDate")
+                   OR (history.agreed_count = 1 AND c."EndDate" < r."ExpectedEndDate"))
+              AND (history.first_proposal IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM "ContractOccupants" o
+                  WHERE o."RentalContractId" = c."RentalRequestId" AND o."MoveInDate" >= c."EndDate"))
               AND c."MonthlyRent" = r."MonthlyRentSnapshot" AND c."PaymentDay" = r."PaymentDaySnapshot"
               AND c."OccupantCount" = r."ExpectedOccupantCount"
               -- AppendixChangeCodec requires both dates and a matching new date even on an unapplied draft.
