@@ -28,6 +28,23 @@ Chỉ lập lệnh cho phần dương. Mỗi phần cần bằng chứng đồng
 
 Kiểm tra [GET `review` của cả hai bên](sample-proposal-review.md#bản-1-với-sổ-chi-ban-đầu-trống). Lệnh đầu còn chờ thì vẫn là `NotStarted` kèm `inFlight`. Chỉ ca chia cho cả hai bên đi qua `PartiallyPaid`. Khi chứng từ thành công đủ 8.000.000 đồng, cả ba ca đều kết thúc ở `Paid` và mỗi bên còn nhận 0 đồng.
 
+### Phản đối hai bản chia khi lệnh cuối đang xử lý
+
+Trong `CompletedDisputesPreserveBothFinalOutcomes`, dùng cùng một hợp đồng và cọc mẫu 8.000.000 đồng. Hai bên xác nhận bản 1 chia cho chủ 3.000.000 đồng và khách 5.000.000 đồng. Mỗi phần chi cần hai đồng ý riêng và phê duyệt mẫu riêng. Chỉ bộ thử ghi và đối soát lệnh qua dịch vụ nội bộ.
+
+| Bản chia | Người nhận | Số tiền (đồng) | Bên phản đối khi lệnh còn `Pending` | Trạng thái lệnh | Phí (đồng) |
+|---|---|---:|---|---|---:|
+| 1 | Chủ | 3.000.000 | Không | `Pending` → `Succeeded` | 0 |
+| 1 | Khách | 5.000.000 | Chỉ chủ | `Pending` → `Unknown` → `Failed` | 300 |
+| 2 | Chủ | 1.000.000 | Không | `Pending` → `Succeeded` | 0 |
+| 2 | Khách | 4.000.000 | Chỉ khách | `Pending` → `Unknown` → `Succeeded` | 400 |
+
+Từ lúc ghi lệnh cuối của bản 1, hợp đồng phải giữ `Completed`. Khi có phản đối, dừng lệnh mới và tiếp tục tra cứu đúng lệnh đang xử lý. Trong lúc kết quả chưa rõ, không đổi bản, tự đảo hay gửi lại. Cọc vẫn `Held`, trạng thái chi vẫn `PartiallyPaid`.
+
+1. Sau `Failed`, khách đã nhận 0 đồng và còn nhận 5.000.000 đồng. Không ghi chứng từ cho lệnh thất bại hoặc gửi thông báo tất toán. Phản đối của chủ vẫn chặn thử lại trên bản 1.
+2. Chủ lập bản 2 chia đều 4.000.000 đồng mỗi bên. Hai bên xác nhận lại và bộ thử cấp phê duyệt mới. Trừ đúng một lần 3.000.000 đồng chủ đã nhận trên bản 1 nên chỉ chi thêm 1.000.000 đồng cho chủ.
+3. Chỉ sau khi đối soát thành công lệnh cuối của bản 2, cọc mới chuyển sang `Settled` và trạng thái chi sang `Paid`. GET `review` vẫn trả `responseStatus = Disputed` do khách phản đối. Mỗi bên đã nhận 4.000.000 đồng và còn nhận 0 đồng. Kiểm tra ba chứng từ cộng đủ 8.000.000 đồng, phí tính riêng và mỗi bên chỉ nhận một thông báo tất toán kể cả khi tra cứu lại.
+
 ### Phản đối bản 4 và đổi sang bản 5
 
 [Bộ thử xuyên suốt](../../tests/Tronee.IntegrationTests/Rentals/SampleDepositCheckoutTests.ReceiptFloors.cs) dùng dữ liệu giả trong `Testing`, không có phụ lục hay dòng ngân hàng đi. Kiểm phản đối trên bản 4 khi bản này còn hiện hành.

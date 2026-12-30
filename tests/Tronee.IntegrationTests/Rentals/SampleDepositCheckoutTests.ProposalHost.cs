@@ -53,7 +53,9 @@ public sealed partial class SampleDepositCheckoutTests
 
         var key = sample.Key;
         var id = key.DepositId;
-        if (path is PayoutPath.CleanSplit or PayoutPath.Refund or PayoutPath.Allocation)
+        if (path == PayoutPath.Dual)
+            await CheckDualAsync(fixture, sample, owner, tenant, RestartWithAsync, RunAsync);
+        else if (path is PayoutPath.CleanSplit or PayoutPath.Refund or PayoutPath.Allocation)
         {
             var amount = path switch
             {
@@ -74,6 +76,7 @@ public sealed partial class SampleDepositCheckoutTests
             await CheckReceiptUnavailableAsync(fixture, sample, client, owner, tenant, path switch
             {
                 PayoutPath.CleanSplit or PayoutPath.Refund or PayoutPath.Allocation => 1,
+                PayoutPath.Dual => 2,
                 PayoutPath.InvoicePending => 6,
                 PayoutPath.Resplit => 9,
                 PayoutPath.Failed => 8,
