@@ -112,7 +112,7 @@ stage nhận DocumentRecovery, AwaitingSignatures, VerifyingSignatures, Finalizi
 {"status":404,"code":"contract_document_not_found","title":"Không tìm thấy tài liệu hợp đồng."}
 ```
 
-Chỉ chủ tạo và hủy bản nháp. Tenant chỉ thấy phụ lục có tên mình là bên ký hoặc bên nhận chuyển giao, trừ Draft và Cancelled. Mọi route phụ lục có thể trả 409 appendix_history_inconsistent, cần liên hệ hỗ trợ.
+Chỉ chủ tạo và hủy bản nháp. Tenant chỉ thấy phụ lục đã có phiên ký gắn với bản gốc của phụ lục và có tên mình là bên thuê hoặc bên nhận chuyển giao, trừ Draft và Cancelled. Xem [quyền đọc phụ lục chuyển giao Q11, phân trang và hai lỗi 404](transfer.md). Mọi route phụ lục có thể trả 409 appendix_history_inconsistent, cần liên hệ hỗ trợ.
 
 Ví dụ tạo phụ lục đổi giá. changes chỉ nhận monthlyRent, paymentDay (2–28), endDate (gia hạn), occupants và rulesText. Chỉ gửi trường có thay đổi.
 

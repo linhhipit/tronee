@@ -16,11 +16,11 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
 {
     private const int PageSize = 20;
 
-    /// <summary>Null when this person cannot see the contract.</summary>
+    /// <summary>Null when neither the contract nor a released appendix is visible.</summary>
     public async Task<AppendixPage?> ListAsync(ContractSide side, Guid actorId, Guid contractId, int offset, CancellationToken token)
     {
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
-        if (!await contracts.CanSeeAsync(side, actorId, contractId, token))
+        if (!await CanBrowseAsync(side, actorId, contractId, token))
             return null;
 
         var appendices = VisibleTo(side, actorId, contractId);
@@ -34,25 +34,73 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
         Guid id, CancellationToken token)
     {
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
-        if (!await contracts.CanSeeAsync(side, actorId, contractId, token))
+        if (!await CanBrowseAsync(side, actorId, contractId, token))
             return (false, null);
 
         var rows = await VisibleTo(side, actorId, contractId).Where(row => row.Id == id).ToListAsync(token);
         return (true, (await DetailsAsync(rows, token)).SingleOrDefault());
     }
 
+    // An incoming or intermediate tenant can see their own released appendices without
+    // gaining access to the original contract, its signing session or its files.
+    private async Task<bool> CanBrowseAsync(ContractSide side, Guid actorId, Guid contractId, CancellationToken token) =>
+        await contracts.VerifiedWorkspaceActors(side).ContainsAsync(actorId, token) &&
+        (await contracts.CanSeeAsync(side, actorId, contractId, token) ||
+            side == ContractSide.Tenant && await VisibleTo(side, actorId, contractId).AnyAsync(token));
+
     // A tenant sees an appendix once they were asked to sign it, and only one that names them as a party.
     private IQueryable<ContractAppendixRow> VisibleTo(ContractSide side, Guid actorId, Guid contractId)
     {
         var appendices = db.Set<ContractAppendixRow>().AsNoTracking().Where(row => row.RentalContractId == contractId);
+        var released = ReleasedIds(contractId);
         if (side == ContractSide.Landlord)
-            return appendices;
+            return appendices.Where(row => row.Status == AppendixStatus.Draft || row.Status == AppendixStatus.Cancelled ||
+                released.Contains(row.Id));
 
         var incoming = JsonSerializer.Serialize(actorId, JsonSerializerOptions.Web);
-        return appendices.Where(row => row.Status != AppendixStatus.Draft && row.Status != AppendixStatus.Cancelled &&
+        return appendices.Where(row => released.Contains(row.Id) &&
             (row.TenantUserId == actorId || db.Set<ContractAppendixChangeRow>().Any(change => change.ContractAppendixId == row.Id &&
                 change.ChangeKey == AppendixChangeKey.PrimaryTenant && change.NewValue == incoming)));
     }
+
+    // Validate before counting or paging. A pending invitation can have no signatures yet.
+    // Count all sessions, including those linked through the wrong kind of file.
+    private IQueryable<Guid> ReleasedIds(Guid contractId) => db.Database.SqlQuery<Guid>($"""
+        SELECT a."Id" AS "Value"
+        FROM "ContractAppendices" a
+        JOIN "ContractFiles" f ON f."ContractAppendixId" = a."Id" AND f."FileKind" = 'SigningOriginal'
+        JOIN "ContractSigningSessions" s ON s."SigningOriginalFileId" = f."Id"
+        LEFT JOIN "ContractAppendixChanges" t ON t."ContractAppendixId" = a."Id" AND t."ChangeKey" = 'PrimaryTenant'
+        WHERE a."RentalContractId" = {contractId} AND a."Status" NOT IN ('Draft', 'Cancelled')
+          AND NOT EXISTS (
+              SELECT 1 FROM "ContractFiles" other
+              JOIN "ContractSigningSessions" extra ON extra."SigningOriginalFileId" = other."Id"
+              WHERE other."ContractAppendixId" = a."Id" AND extra."Id" <> s."Id")
+          AND (s."FullySignedFileId" IS NULL OR EXISTS (
+              SELECT 1 FROM "ContractFiles" final
+              WHERE final."Id" = s."FullySignedFileId" AND final."FileKind" = 'FullySigned'
+                AND final."ContractAppendixId" = a."Id"))
+          AND (t."Id" IS NOT NULL) = EXISTS (
+              SELECT 1 FROM "ContractAppendixChanges" terms
+              WHERE terms."ContractAppendixId" = a."Id" AND terms."ChangeKey" = 'TransferTerms')
+          AND (t."Id" IS NULL OR (t."OldValue" = to_jsonb(a."TenantUserId") AND t."NewValue" IS NOT NULL))
+          AND s."Status" = CASE
+              WHEN a."Status" = 'PendingSignatures' THEN 'AwaitingSignatures'
+              WHEN a."Status" = 'AwaitingDocument' THEN 'Finalizing'
+              WHEN a."Status" IN ('Withdrawn', 'Declined') THEN 'Expired'
+              ELSE 'Completed' END
+          AND (s."FullySignedFileId" IS NOT NULL) = (s."Status" = 'Completed')
+          AND NOT EXISTS (
+              SELECT 1 FROM "ContractSignatures" sig WHERE sig."SigningSessionId" = s."Id"
+              AND CASE sig."SignerParty"
+                  WHEN 'Landlord' THEN sig."SignerUserId" <> a."CreatedByUserId"
+                  WHEN 'Tenant' THEN sig."SignerUserId" <> a."TenantUserId"
+                  WHEN 'IncomingTenant' THEN t."NewValue" IS DISTINCT FROM to_jsonb(sig."SignerUserId")
+                  ELSE true END)
+          AND ((SELECT count(*) FROM "ContractSignatures" sig WHERE sig."SigningSessionId" = s."Id")
+               = CASE WHEN t."Id" IS NULL THEN 2 ELSE 3 END)
+              = (s."Status" IN ('Finalizing', 'Completed'))
+        """);
 
     private async Task<IReadOnlyList<AppendixDetail>> DetailsAsync(IReadOnlyList<ContractAppendixRow> rows, CancellationToken token)
     {
@@ -64,6 +112,7 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
             .ToListAsync(token)).ToLookup(change => change.ContractAppendixId);
         var signatures = (await (from file in db.Set<ContractFileRow>().AsNoTracking()
                                  where file.ContractAppendixId != null && ids.Contains(file.ContractAppendixId.Value)
+                                     && file.FileKind == ContractFileKind.SigningOriginal
                                  join session in db.Set<ContractSigningSessionRow>() on file.Id equals session.SigningOriginalFileId
                                  join signature in db.Set<ContractSignatureRow>() on session.Id equals signature.SigningSessionId
                                  orderby signature.SignedAt, signature.SignerParty
