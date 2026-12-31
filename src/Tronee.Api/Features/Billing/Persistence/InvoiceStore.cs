@@ -35,7 +35,7 @@ internal sealed class InvoiceStore(TroneeDbContext db)
         if (HasChangedTerms(contract))
             throw new NotSupportedException("Billing from appendix history is not supported yet.");
 
-        var terms = contract.BillingTerms(billingMonth, billingMonth.AddMonths(1));
+        var terms = contract.InvoiceMonthTerms(billingMonth);
         if (terms.Count == 0)
             return null;
 
