@@ -89,6 +89,7 @@ public sealed partial class ContractLifecycleTests
 
         f.Clock.Now = f.Clock.Now.AddMinutes(1);
         var second = (await appendices.CreateAsync(f.Id, f.Landlord, day, new(PaymentDay: 5)))!;
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
         await SignAll(f, appendices, second);
         Assert.Equal(second.Id, Assert.Single(await appendices.ApplyDueAsync(f.Id)).Id);
         var entry = Assert.Single(contract.EarlyEnds);
@@ -101,6 +102,19 @@ public sealed partial class ContractLifecycleTests
             Assert.Throws<ContractHistoryMismatchException>(() => RestoreSequence(contract,
                 entry with { SupersededByAppendixId = first.Id }));
         }
+
+        var applied = Assert.Single(contract.Appendices, x => x.Id == second.Id);
+        var atCreation = agreed
+            ? entry with { LandlordConfirmedAt = applied.CreatedAt }
+            : entry with { ProposedAt = applied.CreatedAt };
+        Assert.Equal(atCreation, Assert.Single(RestoreSequence(contract, atCreation).EarlyEnds));
+
+        var afterCreation = applied.CreatedAt.AddTicks(1);
+        Assert.All(applied.Signatures, signature => Assert.True(afterCreation < signature.SignedAt));
+        var late = agreed
+            ? entry with { LandlordConfirmedAt = afterCreation }
+            : entry with { ProposedAt = afterCreation };
+        Assert.Throws<ContractHistoryMismatchException>(() => RestoreSequence(contract, late));
 
         var restored = RestoreSequence(contract, entry);
         Assert.Equal(entry, Assert.Single(restored.EarlyEnds));

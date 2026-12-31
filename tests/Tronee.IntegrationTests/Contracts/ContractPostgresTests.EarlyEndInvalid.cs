@@ -46,6 +46,13 @@ public sealed partial class ContractPostgresTests
         ];
         foreach (var body in invalidBodies)
             await RejectAsync(path, body);
+        var invalidUtf8 = Encoding.UTF8.GetBytes(valid);
+        var paymentOffset = invalidUtf8.AsSpan().IndexOf("\"Payment\""u8);
+        Assert.True(paymentOffset >= 0);
+        invalidUtf8[paymentOffset + 1] = 0xFF;
+        var invalidContent = new ByteArrayContent(invalidUtf8);
+        invalidContent.Headers.ContentType = new("application/json");
+        await RejectContentAsync(path, invalidContent);
         Assert.Equal(before, await VersionsAsync());
 
         using var create = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(terms) };
@@ -57,18 +64,25 @@ public sealed partial class ContractPostgresTests
         {
             var decision = $"{path}/{terms.ProposalId}/{action}";
             await RejectAsync(decision, "{}");
+            await RejectContentAsync(decision, JsonContent.Create(new { }), chunked: true);
             await RejectAsync(decision + "?extra=1", null);
         }
         Assert.Equal(pending, await VersionsAsync());
 
         static string Json(EarlyEndTerms value) => JsonSerializer.Serialize(value, JsonSerializerOptions.Web);
 
-        async Task RejectAsync(string url, string? body)
+        Task RejectAsync(string url, string? body) =>
+            RejectContentAsync(url, body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"));
+
+        async Task RejectContentAsync(string url, HttpContent? content, bool chunked = false)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
             request.Headers.Authorization = new("Bearer", token);
-            if (body is not null)
-                request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            if (chunked)
+            {
+                request.Headers.TransferEncodingChunked = true;
+                Assert.Null(content!.Headers.ContentLength);
+            }
             using var response = await client.SendAsync(request);
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
             Assert.True(response.Headers.CacheControl?.NoStore);

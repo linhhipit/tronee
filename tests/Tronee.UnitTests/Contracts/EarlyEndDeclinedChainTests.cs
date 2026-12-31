@@ -71,6 +71,14 @@ public sealed partial class ContractLifecycleTests
         Assert.Equal(EarlyEndStatus.Declined, agreement.Status);
         Assert.Equal(declined, agreement);
 
+        var next = Proposal(15);
+        Assert.NotEqual(proposal.ProposalId, next.ProposalId);
+        var created = restored.ProposeEarlyEnd(f.Tenant, next, f.Clock.Now.AddMinutes(1));
+        Assert.Equal(EarlyEndOutcome.Created, created.Outcome);
+        Assert.Equal(next.ProposalId, created.Agreement!.Proposal.ProposalId);
+        Assert.Equal(3 + 2 * cycles, created.Agreement.AppliedCount);
+        Assert.Contains(declined, restored.EarlyEnds);
+
         static ContractAppendix Copy(ContractAppendix source)
         {
             var copy = new ContractAppendix(source.Id, source.CreatedBy, source.BeforeTenant, source.EffectiveDate,
