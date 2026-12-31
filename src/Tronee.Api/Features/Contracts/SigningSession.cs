@@ -20,6 +20,9 @@ internal sealed class SigningSession
     internal static SigningSession Restore(Guid id, SigningDocument original, DateTimeOffset openedAt, SigningStage stage,
         DateTimeOffset? firstIssueAt, IEnumerable<ContractSignature> signatures, SigningDocument? final)
     {
+        if (openedAt > DateTimeOffset.MaxValue.AddHours(-48) || openedAt.DateTime > DateTime.MaxValue.AddHours(-48))
+            throw new ContractHistoryMismatchException();
+
         var session = new SigningSession(original, openedAt)
         {
             Id = id,

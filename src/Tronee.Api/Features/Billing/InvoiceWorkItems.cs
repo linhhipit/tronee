@@ -131,6 +131,18 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
               AND (history.first_proposal IS NULL OR NOT EXISTS (
                   SELECT 1 FROM "ContractOccupants" o
                   WHERE o."RentalContractId" = c."RentalRequestId" AND o."MoveInDate" >= c."EndDate"))
+              -- ContractHistoryReader rejects ambiguous sessions and files owned by another appendix.
+              AND (history.first_proposal IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM "ContractAppendices" a
+                  JOIN "ContractFiles" af ON af."ContractAppendixId" = a."Id"
+                  JOIN "ContractSigningSessions" app ON app."SigningOriginalFileId" = af."Id"
+                  LEFT JOIN "ContractFiles" final_file ON final_file."Id" = app."FullySignedFileId"
+                  WHERE a."RentalContractId" = c."RentalRequestId"
+                  GROUP BY a."Id", a."Status"
+                  HAVING count(*) > 1 OR a."Status" IN ('Draft', 'Cancelled')
+                      OR bool_or(af."FileKind" <> 'SigningOriginal'
+                          OR (app."FullySignedFileId" IS NOT NULL AND
+                              (final_file."ContractAppendixId" IS DISTINCT FROM a."Id" OR final_file."FileKind" <> 'FullySigned')))))
               AND c."MonthlyRent" = r."MonthlyRentSnapshot" AND c."PaymentDay" = r."PaymentDaySnapshot"
               AND c."OccupantCount" = r."ExpectedOccupantCount"
               -- AppendixChangeCodec requires both dates and a matching new date even on an unapplied draft.

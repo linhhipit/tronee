@@ -1,6 +1,46 @@
 # Q16 | Thỏa thuận kết thúc hợp đồng sớm
 
-**Phạm vi hiện tại.** [Quy tắc Q16](../business-flow.md) đã được triển khai trong môi trường kiểm thử cô lập. PostgreSQL lưu lịch sử đề nghị và ngày kết thúc hợp đồng để dịch vụ nội bộ đọc lại. Dịch vụ chỉ dùng với dữ liệu mẫu. Chưa đăng ký route HTTP cho Q16, Web chưa thể gọi. Hợp đồng API bên dưới vẫn là dự thảo, chưa nghiệm thu.
+**Phạm vi hiện tại.** [Q16](../business-flow.md) đã có hai route GET đọc chi tiết đề nghị theo vai. Việc lập, xác nhận và từ chối vẫn dùng dịch vụ nội bộ với dữ liệu mẫu trong môi trường kiểm thử cô lập. Các route POST Q16 bên dưới chỉ là dự thảo. Chưa mở vận hành thật, ký thật hay thanh toán thật.
+
+## Đọc chi tiết đề nghị Q16
+
+| Route hiện có | Người được đọc |
+|---|---|
+| `GET /api/contracts/{id}/early-ends/{proposalId}` | Tài khoản có quyền Tenant đang là người thuê chính |
+| `GET /api/landlord/contracts/{id}/early-ends/{proposalId}` | Tài khoản có quyền Landlord đang quản lý nơi cho thuê và là chủ trên đề nghị |
+
+Cả hai [route](../../src/Tronee.Api/Features/Contracts/ContractEndpoints.cs) dùng UUID của hợp đồng (`id`, cũng là mã yêu cầu thuê) và UUID của đề nghị (`proposalId`), không gửi body. **Cả chủ và người thuê chính hiện tại phải khớp với hai bên ghi trên đề nghị.** Sau chuyển giao, cả chủ, người thuê cũ lẫn người thuê mới đều không đọc được đề nghị của cặp cũ, kể cả khi người thuê cũ vẫn xem được hợp đồng gốc.
+
+Đầu mỗi yêu cầu, hệ thống xác thực phiên đăng nhập và kiểm tra quyền theo vai của route. [Truy vấn](../../src/Tronee.Api/Features/Contracts/ContractQueries.EarlyEnd.cs) kiểm tra lại trạng thái xác minh (`VerifiedAt` khác `null`) và quyền theo vai của người gọi, đối chiếu hai bên, khôi phục lịch sử và đọc đề nghị trong cùng một snapshot PostgreSQL (`RepeatableRead`). GET không ghi dữ liệu, không áp dụng phụ lục và không xác nhận thay cho bên nào. Cả phản hồi thành công và lỗi dưới đây đều có `Cache-Control: no-store`.
+
+**200 OK** trả đúng 7 trường. Ví dụ sau khi chủ xác nhận lần đầu
+
+```json
+{
+  "proposalId": "ba2210a0-014c-4add-8f2f-62450dc83307",
+  "status": "Pending",
+  "endDate": "2027-03-15",
+  "paymentPlan": "Thanh toán hóa đơn kỳ cuối theo chỉ số bàn giao.",
+  "depositPlan": "Chốt cọc sau khi thanh toán đủ hóa đơn.",
+  "landlordConfirmedAt": "2027-03-10T02:00:00.0000001+00:00",
+  "tenantConfirmedAt": null
+}
+```
+
+- `proposalId` là mã đề nghị. `status` nhận `Pending`, `Agreed`, `Declined` hoặc `Superseded`.
+- `endDate` là ngày kết thúc đề xuất theo giờ Việt Nam, định dạng `YYYY-MM-DD`. Chỉ `Agreed` mới thay đổi ngày kết thúc hợp đồng.
+- `paymentPlan` và `depositPlan` giữ nguyên văn phương án thanh toán và xử lý cọc.
+- `landlordConfirmedAt` và `tenantConfirmedAt` là thời điểm xác nhận của từng bên theo ISO 8601, giữ chính xác đến tick. Trường của bên chưa xác nhận vẫn có mặt với giá trị `null`.
+
+| HTTP | code | Khi nào |
+|---|---|---|
+| 401 | `contract_sign_in_required` | Khi xác thực đầu yêu cầu, người gọi chưa đăng nhập, phiên không hợp lệ hoặc tài khoản chưa được xác minh |
+| 403 | `contract_action_forbidden` | Xác thực thành công nhưng thiếu quyền theo vai của route ngay đầu yêu cầu |
+| 404 | `early_end_not_found` | Đã qua kiểm tra đầu yêu cầu nhưng trong snapshot, tài khoản người gọi không còn được xác minh hoặc không còn quyền theo vai của route. Cũng trả 404 nếu thiếu hợp đồng hoặc đề nghị tương ứng, ngoài phạm vi được xem, hai bên không khớp hoặc đề nghị bị ẩn |
+
+Hệ thống trả cùng lỗi 404 cho cả hai bên nếu không khôi phục được lịch sử, kể cả khi dữ liệu phụ lục không đọc được, sai người ký, chữ ký quá hạn hoặc trạng thái hợp đồng mâu thuẫn với phiên ký. Phụ lục chuyển giao ở trạng thái `Signed` chưa áp dụng cũng khiến đề nghị bị ẩn từ 00:00 ngày hiệu lực theo giờ Việt Nam (UTC+7). Xem kiểm thử HTTP về [quyền đọc và mốc xác nhận](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndReads.cs) và [lỗi lịch sử ký](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndHidden.cs).
+
+Hai bên cũng nhận 404 nếu hạn ký lưu trên hợp đồng lệch với phiên gốc, nếu không tính được hạn 48 giờ từ thời điểm mở phiên hoặc nếu có phiên ký gắn với phụ lục nháp hay đã hủy. Sau khi dữ liệu hợp lệ trở lại, hai bên có thể đọc lại đề nghị. Xem [kiểm thử phụ lục đã hủy](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndCancelled.cs).
 
 ## Điều kiện và quyền trong miền hợp đồng
 
@@ -56,24 +96,25 @@ Trong fixture không có phụ lục đã áp dụng, `Pending` (kể cả khi m
 
 Ví dụ, hai bên đổi ngày kết thúc từ 01/06/2027 sang 15/04/2027. Kỳ cuối tính đến hết 14/04. Từ 00:00 ngày 15/04 (UTC+7), chủ hiện tại thấy việc phát hành nếu kỳ này chưa có hóa đơn còn hiệu lực. Hai xác nhận không tự phát hành hóa đơn. Xem [ví dụ xem trước, phát hành và sửa hóa đơn](invoices.md#kỳ-cuối-theo-thỏa-thuận-q16).
 
+**QR tháng trước.** Trong [ca kiểm thử giữ chỗ QR mẫu](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndReservation.cs), kỳ tháng 04 kết thúc trước ngày đề xuất 15/05. Sau `Agreed`, hóa đơn vẫn `Unpaid`, mã yêu cầu QR và báo có `Candidate` không đổi. Khi báo có còn chờ xử lý, ghi nhận tiền mặt mẫu vẫn bị chặn với `409 invoice_locked`.
+
 ## Lịch thuê tiếp theo và cọc mẫu (HAND-04)
 
 **Trước ngày kết thúc mới.** Khi đề nghị còn `Pending`, kể cả đã có một xác nhận, lịch cũ vẫn giữ chỗ. Sau `Agreed`, hệ thống xét lịch theo `EndDate` của hợp đồng đã ký đủ. `DesiredStartDate` và `ExpectedEndDate` trên yêu cầu thuê gốc không đổi. Ví dụ, nếu hạn mới là 15/04, lượt bắt đầu ngày 14/04 vẫn chồng lịch, còn lượt bắt đầu ngày 15/04 có thể gửi và được chấp nhận trước ngày đó nếu đủ điều kiện.
 
 **Từ 00:00 ngày 15/04 giờ Việt Nam (UTC+7).** Nếu bên trước chưa bàn giao, phòng vẫn là `Occupied`. Hệ thống chặn gửi mới và chấp nhận lượt bắt đầu hôm nay, kể cả khi đã ghi `ReturnedAt` nhưng hợp đồng còn `AwaitingHandover`. Chủ nhận `409 rental_period_unavailable` khi chấp nhận, yêu cầu vẫn `Pending`. Lượt bắt đầu ngày mai vẫn có thể gửi nếu không chồng lịch. Khi hợp đồng trước chuyển sang `AwaitingSettlement`, hệ thống gỡ chặn bàn giao, vẫn kiểm tra quyền, lịch khác, ngày bắt đầu, sức chứa và dữ liệu hợp đồng.
 
-**API Web hiện có.** Q16 vẫn là dịch vụ nội bộ. Người thuê có quyền Tenant và KYC hợp lệ gửi `POST /api/rental-requests`. Chủ có quyền Landlord chấp nhận qua `POST /api/landlord/rental-requests/{id}/accept`. Người gửi đọc [khoản cọc của lượt mới](rental-deposit.md) qua `GET /api/rental-requests/{id}/deposit`.
+**API Web cho lượt thuê tiếp theo.** Người thuê có quyền Tenant và KYC hợp lệ gửi `POST /api/rental-requests`. Chủ có quyền Landlord chấp nhận qua `POST /api/landlord/rental-requests/{id}/accept`. Người gửi đọc [khoản cọc của lượt mới](rental-deposit.md) qua `GET /api/rental-requests/{id}/deposit`.
 
 **Mở cọc và gọi lại.** Chỉ trong `Testing` có cấu hình quỹ mẫu, chính người gửi có quyền Tenant mới dùng `POST /api/rental-requests/{id}/deposit/sample-checkout`. Với lượt đã `Accepted`, cọc `PendingPayment`, hệ thống kiểm tra bàn giao sau khi lấy khóa tài khoản. Nếu chờ qua nửa đêm đến ngày nhận phòng mà bên trước chưa bàn giao, cả mở mới và gọi lại đều bị chặn (`409 rental_sample_checkout_unavailable`). Hai trạng thái vẫn giữ nguyên. Sau khi gỡ chặn, nếu còn hạn, quỹ mẫu hợp lệ, đủ dữ liệu hợp đồng và không có tín hiệu giao dịch cản trở, có thể mở mới hoặc nhận lại đúng mã và giờ tạo của yêu cầu thanh toán đã có. Thao tác này không thu tiền.
 
-## API dự kiến cho Web
+## POST dự kiến cho Web (chưa đăng ký)
 
-Các route, mã HTTP, mã lỗi và ví dụ JSON sau đây chỉ mô tả hợp đồng dự kiến.
+Các route POST, mã HTTP, mã lỗi và ví dụ JSON trong mục này chỉ mô tả hợp đồng dự kiến.
 
 | Route dự kiến | Quyền | Dữ liệu | Kết quả |
 |---|---|---|---|
 | POST /api/contracts/{id}/early-ends | Một trong hai bên | JSON bên dưới, mã UUID mới | 201 Pending, trùng đúng yêu cầu 200 |
-| GET /api/contracts/{id}/early-ends/{proposalId} | Một trong hai bên | Không body | 200 trả nội dung, trạng thái, thời điểm hai bên xác nhận |
 | POST /api/contracts/{id}/early-ends/{proposalId}/confirm | Từng bên tự xác nhận | Không body, lấy danh tính từ phiên | 200 Pending hoặc Agreed, gọi lặp không tạo thêm lần xác nhận |
 | POST /api/contracts/{id}/early-ends/{proposalId}/decline | Một trong hai bên | Không body | 200 Declined, giữ nguyên ngày kết thúc |
 
@@ -102,7 +143,7 @@ Mỗi phần hướng dẫn xử lý tiền bắt buộc có nội dung, tối �
 {"status":409,"code":"early_end_conflict","title":"Không thể xác nhận đề nghị này. Vui lòng tải lại hợp đồng."}
 ```
 
-## Các mục cần nghiệm thu trước khi mở API
+## Các mục cần nghiệm thu trước khi mở POST Q16
 
 - Kiểm tra lưu bền chứng từ, hóa đơn đã phát hành, quyền quản lý hiện tại, phạm vi giữ chỗ và các lần thanh toán đang chờ.
 - Xác nhận lần lượt và đồng thời, lặp cùng người, sai mã, sai tài khoản, thay nội dung cùng mã. Chỉ đúng hai bên trên một tài liệu mới thay ngày.

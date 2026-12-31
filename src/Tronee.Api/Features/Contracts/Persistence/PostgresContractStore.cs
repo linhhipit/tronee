@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
-using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
 using Tronee.Api.Infrastructure;
 
@@ -26,87 +25,8 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
 
         var request = await rental.GetRequestAsync(rentalRequestId, cancellationToken)
             ?? throw new InvalidOperationException("The contract must belong to a rental request of this place.");
-        var sessions = await ContractPersistence.Sessions(db, rentalRequestId).Take(2).ToListAsync(cancellationToken);
-        if (sessions.Count > 1)
-            throw new ContractHistoryMismatchException();
-        var stored = sessions.SingleOrDefault();
-        var source = HeldRentalRequest.From(request);
-        var appendices = await AppendicesAsync(rentalRequestId, cancellationToken);
-        var occupants = await db.Set<ContractOccupant>().AsNoTracking().Where(occupant => occupant.RentalContractId == rentalRequestId)
-            .OrderBy(occupant => occupant.CreatedAt).ThenBy(occupant => occupant.Id).ToListAsync(cancellationToken);
-        var invitations = await db.Set<OccupancyInvitationRow>().AsNoTracking()
-            .Where(invitation => invitation.RentalContractId == rentalRequestId)
-            .OrderBy(invitation => invitation.CreatedAt).ThenBy(invitation => invitation.Id)
-            .Select(row => new OccupancyInvitation(row.Id, row.UserId, row.MoveInDate, row.RentalContractId,
-                row.IssuerId, row.CreatedAt)).ToListAsync(cancellationToken);
-        var earlyEnds = await db.Set<EarlyEndRow>().AsNoTracking().Where(x => x.RentalContractId == rentalRequestId)
-            .ToListAsync(cancellationToken);
-        var session = stored is null ? null : await RestoreAsync(stored, earlyEnds.Count == 0 ? null : rentalRequestId, cancellationToken);
-        if (earlyEnds.Count > 0 && session?.Deadline != row.SigningDeadlineAt)
-            throw new ContractHistoryMismatchException();
-        var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
-            new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
-            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn(),
-            invitations, earlyEnds.Select(EarlyEndStorage.Read), microsecondObstacles: true);
+        var (contract, stored) = await new ContractHistoryReader(db).ReadAsync(row, HeldRentalRequest.From(request), cancellationToken);
         return new Transaction(db, notifications, clock, rental, rentalRequestId, contract, row, stored);
-    }
-
-    private async Task<List<ContractAppendix>> AppendicesAsync(Guid rentalRequestId, CancellationToken token)
-    {
-        var rows = await db.Set<ContractAppendixRow>().AsNoTracking().Where(row => row.RentalContractId == rentalRequestId)
-            .ToListAsync(token);
-        if (rows.Count == 0)
-            return [];
-
-        var ids = rows.Select(row => row.Id).ToArray();
-        var changes = (await db.Set<ContractAppendixChangeRow>().AsNoTracking().Where(row => ids.Contains(row.ContractAppendixId))
-            .ToListAsync(token)).ToLookup(row => row.ContractAppendixId);
-        var files = await db.Set<ContractFileRow>().AsNoTracking()
-            .Where(file => file.ContractAppendixId != null && ids.Contains(file.ContractAppendixId.Value)).ToDictionaryAsync(file => file.Id, token);
-        var fileIds = files.Keys.ToArray();
-        var sessions = files.Count == 0 ? [] : await db.Set<ContractSigningSessionRow>().AsNoTracking()
-            .Where(session => fileIds.Contains(session.SigningOriginalFileId))
-            .ToDictionaryAsync(session => files[session.SigningOriginalFileId].ContractAppendixId!.Value, token);
-        var sessionIds = sessions.Values.Select(session => session.Id).ToArray();
-        var signatures = (sessions.Count == 0 ? [] : await db.Set<ContractSignatureRow>().AsNoTracking()
-            .Where(row => sessionIds.Contains(row.SigningSessionId)).ToListAsync(token)).ToLookup(row => row.SigningSessionId);
-
-        return [.. rows.Select(row =>
-        {
-            var (changed, previous) = AppendixChangeCodec.Read(row, changes[row.Id]);
-            var appendix = new ContractAppendix(row.Id, row.CreatedByUserId, row.TenantUserId, row.EffectiveDate, changed, previous, row.CreatedAt);
-            if (sessions.GetValueOrDefault(row.Id) is { } session)
-                appendix.Restore(row.Status, new(session.Id, files[session.SigningOriginalFileId].ToDocument(), session.CreatedAt),
-                    signatures[session.Id].Select(signature => new ContractSignature(signature.SignerParty, signature.SignerUserId, signature.SignedAt)),
-                    session.FullySignedFileId is { } final ? files[final].ToDocument() : null);
-            else
-                appendix.Restore(row.Status, null, [], null);
-            return appendix;
-        })];
-    }
-
-    private async Task<SigningSession> RestoreAsync(ContractSigningSessionRow stored, Guid? earlyEndContractId,
-        CancellationToken token)
-    {
-        var files = await db.Set<ContractFileRow>().AsNoTracking()
-            .Where(file => file.Id == stored.SigningOriginalFileId || file.Id == stored.FullySignedFileId)
-            .ToDictionaryAsync(file => file.Id, token);
-        if (!files.TryGetValue(stored.SigningOriginalFileId, out var original))
-            throw new ContractHistoryMismatchException();
-        var final = stored.FullySignedFileId is { } finalId ? files.GetValueOrDefault(finalId) : null;
-        if (stored.FullySignedFileId.HasValue && final is null)
-            throw new ContractHistoryMismatchException();
-
-        // Q16 depends on the signed pair of this contract, never an appendix or another contract.
-        if (earlyEndContractId is { } id &&
-            (original.RentalContractId != id || original.FileKind != ContractFileKind.SigningOriginal ||
-             final is null || final.RentalContractId != id || final.FileKind != ContractFileKind.FullySigned))
-            throw new ContractHistoryMismatchException();
-
-        var signatures = await db.Set<ContractSignatureRow>().AsNoTracking().Where(row => row.SigningSessionId == stored.Id)
-            .Select(row => new ContractSignature(row.SignerParty, row.SignerUserId, row.SignedAt)).ToListAsync(token);
-        return SigningSession.Restore(stored.Id, original.ToDocument(), stored.CreatedAt, stored.Status,
-            stored.FirstIssueAt, signatures, final?.ToDocument());
     }
 
     private sealed class Transaction(TroneeDbContext db, BusinessNotificationPublisher notifications, TimeProvider clock,

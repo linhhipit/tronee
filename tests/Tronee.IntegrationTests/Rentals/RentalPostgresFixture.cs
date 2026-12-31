@@ -391,10 +391,30 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
         return (pauses.Statements - before, result);
     }
 
+    /// <summary>Commits a change after authentication but before the first repeatable-read statement.</summary>
+    public async Task<HttpResponseMessage> BeforeSnapshotAsync(Func<Task<HttpResponseMessage>> send, Func<Task> change)
+    {
+        var (reached, release) = pauses.Arm(command => command.Transaction?.IsolationLevel == System.Data.IsolationLevel.RepeatableRead);
+        var request = send();
+        try
+        {
+            Assert.Same(reached, await Task.WhenAny(reached, request).WaitAsync(TimeSpan.FromSeconds(15)));
+            await change();
+        }
+        catch
+        {
+            release.TrySetResult();
+            (await request.WaitAsync(TimeSpan.FromSeconds(15))).Dispose();
+            throw;
+        }
+        release.SetResult();
+        return await request.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
     /// <summary>Stops the first operation at a statement, inside its transaction, until the second one waits for its lock.</summary>
     public async Task<(T1 First, T2 Second)> RaceAsync<T1, T2>(string pauseAt, Func<Task<T1>> first, Func<Task<T2>> second)
     {
-        var (reached, release) = pauses.Arm(pauseAt);
+        var (reached, release) = pauses.Arm(command => command.CommandText.Contains(pauseAt, StringComparison.Ordinal));
         try
         {
             var firstTask = first();
@@ -459,18 +479,18 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
 
     private sealed class PauseInterceptor : DbCommandInterceptor
     {
-        private string? marker;
+        private Func<DbCommand, bool>? marker;
         private int statements;
         private TaskCompletionSource<int> reached = new();
         private TaskCompletionSource release = new();
 
         public int Statements => Volatile.Read(ref statements);
 
-        public (Task<int> Reached, TaskCompletionSource Release) Arm(string text)
+        public (Task<int> Reached, TaskCompletionSource Release) Arm(Func<DbCommand, bool> match)
         {
             reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
             release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Volatile.Write(ref marker, text);
+            Volatile.Write(ref marker, match);
             return (reached.Task, release);
         }
 
@@ -491,8 +511,8 @@ internal sealed class RentalPostgresFixture : IAsyncDisposable
         private async Task PauseAsync(DbCommand command)
         {
             Interlocked.Increment(ref statements);
-            if (Volatile.Read(ref marker) is not { } text || !command.CommandText.Contains(text, StringComparison.Ordinal) ||
-                Interlocked.CompareExchange(ref marker, null, text) != text)
+            if (Volatile.Read(ref marker) is not { } match || !match(command) ||
+                !ReferenceEquals(Interlocked.CompareExchange(ref marker, null, match), match))
                 return;
             reached.TrySetResult(((NpgsqlConnection)command.Connection!).ProcessID);
             await release.Task.WaitAsync(TimeSpan.FromSeconds(20));

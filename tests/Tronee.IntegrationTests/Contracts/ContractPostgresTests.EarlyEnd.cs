@@ -42,6 +42,11 @@ public sealed partial class ContractPostgresTests
             Assert.Equal(1, await SetDeadlineAsync(shifted));
             Assert.Equal(unavailable, await ReadAsync());
             await AssertPendingRowsAsync(shifted);
+            Assert.Equal(unavailable, await ProposeAsync());
+            await AssertPendingRowsAsync(shifted);
+            Assert.Equal(unavailable, await UseAsync(service =>
+                service.DecideAsync(test.Id, tenant, proposal.ProposalId, confirm: false)));
+            await AssertPendingRowsAsync(shifted);
             Assert.Equal(unavailable, await ConfirmAsync(landlord));
             await AssertPendingRowsAsync(shifted);
         }

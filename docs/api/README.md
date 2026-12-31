@@ -85,6 +85,7 @@ T là `/api/contracts`, L là `/api/landlord/contracts`. Landlord đọc theo n�
 | GET G/{id}/signing | 200 tiến độ phiên gốc của bên có quyền, không ký qua GET | 404 contract_not_found |
 | POST G/{id}/signing/{sessionId}/sign | [Xác nhận trong phiên ký mẫu trên máy kiểm thử](sample-signing.md) | 409 contract_signing_unavailable |
 | GET G/{id}/documents/{documentId} | 200 application/pdf, dùng documents[].id của chi tiết hợp đồng | 404 contract_document_not_found, 503 contract_document_unavailable |
+| GET G/{id}/early-ends/{proposalId} | 200 [đề nghị kết thúc sớm Q16](early-end.md), 7 trường, `Cache-Control: no-store`. Chỉ Tenant chính hoặc chủ khi hai bên hiện tại khớp đề nghị | 404 early_end_not_found nếu thiếu bản ghi, ngoài quyền, chuyển giao Signed tới hạn chưa áp dụng hoặc không khôi phục được lịch sử |
 | GET G/{id}/appendices | offset. 200 danh sách chi tiết phụ lục | 400 contract_invalid_filter, 404 contract_not_found |
 | GET G/{id}/appendices/{aid} | 200 chi tiết, aid là id phụ lục | 404 contract_not_found hoặc appendix_not_found |
 | POST L/{id}/appendices | 201 Draft hoặc 200 khi gửi lại đúng nội dung | 400 appendix_invalid, appendix_early_end_unavailable. 404 contract_not_found. 409 appendix_id_conflict, appendix_contract_not_active, appendix_capacity_exceeded, appendix_period_unavailable |
@@ -127,7 +128,7 @@ Phản hồi tạo và GET chi tiết dùng changes dạng mảng. Ví dụ sau 
 
 Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined và Conflict. Sai định dạng nội dung có thể trả 415 contract_invalid_content_type.
 
-Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. [Q16 kết thúc sớm](early-end.md) là dự thảo, chưa có route HTTP. Trong môi trường `Testing`, bộ thử có thể đăng ký riêng dịch vụ ký mẫu, [ghi nhận giờ trả phòng mẫu](sample-return.md) và [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi đề xuất, chủ và khách đang đứng tên đọc bản mới nhất. Khi bật [xác nhận đề xuất mẫu](sample-deposit-confirmations.md), mỗi bên được xác nhận bản hiện hành nếu chưa có phản đối.
+Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden. Q16 chỉ mở GET chi tiết, chưa mở POST. Trong môi trường `Testing`, bộ thử có thể đăng ký riêng dịch vụ ký mẫu, [ghi nhận giờ trả phòng mẫu](sample-return.md) và [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi đề xuất, chủ và khách đang đứng tên đọc bản mới nhất. Khi bật [xác nhận đề xuất mẫu](sample-deposit-confirmations.md), mỗi bên được xác nhận bản hiện hành nếu chưa có phản đối.
 
 Chỉ trên `TestServer` riêng trong `Testing` có đủ `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI, hai bên mới có thể [đọc và gửi phản đối mẫu](sample-deposit-objections.md) và [xem tổng hợp phản hồi cùng tình trạng hóa đơn](sample-proposal-review.md). Sau phản đối đầu tiên, cả hai bên vẫn xem được lịch sử xác nhận của bản đó nhưng không thể xác nhận thêm hoặc phát lại xác nhận. Chưa mở ký thật, chuyển giao hay chi cọc qua HTTP.
 

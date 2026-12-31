@@ -123,6 +123,7 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
             PropertyId = property.Id,
             PropertyName = property.Name,
             AddressLine = property.AddressLine,
+            RoomCapacity = (int?)room!.MaxOccupants,
             RoomNumber = room!.RoomNumber,
             WardName = ward!.Name,
             ProvinceName = ward.Province.Name,
@@ -184,6 +185,7 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
         public Guid PropertyId { get; init; }
         public required string PropertyName { get; init; }
         public required string AddressLine { get; init; }
+        public int? RoomCapacity { get; init; }
         public string? RoomNumber { get; init; }
         public string? WardName { get; init; }
         public string? ProvinceName { get; init; }
