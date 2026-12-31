@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Contracts;
@@ -40,6 +41,37 @@ public sealed partial class InvoicePostgresTests
             Assert.Equal(tenant.SignedAt, signature.SignedAt);
             Assert.True(signature.SignedAt <= created.Agreement!.ProposedAt);
         });
+
+        var other = await test.Rentals.AccountAsync(AuthRoles.Landlord);
+        var deadline = contract.SigningDeadlineAt!.Value;
+        var shifted = deadline.AddHours(1);
+        try
+        {
+            await MoveDeadlineAsync(deadline, shifted);
+            foreach (var path in new[] { "/preview", "" })
+            {
+                var error = await PostAsync(test, path, form, HttpStatusCode.NotFound, other.Token);
+                Assert.Equal("invoice_contract_not_found", Text(error, "code"));
+            }
+            await AssertBlockedAsync();
+            Assert.Equal(contract with { SigningDeadlineAt = shifted }, Assert.Single(await test.RowsAsync<RentalContractRow>()));
+            Assert.Equal(session, Assert.Single(await test.RowsAsync<ContractSigningSessionRow>()));
+            Assert.Empty(await test.RowsAsync<InvoiceRow>());
+            Assert.Empty(await test.RowsAsync<InvoiceRevisionRow>());
+        }
+        finally
+        {
+            await MoveDeadlineAsync(shifted, deadline);
+        }
+        Assert.Equal(contract, Assert.Single(await test.RowsAsync<RentalContractRow>()));
+        await AssertBillableAsync();
+
+        Task MoveDeadlineAsync(DateTimeOffset before, DateTimeOffset after) => ChangeRowAsync($"""
+            UPDATE "RentalContracts" SET "SigningDeadlineAt" = {after}
+            WHERE "RentalRequestId" = {test.Contract} AND "SigningDeadlineAt" = {before}
+                AND length(current_schema) = 39 AND current_schema ~ '^rental_[0-9a-f]+$'
+                AND current_setting('search_path') = current_schema::text
+            """);
 
         // Keep both signatures fixed at the proposal time and move only the signing window.
         var opensAt = tenant.SignedAt.AddHours(-48);

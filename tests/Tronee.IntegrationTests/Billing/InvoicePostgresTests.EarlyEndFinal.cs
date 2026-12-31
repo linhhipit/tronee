@@ -11,6 +11,13 @@ public sealed partial class InvoicePostgresTests
     public async Task Q16_Work04_Inv16_AgreedEarlyEndOpensOnlyTheShortenedFinalPeriodAtLocalMidnight()
     {
         await using var test = await InvoiceTest.StartAsync(April, new(2027, 6, 1), rent: 3_000_000, at: "2027-04-14T16:59:59Z");
+        var priorTerms = new EarlyEndTerms(Guid.NewGuid(), new(2027, 4, 20), "Thanh toán kỳ cuối.", "Đối soát cọc khi bàn giao.");
+        var prior = await UseEarlyEndAsync(service => service.ProposeAsync(test.Contract, test.Tenant.Id, priorTerms));
+        Assert.Equal(EarlyEndOutcome.Created, prior.Outcome);
+        var declined = await UseEarlyEndAsync(service => service.DecideAsync(test.Contract, test.Landlord.Id, priorTerms.ProposalId, confirm: false));
+        Assert.Equal(EarlyEndStatus.Declined, declined.Agreement!.Status);
+
+        // Reproposing at the instant of decline is valid, one second before local midnight.
         var terms = new EarlyEndTerms(Guid.NewGuid(), new(2027, 4, 15), "Thanh toán kỳ cuối.", "Đối soát cọc khi bàn giao.");
         var proposal = await UseEarlyEndAsync(service => service.ProposeAsync(test.Contract, test.Tenant.Id, terms));
         Assert.Equal(EarlyEndOutcome.Created, proposal.Outcome);
@@ -18,6 +25,9 @@ public sealed partial class InvoicePostgresTests
         Assert.Equal(EarlyEndStatus.Pending, first.Agreement!.Status);
         var agreed = await UseEarlyEndAsync(service => service.DecideAsync(test.Contract, test.Tenant.Id, terms.ProposalId, confirm: true));
         Assert.Equal(EarlyEndStatus.Agreed, agreed.Agreement!.Status);
+        Assert.NotEqual(declined.Agreement!.Proposal.ProposalId, agreed.Agreement!.Proposal.ProposalId);
+        var previous = await UseEarlyEndAsync(service => service.GetAsync(test.Contract, test.Tenant.Id, priorTerms.ProposalId));
+        Assert.Equal(declined, previous);
 
         var april = Form(test);
         Assert.Empty(await FinalRemindersAsync());

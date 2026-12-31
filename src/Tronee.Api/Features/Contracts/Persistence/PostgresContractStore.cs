@@ -41,6 +41,8 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         var earlyEnds = await db.Set<EarlyEndRow>().AsNoTracking().Where(x => x.RentalContractId == rentalRequestId)
             .ToListAsync(cancellationToken);
         var session = stored is null ? null : await RestoreAsync(stored, earlyEnds.Count == 0 ? null : rentalRequestId, cancellationToken);
+        if (earlyEnds.Count > 0 && session?.Deadline != row.SigningDeadlineAt)
+            throw new ContractHistoryMismatchException();
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
             row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn(),

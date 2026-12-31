@@ -95,6 +95,7 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
                             AND s."Status" = 'Completed'
                             AND (history.first_proposal IS NULL OR
                                  (c."Status" NOT IN ('Preparing', 'PendingSignatures', 'SigningExpired')
+                                  AND c."SigningDeadlineAt" = s."CreatedAt" + interval '48 hours'
                                   AND history.first_proposal >= s."CreatedAt"
                                   AND f."FileKind" = 'SigningOriginal'
                                   AND NOT EXISTS (

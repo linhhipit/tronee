@@ -172,7 +172,7 @@ Khi đọc từ PostgreSQL, hệ thống chỉ coi trở ngại có trước n�
 
 Quy tắc đối chiếu khi đọc không thay đổi điều kiện ghi hay API.
 
-**Cửa sổ ký gốc.** Hai bên có chung 48 giờ kể từ khi phiên sẵn sàng cho cả hai ký. Đang kiểm ghép hai trường hợp cho lời nhắc Q16. Ký đúng hạn chót vẫn đủ điều kiện, ký quá hạn thì phải ẩn lời nhắc. Mốc này độc lập với hạn xác nhận đề nghị Q16.
+**Cửa sổ ký gốc.** Hai bên có chung 48 giờ kể từ khi phiên sẵn sàng cho cả hai ký. Chữ ký đúng hạn chót vẫn hợp lệ. Khi có lịch sử Q16, nếu chữ ký quá hạn hoặc hạn ký lưu trên hợp đồng không khớp với phiên ký, hệ thống ẩn lời nhắc trước khi giới hạn số kết quả. Chủ cho thuê nhận 409 `invoice_terms_changed` khi xem trước, phát hành hoặc sửa hóa đơn. Các thao tác này giữ nguyên hợp đồng và hóa đơn. Mốc này độc lập với hạn xác nhận đề nghị Q16.
 
 ### Đối chiếu kỳ cuối khi bàn giao
 
