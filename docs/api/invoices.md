@@ -176,6 +176,15 @@ Khi đọc từ PostgreSQL, hệ thống chỉ coi trở ngại có trước n�
 - Phụ lục đang mở, đang xung đột hoặc được áp dụng sau mốc đó là trở ngại. Phụ lục đã rút hoặc bị từ chối chỉ chặn khi có bằng chứng lúc đó vẫn mở, tức là phiên ký mở hoặc có chữ ký sau mốc đang xét.
 - Bản ghi cư trú của người ở cùng chỉ chặn nếu ngày vào ở từ ngày kết thúc đề xuất trở đi.
 
+Với hợp đồng có lịch sử Q16, [truy vấn lời nhắc phát hành](../../src/Tronee.Api/Features/Billing/InvoiceWorkItems.cs) phải loại hợp đồng trước `LIMIT` nếu có bất kỳ trường hợp nào sau đây.
+
+- Phiên ký gắn với phụ lục nháp (`Draft`) hoặc đã hủy (`Cancelled`).
+- Có từ hai phiên ký cùng gắn với một phụ lục.
+- Tệp gốc của phiên ký phụ lục không có loại `SigningOriginal`.
+- Tệp cuối, nếu có, không có loại `FullySigned` hoặc thuộc phụ lục khác.
+
+Phần kiểm tra riêng trong SQL chỉ lọc lời nhắc, không thay thế việc [đọc lại lịch sử hợp đồng](../../src/Tronee.Api/Features/Contracts/Persistence/ContractHistoryReader.cs). [Ca `Cancelled`](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndCancelled.cs) kiểm tra việc ẩn lời nhắc khi gắn phiên ký và hiện lại khi gỡ phiên. [Ca `EarlyEndDraftTime`](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndDraftTime.cs) kiểm tra riêng thời điểm tạo nháp trong cùng microgiây với lần xác nhận và sớm hơn một microgiây.
+
 Quy tắc đối chiếu khi đọc không thay đổi điều kiện ghi hay API.
 
 **Cửa sổ ký gốc.** Hai bên có chung 48 giờ kể từ khi phiên sẵn sàng cho cả hai ký. Chữ ký đúng hạn chót vẫn hợp lệ. Khi có lịch sử Q16, nếu chữ ký quá hạn hoặc hạn ký lưu trên hợp đồng không khớp với phiên ký, hệ thống ẩn lời nhắc trước khi giới hạn số kết quả. Chủ cho thuê nhận 409 `invoice_terms_changed` khi xem trước, phát hành hoặc sửa hóa đơn. Các thao tác này giữ nguyên hợp đồng và hóa đơn. Mốc này độc lập với hạn xác nhận đề nghị Q16.

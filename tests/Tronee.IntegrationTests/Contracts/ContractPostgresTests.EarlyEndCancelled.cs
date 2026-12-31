@@ -2,8 +2,11 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Contracts;
+using Tronee.Api.Features.Rental.Domain;
 using Tronee.Api.Features.Rental.Persistence;
+using Tronee.Api.Features.WorkItems;
 
 namespace Tronee.IntegrationTests.Contracts;
 
@@ -94,6 +97,17 @@ public sealed partial class ContractPostgresTests
 
         async Task CheckReadsAsync(HttpStatusCode expected, string[] signing)
         {
+            var firstMonth = request.DesiredStartDate.AddDays(1 - request.DesiredStartDate.Day);
+            var reminderAt = VietnamCalendar.StartOf(firstMonth.AddMonths(1));
+            var batch = await test.Rentals.QueryAsync(db => new InvoiceWorkItems(db).ReadAsync(
+                new(test.Landlord.Id, WorkItemWorkspace.Landlord, reminderAt), default));
+            Assert.False(batch.IsCapped);
+            if (expected == HttpStatusCode.OK)
+                Assert.Equal(FormattableString.Invariant($"invoice-issue:{test.Id}:{firstMonth:yyyy-MM}"),
+                    Assert.Single(batch.Items).Id);
+            else
+                Assert.Empty(batch.Items);
+
             foreach (var (root, token) in parties)
             {
                 using var response = await test.Rentals.SendAsync($"{root}/{test.Id}/early-ends/{proposal.ProposalId}", token);
