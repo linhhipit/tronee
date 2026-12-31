@@ -96,6 +96,16 @@ Máy chủ loại phụ lục sai khỏi tập được xem trước khi đếm 
 - [TransferWrongParty](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferWrongParty.cs) đổi người nhận sau khi B đã ký. Cả B và người bị ghi thay đều nhận `contract_not_found` ở hai GET. A vẫn xem được hợp đồng, nhận danh sách rỗng với `total` bằng 0 và `appendix_not_found` khi mở chi tiết.
 - [TransferDuplicate](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferDuplicate.cs) thêm một phiên trên `SigningOriginal` hoặc `FullySigned` của phụ lục đã ký. B nhận `contract_not_found` ở hai GET. Chủ nhận danh sách rỗng với `total` bằng 0 và `appendix_not_found` khi mở chi tiết.
 
+## Người trả cho cả kỳ hóa đơn
+
+Theo D57-190, người đứng tên vào ngày thuê cuối cùng trong tháng chịu trách nhiệm cho cả kỳ thuê của tháng đó. Ví dụ, nếu A chuyển giao cho B từ 01/06 hoặc 10/06, tháng 5 vẫn thuộc A và tháng 6 thuộc B. Nếu ngày chuyển giao là 10/05, B trả cả kỳ tháng 5. Ngày phát hành muộn không đổi người trả.
+
+Nếu ngày kết thúc là 18/06, ngày thuê cuối là 17/06. B nhận hợp đồng ngày 04/06 rồi chuyển lại cho A từ 17/06 thì A trả cho thời gian từ 01/06 đến hết 17/06. Lịch sử từng ngày vẫn ghi khoảng B đứng tên. Khi tính hóa đơn, hai khoảng liền nhau chỉ gộp nếu giá thuê, số người theo thỏa thuận và ngày thanh toán đều giống nhau.
+
+Quy tắc này đã có trong hàm tính nội bộ. API phát hành hóa đơn vẫn chặn hợp đồng có phụ lục đã áp dụng. Web chưa thể phát hành hóa đơn sau chuyển giao hoặc dùng quyền đọc phụ lục để xem hóa đơn của bên khác.
+
+Các ca [đổi người trả](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.TransferMonth.cs), [đổi giá](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.TransferPrice.cs) và [ngày thuê cuối](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.TransferLastDay.cs) minh họa các mốc trên.
+
 ## Phạm vi tạo mới
 
 Theo D57-190, khi lập chuyển giao mới phải giữ nguyên giá thuê, ngày kết thúc và hạn thanh toán. Muốn đổi các điều khoản này phải lập phụ lục riêng. Quy tắc tạo mới không làm mất các thay đổi trong lịch sử.
