@@ -38,6 +38,12 @@ PostgreSQL chỉ lưu thời điểm tạo phụ lục và bản ghi cư trú c�
 
 **Chặn dữ liệu lệch.** Hạn ký lưu trên hợp đồng phải khớp với phiên ký khi đọc và ghi Q16. Trước khi rút ngắn kỳ, ngày cũ phải khớp với điều khoản lúc lập, ngày mới phải sớm hơn và không được kèm thay đổi khác trên hợp đồng, phiên ký hay chữ ký. Mỗi lệnh cập nhật phải khớp đúng một dòng với dữ liệu đã đọc, kể cả phần dư thời gian trên đề nghị. Nếu dữ liệu lệch, hệ thống dừng thao tác. Nếu giao dịch xác nhận cuối thất bại khi commit, cả lần xác nhận cuối lẫn thay đổi ngày đều được hoàn tác. Lần xác nhận đầu và ngày cũ vẫn còn để hai bên có thể thử lại.
 
+## Kỳ hóa đơn sau quyết định Q16
+
+Trong fixture không có phụ lục đã áp dụng, `Pending` (kể cả khi một bên đã xác nhận) và `Declined` giữ nguyên lịch tính tiền và nhắc phát hành. Chỉ `Agreed` có lịch sử hợp lệ mới rút ngắn kỳ. Ngày kết thúc mới phải khớp với hợp đồng và là thay đổi duy nhất so với điều khoản gốc. Người thuê đứng tên hóa đơn và giá thuê vẫn giữ nguyên.
+
+Ví dụ, hai bên đổi ngày kết thúc từ 01/06/2027 sang 15/04/2027. Kỳ cuối tính đến hết 14/04. Từ 00:00 ngày 15/04 (UTC+7), chủ hiện tại thấy việc phát hành nếu kỳ này chưa có hóa đơn còn hiệu lực. Hai xác nhận không tự phát hành hóa đơn. Xem [ví dụ xem trước, phát hành và sửa hóa đơn](invoices.md#kỳ-cuối-theo-thỏa-thuận-q16).
+
 ## API dự kiến cho Web
 
 Các route, mã HTTP, mã lỗi và ví dụ JSON sau đây chỉ mô tả hợp đồng dự kiến.

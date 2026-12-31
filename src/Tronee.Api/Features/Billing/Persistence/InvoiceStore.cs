@@ -68,8 +68,21 @@ internal sealed class InvoiceStore(TroneeDbContext db)
     private static bool HasChangedTerms(RentalContract contract) =>
         CurrentTermsDiffer(contract) || contract.Appendices.Any(a => a.Status == AppendixStatus.Applied);
 
-    public static bool CurrentTermsDiffer(RentalContract contract) =>
-        contract.Terms != contract.Source.Terms || contract.PrimaryTenantUserId != contract.Source.TenantUserId;
+    public static bool CurrentTermsDiffer(RentalContract contract)
+    {
+        if (contract.PrimaryTenantUserId != contract.Source.TenantUserId)
+            return true;
+        var original = contract.Source.Terms;
+        if (contract.Terms == original)
+            return false;
+
+        // Restore already validated the decision sequence. An early end can only shorten the
+        // billing window. It cannot change the original price, payer or any other term.
+        return contract.Terms.EndDate >= original.EndDate ||
+            contract.Terms != original with { EndDate = contract.Terms.EndDate } ||
+            !contract.EarlyEnds.Any(entry => entry.Status == EarlyEndStatus.Agreed && entry.AppliedCount == 0 &&
+                entry.OriginalTerms == original && entry.Proposal.EndDate == contract.Terms.EndDate);
+    }
 
     /// <summary>The landlord of an invoice is the present owner of the place, the same rule as for reading it.</summary>
     public async Task<bool> IsOwnerAsync(RentalTarget target, Guid userId, CancellationToken token)

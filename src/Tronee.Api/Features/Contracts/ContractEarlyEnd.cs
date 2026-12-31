@@ -118,6 +118,7 @@ internal sealed class ContractEarlyEndService(ContractTransactions transactions,
         var missing = new EarlyEndResult(EarlyEndOutcome.Unavailable);
         return transactions.TransactLockedAsync(contractId,
             (tx, _) => Task.FromResult(tx.Contract is { } contract ? action(contract) : missing),
-            token, missing, requireMatchingDeadline: true, saveContract: save);
+            token, missing, onHistoryMismatch: _ => Task.FromResult(missing),
+            requireMatchingDeadline: true, saveContract: save);
     }
 }
