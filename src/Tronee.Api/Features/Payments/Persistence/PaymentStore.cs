@@ -144,7 +144,8 @@ internal sealed partial class PaymentStore(TroneeDbContext db)
         var now = clock.GetUtcNow();
         var sampleOnly = sample is not null;
         // The account wait can cross midnight in Vietnam. Use the opening instant for HAND-04 too.
-        if (sampleOnly && await RentalHolds.HasHandoverConflictAsync(db, request.Target, request.Terms.Period, now, token))
+        if (scope.RentalDepositId is not null &&
+            await RentalHolds.HasHandoverConflictAsync(db, request.Target, request.Terms.Period, now, token))
             return null;
 
         if (amount <= 0 || now >= deadline || !await (

@@ -44,6 +44,16 @@ Trong fixture không có phụ lục đã áp dụng, `Pending` (kể cả khi m
 
 Ví dụ, hai bên đổi ngày kết thúc từ 01/06/2027 sang 15/04/2027. Kỳ cuối tính đến hết 14/04. Từ 00:00 ngày 15/04 (UTC+7), chủ hiện tại thấy việc phát hành nếu kỳ này chưa có hóa đơn còn hiệu lực. Hai xác nhận không tự phát hành hóa đơn. Xem [ví dụ xem trước, phát hành và sửa hóa đơn](invoices.md#kỳ-cuối-theo-thỏa-thuận-q16).
 
+## Lịch thuê tiếp theo và cọc mẫu (HAND-04)
+
+**Trước ngày kết thúc mới.** Khi đề nghị còn `Pending`, kể cả đã có một xác nhận, lịch cũ vẫn giữ chỗ. Sau `Agreed`, hệ thống xét lịch theo `EndDate` của hợp đồng đã ký đủ. `DesiredStartDate` và `ExpectedEndDate` trên yêu cầu thuê gốc không đổi. Ví dụ, nếu hạn mới là 15/04, lượt bắt đầu ngày 14/04 vẫn chồng lịch, còn lượt bắt đầu ngày 15/04 có thể gửi và được chấp nhận trước ngày đó nếu đủ điều kiện.
+
+**Từ 00:00 ngày 15/04 giờ Việt Nam (UTC+7).** Nếu bên trước chưa bàn giao, phòng vẫn là `Occupied`. Hệ thống chặn gửi mới và chấp nhận lượt bắt đầu hôm nay, kể cả khi đã ghi `ReturnedAt` nhưng hợp đồng còn `AwaitingHandover`. Chủ nhận `409 rental_period_unavailable` khi chấp nhận, yêu cầu vẫn `Pending`. Lượt bắt đầu ngày mai vẫn có thể gửi nếu không chồng lịch. Khi hợp đồng trước chuyển sang `AwaitingSettlement`, hệ thống gỡ chặn bàn giao, vẫn kiểm tra quyền, lịch khác, ngày bắt đầu, sức chứa và dữ liệu hợp đồng.
+
+**API Web hiện có.** Q16 vẫn là dịch vụ nội bộ. Người thuê có quyền Tenant và KYC hợp lệ gửi `POST /api/rental-requests`. Chủ có quyền Landlord chấp nhận qua `POST /api/landlord/rental-requests/{id}/accept`. Người gửi đọc [khoản cọc của lượt mới](rental-deposit.md) qua `GET /api/rental-requests/{id}/deposit`.
+
+**Mở cọc và gọi lại.** Chỉ trong `Testing` có cấu hình quỹ mẫu, chính người gửi có quyền Tenant mới dùng `POST /api/rental-requests/{id}/deposit/sample-checkout`. Với lượt đã `Accepted`, cọc `PendingPayment`, hệ thống kiểm tra bàn giao sau khi lấy khóa tài khoản. Nếu chờ qua nửa đêm đến ngày nhận phòng mà bên trước chưa bàn giao, cả mở mới và gọi lại đều bị chặn (`409 rental_sample_checkout_unavailable`). Hai trạng thái vẫn giữ nguyên. Sau khi gỡ chặn, nếu còn hạn, quỹ mẫu hợp lệ, đủ dữ liệu hợp đồng và không có tín hiệu giao dịch cản trở, có thể mở mới hoặc nhận lại đúng mã và giờ tạo của yêu cầu thanh toán đã có. Thao tác này không thu tiền.
+
 ## API dự kiến cho Web
 
 Các route, mã HTTP, mã lỗi và ví dụ JSON sau đây chỉ mô tả hợp đồng dự kiến.
