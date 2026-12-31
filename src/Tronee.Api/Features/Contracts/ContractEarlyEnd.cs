@@ -98,7 +98,7 @@ public sealed partial class RentalContract
             AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict;
 }
 
-// Fixture only until agreement history and the new end date can commit together.
+// Fixture only. No public write path until billing and handover can use the same history.
 internal sealed class ContractEarlyEndService(ContractTransactions transactions, TimeProvider clock)
 {
     internal ValueTask<EarlyEndResult> ProposeAsync(Guid contractId, Guid actor, EarlyEndTerms terms,

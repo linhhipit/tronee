@@ -11,7 +11,7 @@ DECLARE
         'AdminAuditEvents', 'AdminMfaEnrollments', 'AdminPermissionGrants', 'AdministrativeProvinces', 'AdministrativeWards',
         'Amenities', 'AuthSessions', 'AuthUsers', 'BankAccountConnections', 'BankAccounts', 'BankTransactionConflicts', 'BankTransactions',
         'BillingServiceTypes', 'ChatMessageAttachments', 'ChatMessages',
-        'ContractAppendices', 'ContractAppendixChanges', 'ContractFiles', 'ContractOccupancyInvitations', 'ContractOccupants',
+        'ContractAppendices', 'ContractAppendixChanges', 'ContractEarlyEnds', 'ContractFiles', 'ContractOccupancyInvitations', 'ContractOccupants',
         'ContractSignatures', 'ContractSigningSessions', 'ContractTemplates',
         'ConversationParticipants', 'Conversations', 'ExternalLogins', 'FavoriteListings',
         'IdentityDocumentClaims', 'InvoiceItems', 'InvoiceRevisions', 'Invoices', 'KycSessions', 'ListingMedia', 'Notifications', 'OutboxMessages',
@@ -50,7 +50,8 @@ BEGIN
             '20261227055358_PreservePaymentInstants',
             '20261227112315_RetainBankTransactionConflicts',
             '20261229080321_RecordPhysicalReturn',
-            '20261230010800_AddOccupancyInvitations'
+            '20261230010800_AddOccupancyInvitations',
+            '20261230043000_AddContractEarlyEnds'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -478,6 +479,83 @@ BEGIN
 END;
 $check$;
 
+DO $check$
+DECLARE
+    tbl regclass := 'public."ContractEarlyEnds"'::regclass;
+    mismatched text;
+    want record;
+BEGIN
+    SELECT string_agg(coalesce(expected.col, actual.col), ', ') INTO mismatched
+    FROM (VALUES
+        ('RentalContractId', 'uuid', true),
+        ('ProposalId', 'uuid', true),
+        ('ProposedBy', 'uuid', true),
+        ('ProposedAt', 'timestamp with time zone', true),
+        ('ProposedAtTicks', 'smallint', true),
+        ('EndDate', 'date', true),
+        ('PaymentPlan', 'text', true),
+        ('DepositPlan', 'text', true),
+        ('AppliedCount', 'integer', true),
+        ('OriginalStartDate', 'date', true),
+        ('OriginalEndDate', 'date', true),
+        ('OriginalMonthlyRent', 'numeric(14,2)', true),
+        ('OriginalPaymentDay', 'integer', true),
+        ('OriginalOccupantCount', 'integer', true),
+        ('OriginalRules', 'text', false),
+        ('Tenant', 'uuid', true),
+        ('Landlord', 'uuid', true),
+        ('LandlordConfirmedAt', 'timestamp with time zone', false),
+        ('LandlordConfirmedAtTicks', 'smallint', false),
+        ('TenantConfirmedAt', 'timestamp with time zone', false),
+        ('TenantConfirmedAtTicks', 'smallint', false),
+        ('DeclinedBy', 'uuid', false),
+        ('DeclinedAt', 'timestamp with time zone', false),
+        ('DeclinedAtTicks', 'smallint', false),
+        ('SupersededByAppendixId', 'uuid', false)
+    ) AS expected(col, data_type, required)
+    FULL JOIN (
+        SELECT attname::text AS col, format_type(atttypid, atttypmod) AS data_type, attnotnull AS required
+        FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped
+    ) AS actual USING (col)
+    WHERE actual.data_type IS DISTINCT FROM expected.data_type
+       OR actual.required IS DISTINCT FROM expected.required;
+    IF mismatched IS NOT NULL THEN
+        RAISE EXCEPTION 'Unexpected early end columns: %', mismatched;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = tbl AND a.attname = 'RentalContractId'
+        JOIN pg_attribute b ON b.attrelid = tbl AND b.attname = 'ProposalId'
+        WHERE c.conrelid = tbl AND c.contype = 'p' AND c.conkey = ARRAY[a.attnum, b.attnum]
+          AND NOT a.atthasdef AND NOT b.atthasdef
+    ) THEN
+        RAISE EXCEPTION 'Expected early end primary key (RentalContractId, ProposalId) without defaults';
+    END IF;
+
+    IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl AND contype = 'f') <> 4 THEN
+        RAISE EXCEPTION 'Expected four early end foreign keys';
+    END IF;
+    FOR want IN SELECT * FROM (VALUES
+        ('RentalContractId', 'RentalContracts', 'RentalRequestId'),
+        ('Tenant', 'AuthUsers', 'Id'),
+        ('Landlord', 'AuthUsers', 'Id'),
+        ('SupersededByAppendixId', 'ContractAppendices', 'Id')
+    ) AS fk(col, parent, target) LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = tbl AND a.attname = want.col
+            JOIN pg_attribute b ON b.attrelid = c.confrelid AND b.attname = want.target
+            WHERE c.conrelid = tbl AND c.contype = 'f' AND c.convalidated AND c.confdeltype = 'r'
+              AND c.confrelid = format('public.%I', want.parent)::regclass
+              AND c.conkey = ARRAY[a.attnum] AND c.confkey = ARRAY[b.attnum]
+        ) THEN
+            RAISE EXCEPTION 'Missing or incorrect early end FK on %', want.col;
+        END IF;
+    END LOOP;
+END;
+$check$;
+
 SELECT * FROM public."__EFMigrationsHistory" ORDER BY "MigrationId";
 SQL
 }
@@ -521,6 +599,9 @@ BEGIN
         'DELETE FROM "ContractAppendices"',
         'UPDATE "ContractAppendixChanges" SET "NewValue" = NULL',
         'DELETE FROM "ContractAppendixChanges"',
+        'INSERT INTO "ContractEarlyEnds" DEFAULT VALUES',
+        'UPDATE "ContractEarlyEnds" SET "DeclinedAt" = now()',
+        'DELETE FROM "ContractEarlyEnds"',
         'UPDATE "ContractOccupancyInvitations" SET "MoveInDate" = CURRENT_DATE',
         'DELETE FROM "ContractOccupancyInvitations"',
         'UPDATE "ContractOccupants" SET "MoveOutDate" = NULL',
@@ -580,6 +661,7 @@ BEGIN
     RAISE NOTICE 'PASS runtime INSERT, UPDATE, SELECT and DELETE';
     PERFORM FROM "RentalContracts", "ContractFiles", "ContractSigningSessions", "ContractSignatures";
     PERFORM FROM "ContractAppendices", "ContractAppendixChanges", "ContractOccupants";
+    PERFORM * FROM "ContractEarlyEnds" LIMIT 1;
     RAISE NOTICE 'PASS runtime reads the contract tables';
     PERFORM FROM "Invoices", "InvoiceItems", "InvoiceRevisions";
     IF EXISTS (
@@ -627,7 +709,9 @@ DECLARE
     op text;
 BEGIN
     FOR tbl, can_insert IN VALUES ('public."ContractOccupancyInvitations"'::regclass, true),
-                                  ('public."ContractOccupants"'::regclass, true) LOOP
+                                  ('public."ContractOccupants"'::regclass, true),
+                                  ('public."RentalContracts"'::regclass, false),
+                                  ('public."ContractEarlyEnds"'::regclass, false) LOOP
         FOREACH op IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] LOOP
             IF has_table_privilege(tbl, op) IS DISTINCT FROM (op = 'SELECT' OR (can_insert AND op = 'INSERT'))
                 OR has_table_privilege(tbl, op || ' WITH GRANT OPTION') THEN

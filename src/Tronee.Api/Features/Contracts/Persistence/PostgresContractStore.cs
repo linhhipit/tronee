@@ -36,9 +36,12 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             .OrderBy(invitation => invitation.CreatedAt).ThenBy(invitation => invitation.Id)
             .Select(row => new OccupancyInvitation(row.Id, row.UserId, row.MoveInDate, row.RentalContractId,
                 row.IssuerId, row.CreatedAt)).ToListAsync(cancellationToken);
+        var earlyEnds = await db.Set<EarlyEndRow>().AsNoTracking().Where(x => x.RentalContractId == rentalRequestId)
+            .ToListAsync(cancellationToken);
         var contract = RentalContract.Restore(source, row.PrimaryTenantUserId,
             new(row.StartDate, row.EndDate, row.MonthlyRent, row.PaymentDay, row.OccupantCount, source.Terms.Rules),
-            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn(), invitations);
+            row.Status, row.DocumentIssueAt, row.DocumentIssueEscalated, session, appendices, occupants, row.ReadPhysicalReturn(),
+            invitations, earlyEnds.Select(EarlyEndStorage.Read), microsecondObstacles: true);
         return new Transaction(db, notifications, clock, rental, rentalRequestId, contract, row, stored);
     }
 
@@ -95,6 +98,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         private readonly List<ContractEvent> events = [];
         private readonly Dictionary<Guid, SavedAppendix> savedAppendices =
             contract?.Appendices.ToDictionary(appendix => appendix.Id, SavedAppendix.Of) ?? [];
+        private readonly EarlyEndStorage earlyEnds = new(contract);
         private readonly OccupancyHistory occupancy = new(contract);
         private readonly HashSet<SignerParty> savedSignatures = [.. contract?.Session?.Signatures.Select(signature => signature.Party) ?? []];
 
@@ -125,10 +129,31 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             await SaveChangesAsync(current, now, cancellationToken);
             foreach (var appendix in current.Appendices)
                 await SaveAppendixAsync(current.RentalRequestId, appendix, now, cancellationToken);
+            await earlyEnds.SaveAsync(current, db, InsertAsync, cancellationToken);
             await occupancy.SaveAsync(current, db, InsertAsync, Enqueue, cancellationToken);
             foreach (var intent in events)
                 await notifications.PublishAsync(intent, current, now, cancellationToken);
             events.Clear();
+        }
+
+        // A second confirmation only changes the end date. Check the whole prior snapshot
+        // under the request lock before updating it in the same transaction as the decision.
+        private async Task<RentalContractRow> ShortenAsync(RentalContractRow prior, DateOnly end, DateTimeOffset now,
+            CancellationToken token)
+        {
+            var updated = await db.Set<RentalContractRow>().Where(row =>
+                row.RentalRequestId == prior.RentalRequestId && row.PrimaryTenantUserId == prior.PrimaryTenantUserId &&
+                row.StartDate == prior.StartDate && row.EndDate == prior.EndDate && row.MonthlyRent == prior.MonthlyRent &&
+                row.PaymentDay == prior.PaymentDay && row.OccupantCount == prior.OccupantCount && row.Status == prior.Status &&
+                row.ReturnedAt == prior.ReturnedAt && row.ReturnEvidenceReference == prior.ReturnEvidenceReference &&
+                row.SigningDeadlineAt == prior.SigningDeadlineAt && row.DocumentIssueAt == prior.DocumentIssueAt &&
+                row.DocumentIssueEscalated == prior.DocumentIssueEscalated &&
+                row.CreatedAt == prior.CreatedAt && row.UpdatedAt == prior.UpdatedAt)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.EndDate, end)
+                    .SetProperty(row => row.UpdatedAt, now), token);
+            if (updated != 1)
+                throw new DbUpdateConcurrencyException("The contract changed during early end confirmation.");
+            return prior with { EndDate = end, UpdatedAt = now };
         }
 
         private async Task SaveChangesAsync(RentalContract current, DateTimeOffset now, CancellationToken token)
@@ -165,6 +190,17 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
             var physicalReturn = contractRow.ReadPhysicalReturn();
             if (savedContract?.ReadPhysicalReturn() is { } original && original != physicalReturn)
                 throw new InvalidOperationException("A recorded physical return cannot be changed or removed.");
+
+            if (earlyEnds.NewlyAgreed(current) is { } agreement)
+            {
+                if (savedContract is not { } prior || sessionRow != savedSession || signatures.Length != 0 ||
+                    agreement.OriginalTerms.EndDate != prior.EndDate || agreement.Proposal.EndDate >= prior.EndDate ||
+                    contractRow != prior with { EndDate = agreement.Proposal.EndDate })
+                    throw new ContractHistoryMismatchException();
+
+                savedContract = await ShortenAsync(prior, contractRow.EndDate, now, token);
+                return;
+            }
 
             if (contractRow == savedContract && sessionRow == savedSession && signatures.Length == 0)
                 return;

@@ -94,7 +94,8 @@ public sealed partial class ContractLifecycleTests
         Assert.Equal(EarlyEndStatus.Agreed, agreed.Agreement!.Status);
         Assert.Equal(original, agreed.Agreement.OriginalTerms);
         Assert.Equal(original with { EndDate = proposal.EndDate }, f.Contract.Terms);
-        Assert.True(f.Contract.HasUnstoredState);
+        Assert.Equal(agreed.Agreement, Assert.Single(f.Contract.EarlyEnds));
+        Assert.False(f.Contract.HasUnstoredState);
         Assert.Equal(EarlyEndOutcome.Conflict, (await service.DecideAsync(f.Id, f.Landlord, id, false)).Outcome);
 
         var facts = new HandoverFacts(f.Tenant, f.Other);

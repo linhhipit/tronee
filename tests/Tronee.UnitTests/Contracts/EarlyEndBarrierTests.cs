@@ -40,6 +40,12 @@ public sealed partial class ContractLifecycleTests
             RestoreSequence(contract, approved with { LandlordConfirmedAt = after }));
         Assert.Throws<ContractHistoryMismatchException>(() =>
             RestoreSequence(contract, declined with { LandlordConfirmedAt = after }));
+
+        if (status == AppendixStatus.Draft)
+        {
+            AssertDraftBoundary(contract, created, at => pending with { ProposedAt = at });
+            AssertDraftBoundary(contract, created, at => approved with { LandlordConfirmedAt = at });
+        }
     }
 
     [Theory]
@@ -67,6 +73,24 @@ public sealed partial class ContractLifecycleTests
         Assert.Equal(proposal.EndDate, restored.Terms.EndDate);
         Assert.Throws<ContractHistoryMismatchException>(() =>
             RestoreSequence(contract, agreed with { TenantConfirmedAt = created.AddMicroseconds(1) }));
+
+        if (status == AppendixStatus.Draft)
+            AssertDraftBoundary(contract, created, at => agreed with { TenantConfirmedAt = at });
+    }
+
+    private static void AssertDraftBoundary(RentalContract contract, DateTimeOffset created,
+        Func<DateTimeOffset, EarlyEndAgreement> entryAt)
+    {
+        RentalContract RestoreStored(EarlyEndAgreement entry) =>
+            RentalContract.Restore(contract.Source, contract.PrimaryTenantUserId, contract.Terms, contract.Status,
+                contract.DocumentIssueAt, contract.DocumentIssueEscalated, contract.Session,
+                contract.Appendices, contract.Occupants, earlyEnds: [entry], microsecondObstacles: true);
+
+        Assert.Equal(0L, created.Ticks % TimeSpan.TicksPerMicrosecond);
+        var sameMicrosecond = entryAt(created.AddTicks(7));
+        Assert.Equal(sameMicrosecond, Assert.Single(RestoreStored(sameMicrosecond).EarlyEnds));
+        Assert.Throws<ContractHistoryMismatchException>(() => RestoreSequence(contract, sameMicrosecond));
+        Assert.Throws<ContractHistoryMismatchException>(() => RestoreStored(entryAt(created.AddTicks(10))));
     }
 
     private static async Task<DateTimeOffset> CreateBlockingAppendix(ContractFixture f, AppendixStatus status)
