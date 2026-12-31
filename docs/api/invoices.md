@@ -201,9 +201,15 @@ Chỉ ở kỳ cuối, bước bàn giao mới tính lại số tiền từng d�
 
 Khi phần dư bằng nhau, tiền thuê được ưu tiên trước dịch vụ, rồi đến điều chỉnh (phụ thu hoặc khoản giảm). Dữ liệu đối chiếu thiếu khóa gốc để kiểm tra thứ tự giữa các dòng cùng nhóm có cùng phần dư.
 
-**Phí không dùng đồng hồ.** Khi đối chiếu kỳ cuối, mỗi dòng `month` hoặc `person-month` phải khớp cả ngày bắt đầu và ngày kết thúc loại trừ của một đoạn điều khoản trong kỳ. Nếu dòng chỉ bao phủ một phần đoạn thì kết quả là `Missing`, dù số lượng và thành tiền đúng cho phần đó. Với `month`, số lượng bằng số ngày của đoạn chia cho số ngày trong tháng. Với `person-month`, nhân tỷ lệ này với số người tính phí theo điều khoản của đoạn. Bước đối chiếu tính lại tiền theo đơn giá ghi trên dòng, chưa kiểm tra đơn giá dịch vụ với bảng giá.
+**Phí không dùng đồng hồ.** Với mỗi mã dịch vụ không dùng đồng hồ có trên hóa đơn, mỗi đoạn thuê trong kỳ phải có đúng một dòng phí cho mã đó. Các dòng cùng mã phải dùng cùng một đơn giá và cùng một đơn vị tính, hoặc tháng (`month`) hoặc người-tháng (`person-month`). Ngày bắt đầu và ngày kết thúc loại trừ của dòng phải khớp với đoạn thuê. Nếu dòng chỉ bao phủ một phần đoạn thì kết quả là `Missing`, dù số lượng và thành tiền đúng cho phần đó.
 
-Với dịch vụ dùng đồng hồ, số lượng bằng chỉ số cuối trừ chỉ số đầu.
+Ví dụ, kỳ có hai đoạn thuê. Nếu phí vệ sinh có hai dòng cùng tính cho đoạn đầu và không có dòng nào cho đoạn sau, kết quả là `Missing`.
+
+Với `month`, số lượng bằng số ngày của đoạn chia cho số ngày trong tháng. Với `person-month`, nhân tỷ lệ này với số người tính phí theo điều khoản của đoạn.
+
+**Phí dùng đồng hồ.** Mỗi mã dịch vụ dùng đồng hồ có trên hóa đơn phải có đúng một dòng cho trọn kỳ thuê, kể cả khi kỳ có nhiều đoạn. Số lượng bằng chỉ số cuối trừ chỉ số đầu.
+
+Bước đối chiếu chỉ xét các mã dịch vụ có trên hóa đơn và tính lại tiền theo đơn giá ghi trên dòng. Hệ thống không đối chiếu với bảng giá nên không phát hiện được dịch vụ bị thiếu toàn bộ các dòng.
 
 Ví dụ, điều khoản quy định hai người trong 14 ngày của tháng 4. Với đơn giá 30.000 VND/người-tháng, dòng phí ghi `quantity` là `"0.9333333333"`. Thành tiền tính theo tỷ lệ chính xác 30.000 × 2 × 14/30 = 28.000 VND. Nếu dòng phí chỉ tính một người, 30.000 × 1 × 14/30 = 14.000 VND vẫn đúng về số học nhưng sai số người theo điều khoản. Kết quả đối chiếu là `Missing` vì thiếu bằng chứng hợp lệ cho đoạn thuê đó.
 

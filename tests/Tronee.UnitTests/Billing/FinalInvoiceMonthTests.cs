@@ -93,6 +93,48 @@ public sealed class FinalInvoiceMonthTests
         AssertMissing([invoice, other with { BillToUserId = PayerB }], [first, second, left, right]);
     }
 
+    [Fact]
+    public void EachMonthlyServiceRequiresOneLinePerTermAtTheSamePriceInTheCurrentRevision()
+    {
+        var (first, second) = RentLines(invoice);
+        var internetFirst = first with
+        {
+            Type = InvoiceItemType.Service,
+            ServiceTypeId = Guid.NewGuid(),
+            Details = first.Details with { UnitPrice = "100000.00" },
+            Amount = 50_000
+        };
+        var internetSecond = internetFirst with { Start = Change, End = July };
+        var wasteFirst = internetFirst with
+        {
+            ServiceTypeId = Guid.NewGuid(),
+            Details = internetFirst.Details with { UnitPrice = "40000.00" },
+            Amount = 20_000
+        };
+        var wasteSecond = wasteFirst with { Start = Change, End = July };
+
+        var result = Project([invoice], [wasteSecond, internetSecond, second, wasteFirst, internetFirst, first]);
+        var reference = $"invoice/{invoice.Id:D}/revision/{invoice.Revision}";
+        Assert.Equal(Terms.Select(term => new FinalInvoiceEvidence(term, BillingState.Paid, reference)),
+            result.Facts.FinalInvoices);
+
+        AssertMissing([invoice], [first, second, internetFirst with { ServiceTypeId = null },
+            internetSecond with { ServiceTypeId = null }]);
+        AssertMissing([invoice], [first, second, internetFirst, internetSecond with
+        {
+            Details = new("1", InvoiceUnits.PersonMonth, "100000.00", new(null, null)),
+            Amount = 100_000
+        }]);
+        AssertMissing([invoice], [first, second, internetFirst, internetFirst, wasteFirst, wasteSecond]);
+        AssertMissing([invoice], [first, second, internetFirst, internetSecond, internetSecond, wasteFirst, wasteSecond]);
+        AssertMissing([invoice], [first, second, internetFirst, wasteFirst, wasteSecond]);
+        AssertMissing([invoice], [first, second, internetFirst, wasteFirst, wasteSecond,
+            internetSecond with { Revision = invoice.Revision - 1 }]);
+        AssertMissing([invoice], [first, second, internetFirst, internetSecond with { ServiceTypeId = wasteFirst.ServiceTypeId }]);
+        AssertMissing([invoice], [first, second, internetFirst, wasteFirst, wasteSecond,
+            internetSecond with { Details = internetSecond.Details with { UnitPrice = "120000.00" }, Amount = 60_000 }]);
+    }
+
     private static (InvoiceLineEvidence, InvoiceLineEvidence) RentLines(InvoiceRow row) =>
         (new(row.Id, row.Revision, row.IssuedAt, row.DueDate, InvoiceItemType.Rent, June, Change,
             new("0.5", InvoiceUnits.Month, "3000000.00", new(null, null)), 1_500_000),

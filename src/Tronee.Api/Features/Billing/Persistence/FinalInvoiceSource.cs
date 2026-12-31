@@ -9,7 +9,7 @@ using Tronee.Api.Infrastructure;
 namespace Tronee.Api.Features.Billing.Persistence;
 
 internal sealed record InvoiceLineEvidence(Guid InvoiceId, int Revision, DateTimeOffset IssuedAt, DateOnly? DueDate,
-    InvoiceItemType Type, DateOnly Start, DateOnly End, InvoiceItemDetails Details, decimal Amount);
+    InvoiceItemType Type, DateOnly Start, DateOnly End, InvoiceItemDetails Details, decimal Amount, Guid? ServiceTypeId = null);
 
 internal sealed record IssuedInvoiceEvidence(Guid InvoiceId, string InvoiceNumber, int Revision, Guid RentalContractId,
     Guid BillToUserId, DateOnly BillingMonth, BillingState State)
@@ -51,7 +51,7 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
                            join item in db.Set<InvoiceItemRow>()
                                on new { revision.InvoiceId, revision.Revision } equals new { item.InvoiceId, item.Revision }
                            select new InvoiceLineEvidence(item.InvoiceId, item.Revision, revision.IssuedAt, revision.DueDate,
-                               item.ItemType, item.PeriodStart, item.PeriodEnd, item.Details, item.Amount))
+                               item.ItemType, item.PeriodStart, item.PeriodEnd, item.Details, item.Amount, item.ServiceTypeId))
             .ToListAsync(token);
         return Project(id, month, terms, invoices, lines);
     }
@@ -120,6 +120,9 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
                         CultureInfo.InvariantCulture, out var price) || price != term.MonthlyRent)
                     return BillingState.Missing;
             }
+
+            if (!ServicesMatchTerms(lines, terms))
+                return BillingState.Missing;
         }
 
         var total = lines.Sum(x => x.Amount);
@@ -130,5 +133,41 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
             InvoiceStatus.Unpaid when row.PaidAt is null && total > 0 => BillingState.Outstanding,
             _ => BillingState.Missing
         };
+    }
+
+    // Allocation has already validated each line. Check coverage within each service independently.
+    private static bool ServicesMatchTerms(InvoiceLineEvidence[] lines, IReadOnlyList<BillingTermSlice> terms)
+    {
+        var services = lines.Where(x => x.Type == InvoiceItemType.Service).GroupBy(x => x.ServiceTypeId);
+        foreach (var service in services)
+        {
+            if (service.Key is null)
+                return false;
+
+            var ordered = service.OrderBy(x => x.Start).ToArray();
+            var first = ordered[0];
+            if (first.Details.Inputs.StartReading is not null)
+            {
+                if (ordered.Length != 1 || first.Start != terms[0].Start || first.End != terms[^1].EndExclusive)
+                    return false;
+
+                continue;
+            }
+
+            if (ordered.Length != terms.Count)
+                return false;
+
+            var price = InvoiceItemRow.Decimal(first.Details.UnitPrice);
+            for (var i = 0; i < terms.Count; i++)
+            {
+                var item = ordered[i];
+                if (item.Start != terms[i].Start || item.End != terms[i].EndExclusive ||
+                    item.Details.Inputs.StartReading is not null || item.Details.Unit != first.Details.Unit ||
+                    InvoiceItemRow.Decimal(item.Details.UnitPrice) != price)
+                    return false;
+            }
+        }
+
+        return true;
     }
 }
