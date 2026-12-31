@@ -92,10 +92,10 @@ public sealed partial class RentalContract
         !occupants.Any(x => x.MoveInDate >= end) &&
         HasOriginalSignatures() && PrimaryTenantUserId != Source.LandlordUserId &&
         StatusOn(Status, Terms.StartDate, Terms.EndDate, LocalDate(now)) == RentalContractStatus.Active &&
-        PhysicalReturn is null && !appendices.Any(BlocksEarlyEnd);
+        PhysicalReturn is null && !appendices.Any(x => BlocksEarlyEnd(x.StatusOn(LocalDate(now))));
 
-    private static bool BlocksEarlyEnd(ContractAppendix appendix) =>
-        appendix.Status is AppendixStatus.Draft or AppendixStatus.PendingSignatures or
+    private static bool BlocksEarlyEnd(AppendixStatus status) =>
+        status is AppendixStatus.Draft or AppendixStatus.PendingSignatures or
             AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict;
 }
 

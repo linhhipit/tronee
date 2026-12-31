@@ -17,6 +17,8 @@ Sau khi tạo hoặc hủy nháp, máy chủ cũng đọc lại chi tiết để
 
 ### Hồ sơ ký của phụ lục đã phát hành
 
+Bảng dưới mô tả trạng thái đã lưu. Trong [ca qua nửa đêm](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferExpiry.cs), Web thấy `Expired` ngay cả khi hồ sơ vẫn lưu `PendingSignatures`. Sau khi quét, danh sách và chi tiết vẫn hiện cùng phụ lục với các chữ ký cũ.
+
 Máy chủ kiểm tra cùng một hồ sơ cho danh sách và chi tiết. Phụ lục phải có đúng một phiên ký, dùng tệp `SigningOriginal` của chính phụ lục. Phiên của hợp đồng gốc không thay thế được. Một phiên thứ hai dùng bất kỳ tệp nào của phụ lục làm bản gốc, kể cả `FullySigned`, cũng khiến phụ lục bị ẩn.
 
 | Trạng thái phụ lục | Trạng thái phiên | Chữ ký | Tệp cuối mà phiên trỏ tới |
@@ -24,7 +26,9 @@ Máy chủ kiểm tra cùng một hồ sơ cho danh sách và chi tiết. Phụ 
 | `PendingSignatures` | `AwaitingSignatures` | Chưa đủ, có thể chưa ai ký | Không có |
 | `AwaitingDocument` | `Finalizing` | Đủ | Không có |
 | `Signed`, `Applied`, `Conflict` | `Completed` | Đủ | `FullySigned` của chính phụ lục |
-| `Withdrawn`, `Declined` | `Expired` | Chưa đủ | Không có |
+| `Withdrawn`, `Declined`, `Expired` đã lưu | `Expired` | Chưa đủ | Không có |
+
+Chuyển giao chỉ chuyển sang `Conflict` khi đã ký đủ nhưng không áp dụng được. Nếu hồ sơ ghi `Conflict` mà phiên đã hết hạn hoặc thiếu tệp cuối, máy chủ từ chối khôi phục. Khi đó cả hai thao tác mở đích và xác nhận đã mở thông báo hợp đồng trả 404, giữ nguyên trạng thái chưa đọc.
 
 Phụ lục thông thường cần hai chữ ký, mỗi vai một chữ ký. `Landlord` phải là người tạo phụ lục và `Tenant` phải là bên thuê ghi trên phụ lục. Chuyển giao cần thêm chữ ký thứ ba của `IncomingTenant`. Trong hồ sơ lưu, `PrimaryTenant` và `TransferTerms` phải cùng có hoặc cùng vắng. Giá trị cũ của `PrimaryTenant` phải khớp bên thuê trên phụ lục, giá trị mới phải có và xác định người nhận. Máy chủ đối chiếu từng chữ ký hiện có với đúng người của vai đó, kể cả khi chưa ký đủ.
 
@@ -95,6 +99,16 @@ Máy chủ loại phụ lục sai khỏi tập được xem trước khi đếm 
 
 - [TransferWrongParty](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferWrongParty.cs) đổi người nhận sau khi B đã ký. Cả B và người bị ghi thay đều nhận `contract_not_found` ở hai GET. A vẫn xem được hợp đồng, nhận danh sách rỗng với `total` bằng 0 và `appendix_not_found` khi mở chi tiết.
 - [TransferDuplicate](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferDuplicate.cs) thêm một phiên trên `SigningOriginal` hoặc `FullySigned` của phụ lục đã ký. B nhận `contract_not_found` ở hai GET. Chủ nhận danh sách rỗng với `total` bằng 0 và `appendix_not_found` khi mở chi tiết.
+
+## Hạn ký chuyển giao
+
+Từ **00:00 ngày D+1 theo giờ Việt Nam (UTC+7)**, cả GET danh sách và GET chi tiết trả `status` là `Expired` nếu phụ lục đang ở trạng thái `PendingSignatures` và còn thiếu chữ ký của chủ, A hoặc B. GET chỉ đọc và trả đúng trạng thái ngay cả khi tác vụ quét chưa chạy.
+
+Trong [ca kiểm thử lưu lịch sử](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferExpiredStorage.cs), khi một bên thử ký muộn hoặc khi `ApplyDueAsync` quét phụ lục quá hạn, hệ thống lưu `Expired` vào cơ sở dữ liệu. A vẫn đứng tên hợp đồng. Hệ thống giữ lịch sử phụ lục và các chữ ký đã ghi nhận, không cho ký bù. Muốn chuyển giao tiếp, các bên phải lập phụ lục mới.
+
+Nếu cả ba bên đã ký đúng hạn nhưng chưa có tệp cuối đã ký, phụ lục vẫn ở trạng thái `AwaitingDocument` sau ngày D để chờ tệp.
+
+Chỉ môi trường thử nghiệm mới mở ký mẫu trong schema riêng. Ngoài schema đó, ràng buộc `CK_ContractAppendices_SigningClosed` vẫn chỉ cho phép lưu `Draft` và `Cancelled`. API HTTP vẫn chưa mở gửi ký hoặc ký phụ lục.
 
 ## Người trả cho cả kỳ hóa đơn
 

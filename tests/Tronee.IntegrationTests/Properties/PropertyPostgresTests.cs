@@ -6,6 +6,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.TestHost;
@@ -62,9 +63,11 @@ public sealed partial class PropertyPostgresTests
         var returns = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_RecordPhysicalReturn", StringComparison.Ordinal));
         const string invitations = "20261230010800_AddOccupancyInvitations";
         const string earlyEnds = "20261230043000_AddContractEarlyEnds";
+        const string expiry = "20261230053700_AddTransferExpiry";
         Assert.Equal("20261229080321_RecordPhysicalReturn", returns);
-        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts, returns, invitations, earlyEnds], db.Database.GetMigrations());
+        Assert.Equal([identity, notifications, property, listingMedia, roomPublication, adminMfa, kyc, publishedAt, rentalRequests, chat, amenities, favorites, contracts, chatFiles, invoices, support, appendices, payments, instants, conflicts, returns, invitations, earlyEnds, expiry], db.Database.GetMigrations());
         AssertEarlyEndMigration(db.GetService<IMigrator>(), invitations, earlyEnds);
+        AssertTransferExpiryMigration(db.GetService<IMigrator>(), earlyEnds, expiry);
         var returnSql = db.GetService<IMigrator>().GenerateScript(conflicts, returns);
         Assert.Contains("CK_RentalContracts_PhysicalReturn", returnSql, StringComparison.Ordinal);
         Assert.Contains("ReturnEvidenceReference", returnSql, StringComparison.Ordinal);
@@ -142,6 +145,47 @@ public sealed partial class PropertyPostgresTests
         Assert.Contains("ADD \"IsPublished\" boolean", flagSql, StringComparison.Ordinal);
         Assert.Contains("UPDATE \"Rooms\"", flagSql, StringComparison.Ordinal);
         Assert.Contains("CK_Rooms_Values", flagSql, StringComparison.Ordinal);
+    }
+
+    private static void AssertTransferExpiryMigration(IMigrator migrator, string earlyEnds, string expiry)
+    {
+        var up = migrator.GenerateScript(earlyEnds, expiry);
+        var down = migrator.GenerateScript(expiry, earlyEnds);
+        AssertStatusChange(up, includeExpired: true);
+        AssertStatusChange(down, includeExpired: false);
+
+        var lockAt = down.IndexOf("LOCK TABLE \"ContractAppendices\" IN ACCESS EXCLUSIVE MODE;", StringComparison.Ordinal);
+        var dropAt = down.IndexOf("DROP CONSTRAINT \"CK_ContractAppendices_Status\"", StringComparison.Ordinal);
+        Assert.True(lockAt >= 0 && lockAt < dropAt, down);
+        var guard = down[lockAt..dropAt];
+        Assert.Matches("""IF\s+current_setting\('transaction_isolation'\)\s+IN\s*\('repeatable read',\s*'serializable'\)\s+THEN\s+RAISE EXCEPTION""", guard);
+        Assert.DoesNotMatch(@"(?i)\bCOMMIT\b", guard);
+        // PostgreSQL defaults RAISE EXCEPTION to P0001 when ERRCODE is omitted.
+        const string message = @"'Cannot downgrade while expired appendices exist\.'";
+        Assert.Matches(
+            """IF\s+EXISTS\s*\(\s*SELECT\s+(?:1\s+)?FROM\s+"ContractAppendices"\s+WHERE\s+"Status"\s*=\s*'Expired'\s*\)\s+THEN\s+""" +
+            $@"RAISE EXCEPTION\s+(?:{message}(?:\s+USING\s+ERRCODE\s*=\s*'P0001')?|USING\s+ERRCODE\s*=\s*'P0001',\s*MESSAGE\s*=\s*{message})\s*;",
+            guard);
+
+        static void AssertStatusChange(string script, bool includeExpired)
+        {
+            Assert.DoesNotContain("CK_ContractAppendices_SigningClosed", script, StringComparison.Ordinal);
+            Assert.DoesNotMatch(@"(?i)\b(?:UPDATE|INSERT INTO|DELETE FROM)\s+""ContractAppendices""", script);
+            var ddl = Regex.Matches(script, @"(?i)\b(?:ALTER|CREATE|DROP|TRUNCATE)\s+[^;]+;");
+            Assert.Collection(ddl,
+                drop => Assert.Equal("ALTER TABLE \"ContractAppendices\" DROP CONSTRAINT \"CK_ContractAppendices_Status\";", drop.Value),
+                add =>
+                {
+                    var check = Regex.Match(add.Value,
+                        """^ALTER TABLE "ContractAppendices" ADD CONSTRAINT "CK_ContractAppendices_Status" CHECK \(\s*"Status" IN \(([^)]+)\)\s*\);$""");
+                    Assert.True(check.Success, add.Value);
+                    string[] previous = ["'Draft'", "'PendingSignatures'", "'AwaitingDocument'", "'Signed'", "'Applied'",
+                        "'Cancelled'", "'Withdrawn'", "'Declined'", "'Conflict'"];
+                    string[] expected = includeExpired ? [.. previous, "'Expired'"] : previous;
+                    var actual = check.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries);
+                    Assert.Equal(expected.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
+                });
+        }
     }
 
     private static void AssertEarlyEndMigration(IMigrator migrator, string invitations, string earlyEnds)

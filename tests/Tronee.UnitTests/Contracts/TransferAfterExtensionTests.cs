@@ -72,6 +72,17 @@ public sealed partial class ContractLifecycleTests
         Assert.Collection(restored.Appendices,
             extension => Assert.Equal(AppendixStatus.Conflict, extension.Status),
             transfer => Assert.Equal(AppendixStatus.Conflict, transfer.Status));
+
+        var original = Assert.Single(restored.Appendices, x => x.Changes.Transfer is not null);
+        Assert.NotNull(original.FinalDocument);
+        var incomplete = new ContractAppendix(original.Id, original.CreatedBy, original.BeforeTenant,
+            original.EffectiveDate, original.Changes, original.Previous, original.CreatedAt);
+        incomplete.Restore(original.Status, original.Signing, original.Signatures, final: null);
+        var history = restored.Appendices.Select(x => x.Id == original.Id ? incomplete : x);
+
+        Assert.Throws<ContractHistoryMismatchException>(() => RentalContract.Restore(restored.Source,
+            restored.PrimaryTenantUserId, restored.Terms, restored.Status, restored.DocumentIssueAt,
+            restored.DocumentIssueEscalated, restored.Session, history, restored.Occupants));
     }
 
     private static async Task<ContractAppendixService> SignTransferAfterExtension(ContractFixture f, ExtensionPolicy policy)

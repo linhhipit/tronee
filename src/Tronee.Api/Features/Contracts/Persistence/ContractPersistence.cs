@@ -101,7 +101,7 @@ internal static class ContractPersistence
         {
             table.HasCheckConstraint("CK_ContractAppendices_Status", """
                 "Status" IN ('Draft', 'PendingSignatures', 'AwaitingDocument', 'Signed', 'Applied', 'Cancelled', 'Withdrawn',
-                    'Declined', 'Conflict')
+                    'Declined', 'Conflict', 'Expired')
                 """);
             // The signing package removes this constraint. Until then no appendix can be signed or applied, even by mistake.
             table.HasCheckConstraint("CK_ContractAppendices_SigningClosed", """ "Status" IN ('Draft', 'Cancelled') """);

@@ -284,7 +284,7 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         {
             AppendixStatus.PendingSignatures => SigningStage.AwaitingSignatures,
             AppendixStatus.AwaitingDocument => SigningStage.Finalizing,
-            AppendixStatus.Withdrawn or AppendixStatus.Declined => SigningStage.Expired,
+            AppendixStatus.Withdrawn or AppendixStatus.Declined or AppendixStatus.Expired => SigningStage.Expired,
             _ => SigningStage.Completed
         }, appendix.FinalDocument is not null, appendix.Signatures.Count);
     }

@@ -213,7 +213,7 @@ public sealed partial class RentalContract
         // Only Q16 keeps the sub-microsecond ticks in storage. A creation in the same
         // stored microsecond cannot establish that the obstacle preceded the decision.
         last = ObstacleTime(last, microsecondObstacles);
-        return !appendices.Any(x => (BlocksEarlyEnd(x) && x.CreatedAt < last) || WasOpenDuringDecision(x, entry, microsecondObstacles)) &&
+        return !appendices.Any(x => (BlocksEarlyEnd(x.StatusOn(LocalDate(last))) && x.CreatedAt < last) || WasOpenDuringDecision(x, entry, microsecondObstacles)) &&
             !remaining.Any(x => x.CreatedAt < last) &&
             !occupants.Any(x => x.CreatedAt < last && x.MoveInDate >= entry.Proposal.EndDate);
     }
@@ -223,6 +223,16 @@ public sealed partial class RentalContract
 
     private static bool WasOpenDuringDecision(ContractAppendix appendix, EarlyEndAgreement entry, bool microsecondObstacles)
     {
+        if (appendix.Changes.Transfer is not null &&
+            appendix.Status is AppendixStatus.PendingSignatures or AppendixStatus.Expired)
+        {
+            // The transfer was still open on its effective day, even after a later expiry sweep.
+            bool BeforeExpiry(DateTimeOffset? at) => at is { } time &&
+                appendix.CreatedAt < ObstacleTime(time, microsecondObstacles) && LocalDate(time) <= appendix.EffectiveDate;
+            return BeforeExpiry(entry.ProposedAt) || BeforeExpiry(entry.LandlordConfirmedAt) ||
+                BeforeExpiry(entry.TenantConfirmedAt);
+        }
+
         // No closing timestamp is stored. Opening the session and signing prove that the
         // draft could not have been withdrawn or declined before those events.
         if (appendix.Status is not (AppendixStatus.Withdrawn or AppendixStatus.Declined) ||

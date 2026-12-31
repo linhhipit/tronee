@@ -103,7 +103,7 @@ public sealed partial class AppendixCatchUpTests
 
         AtMidnight(Late.AddDays(5));
         Assert.Equal(rent.Id, Assert.Single(await service.ApplyDueAsync(f.Id)).Id);
-        Assert.Equal(AppendixStatus.PendingSignatures, (await service.GetAsync(f.Id, transfer.Id, f.Other))!.Status);
+        Assert.Equal(AppendixStatus.Expired, (await service.GetAsync(f.Id, transfer.Id, f.Other))!.Status);
         Assert.Null(await service.GetCurrentAsync(f.Id, f.Other));
         var slice = Assert.Single(await service.GetBillingTermsAsync(f.Id, Early, f.Input.Terms.EndDate));
         Assert.Equal((f.Tenant, 4_000_000m), (slice.BillToUserId, slice.MonthlyRent));

@@ -16,6 +16,9 @@ CONFLICTS = "20261227112315_RetainBankTransactionConflicts"
 RETURN = "20261229080321_RecordPhysicalReturn"
 INVITATIONS = "20261230010800_AddOccupancyInvitations"
 EARLY_ENDS = "20261230043000_AddContractEarlyEnds"
+EXPIRY = "20261230053700_AddTransferExpiry"
+APPENDIX_TABLE = "ContractAppendices"
+EXPIRY_ERROR = "Cannot downgrade while expired appendices exist."
 EARLY_TABLE = "ContractEarlyEnds"
 EARLY_ERROR = "Cannot downgrade while early end agreements exist."
 INVITE_TABLE = "ContractOccupancyInvitations"
@@ -37,6 +40,10 @@ INSERT INTO "RentalContracts"
      "OccupantCount","Status","SigningDeadlineAt","DocumentIssueEscalated","CreatedAt","UpdatedAt")
     VALUES (md5('r')::uuid,md5('t')::uuid,'2027-01-01','2028-01-01',100,5,2,'Active',
             '2026-12-31 00:00Z',false,'2026-12-30 00:00Z','2027-01-01 00:00Z');'''
+APPENDIX = '''INSERT INTO "ContractAppendices"
+    ("Id","RentalContractId","CreatedByUserId","TenantUserId","EffectiveDate","Status","CreatedAt")
+    VALUES (md5('appendix')::uuid,md5('r')::uuid,md5('u')::uuid,md5('t')::uuid,
+            '2027-02-01','{status}','2027-01-02 00:00Z');'''
 EARLY_END = '''INSERT INTO "ContractEarlyEnds"
     ("RentalContractId","ProposalId","ProposedBy","ProposedAt","ProposedAtTicks","EndDate",
      "PaymentPlan","DepositPlan","AppliedCount","OriginalStartDate","OriginalEndDate",
@@ -115,7 +122,7 @@ def generate(start, end):
 
 
 class Fixture:
-    def __init__(self, early_down=None, invite_down=None, return_down=None):
+    def __init__(self, expiry_down, early_down=None, invite_down=None, return_down=None):
         admin, client = clients()
         self.name = "tronee_ci_down_" + secrets.token_hex(8)
         self.client = client + ["-d", self.name]
@@ -127,11 +134,14 @@ class Fixture:
         require(self.query("SELECT current_database(), current_setting('server_version_num')::int / 10000")
                 == self.name + "|17", "Unexpected database or PostgreSQL version")
         require(self.query('''SELECT NOT EXISTS (SELECT FROM "RentalContracts")
+            AND NOT EXISTS (SELECT FROM "ContractAppendices")
             AND NOT EXISTS (SELECT FROM "ContractEarlyEnds")
             AND NOT EXISTS (SELECT FROM "ContractOccupancyInvitations")
             AND NOT EXISTS (SELECT FROM "BankTransactions")
             AND NOT EXISTS (SELECT FROM "PaymentRequests")
             AND NOT EXISTS (SELECT FROM "BankTransactionConflicts");''') == "t", "Expected empty tables")
+        if expiry_down is not None:
+            self.empty_down(expiry_down, EXPIRY, EARLY_ENDS, 3)
         if early_down is not None:
             self.empty_down(early_down, EARLY_ENDS, INVITATIONS, 3)
         if invite_down is not None:
@@ -151,11 +161,31 @@ class Fixture:
     def empty_down(self, sql, start, end, ticks):
         before = self.query(HISTORY).splitlines()
         require([row.split("|")[0] for row in before[-2:]] == [end, start], "Unexpected history")
-        if start in (EARLY_ENDS, INVITATIONS, RETURN):
+        if start in (EXPIRY, EARLY_ENDS, INVITATIONS, RETURN):
             columns = set(self.query(COLUMNS).splitlines())
             require(RETURN_COLUMNS <= columns, "Missing physical return columns before Down")
+        if start == EXPIRY:
+            signing = '''SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                         WHERE conrelid='public."ContractAppendices"'::regclass
+                           AND conname='CK_ContractAppendices_SigningClosed' AND convalidated;'''
+            closed = self.query(signing)
+            require(closed, "Missing signing guard before expiry Down")
+            appendix_acl = '''SELECT relowner, relacl FROM pg_class
+                              WHERE oid='public."ContractAppendices"'::regclass;'''
+            acl = self.query(appendix_acl)
         self.query(sql)
         require(self.query(HISTORY).splitlines() == before[:-1], "Wrong history after Down")
+        if start == EXPIRY:
+            require(self.query(appendix_acl) == acl, "Appendix owner or ACL changed after expiry Down")
+            require(self.query(signing) == closed and set(self.query(COLUMNS).splitlines()) == columns,
+                    "Signing guard or columns changed after expiry Down")
+            status = self.query('''SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                WHERE conrelid='public."ContractAppendices"'::regclass
+                  AND conname='CK_ContractAppendices_Status' AND convalidated;''')
+            require(set(re.findall(r"'([^']+)'", status)) == {
+                "Draft", "PendingSignatures", "AwaitingDocument", "Signed", "Applied",
+                "Cancelled", "Withdrawn", "Declined", "Conflict"
+            }, "Expected legacy appendix status constraint after expiry Down")
         if start == EARLY_ENDS:
             require(self.query('''SELECT to_regclass('public."ContractEarlyEnds"') IS NULL;''')
                     == "t", "Early end table remains after Down")
@@ -172,25 +202,33 @@ class Fixture:
             require(set(self.query(COLUMNS).splitlines()) == columns - RETURN_COLUMNS,
                     "Unexpected column changes after physical return Down")
         conflicts_missing = self.query("""SELECT to_regclass('public."BankTransactionConflicts"') IS NULL;""")
-        require(conflicts_missing == ("f" if end in (INVITATIONS, RETURN, CONFLICTS) else "t")
+        require(conflicts_missing == ("f" if end in (EARLY_ENDS, INVITATIONS, RETURN, CONFLICTS) else "t")
                 and self.query(TICKS) == str(ticks), "Unexpected objects after Down")
         print(f"PASS empty Down {start} -> {end}", flush=True)
 
-    def legacy_occupant_down(self, early_down, sql):
+    def legacy_occupant_down(self, expiry_down, early_down, sql):
         occupant = '''INSERT INTO "ContractOccupants"
             ("Id","RentalContractId","UserId","MoveInDate","MoveOutDate","CreatedAt")
             VALUES (md5('legacy')::uuid,md5('r')::uuid,md5('guest')::uuid,
                     '2027-02-01','2027-03-01','2027-01-02 00:00Z');'''
-        self.query("BEGIN; " + INVITE_SEED + occupant + " COMMIT;", "migrator")
+        self.query("BEGIN; " + INVITE_SEED + occupant + APPENDIX.format(status="Draft") + " COMMIT;", "migrator")
         require(self.query('SELECT count(*) FROM "ContractOccupancyInvitations";', "runtime") == "0",
                 "Unexpected invitation for legacy occupant")
         evidence = '''SELECT to_jsonb(o), to_jsonb(c) FROM "ContractOccupants" o
                       JOIN "RentalContracts" c ON c."RentalRequestId" = o."RentalContractId";'''
         expected = self.query(evidence, "runtime")
         require(len(expected.splitlines()) == 1, "Expected one legacy occupant and contract")
+        appendix = '''SELECT to_jsonb(a) FROM "ContractAppendices" a;'''
+        draft = self.query(appendix, "runtime")
+        require(draft, "Missing legacy appendix")
+        self.empty_down(expiry_down, EXPIRY, EARLY_ENDS, 3)
+        require(self.query(appendix, "runtime") == draft and self.query(evidence, "runtime") == expected,
+                "Legacy appendix, occupant or contract changed after expiry Down")
         self.empty_down(early_down, EARLY_ENDS, INVITATIONS, 3)
+        require(self.query(appendix, "runtime") == draft, "Legacy appendix changed after early end Down")
         require(self.query(evidence, "runtime") == expected, "Legacy data changed after early end Down")
         self.empty_down(sql, INVITATIONS, RETURN, 3)
+        require(self.query(appendix, "runtime") == draft, "Legacy appendix changed after invitation Down")
         require(self.query(evidence, "runtime") == expected, "Legacy occupant or contract changed")
         print("PASS invitation Down preserves legacy occupant and contract", flush=True)
 
@@ -231,8 +269,8 @@ class Fixture:
     def race(self, table, insert, sql, message):
         history, acl = self.query(HISTORY), self.query(ACL)
         tables = ["PaymentRequests", "BankTransactions"]
-        writer_role = "migrator" if table == EARLY_TABLE else "runtime"
-        if table in (EARLY_TABLE, INVITE_TABLE):
+        writer_role = "migrator" if table in (APPENDIX_TABLE, EARLY_TABLE) else "runtime"
+        if table in (APPENDIX_TABLE, EARLY_TABLE, INVITE_TABLE):
             tables = [table]
         elif table == "BankTransactionConflicts":
             tables.append(table)
@@ -240,6 +278,10 @@ class Fixture:
         evidence = "".join(f'SELECT jsonb_agg(to_jsonb(t) ORDER BY {order}) FROM "{name}" t;\n'
                            for name in tables)
         grants = {name: "INSERT,SELECT" for name in tables}
+        if table == APPENDIX_TABLE:
+            require([row.split("|")[0] for row in history.splitlines()[-2:]] == [EARLY_ENDS, EXPIRY],
+                    "Unexpected expiry history")
+            grants[table] = "INSERT,SELECT,UPDATE"
         if table == EARLY_TABLE:
             require([row.split("|")[0] for row in history.splitlines()[-2:]] == [INVITATIONS, EARLY_ENDS],
                     "Unexpected early end history")
@@ -292,8 +334,9 @@ class Fixture:
                         process.wait(timeout=5)
         require(self.query(evidence, "runtime") == expected, "Committed evidence changed")
         require(self.query(HISTORY) == history and self.query(ACL) == acl, "History or ACL changed")
-        if table in (EARLY_TABLE, INVITE_TABLE):
-            label = "early end agreement" if table == EARLY_TABLE else "invitation"
+        if table in (APPENDIX_TABLE, EARLY_TABLE, INVITE_TABLE):
+            label = {APPENDIX_TABLE: "expired appendix", EARLY_TABLE: "early end agreement",
+                     INVITE_TABLE: "invitation"}[table]
             # Retry with the writer already committed, independent of lock timing.
             retry = subprocess.run(**self.command("migrator"), input=LIMITS + sql, timeout=20)
             require(retry.returncode == 3 and re.search(
@@ -308,31 +351,37 @@ class Fixture:
 if __name__ == "__main__":
     require(len(sys.argv) == 1, "This CI check takes no arguments")
     clients()
+    expiry_down = generate(EXPIRY, EARLY_ENDS)
     early_down = generate(EARLY_ENDS, INVITATIONS)
     invite_down = generate(INVITATIONS, RETURN)
     return_down = generate(RETURN, CONFLICTS)
     conflict_down = generate(CONFLICTS, INSTANTS)
     tick_down = generate(INSTANTS, PAYMENTS)
-    early = Fixture()
+    # Only this disposable copy may admit Expired rows. Never reuse it for older Downs.
+    expired = Fixture(None)
+    expired.query(INVITE_SEED + '''ALTER TABLE "ContractAppendices"
+        DROP CONSTRAINT "CK_ContractAppendices_SigningClosed";''', "migrator")
+    expired.race(APPENDIX_TABLE, APPENDIX.format(status="Expired"), expiry_down, EXPIRY_ERROR)
+    early = Fixture(expiry_down)
     early.query(INVITE_SEED)
     early.race(EARLY_TABLE, EARLY_END, early_down, EARLY_ERROR)
-    Fixture().legacy_occupant_down(early_down, invite_down)
-    invitations = Fixture(early_down)
+    Fixture(None).legacy_occupant_down(expiry_down, early_down, invite_down)
+    invitations = Fixture(expiry_down, early_down)
     invitations.query(INVITE_SEED)
     invitations.race(INVITE_TABLE, INVITE, invite_down, INVITE_ERROR)
     invitations.runtime_occupant()
-    Fixture(early_down, invite_down).blocked_return_down(return_down)
-    empty = Fixture(early_down, invite_down, return_down)
+    Fixture(expiry_down, early_down, invite_down).blocked_return_down(return_down)
+    empty = Fixture(expiry_down, early_down, invite_down, return_down)
     empty.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
     empty.empty_down(tick_down, INSTANTS, PAYMENTS, 0)
 
-    conflict = Fixture(early_down, invite_down, return_down)
+    conflict = Fixture(expiry_down, early_down, invite_down, return_down)
     conflict.query(SEED + REQUEST.format(created="NULL") + BANK.format(occurred="NULL", observed="NULL"))
     conflict.race("BankTransactionConflicts", CONFLICT, conflict_down,
                   "Cannot downgrade while bank transaction conflict evidence exists.")
     for value in (0, 9):
         for field in ("created", "occurred", "observed"):
-            db = Fixture(early_down, invite_down, return_down)
+            db = Fixture(expiry_down, early_down, invite_down, return_down)
             db.empty_down(conflict_down, CONFLICTS, INSTANTS, 3)
             db.query(SEED)
             ticks = dict(created="NULL", occurred="NULL", observed="NULL")
