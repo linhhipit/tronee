@@ -106,6 +106,14 @@ Quy tắc này đã có trong hàm tính nội bộ. API phát hành hóa đơn 
 
 Các ca [đổi người trả](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.TransferMonth.cs), [đổi giá](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.TransferPrice.cs) và [ngày thuê cuối](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.TransferLastDay.cs) minh họa các mốc trên.
 
+## Khôi phục phụ lục đã ký
+
+Khi khôi phục hợp đồng, máy chủ kiểm tra riêng từng phụ lục chuyển giao `Signed` hoặc `Applied`. Phiên ký phải hoàn thành và có hai tệp khác nhau, gồm tệp gốc và tệp cuối đã ký. Phải có đúng ba người khác nhau ký đúng vai trò trên phụ lục đó. Chủ ký với vai trò `Landlord`, A với `Tenant` và B với `IncomingTenant`.
+
+Chữ ký hợp lệ từ lúc mở phiên đến hết ngày hiệu lực theo giờ Việt Nam. Với ngày hiệu lực 10/06, chữ ký lúc 00 giờ ngày 11/06 đã quá hạn. Tệp cuối có thể đến sau khi cả ba người đã ký đúng hạn. Nếu chuyển giao phụ thuộc vào một phụ lục gia hạn đang chờ áp dụng, máy chủ kiểm tra ngày kết thúc theo kết quả áp dụng gia hạn. [Hai ca kiểm thử](../../tests/Tronee.UnitTests/Contracts/TransferAfterExtensionTests.cs) minh họa khi gia hạn thành công và khi gia hạn xung đột.
+
+Đây là bước kiểm tra nội bộ. Web chưa có thao tác ký chuyển giao hoặc chuyển trạng thái khi hết hạn.
+
 ## Phạm vi tạo mới
 
 Theo D57-190, khi lập chuyển giao mới phải giữ nguyên giá thuê, ngày kết thúc và hạn thanh toán. Muốn đổi các điều khoản này phải lập phụ lục riêng. Quy tắc tạo mới không làm mất các thay đổi trong lịch sử.

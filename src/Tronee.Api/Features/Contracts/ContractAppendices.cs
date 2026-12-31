@@ -147,7 +147,8 @@ internal sealed class ContractAppendix(Guid id, Guid landlord, Guid tenant, Date
 
     internal void Sign(Guid actor, SignerParty party, DateTimeOffset now, IAppendixDocumentFixture documents)
     {
-        if (Status == AppendixStatus.PendingSignatures && signatures.All(x => x.Party != party))
+        if (Status == AppendixStatus.PendingSignatures && signatures.All(x => x.Party != party) &&
+            (Changes.Transfer is null || Signing is { } session && now >= session.OpenedAt))
         {
             signatures.Add(new ContractSignature(party, actor, now));
             if (signatures.Count == RequiredSigners.Count)
@@ -272,6 +273,10 @@ public sealed partial class RentalContract
         }
         RestoreEarlyEnds(agreements[applied.Length], applied, earliest, microsecondObstacles);
         if (HasEarlyEndHistory && occupants.Any(x => x.MoveInDate >= Terms.EndDate))
+            throw new ContractHistoryMismatchException();
+
+        if (Appendices.Any(x => x.Status == AppendixStatus.Signed && x.Changes.Transfer is not null &&
+            !HasAppendixEvidence(x)))
             throw new ContractHistoryMismatchException();
 
         // The row has no rules of its own, so the replayed ones are the current ones.
@@ -415,6 +420,9 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
         foreach (var appendix in contract.Appendices.Where(x => x.Status == AppendixStatus.Signed &&
                      x.EffectiveDate <= today).ToArray())
         {
+            if (appendix.Changes.Transfer is not null && !contract.HasAppendixEvidence(appendix))
+                throw new ContractHistoryMismatchException();
+
             var merged = appendix.MergeInto(contract.Terms);
             if (!contract.IsOperational || contract.HasLaterAppliedTerms(appendix.EffectiveDate) || !appendix.Matches(contract.Terms, contract.PrimaryTenantUserId) ||
                 !appendix.SignedInTime(contract.Terms.EndDate) ||

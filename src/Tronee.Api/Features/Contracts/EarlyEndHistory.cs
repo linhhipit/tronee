@@ -43,17 +43,25 @@ public sealed partial class RentalContract
     private bool ValidAppliedAppendix(ContractAppendix appendix, ContractTerms terms)
     {
         var end = terms.EndDate;
-        return appendix.CreatedBy == Source.LandlordUserId && appendix.Id != Guid.Empty &&
-            appendix.EffectiveDate >= terms.StartDate && appendix.EffectiveDate <= end &&
+        return appendix.EffectiveDate <= end &&
             (appendix.Changes.EndDate is { } extension ? extension > end : appendix.EffectiveDate < end) &&
-            appendix.Signing is { } signing && signing.Original.IsValid() && signing.OpenedAt >= appendix.CreatedAt &&
-            appendix.FinalDocument is { } final && final.IsValid() &&
-            final.Id != signing.Original.Id && final.ObjectKey != signing.Original.ObjectKey &&
-            appendix.SignedInTime(end) &&
-            appendix.RequiredSigners.All(signer => appendix.Signatures.Any(signature =>
-                signature.SignerUserId == signer.UserId && signature.Party == signer.Party &&
-                signature.SignedAt >= signing.OpenedAt));
+            appendix.SignedInTime(end) && HasAppendixEvidence(appendix);
     }
+
+    // A signed transfer can depend on an extension that has not taken effect yet.
+    internal bool HasAppendixEvidence(ContractAppendix appendix) =>
+        appendix.CreatedBy == Source.LandlordUserId && appendix.Id != Guid.Empty &&
+        appendix.EffectiveDate >= Terms.StartDate &&
+        appendix.Signing is { } signing && signing.Original.IsValid() && signing.OpenedAt >= appendix.CreatedAt &&
+        appendix.FinalDocument is { } final && final.IsValid() &&
+        final.Id != signing.Original.Id && final.ObjectKey != signing.Original.ObjectKey &&
+        appendix.SignedOn is { } signed && signed <= appendix.EffectiveDate &&
+        (appendix.Changes.Transfer is null ||
+            signing.SessionId != Guid.Empty && appendix.RequiredSigners.All(x => x.UserId != Guid.Empty) &&
+            appendix.RequiredSigners.Select(x => x.UserId).Distinct().Count() == 3) &&
+        appendix.RequiredSigners.All(signer => appendix.Signatures.Any(signature =>
+            signature.SignerUserId == signer.UserId && signature.Party == signer.Party &&
+            signature.SignedAt >= signing.OpenedAt));
 
     // Plan a whole day before Apply mutates the contract. Two drafts can match the same
     // old value, but only one of them may leave a path through all remaining changes.
