@@ -18,6 +18,8 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
         // Match SigningDocument.IsValid independently of the database locale.
         const string whitespace = "\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003" +
             "\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000";
+        // Match AllowDecimalPoint in AppendixChangeCodec, including old values such as .00 or 1.
+        const string amountPattern = "^([0-9]+([.][0-9]*)?|[.][0-9]+)$";
         var today = VietnamCalendar.Today(query.Now);
         // Match InvoiceStore.IsBillable and HasChangedTerms. Only a verified early end may change the original terms.
         // Validate history, expand months and exclude issued ones before the cap.
@@ -74,9 +76,21 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
                                                 AND jsonb_typeof(incoming."NewValue") = 'string'
                                                 AND terms."NewValue" -> 'version' = to_jsonb(1)
                                                 AND jsonb_typeof(terms."NewValue" -> 'assumedInvoices') = 'array'
-                                                AND jsonb_typeof(terms."NewValue" -> 'keepHeldAmount') = 'string'
-                                                AND jsonb_typeof(terms."NewValue" -> 'transferToIncomingAmount') = 'string'
-                                                AND jsonb_typeof(terms."NewValue" -> 'refundToOutgoingAmount') = 'string'
+                                                AND NOT EXISTS (
+                                                    SELECT 1 FROM (VALUES ('keepHeldAmount'), ('transferToIncomingAmount'),
+                                                                          ('refundToOutgoingAmount')) AS deposit(field_name)
+                                                    WHERE (jsonb_typeof(terms."NewValue" -> deposit.field_name) = 'string'
+                                                        AND (terms."NewValue" ->> deposit.field_name) ~ {amountPattern}) IS NOT TRUE)
+                                                -- Guard expansion itself, independent of predicate evaluation order.
+                                                AND NOT EXISTS (
+                                                    SELECT 1 FROM jsonb_array_elements(
+                                                        CASE WHEN jsonb_typeof(terms."NewValue" -> 'assumedInvoices') = 'array'
+                                                             THEN terms."NewValue" -> 'assumedInvoices' ELSE '[]'::jsonb END
+                                                    ) AS assumed(item)
+                                                    WHERE (jsonb_typeof(assumed.item -> 'invoiceId') = 'string'
+                                                        AND jsonb_typeof(assumed.item -> 'billingMonth') = 'string'
+                                                        AND jsonb_typeof(assumed.item -> 'amount') = 'string'
+                                                        AND (assumed.item ->> 'amount') ~ {amountPattern}) IS NOT TRUE)
                                                 AND signing."CreatedAt" >= a."CreatedAt"
                                                 AND (signing."CreatedAt" AT TIME ZONE INTERVAL '+07:00')::date <= a."EffectiveDate"
                                                 AND signing."Status" = CASE WHEN a."Status" = 'Expired' THEN 'Expired' ELSE 'AwaitingSignatures' END)))

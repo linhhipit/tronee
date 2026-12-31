@@ -132,4 +132,14 @@ Chữ ký hợp lệ từ lúc mở phiên đến hết ngày hiệu lực theo 
 
 Theo D57-190, khi lập chuyển giao mới phải giữ nguyên giá thuê, ngày kết thúc và hạn thanh toán. Muốn đổi các điều khoản này phải lập phụ lục riêng. Quy tắc tạo mới không làm mất các thay đổi trong lịch sử.
 
+Khi tạo nháp mới trong môi trường thử nghiệm, phụ lục ghi rõ B hưởng toàn bộ cọc đang giữ từ ngày hiệu lực. Với cọc 8.000.000 đồng, ba khoản giữ lại, chuyển cho B và hoàn cho A lần lượt là 0, 8.000.000 và 0 đồng. B không nhận nợ của A và không phải nộp thêm cọc. Máy chủ kiểm tra lại tổng cọc khi gửi ký.
+
+Trước **mỗi chữ ký mới** của chủ, A hoặc B, máy chủ phải đối chiếu số cọc ghi cho B trên phụ lục với tổng cọc đang giữ tại thời điểm đó. Nếu hai số lệch nhau hoặc thiếu căn cứ xác định tổng cọc, máy chủ chưa ghi thêm chữ ký, giữ nguyên các chữ ký trước đó và không tự sửa tệp đã phát hành.
+
+Người đã ký gửi lại yêu cầu thì không phát sinh chữ ký thứ hai. Nếu cả ba đã ký đúng hạn mà còn thiếu tệp cuối, máy chủ có thể tạo lại tệp từ các chữ ký đã có mà không yêu cầu ký lại. Khi đến hạn áp dụng, máy chủ vẫn kiểm tra lại tổng cọc. Nếu tổng cọc không khớp hoặc thiếu căn cứ xác định, phụ lục chuyển sang `Conflict` và A vẫn đứng tên hợp đồng.
+
+[Chuyển giao mới](../../tests/Tronee.UnitTests/Contracts/ContractLifecycleTests.TransferRestrictions.cs) cũng không kèm thay đổi số người ở, nội quy hoặc yêu cầu kết thúc khoảng cư trú. [Ca đọc lịch sử](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferMixed.cs) chỉ cho phép nhập lại dữ liệu cũ theo đúng mã hợp đồng và phụ lục đã đăng ký trong bộ thử. Web không thể dùng quyền xem lịch sử để tạo lại một thỏa thuận chia cọc hay nhận nợ.
+
+Việc đối chiếu cọc chưa bao gồm đầy đủ các kiểm tra hóa đơn theo D57-190. Khi tạo và trước chữ ký cuối, mỗi tháng đã kết thúc phải có hóa đơn. Mọi hóa đơn còn hiệu lực phải ở trạng thái `Paid` hoặc “Không cần thanh toán” và không còn hóa đơn đang sửa hoặc đang đối soát.
+
 Các ca kiểm thử dùng dữ liệu mẫu và dịch vụ nội bộ để tạo, phát hành, ký và áp dụng chuyển giao. Chưa mở chuyển giao thật qua HTTP. Web chỉ hiển thị dữ liệu đọc được, không dùng thao tác tạo bản nháp điều khoản hay ký hợp đồng gốc để chuyển giao.

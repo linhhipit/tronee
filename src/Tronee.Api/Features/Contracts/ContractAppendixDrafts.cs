@@ -21,6 +21,19 @@ internal class ContractAppendixDrafts(ContractTransactions repository, IContract
     protected ContractTransactions Repository { get; } = repository;
     protected TimeProvider Clock { get; } = clock;
 
+    // Only a historical test fixture can reconstruct the previous allocation for its own contract.
+    protected virtual bool ReplayingHistory(Guid contractId, Guid appendixId) => false;
+
+    protected bool CanProposeTransfer(Guid contractId, Guid appendixId, AppendixChanges changes) =>
+        changes.Transfer is null || ReplayingHistory(contractId, appendixId) ||
+        (changes is { MonthlyRent: null, EndDate: null, PaymentDay: null, OccupantCount: null, Rules: null } &&
+            changes.EndOccupantIds is null or [] &&
+            changes.Transfer is
+            {
+                Deposit: { KeepHeldAmount: 0, RefundToOutgoingAmount: 0 },
+                AssumedInvoiceIds: [], AssumedInvoices: null or []
+            });
+
     /// <summary>The caller chooses the ID, so sending the same draft again returns the first one.</summary>
     public async ValueTask<AppendixResult> DraftAsync(Guid contractId, Guid appendixId, Guid actor, DateOnly effectiveDate,
         AppendixChanges changes, CancellationToken cancellationToken = default)
@@ -53,6 +66,8 @@ internal class ContractAppendixDrafts(ContractTransactions repository, IContract
         if (tx.Contract is not { } contract || !contract.IsManager(actor))
             return new(AppendixOutcome.ContractUnavailable);
 
+        if (!CanProposeTransfer(contractId, appendixId, changes))
+            return new(AppendixOutcome.Invalid);
         changes = Normalize(changes);
         if (contract.FindAppendix(appendixId) is { } stored)
             return stored.EffectiveDate == effectiveDate && HasSameTerms(stored.Changes, changes)
@@ -80,8 +95,15 @@ internal class ContractAppendixDrafts(ContractTransactions repository, IContract
 
         if (changes.Transfer is { } transfer)
         {
-            var facts = policy.GetTransferFacts(tx.Rental, contractId, contract.Source.DepositId, transfer.AssumedInvoiceIds)!;
-            changes = changes with { Transfer = transfer with { AssumedInvoices = Assumed(facts) } };
+            // New transfers never inherit invoices. The codec persists an explicit empty list.
+            AssumedInvoice[] assumed = [];
+            if (ReplayingHistory(contractId, appendixId))
+            {
+                var facts = policy.GetTransferFacts(tx.Rental, contractId, contract.Source.DepositId, transfer.AssumedInvoiceIds);
+                if (facts is null) return new(AppendixOutcome.Invalid);
+                assumed = Assumed(facts);
+            }
+            changes = changes with { Transfer = transfer with { AssumedInvoices = assumed } };
         }
 
         var appendix = new ContractAppendix(appendixId, actor, tenant, effectiveDate, changes, previous, now);
@@ -173,7 +195,7 @@ internal class ContractAppendixDrafts(ContractTransactions repository, IContract
             contract.Source.Target, before.EndDate, after.EndDate, cancellationToken) ? null : AppendixOutcome.PeriodUnavailable;
     }
 
-    private bool CanTransferObligations(IRentalTransaction rental, RentalContract contract, TenantTransfer transfer,
+    protected bool CanTransferObligations(IRentalTransaction rental, RentalContract contract, TenantTransfer transfer,
         Guid outgoingTenant, IReadOnlyList<TenantTransfer> scheduledTransfers)
     {
         var invoiceIds = transfer.AssumedInvoiceIds.ToHashSet();

@@ -344,9 +344,21 @@ public sealed partial class RentalContract
     }
 }
 
-internal sealed class ContractAppendixService(ContractTransactions repository, IContractAppendixPolicy policy,
-    IAppendixDocumentFixture documents, TimeProvider clock) : ContractAppendixDrafts(repository, policy, clock)
+internal interface IHistoricalTransferFixture
 {
+    Guid ContractId { get; }
+    bool Includes(Guid id);
+}
+
+internal sealed class ContractAppendixService(ContractTransactions repository, IContractAppendixPolicy policy,
+    IAppendixDocumentFixture documents, TimeProvider clock, IHistoricalTransferFixture? history = null)
+    : ContractAppendixDrafts(repository, policy, clock)
+{
+    internal IHistoricalTransferFixture? History { get; } = history;
+
+    protected override bool ReplayingHistory(Guid contractId, Guid appendixId) =>
+        History is { } fixture && fixture.ContractId == contractId && fixture.Includes(appendixId);
+
     // Everything is checked again, because the terms, the schedule and the room can change while the draft waits.
     public ValueTask<ContractAppendixView?> SubmitAsync(Guid contractId, Guid appendixId, Guid actor,
         CancellationToken cancellationToken = default) =>
@@ -355,7 +367,7 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
             var now = Clock.GetUtcNow();
             if (tx.Contract is not { IsOperational: true } contract || !contract.IsManager(actor) ||
                 contract.FindAppendix(appendixId) is not { Status: AppendixStatus.Draft } appendix ||
-                !IsOpenFor(contract, appendix.EffectiveDate, now))
+                !CanProposeTransfer(contractId, appendixId, appendix.Changes) || !IsOpenFor(contract, appendix.EffectiveDate, now))
             {
                 return null;
             }
@@ -385,16 +397,26 @@ internal sealed class ContractAppendixService(ContractTransactions repository, I
 
     public ValueTask<ContractAppendixView?> SignAsync(Guid contractId, Guid appendixId, Guid actor,
         CancellationToken cancellationToken = default) =>
-        Change(contractId, appendixId, (contract, appendix) =>
+        Repository.TransactAsync<ContractAppendixView?>(contractId, tx =>
         {
+            if (tx.Contract is not { IsOperational: true } contract ||
+                contract.FindAppendix(appendixId) is not { IsReleased: true } appendix ||
+                appendix.PartyFor(actor) is not { } party)
+                return null;
+
             var now = Clock.GetUtcNow();
             var today = RentalContract.LocalDate(now);
-            if (!contract.IsOperational || !appendix.IsReleased || appendix.PartyFor(actor) is not { } party) return null;
             appendix.ExpireTransfer(today);
-            if (appendix.CanSignOn(today, contract.Terms.EndDate))
-            {
-                appendix.Sign(actor, party, now, documents);
-            }
+            if (!appendix.CanSignOn(today, contract.Terms.EndDate) || !CanProposeTransfer(contractId, appendixId, appendix.Changes))
+                return appendix.View();
+
+            // A retry can finish the document, but only a new signature accepts the stated balance.
+            if (appendix.Status == AppendixStatus.PendingSignatures && appendix.Changes.Transfer is { } transfer &&
+                !ReplayingHistory(contractId, appendixId) && appendix.Signatures.All(x => x.Party != party) &&
+                !CanTransferObligations(tx.Rental, contract, transfer, appendix.BeforeTenant, []))
+                return appendix.View();
+
+            appendix.Sign(actor, party, now, documents);
 
             return appendix.View();
         }, cancellationToken);

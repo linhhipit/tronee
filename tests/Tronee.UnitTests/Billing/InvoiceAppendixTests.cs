@@ -23,7 +23,7 @@ public sealed class InvoiceAppendixTests
             var day = returning ? Effective.AddDays(7) : Effective;
             var incoming = returning ? f.Tenant : f.Other;
             AppendixChanges changes = transfer
-                ? new(Transfer: new(incoming, day, new(2_000_000m, 0, 0), []))
+                ? new(Transfer: new(incoming, day, new(0, 2_000_000m, 0), []))
                 : new(MonthlyRent: returning ? 3_000_000m : 4_000_000m);
             var appendix = (await service.CreateAsync(f.Id, f.Landlord, day, changes))!;
             await service.SignAsync(f.Id, appendix.Id, f.Landlord);
@@ -93,7 +93,7 @@ public sealed class InvoiceAppendixTests
     {
         var (f, service) = await SignedContract();
         AppendixChanges changes = transfer
-            ? new(Transfer: new(f.Other, Effective, new(2_000_000m, 0, 0), []))
+            ? new(Transfer: new(f.Other, Effective, new(0, 2_000_000m, 0), []))
             : new(MonthlyRent: 4_000_000m);
         var appendix = (await service.CreateAsync(f.Id, f.Landlord, Effective, changes))!;
         await service.SignAsync(f.Id, appendix.Id, f.Landlord);
@@ -135,7 +135,7 @@ public sealed class InvoiceAppendixTests
     public async Task Recovering_an_edit_follows_the_last_transfer_of_that_invoice(bool restoreRent, bool returnInvoice, bool discard)
     {
         var policy = new AppendixPolicy();
-        var (f, service) = await SignedContract(policy);
+        var (f, service) = await SignedContract(policy, historicalTransfer: true);
         f.Clock.Now = Midnight.AddDays(-2);
         var x = new InvoiceRow
         {
@@ -205,7 +205,8 @@ public sealed class InvoiceAppendixTests
         Assert.False(InvoiceStore.HasChangedTerms(f.Contract!, RentalContract.LocalDate(f.Clock.GetUtcNow())));
     }
 
-    private static async Task<(ContractFixture, ContractAppendixService)> SignedContract(AppendixPolicy? policy = null)
+    private static async Task<(ContractFixture, ContractAppendixService)> SignedContract(
+        AppendixPolicy? policy = null, bool historicalTransfer = false)
     {
         var f = new ContractFixture();
         var started = (await f.Generate())!;
@@ -214,7 +215,8 @@ public sealed class InvoiceAppendixTests
         await f.Reconcile(started, [], new(Guid.NewGuid(), "fixture/final"));
         f.Clock.Now = new(2027, 1, 3, 0, 0, 0, TimeSpan.Zero);
         policy ??= new AppendixPolicy();
-        return (f, new(f.Transactions, policy, policy, f.Clock));
+        return (f, new(f.Transactions, policy, policy, f.Clock,
+            historicalTransfer ? new HistoricalTransferFixture(f.Id) : null));
     }
 
     private sealed class AppendixPolicy : IContractAppendixPolicy, IAppendixDocumentFixture

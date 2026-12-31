@@ -100,7 +100,7 @@ public sealed partial class ContractLifecycleTests
         var policy = new AppendixPolicy();
         policy.Invoices.Add(assumed.InvoiceId, new(assumed.InvoiceId, f.Id, assumed.BillToUserId, true, new(2027, 3, 1), 3_000_000m));
         policy.Invoices.Add(retained.InvoiceId, new(retained.InvoiceId, f.Id, retained.BillToUserId, true, new(2027, 3, 1), 3_000_000m));
-        var service = Appendices(f, policy);
+        var service = HistoricalAppendices(f, policy);
         var day = new DateOnly(2027, 4, 15);
         var invoiceIds = new List<Guid> { assumed.InvoiceId };
         var deposit = new TenantTransferDeposit(500_000m, 1_000_000m, 500_000m);
@@ -177,10 +177,10 @@ public sealed partial class ContractLifecycleTests
             "deposit total" => new TenantTransferDeposit(1_000_000m, 0, 0),
             "negative deposit allocation" => new TenantTransferDeposit(-10m, 1_500_010m, 500_000m),
             "excess precision" => new TenantTransferDeposit(500_000.001m, 999_999.999m, 500_000m),
-            _ => new TenantTransferDeposit(2_000_000m, 0, 0)
+            _ => new TenantTransferDeposit(0, 2_000_000m, 0)
         };
         var day = new DateOnly(2027, 4, 15);
-        var service = Appendices(f, policy);
+        var service = HistoricalAppendices(f, policy);
         Assert.Null(await service.CreateAsync(f.Id, f.Landlord, day, new(Transfer: new(f.Other, day, deposit, invoices))));
         Assert.Empty(f.Events.OfType<AppendixSigningReady>());
         Assert.Empty(await service.GetInvoiceViewGrantsAsync(f.Id));
@@ -197,15 +197,14 @@ public sealed partial class ContractLifecycleTests
         var invoice = new TransferInvoice(Guid.NewGuid(), f.Id, f.Tenant, true, new(2027, 3, 1), 3_000_000m);
         var policy = new AppendixPolicy();
         policy.Invoices.Add(invoice.InvoiceId, invoice);
-        var service = Appendices(f, policy);
+        var service = HistoricalAppendices(f, policy);
         var effective = new DateOnly(2027, 4, 15);
         var transfer = new TenantTransfer(f.Other, effective, new(2_000_000m, 0, 0), [invoice.InvoiceId]);
         var appendix = Assert.IsType<ContractAppendixView>(
             await service.CreateAsync(f.Id, f.Landlord, effective, new(Transfer: transfer)));
-        foreach (var signer in new[] { f.Tenant, f.Landlord, f.Other })
-        {
-            await service.SignAsync(f.Id, appendix.Id, signer);
-        }
+        await service.SignAsync(f.Id, appendix.Id, f.Tenant);
+        await service.SignAsync(f.Id, appendix.Id, f.Landlord);
+        Assert.Equal(AppendixStatus.Signed, (await service.SignAsync(f.Id, appendix.Id, f.Other))!.Status);
 
         if (change == "deposit")
         {
@@ -232,7 +231,7 @@ public sealed partial class ContractLifecycleTests
         await Activate(f);
         var service = Appendices(f);
         var effective = new DateOnly(2027, 4, 15);
-        var changes = transfer ? new AppendixChanges(Transfer: new(f.Other, effective, new(2_000_000m, 0, 0), []))
+        var changes = transfer ? new AppendixChanges(Transfer: new(f.Other, effective, new(0, 2_000_000m, 0), []))
             : new AppendixChanges(MonthlyRent: 4_000_000m);
         var appendix = Assert.IsType<ContractAppendixView>(
             await service.CreateAsync(f.Id, f.Landlord, effective, changes));
@@ -662,7 +661,7 @@ public sealed partial class ContractLifecycleTests
         var f = new ContractFixture();
         await Activate(f);
         var policy = new AppendixPolicy();
-        var appendices = Appendices(f, policy);
+        var appendices = transfers > 0 ? HistoricalAppendices(f, policy) : Appendices(f, policy);
         var expectedHeld = f.Input.DepositAmount;
         for (var index = 0; index < transfers; index++)
         {
@@ -705,7 +704,7 @@ public sealed partial class ContractLifecycleTests
     {
         var f = new ContractFixture();
         await Activate(f);
-        var appendices = Appendices(f);
+        var appendices = HistoricalAppendices(f);
         await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
             new(500_000m, 1_000_000m, 500_000m));
         var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = f.Input.DepositAmount };
@@ -800,7 +799,7 @@ public sealed partial class ContractLifecycleTests
     {
         var f = new ContractFixture();
         await Activate(f);
-        var appendices = Appendices(f);
+        var appendices = HistoricalAppendices(f);
         await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
             new(0m, 0m, f.Input.DepositAmount));
         var facts = new HandoverFacts(f.Tenant, f.Other) { HeldAmount = 0m, FinalInvoice = BillingState.Outstanding };
@@ -860,7 +859,7 @@ public sealed partial class ContractLifecycleTests
     {
         var f = new ContractFixture();
         await Activate(f);
-        var appendices = Appendices(f);
+        var appendices = fullyRefunded ? HistoricalAppendices(f) : Appendices(f);
         if (fullyRefunded)
         {
             await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
@@ -889,7 +888,7 @@ public sealed partial class ContractLifecycleTests
     {
         var f = new ContractFixture();
         await Activate(f);
-        var appendices = Appendices(f);
+        var appendices = fullyRefunded ? HistoricalAppendices(f) : Appendices(f);
         if (fullyRefunded)
         {
             await ApplyDepositTransfer(f, appendices, f.Tenant, f.Other, new(2027, 4, 15),
@@ -980,9 +979,16 @@ public sealed partial class ContractLifecycleTests
         return new(f.Transactions, policy, policy, f.Clock);
     }
 
+    private static ContractAppendixService HistoricalAppendices(ContractFixture f, AppendixPolicy? policy = null)
+    {
+        policy ??= new AppendixPolicy();
+        return new(f.Transactions, policy, policy, f.Clock, new HistoricalTransferFixture(f.Id));
+    }
+
     private sealed class AppendixPolicy : IContractAppendixPolicy, IAppendixDocumentFixture
     {
         internal Dictionary<Guid, TransferInvoice> Invoices { get; } = [];
+        internal bool TransferFactsUnavailable { get; set; }
         internal decimal HeldAmount { get; set; } = 2_000_000m;
 
         public SigningDocument Issue(AppendixDocumentBasis basis) => new(Guid.NewGuid(), $"fixture/{basis.AppendixId}/original");
@@ -995,9 +1001,9 @@ public sealed partial class ContractLifecycleTests
         public Task<bool> CanCommitEndDateAsync(Guid rentalRequestId, RentalTarget target, DateOnly start, DateOnly endExclusive,
             CancellationToken cancellationToken) => Task.FromResult(true);
 
-        public TenantTransferFacts GetTransferFacts(IRentalTransaction rental, Guid rentalRequestId, Guid depositId,
+        public TenantTransferFacts? GetTransferFacts(IRentalTransaction rental, Guid rentalRequestId, Guid depositId,
             IReadOnlyList<Guid> invoiceIds) =>
-            new(HeldAmount, invoiceIds.Where(Invoices.ContainsKey).Select(id => Invoices[id]).ToArray());
+            TransferFactsUnavailable ? null : new(HeldAmount, invoiceIds.Where(Invoices.ContainsKey).Select(id => Invoices[id]).ToArray());
     }
 
     private sealed class HandoverFacts(Guid payer, Guid affected) : IFinalInvoiceSource, IDepositHandoverSource
@@ -1045,7 +1051,11 @@ internal static class ContractAppendixServiceExtensions
 
     // Most cases start with an appendix that is ready to sign.
     internal static async ValueTask<ContractAppendixView?> CreateAsync(this ContractAppendixService service, Guid contractId,
-        Guid landlord, DateOnly effectiveDate, AppendixChanges changes) =>
-        await service.DraftViewAsync(contractId, Guid.NewGuid(), landlord, effectiveDate, changes) is { } draft
+        Guid landlord, DateOnly effectiveDate, AppendixChanges changes)
+    {
+        var id = changes.Transfer is not null && service.History is HistoricalTransferFixture history
+            ? history.NextId() : Guid.NewGuid();
+        return await service.DraftViewAsync(contractId, id, landlord, effectiveDate, changes) is { } draft
             ? await service.SubmitAsync(contractId, draft.Id, landlord) : null;
+    }
 }

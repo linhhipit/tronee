@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Billing;
 using Tronee.Api.Features.Contracts;
@@ -95,14 +96,30 @@ public sealed partial class ContractPostgresTests
             var terms = Assert.Single(await test.RowsAsync<ContractAppendixChangeRow>(),
                 row => row.ContractAppendixId == appendix.Id && row.ChangeKey == AppendixChangeKey.TransferTerms);
             var original = Assert.IsType<string>(terms.NewValue);
-            await SetTermsAsync(original, "{}");
+            await AssertInvalidTermsAsync("{}");
+            await AssertInvalidTermsAsync(ReplaceTerm("assumedInvoices", JsonNode.Parse("[null]")!));
+            await AssertInvalidTermsAsync(ReplaceTerm("assumedInvoices", new JsonArray(new JsonObject
+            {
+                ["invoiceId"] = Guid.NewGuid(),
+                ["billingMonth"] = JsonValue.Create(firstMonth)
+            })));
+            await AssertInvalidTermsAsync(ReplaceTerm("assumedInvoices", new JsonObject()));
+            await AssertInvalidTermsAsync(ReplaceTerm("keepHeldAmount", "abc"));
+            await AssertInvalidTermsAsync(ReplaceTerm("keepHeldAmount", "."));
+
+            // Both representations are readable with NumberStyles.AllowDecimalPoint.
+            var equivalent = JsonNode.Parse(original)!.AsObject();
+            equivalent["keepHeldAmount"] = ".00";
+            equivalent["transferToIncomingAmount"] = "8000000.";
+            var readable = equivalent.ToJsonString();
+            await SetTermsAsync(original, readable);
             try
             {
-                Assert.Empty(await ReminderIdsAsync());
+                Assert.Contains(firstId, await ReminderIdsAsync());
             }
             finally
             {
-                await SetTermsAsync("{}", original);
+                await SetTermsAsync(readable, original);
             }
             Assert.Contains(firstId, await ReminderIdsAsync());
 
@@ -118,6 +135,27 @@ public sealed partial class ContractPostgresTests
                 await MoveSessionAsync(midnight, session.CreatedAt);
             }
             Assert.Contains(firstId, await ReminderIdsAsync());
+
+            string ReplaceTerm(string key, JsonNode value)
+            {
+                var changed = JsonNode.Parse(original)!.AsObject();
+                changed[key] = value;
+                return changed.ToJsonString();
+            }
+
+            async Task AssertInvalidTermsAsync(string invalid)
+            {
+                await SetTermsAsync(original, invalid);
+                try
+                {
+                    Assert.Empty(await ReminderIdsAsync());
+                }
+                finally
+                {
+                    await SetTermsAsync(invalid, original);
+                }
+                Assert.Contains(firstId, await ReminderIdsAsync());
+            }
 
             async Task SetTermsAsync(string from, string to) =>
                 Assert.Equal(1, await test.Rentals.QueryAsync(db => db.Database.ExecuteSqlAsync($"""

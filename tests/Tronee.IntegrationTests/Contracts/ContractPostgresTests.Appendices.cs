@@ -183,8 +183,10 @@ public sealed partial class ContractPostgresTests
         var invoice = new TransferInvoice(Guid.NewGuid(), test.Id, test.Tenant.Id, true, new(2027, 1, 1), 1_234_567m);
         test.Invoices.Add(invoice);
         var day = start.AddDays(30);
+        var transferId = Guid.NewGuid();
+        test.TransferHistory = new HistoricalTransferFixture(test.Id, transferId);
         var transfer = (await test.DraftAsync(30, new(OccupantCount: 1, EndOccupantIds: [stay.Id],
-            Transfer: new(incoming.Id, day, new(1_000_000m, 6_500_000m, 500_000m), [invoice.InvoiceId]))))!;
+            Transfer: new(incoming.Id, day, new(1_000_000m, 6_500_000m, 500_000m), [invoice.InvoiceId])), transferId))!;
         await test.SignedAsync(transfer, test.Tenant, incoming, test.Landlord);
         var stored = (await test.AppendixAsync(transfer.Id))!.Changes;
         Assert.Equal((incoming.Id, day, new TenantTransferDeposit(1_000_000m, 6_500_000m, 500_000m)),
@@ -266,8 +268,14 @@ public sealed partial class ContractPostgresTests
         }
     }
 
+    private sealed record HistoricalTransferFixture(Guid ContractId, Guid AppendixId) : IHistoricalTransferFixture
+    {
+        public bool Includes(Guid id) => id == AppendixId;
+    }
+
     private sealed partial class ContractTest : IContractAppendixPolicy, IAppendixDocumentFixture
     {
+        public IHistoricalTransferFixture? TransferHistory { get; set; }
         public bool FinalReady { get; set; } = true;
         public List<TransferInvoice> Invoices { get; } = [];
 
@@ -290,7 +298,7 @@ public sealed partial class ContractPostgresTests
         public async Task<T> AppendicesAsync<T>(Func<ContractAppendixService, ValueTask<T>> use)
         {
             await using var scope = App.Services.CreateAsyncScope();
-            return await use(new(scope.ServiceProvider.GetRequiredService<ContractTransactions>(), this, this, Clock));
+            return await use(new(scope.ServiceProvider.GetRequiredService<ContractTransactions>(), this, this, Clock, TransferHistory));
         }
 
         public Task<ContractAppendixView?> DraftAsync(int daysAfterStart, AppendixChanges changes, Guid? id = null) =>
