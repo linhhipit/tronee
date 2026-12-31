@@ -106,6 +106,44 @@ public sealed partial class FinalInvoiceSourceTests
     }
 
     [Fact]
+    public void Hand02_RentWinsTiedRemainderRegardlessOfServiceOrder()
+    {
+        var paid = Invoice(April, InvoiceStatus.Paid);
+        var term = Terms with { MonthlyRent = 3_000_003 };
+        var line = Line(paid);
+        // 3,000,003 x 14/30 = 1,400,001.40. Both lines have a remainder of 0.40.
+        var rent = line with
+        {
+            Details = line.Details with { UnitPrice = "3000003.00" },
+            Amount = 1_400_002
+        };
+        var electricity = line with
+        {
+            Type = InvoiceItemType.Service,
+            Details = new("1", "kWh", "10.40", new("0", "1")),
+            Amount = 10
+        };
+
+        var rentFirst = Project([paid], [term], [rent, electricity]);
+        var serviceFirst = Project([paid], [term], [electricity, rent]);
+        Assert.Equal(BillingState.Paid, Assert.Single(rentFirst.Facts.FinalInvoices).State);
+        Assert.Equal(BillingState.Paid, Assert.Single(serviceFirst.Facts.FinalInvoices).State);
+
+        var lowerRent = rent with { Amount = 1_400_001 };
+        var higherElectricity = electricity with { Amount = 11 };
+        foreach (var shifted in new[]
+        {
+            Project([paid], [term], [lowerRent, higherElectricity]),
+            Project([paid], [term], [higherElectricity, lowerRent])
+        })
+        {
+            var missing = Assert.Single(shifted.Facts.FinalInvoices);
+            Assert.Equal(BillingState.Missing, missing.State);
+            Assert.Empty(missing.EvidenceReference);
+        }
+    }
+
+    [Fact]
     public void Hand02_ServiceWinsTiedRemainderEvenWhenSurchargeIsReadFirst()
     {
         var paid = Invoice(April, InvoiceStatus.Paid);

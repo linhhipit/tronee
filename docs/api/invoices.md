@@ -193,13 +193,19 @@ Quy tắc đối chiếu khi đọc không thay đổi điều kiện ghi hay AP
 
 Web hiển thị `items[].amount`, `total` và `status` từ JSON chi tiết. `Missing` và `ValidZero` là kết quả đối chiếu nội bộ, không xuất hiện trong `status`.
 
-Kỳ cuối là tháng chứa ngày thuê cuối cùng. Hệ thống bỏ qua hóa đơn `Cancelled`. Với mỗi hóa đơn còn hiệu lực, kể cả hóa đơn thay thế, hệ thống chỉ dùng các dòng của `revision` hiện tại. Mỗi người trả phải có hóa đơn riêng khớp với đoạn thuê trong hợp đồng. Hóa đơn phải có đúng một dòng tiền thuê khớp cả hai mốc của đoạn thuê và giá tháng. Mọi dòng đều phải nằm trong đoạn thuê.
+Kỳ cuối là tháng chứa ngày thuê cuối cùng. Hệ thống bỏ qua hóa đơn `Cancelled`. Với mỗi hóa đơn còn hiệu lực, kể cả hóa đơn thay thế, hệ thống chỉ dùng các dòng của `revision` hiện tại.
+
+**Giới hạn hiện tại (HAND-02).** Luồng xem trước và phát hành chưa hỗ trợ hợp đồng có phụ lục đã áp dụng (`Applied`). Khi đối chiếu kỳ cuối, hệ thống yêu cầu đúng một đoạn điều khoản cho người đứng tên hóa đơn và đúng một dòng tiền thuê khớp cả hai mốc của đoạn đó và giá thuê tháng. Mọi dòng đều phải nằm trong đoạn này.
+
+**Quy tắc đích (BILL-01, INV-16).** Trong kỳ, phụ lục đổi giá thuê hoặc số người tính phí chia đoạn tính tiền tại ngày hiệu lực. Mỗi đoạn tính từ ngày đầu đến trước ngày kết thúc. Chuyển giao hợp đồng tự nó không chia đoạn, không tách hóa đơn và không cho phép phát hành sớm. Người đứng hợp đồng vào ngày thuê cuối cùng của kỳ trả cả kỳ trên một hóa đơn. Ví dụ, nếu hợp đồng kết thúc lúc 00:00 ngày 15/04 thì có thể lập kỳ cuối 01–14/04 từ ngày 15/04. Nếu chỉ chuyển giao từ A sang B ngày 15/04 và hợp đồng tiếp tục hết tháng, phải chờ hết tháng để lập một hóa đơn tháng 4 cho B.
 
 Chỉ ở kỳ cuối, bước bàn giao mới tính lại số tiền từng dòng và kiểm tra phân bổ. Tiền thuê bằng giá tháng × số ngày thuê thực tế ÷ số ngày trong tháng. Hệ thống cộng các dòng chưa làm tròn, làm tròn tổng một lần đến đồng gần nhất (đúng nửa đồng thì làm tròn ra xa 0). Để phân bổ tổng này, hệ thống lấy số tiền từng dòng làm tròn xuống đến đồng rồi cộng lần lượt một đồng cho các dòng có phần dư lớn nhất. Khoản giảm (`Deduction`) mang dấu âm, nên −10,20 VND làm tròn xuống thành −11 và phần dư 0,80.
 
 Khi phần dư bằng nhau, tiền thuê được ưu tiên trước dịch vụ, rồi đến điều chỉnh (phụ thu hoặc khoản giảm). Dữ liệu đối chiếu thiếu khóa gốc để kiểm tra thứ tự giữa các dòng cùng nhóm có cùng phần dư.
 
-**Phí theo người-tháng.** Với dịch vụ tính theo tháng (`month`), số lượng bằng số ngày tính phí chia cho số ngày trong tháng. Với phí theo người-tháng (`person-month`), nhân tỷ lệ này với số người theo điều khoản hợp đồng có hiệu lực trong đoạn tính phí. Dịch vụ dùng đồng hồ lấy chỉ số cuối trừ chỉ số đầu.
+**Phí không dùng đồng hồ.** Khi đối chiếu kỳ cuối, mỗi dòng `month` hoặc `person-month` phải khớp cả ngày bắt đầu và ngày kết thúc loại trừ của một đoạn điều khoản trong kỳ. Nếu dòng chỉ bao phủ một phần đoạn thì kết quả là `Missing`, dù số lượng và thành tiền đúng cho phần đó. Với `month`, số lượng bằng số ngày của đoạn chia cho số ngày trong tháng. Với `person-month`, nhân tỷ lệ này với số người tính phí theo điều khoản của đoạn. Bước đối chiếu tính lại tiền theo đơn giá ghi trên dòng, chưa kiểm tra đơn giá dịch vụ với bảng giá.
+
+Với dịch vụ dùng đồng hồ, số lượng bằng chỉ số cuối trừ chỉ số đầu.
 
 Ví dụ, điều khoản quy định hai người trong 14 ngày của tháng 4. Với đơn giá 30.000 VND/người-tháng, dòng phí ghi `quantity` là `"0.9333333333"`. Thành tiền tính theo tỷ lệ chính xác 30.000 × 2 × 14/30 = 28.000 VND. Nếu dòng phí chỉ tính một người, 30.000 × 1 × 14/30 = 14.000 VND vẫn đúng về số học nhưng sai số người theo điều khoản. Kết quả đối chiếu là `Missing` vì thiếu bằng chứng hợp lệ cho đoạn thuê đó.
 
