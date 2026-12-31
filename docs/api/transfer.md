@@ -128,6 +128,14 @@ Chữ ký hợp lệ từ lúc mở phiên đến hết ngày hiệu lực theo 
 
 Đây là bước kiểm tra nội bộ. Web chưa có thao tác ký chuyển giao hoặc chuyển trạng thái khi hết hạn.
 
+## Kiểm tra hóa đơn trước chuyển giao
+
+Máy chủ tính các kỳ đã kết thúc theo lịch thuê và giờ Việt Nam. Ví dụ, với hợp đồng bắt đầu ngày 16/06 và còn hiệu lực hết tháng 8, lúc 00 giờ ngày 01/09 phải kiểm ba kỳ. Kỳ tháng 6 có 15 ngày thuê. Dù tháng 6 và tháng 8 đều đã trả, thiếu hóa đơn tháng 7 vẫn chặn chuyển giao. [Ca kiểm tra tháng giữa](../../tests/Tronee.UnitTests/Billing/TransferInvoiceCoverageTests.cs) cũng chặn sai người trả, sai giá hoặc thiếu dòng ở phiên bản hiện hành.
+
+Mỗi kỳ cần đúng một hóa đơn còn hiệu lực, đã trả hoặc có số phải trả bằng 0 với chứng từ hợp lệ. Hóa đơn đã hủy không thay thế được hóa đơn còn thiếu. Bản đang sửa, kỳ chưa kết thúc hoặc chứng từ thanh toán có thời gian trước lúc phát hành đều làm bước đối chiếu thất bại. [Ca đổi giá trong tháng](../../tests/Tronee.UnitTests/Billing/TransferInvoiceLinesTests.cs) kiểm từng đoạn thuê và phân bổ tiền.
+
+Bước kiểm tra nội bộ này chỉ xét dữ liệu được truyền vào. Còn phải đối chiếu giao dịch và kiểm tra lại trước chữ ký cuối. Web chưa được dùng kết quả này để cho phép chuyển giao.
+
 ## Phạm vi tạo mới
 
 Theo D57-190, khi lập chuyển giao mới phải giữ nguyên giá thuê, ngày kết thúc và hạn thanh toán. Muốn đổi các điều khoản này phải lập phụ lục riêng. Quy tắc tạo mới không làm mất các thay đổi trong lịch sử.
