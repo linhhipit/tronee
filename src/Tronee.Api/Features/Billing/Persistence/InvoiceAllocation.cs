@@ -145,7 +145,8 @@ internal sealed class InvoiceAllocation(bool checkGroupOrder = false, IReadOnlyL
 
             exact = new(months.Numerator * people, months.Denominator);
         }
-        else if (details.Unit != InvoiceUnits.Month)
+        else if (details.Unit != InvoiceUnits.Month ||
+            (terms is not null && !terms.Any(term => term.Start == item.PeriodStart && term.EndExclusive == item.PeriodEnd)))
             return null;
 
         return InvoiceItemRow.Decimal(exact.ToDecimalText(InvoiceItemRow.QuantityFractionDigits)) == quantity ? exact : null;

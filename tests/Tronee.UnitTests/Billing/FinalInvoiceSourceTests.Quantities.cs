@@ -7,6 +7,39 @@ namespace Tronee.UnitTests.Billing;
 public sealed partial class FinalInvoiceSourceTests
 {
     [Fact]
+    public void Hand02_MonthServiceMustCoverTheExactTermEvenWhenTheAmountIsUnchanged()
+    {
+        var paid = Invoice(April, InvoiceStatus.Paid);
+        var rent = Line(paid);
+        var service = rent with
+        {
+            Type = InvoiceItemType.Service,
+            Details = new("0.4666666667", InvoiceUnits.Month, "30000.00", new(null, null)),
+            Amount = 14_000
+        };
+        var valid = Project([paid], lines: [rent, service]);
+        Assert.Equal(BillingState.Paid, Assert.Single(valid.Facts.FinalInvoices).State);
+
+        var cut = April.AddDays(7);
+        foreach (var term in new[] { Terms with { EndExclusive = cut }, Terms with { Start = cut } })
+        {
+            var weekRent = Week(paid, term.Start, term.EndExclusive);
+            var weekService = service with
+            {
+                Start = term.Start,
+                End = term.EndExclusive,
+                Details = service.Details with { Quantity = "0.2333333333", UnitPrice = "60000.00" }
+            };
+            var matching = Project([paid], [term], [weekRent, weekService]);
+            Assert.Equal(BillingState.Paid, Assert.Single(matching.Facts.FinalInvoices).State);
+
+            var missing = Assert.Single(Project([paid], lines: [rent, weekService]).Facts.FinalInvoices);
+            Assert.Equal(BillingState.Missing, missing.State);
+            Assert.Empty(missing.EvidenceReference);
+        }
+    }
+
+    [Fact]
     public void Hand02_PersonMonthQuantityMustMatchTheRoundedShareOfTheMonth()
     {
         var paid = Invoice(April, InvoiceStatus.Paid);
