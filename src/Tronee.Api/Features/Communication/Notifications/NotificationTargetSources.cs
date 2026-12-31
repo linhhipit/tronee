@@ -31,14 +31,18 @@ internal sealed class ContractNotificationTargets(IEnumerable<ContractTransactio
     public async Task<NotificationTargetAccess> CheckAsync(Guid accountId, NotificationKind kind,
         NotificationTargetHint hint, NotificationWorkspace workspace, CancellationToken cancellationToken)
     {
+        var unavailable = new NotificationTargetAccess(NotificationTargetStatus.Unavailable, null);
         if (contracts.SingleOrDefault() is not { } source)
-            return new(NotificationTargetStatus.Unavailable, null);
+            return unavailable;
 
-        return await source.TransactAsync(hint.Id, tx =>
+        return await source.TransactLockedAsync(hint.Id, (tx, _) => Task.FromResult(Check(tx)),
+            cancellationToken, unavailable, onHistoryMismatch: _ => Task.FromResult(unavailable), saveContract: false);
+
+        NotificationTargetAccess Check(IContractTransaction tx)
         {
             var contract = tx.Contract;
             if (contract is null)
-                return new NotificationTargetAccess(NotificationTargetStatus.Unavailable, null);
+                return unavailable;
 
             var readAllowed = contract.IsOriginalParty(accountId) && (workspace == NotificationWorkspace.Landlord
                 ? contract.Source.LandlordUserId == accountId
@@ -53,7 +57,7 @@ internal sealed class ContractNotificationTargets(IEnumerable<ContractTransactio
             return expired
                 ? new NotificationTargetAccess(NotificationTargetStatus.Expired, workspace)
                 : new NotificationTargetAccess(NotificationTargetStatus.Available, workspace);
-        }, cancellationToken, new(NotificationTargetStatus.Unavailable, null));
+        }
     }
 }
 

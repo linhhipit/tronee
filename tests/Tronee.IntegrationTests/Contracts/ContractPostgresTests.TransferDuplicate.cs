@@ -1,5 +1,8 @@
 using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Contracts;
 using Tronee.Api.Features.Contracts.Persistence;
 
@@ -25,6 +28,14 @@ public sealed partial class ContractPostgresTests
         var files = await test.RowsAsync<ContractFileRow>();
         await CheckSignedAsync();
 
+        var notice = Assert.Single(await test.RowsAsync<NotificationRow>(), row =>
+            row.Type == NotificationKind.ContractReady && row.RecipientUserId == test.Landlord.Id && row.TargetId == test.Id);
+        using var client = test.Rentals.NewTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", owner);
+        var url = $"/api/notifications/{notice.Id}";
+        var hint = await ResolveAsync();
+        Assert.Null(await ReadAtAsync());
+
         foreach (var kind in new[] { ContractFileKind.SigningOriginal, ContractFileKind.FullySigned })
         {
             var file = Assert.Single(files, row => row.ContractAppendixId == transfer.Id && row.FileKind == kind);
@@ -40,6 +51,7 @@ public sealed partial class ContractPostgresTests
                 """);
             try
             {
+                await CheckUnavailableAsync();
                 var hidden = (HttpStatusCode.NotFound, "contract_not_found");
                 Assert.Equal(hidden, await ProblemAsync(test, list, invited));
                 Assert.Equal(hidden, await ProblemAsync(test, detail, invited));
@@ -59,6 +71,66 @@ public sealed partial class ContractPostgresTests
                     """);
             }
             await CheckSignedAsync();
+            Assert.Equal(hint.GetRawText(), (await ResolveAsync()).GetRawText());
+        }
+
+        // All three signatures remain present, but one predates this transfer's signing session.
+        var original = Assert.Single(files, row => row.ContractAppendixId == transfer.Id &&
+            row.FileKind == ContractFileKind.SigningOriginal);
+        var session = Assert.Single(await test.RowsAsync<ContractSigningSessionRow>(), row => row.SigningOriginalFileId == original.Id);
+        var incomingSignature = Assert.Single(await test.RowsAsync<ContractSignatureRow>(), row =>
+            row.SigningSessionId == session.Id && row.SignerUserId == incoming.Id);
+        var early = session.CreatedAt.AddTicks(-10);
+        await ChangeTimeAsync(incomingSignature.SignedAt, early);
+        try
+        {
+            await CheckUnavailableAsync();
+        }
+        finally
+        {
+            await ChangeTimeAsync(early, incomingSignature.SignedAt);
+        }
+        Assert.Equal(hint.GetRawText(), (await ResolveAsync()).GetRawText());
+        Assert.Null(await ReadAtAsync());
+        using var confirmed = await client.PostAsJsonAsync($"{url}/confirm-opened", new { hint });
+        Assert.Equal(HttpStatusCode.OK, confirmed.StatusCode);
+        Assert.NotNull(await ReadAtAsync());
+
+        Task ChangeTimeAsync(DateTimeOffset from, DateTimeOffset to) => ExecuteOneAsync($"""
+            UPDATE "ContractSignatures" SET "SignedAt" = {to}
+            WHERE "SigningSessionId" = {session.Id} AND "SignerParty" = 'IncomingTenant'
+                AND "SignerUserId" = {incoming.Id} AND "SignedAt" = {from}
+                AND length(current_schema) = 39 AND current_schema ~ '^rental_[0-9a-f]+$'
+                AND current_setting('search_path') = current_schema::text
+            """);
+
+        async Task<JsonElement> ResolveAsync()
+        {
+            using var response = await client.GetAsync($"{url}/resolve");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var target = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("hint");
+            Assert.Equal("contract", Text(target, "type"));
+            Assert.Equal(test.Id, target.GetProperty("id").GetGuid());
+            return target;
+        }
+
+        async Task<DateTimeOffset?> ReadAtAsync() =>
+            Assert.Single(await test.RowsAsync<NotificationRow>(), row => row.Id == notice.Id).ReadAt;
+
+        async Task CheckUnavailableAsync()
+        {
+            using var resolve = await client.GetAsync($"{url}/resolve");
+            await CheckErrorAsync(resolve);
+            using var opened = await client.PostAsJsonAsync($"{url}/confirm-opened", new { hint });
+            await CheckErrorAsync(opened);
+        }
+
+        async Task CheckErrorAsync(HttpResponseMessage response)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.Equal("notification_target_unavailable", Text(await response.Content.ReadFromJsonAsync<JsonElement>(), "code"));
+            Assert.Null(await ReadAtAsync());
         }
 
         async Task ExecuteOneAsync(FormattableString sql) =>
