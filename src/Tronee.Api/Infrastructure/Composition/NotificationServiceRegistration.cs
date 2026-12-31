@@ -18,6 +18,7 @@ internal static class NotificationServiceRegistration
         services.TryAddScoped<INotificationTargetAccess, NotificationTargetSources>();
         services.AddScoped<INotificationTargetSource, ContractNotificationTargets>();
         services.AddScoped<INotificationTargetSource, OccupancyInvitationTargets>();
+        services.AddScoped<INotificationTargetSource, EarlyEndTargets>();
         services.AddScoped<INotificationTargetSource, InvoiceNotificationTargets>();
         services.AddScoped<INotificationTargetSource, RentalRequestNotificationTargets>();
         services.AddScoped<INotificationTargetSource, PropertyNotificationTargets>();

@@ -109,6 +109,48 @@ Máy chủ kiểm tra lại người nhận, quyền vào workspace Tenant và q
 
 Ví dụ, nếu cả hai mục đều chưa đọc, Web mở mục đóng rồi gọi `confirm-opened` thành công. Máy chủ chỉ ghi `readAt` cho mục đóng. Gửi lại cùng `noticeId` và `hint` khi còn quyền trả về thời điểm đọc đầu tiên. Mục xác nhận vẫn chưa đọc. Mở mục đó sau này vẫn hiển thị ngày ra hiện tại từ GET chi tiết. Cả hai thông báo đều không cấp thêm quyền ký hay quyền tài chính.
 
+### Mở đề nghị kết thúc sớm Q16
+
+Thông báo Q16 chỉ xuất hiện trong hộp thư, không gửi email. Các mục có `context = contract`, `workspace` là `landlord` cho chủ hoặc `tenant` cho người thuê chính. Bản xem trước không chứa `hint`, mã hợp đồng, mã đề nghị hay phương án thanh toán và xử lý cọc.
+
+| `kind` | Sự kiện | Người nhận |
+| --- | --- | --- |
+| `early-end-proposed` | Lập đề nghị | Chủ nếu người thuê lập, người thuê chính nếu chủ lập |
+| `early-end-confirmed` | Xác nhận lần đầu, vẫn `Pending` | Chỉ bên chưa xác nhận |
+| `early-end-agreed` | Xác nhận thứ hai, chuyển sang `Agreed` | Chủ và người thuê chính, mỗi bên một mục |
+| `early-end-declined` | Chuyển sang `Declined` | Cả hai bên, kể cả người từ chối, mỗi bên một mục |
+
+**1. Kiểm tra quyền.** Dùng `items[].id` của mục vừa chọn làm `noticeId` cho `GET /api/notifications/{noticeId}/resolve`. Ví dụ phản hồi 200 của người thuê chính
+
+```json
+{
+  "status": "available",
+  "workspace": "tenant",
+  "hint": {
+    "type": "early-end",
+    "id": "4859c533-fb15-415e-a7c1-57b8df0923df",
+    "proposalId": "ba2210a0-014c-4add-8f2f-62450dc83307"
+  }
+}
+```
+
+**2. Mở đúng đề nghị.** Chỉ tiếp tục khi `status = available`, `workspace` khớp mục đã chọn và `hint.type = early-end`. Dùng `hint.id` làm `contractId` và `hint.proposalId` làm `proposalId` cho [GET chi tiết Q16](early-end.md#đọc-chi-tiết-đề-nghị-q16) theo vai vừa nhận.
+
+| `workspace` | Đường dẫn |
+| --- | --- |
+| `tenant` | `GET /api/contracts/{contractId}/early-ends/{proposalId}` |
+| `landlord` | `GET /api/landlord/contracts/{contractId}/early-ends/{proposalId}` |
+
+Lấy trạng thái hiện tại từ GET. Ví dụ, thông báo lúc lập có thể mở đề nghị đã `Agreed`. [Thông báo từ chối](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndDeclinedInbox.cs) vẫn mở bản `Declined` ban đầu dù cùng hợp đồng đã có bản `Pending` mới.
+
+**3. Đánh dấu đã đọc.** Chỉ sau khi GET thành công và Web đã hiển thị đề nghị có `proposalId` khớp, gọi `POST /api/notifications/{noticeId}/confirm-opened` với chính `noticeId` ở bước 1 và nguyên `hint`.
+
+```json
+{"hint":{"type":"early-end","id":"4859c533-fb15-415e-a7c1-57b8df0923df","proposalId":"ba2210a0-014c-4add-8f2f-62450dc83307"}}
+```
+
+Nếu bước 1 hoặc 2 lỗi hay dữ liệu không khớp, dừng trước bước 3. Máy chủ kiểm tra lại quyền khi xác nhận đã mở. Sai người nhận ở bước 1 hoặc 3, hoặc gửi mã đề nghị khác cùng hợp đồng ở bước 3, trả 404 `notification_target_unavailable` và giữ nguyên `readAt`. Gửi lại thành công trả mốc đọc đầu tiên của riêng mục đó. Mở thông báo không xác nhận hay từ chối đề nghị. [Các POST quyết định Q16](early-end.md#post-trong-testing) chỉ có trong `Testing` khi đăng ký riêng `ContractEarlyEndService`.
+
 ### Q15 · Mở đề xuất chia cọc và bàn giao mẫu
 
 Các đích dưới đây chỉ mở trong môi trường `Testing` khi bộ thử đăng ký `ISampleProposalStore` qua DI. Cấu hình mặc định và mọi môi trường ngoài `Testing` không mở thêm các đích này. Riêng phản đối cần đăng ký thêm cả `ISampleConfirmationStore` và `ISampleObjectionStore`.

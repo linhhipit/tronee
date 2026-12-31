@@ -79,7 +79,7 @@ internal sealed class NotificationPublisher(INotificationTransaction transaction
         return transaction.StageOnceAsync(notice, policy.Email ? CreateOutboxMessage(notice, deadline) : null, token);
     }
 
-    private static Guid NoticeId(string sourceKey, Guid accountId)
+    internal static Guid NoticeId(string sourceKey, Guid accountId)
     {
         var input = Encoding.UTF8.GetBytes($"tronee:notification:v1/{accountId:N}/{sourceKey}");
         var hash = SHA256.HashData(input);

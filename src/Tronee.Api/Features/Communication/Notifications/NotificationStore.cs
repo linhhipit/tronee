@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tronee.Api.Features.Auth.Persistence;
+using Tronee.Api.Features.Contracts;
 using Tronee.Api.Infrastructure;
 
 namespace Tronee.Api.Features.Communication.Notifications;
@@ -50,7 +51,7 @@ internal sealed class NotificationRow
     }
 }
 
-internal sealed class NotificationStore(TroneeDbContext db) : INotificationInboxStore, INotificationTransaction
+internal sealed class NotificationStore(TroneeDbContext db, ContractQueries? contracts = null) : INotificationInboxStore, INotificationTransaction
 {
     public async Task<NotificationPage> ReadAsync(Guid accountId, NotificationWorkspace? workspace,
         NotificationCursor? after, int pageSize, CancellationToken cancellationToken)
@@ -80,7 +81,19 @@ internal sealed class NotificationStore(TroneeDbContext db) : INotificationInbox
     {
         var row = await db.Set<NotificationRow>().AsNoTracking()
             .SingleOrDefaultAsync(row => row.RecipientUserId == accountId && row.Id == noticeId, cancellationToken);
-        return row?.ToNotification();
+        var notice = row?.ToNotification();
+        if (notice?.TargetHint.Type != "early-end")
+            return notice;
+        if (contracts is null)
+            return null;
+
+        // A proposal ID is only unique within a contract. Bind the stored notice to
+        // the precise proposal even after a decline and another proposal on the same contract.
+        var contractId = notice.TargetHint.Id;
+        var ids = await contracts.EarlyEndIdsAsync(contractId, accountId, cancellationToken);
+        var matches = ids.Where(id => NotificationPublisher.NoticeId(
+            EarlyEndTargets.SourceKey(contractId, id, notice.Kind), accountId) == noticeId).ToArray();
+        return matches.Length == 1 ? notice with { TargetHint = notice.TargetHint with { ProposalId = matches[0] } } : null;
     }
 
     public async Task<DateTimeOffset?> MarkReadAsync(Guid accountId, Guid noticeId, DateTimeOffset openedAt,

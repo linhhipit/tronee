@@ -9,7 +9,8 @@ internal enum NotificationKind
     InvoiceCancelled, PaymentResult, HandoverChanged, DepositProposed, DepositSettled,
     OccupantInvited, OccupantChanged, ViewingChanged, SupportStatusChanged,
     ContractAttention, ContractCompleted, ContractSigningExpired, AppendixApplied, DepositProcessing,
-    ContractSigningRecovered, DepositObjected
+    ContractSigningRecovered, DepositObjected,
+    EarlyEndProposed, EarlyEndConfirmed, EarlyEndAgreed, EarlyEndDeclined
 }
 
 internal enum NotificationContext
@@ -30,7 +31,9 @@ internal sealed record NotificationEvent(
     Guid EventId, NotificationKind Kind, Guid TargetId, DateTimeOffset OccurredAt,
     IReadOnlyCollection<NotificationParty> Parties);
 
-internal sealed record NotificationTargetHint(string Type, Guid Id);
+internal sealed record NotificationTargetHint(string Type, Guid Id,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? ProposalId = null);
 
 internal sealed record Notification(
     Guid Id, string SourceKey, Guid RecipientAccountId, NotificationWorkspace? Workspace,

@@ -99,6 +99,8 @@ public sealed partial class RentalContract
             AppendixStatus.AwaitingDocument or AppendixStatus.Signed or AppendixStatus.Conflict;
 }
 
+internal sealed record EarlyEndChanged(EarlyEndAgreement Agreement) : ContractEvent(Agreement.RentalContractId);
+
 // Fixture only. No public write path until billing and handover can use the same history.
 internal sealed class ContractEarlyEndService(ContractTransactions transactions, TimeProvider clock)
 {
@@ -117,7 +119,10 @@ internal sealed class ContractEarlyEndService(ContractTransactions transactions,
             var now = clock.GetUtcNow();
             if (side.HasValue && contract.HasDueTransfer(now))
                 return Missing;
-            return contract.ProposeEarlyEnd(actor, terms, now, overlap);
+            var result = contract.ProposeEarlyEnd(actor, terms, now, overlap);
+            if (side.HasValue && result is { Outcome: EarlyEndOutcome.Created, Agreement: { } proposed })
+                tx.Enqueue(new EarlyEndChanged(proposed));
+            return result;
         }, token, Missing, onHistoryMismatch: _ => Task.FromResult(Missing),
             requireMatchingDeadline: true);
 
@@ -155,7 +160,10 @@ internal sealed class ContractEarlyEndService(ContractTransactions transactions,
             var now = clock.GetUtcNow();
             if (side.HasValue && contract.HasDueTransfer(now))
                 return Missing;
-            return contract.DecideEarlyEnd(actor, id, confirm, now, overlap);
+            var result = contract.DecideEarlyEnd(actor, id, confirm, now, overlap);
+            if (side.HasValue && result.Agreement is { } decided && decided != entry)
+                tx.Enqueue(new EarlyEndChanged(decided));
+            return result;
         }, token, Missing, onHistoryMismatch: _ => Task.FromResult(Missing),
             requireMatchingDeadline: true);
 }
