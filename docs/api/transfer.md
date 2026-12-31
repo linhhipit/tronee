@@ -1,0 +1,99 @@
+# Q11 | Đọc phụ lục chuyển giao
+
+Web dùng hai GET phụ lục chung khi đã biết `contractId`. Gửi Bearer token còn hiệu lực, không gửi body. Dùng UUID cho mã hợp đồng và mã phụ lục. Cả phản hồi thành công và lỗi đều có `Cache-Control: no-store`. Không lưu vào bộ nhớ đệm, xóa dữ liệu trên màn hình khi đổi tài khoản.
+
+| Vai | Danh sách | Chi tiết |
+|---|---|---|
+| Tenant | `GET /api/contracts/{contractId}/appendices?offset=0` | `GET /api/contracts/{contractId}/appendices/{id}` |
+| Landlord | `GET /api/landlord/contracts/{contractId}/appendices?offset=0` | `GET /api/landlord/contracts/{contractId}/appendices/{id}` |
+
+## Ai thấy phụ lục nào?
+
+Chủ đang quản lý nơi thuê được xem cả `Draft` và `Cancelled` dù chưa có phiên ký. Người thuê không thấy hai trạng thái này. Với các trạng thái còn lại, cả chủ và người thuê chỉ thấy phụ lục có hồ sơ ký hợp lệ. Người thuê còn phải là bên thuê ghi trên chính phụ lục hoặc là người nhận trong thay đổi `PrimaryTenant`. Người đọc chưa cần ký.
+
+### Hồ sơ ký của phụ lục đã phát hành
+
+Máy chủ kiểm tra cùng một hồ sơ cho danh sách và chi tiết. Phụ lục phải có đúng một phiên ký, dùng tệp `SigningOriginal` của chính phụ lục. Phiên của hợp đồng gốc không thay thế được. Một phiên thứ hai dùng bất kỳ tệp nào của phụ lục làm bản gốc, kể cả `FullySigned`, cũng khiến phụ lục bị ẩn.
+
+| Trạng thái phụ lục | Trạng thái phiên | Chữ ký | Tệp cuối mà phiên trỏ tới |
+|---|---|---|---|
+| `PendingSignatures` | `AwaitingSignatures` | Chưa đủ, có thể chưa ai ký | Không có |
+| `AwaitingDocument` | `Finalizing` | Đủ | Không có |
+| `Signed`, `Applied`, `Conflict` | `Completed` | Đủ | `FullySigned` của chính phụ lục |
+| `Withdrawn`, `Declined` | `Expired` | Chưa đủ | Không có |
+
+Phụ lục thông thường cần hai chữ ký, mỗi vai một chữ ký. `Landlord` phải là người tạo phụ lục và `Tenant` phải là bên thuê ghi trên phụ lục. Chuyển giao cần thêm chữ ký thứ ba của `IncomingTenant`. Trong hồ sơ lưu, `PrimaryTenant` và `TransferTerms` phải cùng có hoặc cùng vắng. Giá trị cũ của `PrimaryTenant` phải khớp bên thuê trên phụ lục, giá trị mới phải có và xác định người nhận. Máy chủ đối chiếu từng chữ ký hiện có với đúng người của vai đó, kể cả khi chưa ký đủ.
+
+### Ví dụ về quyền của người thuê
+
+Giả sử A gửi yêu cầu thuê ban đầu, chuyển cho B, sau đó B chuyển cho C. Bảng chỉ xét hai phụ lục chuyển giao.
+
+| Mốc | A | B | C |
+|---|---|---|---|
+| A → B còn nháp hoặc đã hủy nháp | Không thấy | Không thấy | Không thấy |
+| A → B đã phát hành, kể cả khi đã ký đủ trước ngày hiệu lực | A → B | A → B | Không thấy |
+| A → B đã áp dụng, B → C còn nháp | A → B | A → B | Không thấy |
+| B → C đã phát hành và cả sau khi áp dụng | A → B | B → C và A → B | B → C |
+
+Trong [TransferInvitation](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferInvitation.cs), B đọc được lời mời từ `PendingSignatures` đến `Signed` với ba chữ ký. Trước ngày hiệu lực, GET hợp đồng và GET `/api/contracts/{contractId}/signing` vẫn trả 404 cho B. Khi B đang đứng tên, B có thể xem hợp đồng với `signing` bằng `null` và `documents` rỗng. Quyền đọc phụ lục không cấp quyền đọc phiên ký hay tệp gốc của hợp đồng.
+
+Trong [TransferChain](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferChain.cs), khi cả hai phụ lục đều `Applied`, B không còn thấy hợp đồng trong danh sách và GET hợp đồng trả 404. Web vẫn có thể gọi trực tiếp hai GET phụ lục cho B. A vẫn có quyền xem hợp đồng vì đã gửi yêu cầu thuê ban đầu.
+
+## Đọc phản hồi 200
+
+`offset` là số mục bỏ qua, mặc định 0. Máy chủ lọc theo quyền trước khi đếm `total`, xếp theo `createdAt` giảm dần rồi `id` giảm dần và trả tối đa 20 mục mỗi trang. Dùng `offset + limit` cho trang tiếp nếu còn mục. Ví dụ trang đầu của B khi chỉ có một lời mời đã phát hành.
+
+```json
+{
+  "items": [
+    {
+      "id": "7c687a57-897e-48a7-b305-d1b33a0bf4c1",
+      "contractId": "fee1abe5-3eca-45de-aec8-16d817a57c12",
+      "status": "PendingSignatures",
+      "effectiveDate": "2027-03-01",
+      "changes": [],
+      "signatures": [],
+      "createdAt": "2027-02-27T09:00:00+07:00"
+    }
+  ],
+  "total": 1,
+  "offset": 0,
+  "limit": 20
+}
+```
+
+GET chi tiết trả trực tiếp đối tượng như `items[0]`. Dùng `id` của mục cho đoạn cuối đường dẫn. Với cùng dữ liệu, `?offset=1` trả 200 như sau.
+
+```json
+{"items":[],"total":1,"offset":1,"limit":20}
+```
+
+- `effectiveDate` là ngày hiệu lực bắt buộc theo lịch Việt Nam. Theo Q11, mốc đổi trách nhiệm là 00:00 ngày hiệu lực của chuyển giao hợp lệ. Hiển thị đúng `status` máy chủ trả về, không tự đổi `Signed` thành `Applied` theo đồng hồ Web.
+- `changes` chỉ liệt kê điều khoản thay đổi dưới dạng `key`, `old`, `new` cho `MonthlyRent`, `PaymentDay`, `EndDate`, `OccupantCount`, `Rules`. Chuyển giao thuần túy có mảng rỗng. Nếu phụ lục lịch sử vừa chuyển giao vừa đổi điều khoản, Web vẫn hiển thị đủ giá trị `old` và `new` của từng điều khoản được trả về, ví dụ `{"key":"PaymentDay","old":5,"new":6}`. Hai GET không đưa `PrimaryTenant` hay `TransferTerms` vào `changes`. Không dùng mảng rỗng để nhận diện loại phụ lục.
+- `signatures` trả vai `party` (`Tenant`, `IncomingTenant`, `Landlord`) và thời điểm `signedAt` của từng chữ ký, theo thời gian tăng dần. Hai GET không trả mã tài khoản các bên, mã phiên, tệp ký, chi tiết phân bổ cọc hay hóa đơn nhận chuyển giao.
+
+## Khi Web gặp lỗi
+
+| HTTP và `code` | Cách xử lý |
+|---|---|
+| 400 `contract_invalid_filter` | Kiểm tra `offset` là số nguyên không âm. |
+| 401 `contract_sign_in_required` | Đăng nhập lại. |
+| 403 `contract_action_forbidden` | Kiểm tra vai và đường dẫn. |
+| 404 `contract_not_found` | Không có quyền xem hợp đồng và cũng không có phụ lục nào được xem, hoặc hợp đồng không tồn tại. Cả hai GET đều trả lỗi này cho B khi chỉ có nháp hoặc bản hủy, cũng như cho người ngoài. Đóng màn hình. |
+| 404 `appendix_not_found` | Được xem danh sách nhưng mục yêu cầu thiếu hoặc bị ẩn. Ví dụ B đã nhận lời mời nhưng mở phụ lục đổi giá trước đó của A, hoặc C mở A → B. Quay lại danh sách phụ lục. |
+| 409 `appendix_history_inconsistent` | Dừng và liên hệ hỗ trợ. |
+
+Không suy đoán sự tồn tại của dữ liệu bị ẩn từ lỗi 404. Nếu được xem hợp đồng nhưng chưa có phụ lục nào được xem, GET danh sách trả 200 với `items` rỗng và `total` bằng 0.
+
+### Hai trường hợp hồ sơ ký sai
+
+Máy chủ loại phụ lục sai khỏi tập được xem trước khi đếm `total` và phân trang. Nếu người đọc không được xem hợp đồng và không còn phụ lục nào khác được xem, cả hai GET trả 404 `contract_not_found`. Nếu vẫn được xem hợp đồng hoặc một phụ lục khác, danh sách trả 200 và chi tiết mục bị ẩn trả 404 `appendix_not_found`.
+
+- [TransferWrongParty](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferWrongParty.cs) đổi người nhận sau khi B đã ký. Cả B và người bị ghi thay đều nhận `contract_not_found` ở hai GET. A vẫn xem được hợp đồng, nhận danh sách rỗng với `total` bằng 0 và `appendix_not_found` khi mở chi tiết.
+- [TransferDuplicate](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferDuplicate.cs) thêm một phiên trên `SigningOriginal` hoặc `FullySigned` của phụ lục đã ký. B nhận `contract_not_found` ở hai GET. Chủ nhận danh sách rỗng với `total` bằng 0 và `appendix_not_found` khi mở chi tiết.
+
+## Phạm vi tạo mới
+
+Theo D57-190, khi lập chuyển giao mới phải giữ nguyên giá thuê, ngày kết thúc và hạn thanh toán. Muốn đổi các điều khoản này phải lập phụ lục riêng. Quy tắc tạo mới không làm mất các thay đổi trong lịch sử.
+
+Các ca kiểm thử dùng dữ liệu mẫu và dịch vụ nội bộ để tạo, phát hành, ký và áp dụng chuyển giao. Chưa mở chuyển giao thật qua HTTP. Web chỉ hiển thị dữ liệu đọc được, không dùng thao tác tạo bản nháp điều khoản hay ký hợp đồng gốc để chuyển giao.
