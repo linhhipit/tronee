@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Contracts.Persistence;
 
 namespace Tronee.Api.Features.Contracts;
@@ -15,6 +16,8 @@ internal sealed partial class ContractQueries
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         // A former tenant may still see their original contract, but not these payment arrangements.
         var record = await VisibleTo(side, actor).Where(x => x.Contract.RentalRequestId == id &&
+            db.Set<AuthUser>().Any(user => user.Id == actor && user.VerifiedAt != null &&
+                (user.Role == AuthRoles.Landlord || side == ContractSide.Tenant && user.Role == AuthRoles.Tenant)) &&
             (side == ContractSide.Landlord || x.Contract.PrimaryTenantUserId == actor) &&
             db.Set<EarlyEndRow>().Any(e => e.RentalContractId == id && e.ProposalId == proposalId &&
                 e.Landlord == x.LandlordId && e.Tenant == x.Contract.PrimaryTenantUserId))

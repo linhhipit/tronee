@@ -11,7 +11,7 @@
 
 Cả hai [route](../../src/Tronee.Api/Features/Contracts/ContractEndpoints.cs) dùng UUID của hợp đồng (`id`, cũng là mã yêu cầu thuê) và UUID của đề nghị (`proposalId`), không gửi body. **Cả chủ và người thuê chính hiện tại phải khớp với hai bên ghi trên đề nghị.** Sau chuyển giao, cả chủ, người thuê cũ lẫn người thuê mới đều không đọc được đề nghị của cặp cũ, kể cả khi người thuê cũ vẫn xem được hợp đồng gốc.
 
-[Truy vấn](../../src/Tronee.Api/Features/Contracts/ContractQueries.EarlyEnd.cs) kiểm tra quyền, khôi phục lịch sử và đọc đề nghị trong cùng một snapshot PostgreSQL (`RepeatableRead`). GET không ghi dữ liệu, không áp dụng phụ lục và không xác nhận thay cho bên nào. Cả phản hồi thành công và lỗi dưới đây đều có `Cache-Control: no-store`.
+Đầu mỗi yêu cầu, hệ thống xác thực phiên đăng nhập và kiểm tra quyền theo vai của route. [Truy vấn](../../src/Tronee.Api/Features/Contracts/ContractQueries.EarlyEnd.cs) kiểm tra lại trạng thái xác minh (`VerifiedAt` khác `null`) và quyền theo vai của người gọi, đối chiếu hai bên, khôi phục lịch sử và đọc đề nghị trong cùng một snapshot PostgreSQL (`RepeatableRead`). GET không ghi dữ liệu, không áp dụng phụ lục và không xác nhận thay cho bên nào. Cả phản hồi thành công và lỗi dưới đây đều có `Cache-Control: no-store`.
 
 **200 OK** trả đúng 7 trường. Ví dụ sau khi chủ xác nhận lần đầu
 
@@ -34,9 +34,9 @@ Cả hai [route](../../src/Tronee.Api/Features/Contracts/ContractEndpoints.cs) d
 
 | HTTP | code | Khi nào |
 |---|---|---|
-| 401 | `contract_sign_in_required` | Chưa đăng nhập hoặc phiên không hợp lệ |
-| 403 | `contract_action_forbidden` | Thiếu quyền theo vai của route |
-| 404 | `early_end_not_found` | Không tìm thấy hợp đồng hoặc đề nghị tương ứng, ngoài phạm vi được xem, hai bên không khớp hoặc đề nghị bị ẩn |
+| 401 | `contract_sign_in_required` | Khi xác thực đầu yêu cầu, người gọi chưa đăng nhập, phiên không hợp lệ hoặc tài khoản chưa được xác minh |
+| 403 | `contract_action_forbidden` | Xác thực thành công nhưng thiếu quyền theo vai của route ngay đầu yêu cầu |
+| 404 | `early_end_not_found` | Đã qua kiểm tra đầu yêu cầu nhưng trong snapshot, tài khoản người gọi không còn được xác minh hoặc không còn quyền theo vai của route. Cũng trả 404 nếu thiếu hợp đồng hoặc đề nghị tương ứng, ngoài phạm vi được xem, hai bên không khớp hoặc đề nghị bị ẩn |
 
 Hệ thống trả cùng lỗi 404 cho cả hai bên nếu không khôi phục được lịch sử, kể cả khi dữ liệu phụ lục không đọc được, sai người ký, chữ ký quá hạn hoặc trạng thái hợp đồng mâu thuẫn với phiên ký. Phụ lục chuyển giao ở trạng thái `Signed` chưa áp dụng cũng khiến đề nghị bị ẩn từ 00:00 ngày hiệu lực theo giờ Việt Nam (UTC+7). Xem kiểm thử HTTP về [quyền đọc và mốc xác nhận](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndReads.cs) và [lỗi lịch sử ký](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndHidden.cs).
 

@@ -34,12 +34,73 @@ public sealed partial class ContractPostgresTests
         var created = await UseAsync(service => service.ProposeAsync(test.Id, test.Tenant.Id, proposal));
         Assert.Equal(EarlyEndOutcome.Created, created.Outcome);
         await CheckReadsAsync("Pending", null, null);
+        await CheckRevokedLandlordAsync(changeRole: false);
+        await CheckRevokedLandlordAsync(changeRole: true);
 
         var first = await ConfirmAsync(test.Landlord.Id);
         await CheckReadsAsync("Pending", first, null);
 
         var second = await ConfirmAsync(test.Tenant.Id);
         await CheckReadsAsync("Agreed", first, second);
+
+        async Task CheckRevokedLandlordAsync(bool changeRole)
+        {
+            var path = $"{landlordPath}/{proposal.ProposalId}";
+            var versions = await SigningVersionsAsync(test);
+            var proposals = await ProposalVersionsAsync();
+            var verifiedAt = await test.Rentals.QueryAsync(db => db.Set<AuthUser>()
+                .Where(user => user.Id == test.Landlord.Id && user.Role == AuthRoles.Landlord)
+                .Select(user => user.VerifiedAt).SingleAsync());
+            Assert.NotNull(verifiedAt);
+            var changed = false;
+            try
+            {
+                using var denied = await test.Rentals.BeforeSnapshotAsync(
+                    () => test.Rentals.SendAsync(path, landlord), async () =>
+                    {
+                        Assert.Equal(1, await ChangeAccessAsync(revoke: true));
+                        changed = true;
+                    });
+
+                // A fresh request is denied by authentication or route policy before the snapshot.
+                if (changeRole)
+                    await AssertErrorAsync(path, landlord, HttpStatusCode.Forbidden, "contract_action_forbidden");
+                else
+                    await AssertErrorAsync(path, landlord, HttpStatusCode.Unauthorized, "contract_sign_in_required");
+                Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+                Assert.True(denied.Headers.CacheControl?.NoStore);
+                Assert.Equal("early_end_not_found", Text(await denied.Content.ReadFromJsonAsync<JsonElement>(), "code"));
+            }
+            finally
+            {
+                if (changed)
+                    Assert.Equal(1, await ChangeAccessAsync(revoke: false));
+            }
+
+            using var restored = await test.Rentals.SendAsync(path, landlord);
+            Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+            Assert.True(restored.Headers.CacheControl?.NoStore);
+            var view = await restored.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(proposal.ProposalId, view.GetProperty("proposalId").GetGuid());
+            Assert.Equal(proposals, await ProposalVersionsAsync());
+            Assert.Equal(versions, await SigningVersionsAsync(test));
+
+            Task<int> ChangeAccessAsync(bool revoke) => test.Rentals.QueryAsync(db =>
+            {
+                var owner = db.Set<AuthUser>().Where(user => user.Id == test.Landlord.Id);
+                if (changeRole)
+                {
+                    var oldRole = revoke ? AuthRoles.Landlord : AuthRoles.Tenant;
+                    var newRole = revoke ? AuthRoles.Tenant : AuthRoles.Landlord;
+                    return owner.Where(user => user.Role == oldRole && user.VerifiedAt == verifiedAt)
+                        .ExecuteUpdateAsync(update => update.SetProperty(user => user.Role, newRole));
+                }
+                var oldTime = revoke ? verifiedAt : null;
+                var newTime = revoke ? null : verifiedAt;
+                return owner.Where(user => user.Role == AuthRoles.Landlord && user.VerifiedAt == oldTime)
+                    .ExecuteUpdateAsync(update => update.SetProperty(user => user.VerifiedAt, newTime));
+            });
+        }
 
         async Task<DateTimeOffset> ConfirmAsync(Guid actor)
         {
