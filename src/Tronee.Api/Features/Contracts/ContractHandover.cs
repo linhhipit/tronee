@@ -11,7 +11,7 @@ public sealed record FinalInvoiceFacts(IReadOnlyList<FinalInvoiceEvidence> Final
 
 public interface IFinalInvoiceSource
 {
-    // T07 returns authoritative evidence for every final slice under the locked terms and all earlier issued,
+    // All final slices must share one invoice revision and state. Include all earlier issued,
     // effective invoices of this contract. Exclude drafts and cancelled invoices. An issued
     // zero-total final invoice is ValidZero. A missing replacement remains Missing.
     Task<FinalInvoiceFacts> GetAsync(RentalContract contract, CancellationToken token);
@@ -285,7 +285,7 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
             if (refresh) await appendices.ApplyDueAsync(tx, contract, RentalContract.LocalDate(now), cancellationToken);
             var lastDay = contract.Terms.EndDate.AddDays(-1);
             var month = new DateOnly(lastDay.Year, lastDay.Month, 1);
-            var calculation = new HandoverCalculation(month, contract.BillingTerms(month, contract.Terms.EndDate),
+            var calculation = new HandoverCalculation(month, contract.InvoiceMonthTerms(month),
                 new(() => deposits.Get(contractId, contract.Source.DepositId)));
             return await action(tx, contract, calculation)
                 ? await RefreshViewAsync(contract, calculation, cancellationToken) : null;
@@ -327,16 +327,16 @@ internal sealed class ContractHandoverService(ContractTransactions repository, I
     private static (bool FinalReady, BillingState? Blocker) AssessBilling(FinalInvoiceFacts facts,
         IReadOnlyList<BillingTermSlice> required)
     {
-        var finalStates = required.Select(slice =>
-        {
-            var records = facts.FinalInvoices.Where(x => x.Terms == slice).ToArray();
-            return records.Length == 1 && !string.IsNullOrWhiteSpace(records[0].EvidenceReference)
-                ? records[0].State : BillingState.Missing;
-        }).ToArray();
+        var final = facts.FinalInvoices;
+        if (required.Count == 0 || final.Count != required.Count ||
+            string.IsNullOrWhiteSpace(final[0].EvidenceReference) ||
+            final.Any(x => x.EvidenceReference != final[0].EvidenceReference || x.State != final[0].State) ||
+            !final.OrderBy(x => x.Terms.Start).Select(x => x.Terms).SequenceEqual(required))
+            return (false, facts.EarlierEffectiveInvoices.Contains(BillingState.Disputed) ? BillingState.Disputed : BillingState.Missing);
 
-        var finalReady = finalStates.Length > 0 &&
-            finalStates.All(state => IsEffectiveBilling(state) && state != BillingState.NoObligation);
-        var statuses = finalStates.Concat(facts.EarlierEffectiveInvoices).ToArray();
+        var state = final[0].State;
+        var finalReady = IsEffectiveBilling(state) && state != BillingState.NoObligation;
+        var statuses = facts.EarlierEffectiveInvoices.Append(state).ToArray();
         if (statuses.Contains(BillingState.Disputed)) return (finalReady, BillingState.Disputed);
         if (!finalReady || statuses.Any(state => !IsEffectiveBilling(state))) return (finalReady, BillingState.Missing);
         if (statuses.Contains(BillingState.Outstanding)) return (finalReady, BillingState.Outstanding);

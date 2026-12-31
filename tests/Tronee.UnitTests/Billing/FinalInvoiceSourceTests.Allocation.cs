@@ -120,6 +120,7 @@ public sealed partial class FinalInvoiceSourceTests
         var electricity = line with
         {
             Type = InvoiceItemType.Service,
+            ServiceTypeId = Guid.NewGuid(),
             Details = new("1", "kWh", "10.40", new("0", "1")),
             Amount = 10
         };
@@ -151,6 +152,7 @@ public sealed partial class FinalInvoiceSourceTests
         var service = rent with
         {
             Type = InvoiceItemType.Service,
+            ServiceTypeId = Guid.NewGuid(),
             Details = new("1", "kWh", "10.50", new("0", "1")),
             Amount = 11
         };

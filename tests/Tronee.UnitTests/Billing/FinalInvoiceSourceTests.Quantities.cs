@@ -14,6 +14,7 @@ public sealed partial class FinalInvoiceSourceTests
         var service = rent with
         {
             Type = InvoiceItemType.Service,
+            ServiceTypeId = Guid.NewGuid(),
             Details = new("0.4666666667", InvoiceUnits.Month, "30000.00", new(null, null)),
             Amount = 14_000
         };
@@ -48,6 +49,7 @@ public sealed partial class FinalInvoiceSourceTests
         var service = rent with
         {
             Type = InvoiceItemType.Service,
+            ServiceTypeId = Guid.NewGuid(),
             Details = new("0.9333333333", InvoiceUnits.PersonMonth, "30000.00", new(null, null)),
             Amount = 28_000
         };
@@ -87,6 +89,7 @@ public sealed partial class FinalInvoiceSourceTests
         var service = rent with
         {
             Type = InvoiceItemType.Service,
+            ServiceTypeId = Guid.NewGuid(),
             Details = new("2", "kWh", "3000.00", new("15", "17")),
             Amount = 6_000
         };
@@ -106,6 +109,33 @@ public sealed partial class FinalInvoiceSourceTests
             Assert.Equal(BillingState.Missing, missing.State);
             Assert.Empty(missing.EvidenceReference);
         }
+
+        var cut = April.AddDays(7);
+        BillingTermSlice[] terms = [Terms with { EndExclusive = cut }, Terms with { Start = cut, OccupantCount = 3 }];
+        var left = Week(paid, April, cut);
+        var right = Week(paid, cut, Terms.EndExclusive);
+        var whole = Project([paid], terms, [left, right, service]).Facts.FinalInvoices;
+        Assert.Equal(2, whole.Count);
+        Assert.All(whole, fact => Assert.Equal(BillingState.Paid, fact.State));
+
+        // Each reading pair is valid on its own. Splitting the meter even preserves total usage.
+        var first = unchanged with { End = cut };
+        var second = service with { Start = cut };
+        foreach (var result in new[]
+        {
+            Project([paid], terms, [left, right, unchanged, service]),
+            Project([paid], terms, [left, right, service with { End = cut }]),
+            Project([paid], terms, [left, right, second]),
+            Project([paid], terms, [left, right, first, second])
+        })
+        {
+            Assert.Equal(2, result.Facts.FinalInvoices.Count);
+            Assert.All(result.Facts.FinalInvoices, fact =>
+            {
+                Assert.Equal(BillingState.Missing, fact.State);
+                Assert.Empty(fact.EvidenceReference);
+            });
+        }
     }
 
     [Fact]
@@ -116,6 +146,7 @@ public sealed partial class FinalInvoiceSourceTests
         var service = rent with
         {
             Type = InvoiceItemType.Service,
+            ServiceTypeId = Guid.NewGuid(),
             Details = new("1", "kWh", "3000.25", new("15", "16")),
             Amount = 3_000
         };

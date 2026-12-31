@@ -60,7 +60,7 @@ public sealed partial class FinalInvoiceSourceTests
     }
 
     [Fact]
-    public void OneInvoiceCannotProveTwoSlicesOrAnUnrecordedTransfer()
+    public void OneWeekCannotProveTwoSlicesOrAnUnrecordedTransfer()
     {
         var final = Invoice(April, InvoiceStatus.Paid);
         var cut = April.AddDays(7);
@@ -74,7 +74,7 @@ public sealed partial class FinalInvoiceSourceTests
     }
 
     [Fact]
-    public void OnlySeparateInvoicesWithExactContractSlicesCanProveATransfer()
+    public void SeparateInvoicesForTheTwoTenantsCannotProveTheFinalMonth()
     {
         var first = Terms with { EndExclusive = April.AddDays(7) };
         var second = Terms with { Start = first.EndExclusive, BillToUserId = Guid.NewGuid() };
@@ -83,8 +83,12 @@ public sealed partial class FinalInvoiceSourceTests
         var left = Week(a, first.Start, first.EndExclusive);
         var right = Week(b, second.Start, second.EndExclusive);
         var result = Project([b, a], [first, second], [right, left]);
-        Assert.Equal([BillingState.Paid, BillingState.Outstanding], result.Facts.FinalInvoices.Select(x => x.State));
-        Assert.Equal(2, result.Facts.FinalInvoices.Select(x => x.EvidenceReference).Distinct().Count());
+        Assert.Equal(2, result.Evidence.Count);
+        Assert.Equal(2, result.Facts.FinalInvoices.Count);
+        Assert.All(result.Facts.FinalInvoices, x => Assert.Equal(BillingState.Missing, x.State));
+        var projected = Terms with { BillToUserId = b.BillToUserId };
+        Assert.Equal(BillingState.Missing, Assert.Single(Project([a, b], [projected], [left, right]).Facts.FinalInvoices).State);
+        Assert.Equal(BillingState.Outstanding, Assert.Single(Project([b], [projected]).Facts.FinalInvoices).State);
         var wrong = Project([a, b], [first, second], [left, right with { Start = April }]);
         Assert.Equal(BillingState.Missing, wrong.Facts.FinalInvoices[1].State);
     }
