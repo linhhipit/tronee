@@ -9,6 +9,7 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
     internal Dictionary<Guid, RentalContract> Contracts { get; } = [];
     internal List<DateOnly> IssuedPeriodChecks { get; } = [];
     internal bool CutsIssuedPeriod { get; set; }
+    internal Action? OnIssuedPeriodCheck { get; set; }
     internal bool ShiftStoredSigningDeadline { get; set; }
     internal int Saves { get; private set; }
     internal List<ContractEvent> Events { get; } = [];
@@ -39,6 +40,7 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
         public Task<bool> CutsIssuedPeriodAsync(DateOnly end, CancellationToken token)
         {
             store.IssuedPeriodChecks.Add(end);
+            store.OnIssuedPeriodCheck?.Invoke();
             return Task.FromResult(store.CutsIssuedPeriod);
         }
 

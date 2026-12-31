@@ -252,9 +252,10 @@ public sealed partial class ContractPostgresTests
         public bool DocumentReady { get; set; } = true;
         public bool HashDocuments { get; set; } = true;
 
-        public static async Task<ContractTest> StartAsync(bool whole = false, FakeS3Server? storage = null)
+        public static async Task<ContractTest> StartAsync(bool whole = false, FakeS3Server? storage = null, bool earlyEnds = false)
         {
-            var test = new ContractTest(await RentalPostgresFixture.StartAsync(storage));
+            var test = new ContractTest(await RentalPostgresFixture.StartAsync(storage,
+                configure: earlyEnds ? services => services.AddScoped<ContractEarlyEndService>() : null));
             test.App = test.Rentals.CreateApp();
             test.Landlord = await test.Rentals.AccountAsync(AuthRoles.Landlord, displayName: "Chủ trọ mẫu");
             test.Tenant = await test.Rentals.AccountAsync(displayName: "Người thuê mẫu");

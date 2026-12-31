@@ -40,6 +40,7 @@ internal sealed class RentalFixture : IRentalRepository
     public Guid PriorHandoverRequestId { get; } = Guid.NewGuid();
     public Action<Guid>? OnDepositCreationLock { get; set; }
     public Func<Task>? PauseNextTargetLock { get; set; }
+    public Action<Guid, RentalWorkspace>? OnWorkspaceAccess { get; set; }
     public HashSet<Guid> RevokedActors { get; } = [];
     public Dictionary<(RentalNotificationKey, Guid), RentalNotification> Notices { get; } = [];
     public RentalNotificationEvent? FailNotification { get; set; }
@@ -175,8 +176,11 @@ internal sealed class RentalFixture : IRentalRepository
             heldLock?.Release();
         }
 
-        public Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken token) =>
-            Task.FromResult(!store.RevokedActors.Contains(actorId));
+        public Task<bool> HasWorkspaceAccessAsync(Guid actorId, RentalWorkspace workspace, CancellationToken token)
+        {
+            store.OnWorkspaceAccess?.Invoke(actorId, workspace);
+            return Task.FromResult(!store.RevokedActors.Contains(actorId));
+        }
 
         public Task<bool> HasHandoverConflictAsync(RentalPeriod period, CancellationToken token)
         {

@@ -20,6 +20,11 @@ internal static partial class ContractEndpoints
         Map(tenant, ContractSide.Tenant, sampleSigning);
         var landlord = endpoints.MapGroup(LandlordPath).RequireAuthorization(IdentityPolicies.Landlord);
         Map(landlord, ContractSide.Landlord, sampleSigning);
+        if (testServices?.IsService(typeof(ContractEarlyEndService)) == true)
+        {
+            MapEarlyEnds(tenant, ContractSide.Tenant);
+            MapEarlyEnds(landlord, ContractSide.Landlord);
+        }
         if (testServices?.IsService(typeof(ISampleProposalStore)) == true)
         {
             MapSampleProposals(tenant, ContractSide.Tenant);

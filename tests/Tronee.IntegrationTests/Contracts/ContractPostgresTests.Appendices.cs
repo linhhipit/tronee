@@ -272,9 +272,9 @@ public sealed partial class ContractPostgresTests
         public List<TransferInvoice> Invoices { get; } = [];
 
         /// <summary>A signed contract of three months from Rentals.Start, for two people at 4,000,000 a month.</summary>
-        public static async Task<ContractTest> StartWithAppendicesAsync(bool signingOpen = true)
+        public static async Task<ContractTest> StartWithAppendicesAsync(bool signingOpen = true, bool earlyEnds = false)
         {
-            var test = await StartAsync();
+            var test = await StartAsync(earlyEnds: earlyEnds);
             // PostgreSQL keeps microseconds, so whole seconds compare equal after a round trip.
             test.Clock.Now = DateTimeOffset.FromUnixTimeSeconds(test.Clock.Now.ToUnixTimeSeconds());
             await test.CompleteAsync();

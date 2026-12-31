@@ -1,6 +1,6 @@
 # Q16 | Thỏa thuận kết thúc hợp đồng sớm
 
-**Phạm vi hiện tại.** [Q16](../business-flow.md) đã có hai route GET đọc chi tiết đề nghị theo vai. Việc lập, xác nhận và từ chối vẫn dùng dịch vụ nội bộ với dữ liệu mẫu trong môi trường kiểm thử cô lập. Các route POST Q16 bên dưới chỉ là dự thảo. Chưa mở vận hành thật, ký thật hay thanh toán thật.
+**Phạm vi hiện tại.** Hai GET chi tiết [Q16](../business-flow.md) luôn được đăng ký. [Các POST lập, xác nhận và từ chối](#post-trong-testing) chỉ có trong môi trường kiểm thử cô lập `Testing` khi đăng ký riêng `ContractEarlyEndService`. Chỉ dùng dữ liệu mẫu. Chưa mở ghi Q16 cho vận hành thật, ký thật hay thanh toán thật.
 
 ## Đọc chi tiết đề nghị Q16
 
@@ -42,13 +42,81 @@ Hệ thống trả cùng lỗi 404 cho cả hai bên nếu không khôi phục �
 
 Hai bên cũng nhận 404 nếu hạn ký lưu trên hợp đồng lệch với phiên gốc, nếu không tính được hạn 48 giờ từ thời điểm mở phiên hoặc nếu có phiên ký gắn với phụ lục nháp hay đã hủy. Sau khi dữ liệu hợp lệ trở lại, hai bên có thể đọc lại đề nghị. Xem [kiểm thử phụ lục đã hủy](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndCancelled.cs).
 
+## POST trong Testing
+
+[ContractEndpoints](../../src/Tronee.Api/Features/Contracts/ContractEndpoints.cs) chỉ đăng ký sáu route sau khi môi trường là `Testing` **và** bộ thử đăng ký rõ ràng `ContractEarlyEndService` (ví dụ `builder.Services.AddScoped<ContractEarlyEndService>()`). [Kiểm thử đăng ký route](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndGate.cs) xác minh thiếu dịch vụ trong `Testing` hoặc có dịch vụ trong `Development` hay `Production` đều không mở POST.
+
+| Thao tác | Tenant chính hiện tại | Landlord đang quản lý và đứng tên hợp đồng |
+|---|---|---|
+| Lập | `POST /api/contracts/{id}/early-ends` | `POST /api/landlord/contracts/{id}/early-ends` |
+| Xác nhận | `POST /api/contracts/{id}/early-ends/{proposalId}/confirm` | `POST /api/landlord/contracts/{id}/early-ends/{proposalId}/confirm` |
+| Từ chối | `POST /api/contracts/{id}/early-ends/{proposalId}/decline` | `POST /api/landlord/contracts/{id}/early-ends/{proposalId}/decline` |
+
+Dùng Bearer token của chính bên thao tác. Hệ thống kiểm quyền theo vai của route, quyền truy cập không gian làm việc và tư cách trên hợp đồng. Khi quyết định, hai bên hiện tại còn phải khớp đề nghị. Dùng UUID trên đường dẫn như GET. [Cả ba thao tác](../../src/Tronee.Api/Features/Contracts/ContractEarlyEndEndpoints.cs) không nhận query và trả `Cache-Control: no-store` cả khi thành công lẫn khi lỗi.
+
+**Lập đề nghị.** Gửi `Content-Type: application/json` với đúng bốn trường chuỗi như sau. Tên trường phân biệt hoa thường, không thêm, thiếu hay lặp trường.
+
+```json
+{
+  "proposalId": "ba2210a0-014c-4add-8f2f-62450dc83307",
+  "endDate": "2027-03-15",
+  "paymentPlan": "Thanh toán hóa đơn kỳ cuối theo chỉ số bàn giao.",
+  "depositPlan": "Chốt cọc sau khi thanh toán đủ hóa đơn."
+}
+```
+
+Chọn UUID mới khác UUID toàn số 0. Ngày `endDate` phải đúng dạng `yyyy-MM-dd`, sau hôm nay theo giờ Việt Nam và trước ngày kết thúc hiện hành. Kỳ thuê không tính ngày này. Nếu kết thúc ngày 01/03, tháng cuối là tháng 02. Trả phòng và quyết toán vẫn theo quy trình bàn giao chung.
+
+**Độ dài phương án.** [API](../../src/Tronee.Api/Features/Property/PropertySubmission.cs) kiểm riêng `paymentPlan` và `depositPlan`. Sau khi bỏ khoảng trắng hai đầu bằng `String.Trim()`, mỗi chuỗi phải có từ 1 đến 1.000 điểm mã Unicode và không chứa NUL. Trên Web, `😀` tính là 1 dù `length` của chuỗi là 2. [Hệ thống lưu nguyên văn](../../src/Tronee.Api/Features/Contracts/Persistence/EarlyEndPersistence.cs). Khi gửi lại cùng `proposalId`, hãy giữ cả khoảng trắng hai đầu để tránh lỗi 409.
+
+**Xác nhận hoặc từ chối.** Gửi yêu cầu không có body, kể cả `{}` cũng bị từ chối. Mọi POST thành công trả đúng bảy trường như GET. [Kiểm thử hai vai và gửi lại](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndPost.cs) đối chiếu kết quả với GET của cả hai bên.
+
+| Thao tác | Lần đầu | Gửi lại khi vẫn đủ quyền và qua các kiểm tra của route |
+|---|---|---|
+| Lập | 201 `Pending`, hai mốc xác nhận đều `null` | Cùng người lập, cùng mã và nguyên nội dung trả 200 với trạng thái hiện tại. Đổi người lập hoặc nội dung cùng mã trả 409 |
+| Xác nhận | 200 `Pending` sau bên đầu, 200 `Agreed` sau bên thứ hai | Bên đã xác nhận nhận 200 khi còn `Pending` hoặc đã `Agreed`, giữ nguyên mốc cũ. Xác nhận sau từ chối trả 409 |
+| Từ chối | 200 `Declined`, giữ mốc xác nhận đã có và ngày kết thúc cũ | Chính bên đã từ chối nhận 200 `Declined`. Bên còn lại từ chối tiếp hoặc từ chối sau `Agreed` nhận 409 |
+
+Ví dụ phản hồi 200 sau xác nhận thứ hai
+
+```json
+{
+  "proposalId": "ba2210a0-014c-4add-8f2f-62450dc83307",
+  "status": "Agreed",
+  "endDate": "2027-03-15",
+  "paymentPlan": "Thanh toán hóa đơn kỳ cuối theo chỉ số bàn giao.",
+  "depositPlan": "Chốt cọc sau khi thanh toán đủ hóa đơn.",
+  "landlordConfirmedAt": "2027-03-10T02:00:00.0000001+00:00",
+  "tenantConfirmedAt": "2027-03-10T03:00:00+00:00"
+}
+```
+
+**Chuyển giao đến hạn trong lúc chờ.** Cả ba POST đều kiểm tra [phụ lục chuyển giao `Signed` chưa áp dụng](../../src/Tronee.Api/Features/Contracts/RentalContractOccupancy.cs) sau khi kiểm tra quyền truy cập không gian làm việc và ngay trước khi xử lý thao tác, kể cả khi gửi lại. Nếu đến 00:00 ngày hiệu lực (UTC+7) trong lúc chờ kiểm tra quyền hoặc truy vấn hóa đơn (nếu có), API trả `404 early_end_not_found` và không ghi thay đổi Q16.
+
+**Phụ lục đã áp dụng.** Sau khi kiểm tra phạm vi truy cập, [dịch vụ](../../src/Tronee.Api/Features/Contracts/ContractEarlyEnd.cs) chặn cả ba POST với 409 trước khi xử lý yêu cầu lặp nếu có bất kỳ phụ lục `Applied`. Phần hóa đơn chưa dựng lại kỳ rút ngắn qua phụ lục đã áp dụng. [Ca chỉ đổi giá thuê](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndApplied.cs) cho thấy cả hai vai đều không thể lập đề nghị dù hai bên không đổi. GET vẫn theo quy tắc đọc ở trên.
+
+| HTTP | code | Khi nào |
+|---|---|---|
+| 400 | `early_end_invalid` | [Query, body, mã trong JSON, ngày hoặc phương án không hợp lệ](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndInvalid.cs) |
+| 401 | `contract_sign_in_required` | Thiếu phiên hoặc phiên không hợp lệ |
+| 403 | `contract_action_forbidden` | Thiếu quyền theo vai của route |
+| 404 | `early_end_not_found` | Không tìm thấy hợp đồng hoặc đề nghị cần quyết định, [ngoài phạm vi của vai](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndAccess.cs), chuyển giao đến hạn chưa áp dụng hoặc không khôi phục được lịch sử |
+| 409 | `early_end_conflict` | Xung đột mã hoặc quyết định, đã có đề nghị đang chờ, vướng phụ lục, không đủ điều kiện lập hay xác nhận, quá hạn xác nhận, cắt kỳ đã phát hành hoặc xung đột cập nhật khi quyết định |
+| 429 | `auth_rate_limited` | Vượt giới hạn ghi. Chờ theo `Retry-After` nếu có |
+
+Khi gặp 409, tải lại hợp đồng và đề nghị đã có trước khi quyết định. Ví dụ các trường chính của lỗi
+
+```json
+{"status":409,"code":"early_end_conflict","title":"Không thể xác nhận đề nghị này. Vui lòng tải lại hợp đồng."}
+```
+
 ## Điều kiện và quyền trong miền hợp đồng
 
 - **Hợp đồng gốc.** Khi lập đề nghị, xác nhận hoặc khôi phục lịch sử Q16, phiên ký phải hoàn tất và có tài liệu cuối. Phải có đúng hai chữ ký, một của chủ và một của người thuê gốc, đúng vai trò và mã tài khoản. Mỗi chữ ký phải nằm trong một cửa sổ ký hợp lệ, kể cả đúng lúc mở và đúng hạn chót. Đề nghị có thể lập từ lúc ký đủ, kể cả sau hạn ký nếu các chữ ký hợp lệ.
 - **Điều khoản hiện hành.** Khi lập và xác nhận, hợp đồng phải đang hoạt động, chưa bàn giao trả phòng và không có phụ lục ở trạng thái `Draft`, `PendingSignatures`, `AwaitingDocument`, `Signed` hoặc `Conflict`. Với từng phụ lục đã áp dụng, thời điểm lập đề nghị phải từ mốc muộn hơn giữa 00:00 ngày hiệu lực tại Việt Nam (UTC+7) và thời điểm ký đủ. Nếu có người ở cùng đã xác nhận vào ở từ ngày kết thúc mới trở đi, hệ thống chặn cả việc lập lẫn xác nhận đề nghị.
-- **Hai bên hiện tại.** Chủ hoặc người thuê chính hiện tại được lập đề nghị. Chỉ hai bên hiện tại mới được đọc và quyết định trên đề nghị ghi đúng hai bên đó. Khi áp dụng phụ lục, đề nghị đang chờ chuyển sang `Superseded`. Sau chuyển giao, người thuê cũ mất quyền, người thuê mới không được đọc hoặc quyết định trên đề nghị cũ. Chủ và người thuê mới có thể lập đề nghị khác từ khi phụ lục chuyển giao đã áp dụng và đủ các điều kiện trên. Khi kiểm chữ ký hợp đồng gốc, hệ thống vẫn đối chiếu với người thuê gốc.
+- **Hai bên hiện tại.** Chủ hoặc người thuê chính hiện tại được lập đề nghị. Chỉ hai bên hiện tại mới được đọc và quyết định trên đề nghị ghi đúng hai bên đó. Khi áp dụng phụ lục, đề nghị đang chờ chuyển sang `Superseded`. Sau chuyển giao, người thuê cũ mất quyền, người thuê mới không được đọc hoặc quyết định trên đề nghị cũ. Trong miền hợp đồng, chủ và người thuê mới có thể lập đề nghị khác từ khi phụ lục chuyển giao đã áp dụng và đủ các điều kiện trên. Khi kiểm chữ ký hợp đồng gốc, hệ thống vẫn đối chiếu với người thuê gốc.
 
-Ví dụ trong test chuyển giao giữ toàn bộ cọc và không chuyển nợ, phụ lục đã ký đủ trước ngày 01/02/2027. Người thuê mới có thể lập đề nghị ngay khi phụ lục được áp dụng lúc 00:00 ngày 01/02/2027 giờ Việt Nam (17:00 UTC ngày 31/01/2027). Lịch sử ghi đề nghị sớm hơn mốc đó bị từ chối khi khôi phục.
+Ví dụ trong kiểm thử miền gọi trực tiếp, không qua POST vì đã có phụ lục `Applied`. Trong ca chuyển giao giữ toàn bộ cọc và không chuyển nợ, phụ lục đã ký đủ trước ngày 01/02/2027. Người thuê mới có thể lập đề nghị ngay khi phụ lục được áp dụng lúc 00:00 ngày 01/02/2027 giờ Việt Nam (17:00 UTC ngày 31/01/2027). Lịch sử ghi đề nghị sớm hơn mốc đó bị từ chối khi khôi phục.
 
 ## Trình tự quyết định
 
@@ -108,42 +176,7 @@ Ví dụ, hai bên đổi ngày kết thúc từ 01/06/2027 sang 15/04/2027. K�
 
 **Mở cọc và gọi lại.** Chỉ trong `Testing` có cấu hình quỹ mẫu, chính người gửi có quyền Tenant mới dùng `POST /api/rental-requests/{id}/deposit/sample-checkout`. Với lượt đã `Accepted`, cọc `PendingPayment`, hệ thống kiểm tra bàn giao sau khi lấy khóa tài khoản. Nếu chờ qua nửa đêm đến ngày nhận phòng mà bên trước chưa bàn giao, cả mở mới và gọi lại đều bị chặn (`409 rental_sample_checkout_unavailable`). Hai trạng thái vẫn giữ nguyên. Sau khi gỡ chặn, nếu còn hạn, quỹ mẫu hợp lệ, đủ dữ liệu hợp đồng và không có tín hiệu giao dịch cản trở, có thể mở mới hoặc nhận lại đúng mã và giờ tạo của yêu cầu thanh toán đã có. Thao tác này không thu tiền.
 
-## POST dự kiến cho Web (chưa đăng ký)
-
-Các route POST, mã HTTP, mã lỗi và ví dụ JSON trong mục này chỉ mô tả hợp đồng dự kiến.
-
-| Route dự kiến | Quyền | Dữ liệu | Kết quả |
-|---|---|---|---|
-| POST /api/contracts/{id}/early-ends | Một trong hai bên | JSON bên dưới, mã UUID mới | 201 Pending, trùng đúng yêu cầu 200 |
-| POST /api/contracts/{id}/early-ends/{proposalId}/confirm | Từng bên tự xác nhận | Không body, lấy danh tính từ phiên | 200 Pending hoặc Agreed, gọi lặp không tạo thêm lần xác nhận |
-| POST /api/contracts/{id}/early-ends/{proposalId}/decline | Một trong hai bên | Không body | 200 Declined, giữ nguyên ngày kết thúc |
-
-Ví dụ tạo đề nghị
-
-```json
-{"proposalId":"ba2210a0-014c-4add-8f2f-62450dc83307","endDate":"2027-03-15","paymentPlan":"Thanh toán hóa đơn kỳ cuối theo chỉ số bàn giao.","depositPlan":"Chốt cọc sau khi thanh toán đủ hóa đơn."}
-```
-
-Ví dụ sau xác nhận thứ hai
-
-```json
-{"proposalId":"ba2210a0-014c-4add-8f2f-62450dc83307","status":"Agreed","endDate":"2027-03-15","paymentPlan":"Thanh toán hóa đơn kỳ cuối theo chỉ số bàn giao.","depositPlan":"Chốt cọc sau khi thanh toán đủ hóa đơn.","landlordConfirmedAt":"2027-03-10T02:00:00Z","tenantConfirmedAt":"2027-03-10T03:00:00Z"}
-```
-
-Mỗi phần hướng dẫn xử lý tiền bắt buộc có nội dung, tối đa 1.000 ký tự. Ngày mới phải sau ngày hiện tại theo giờ Việt Nam và trước ngày kết thúc hiện hành. Ngày kết thúc là cận không tính tiền. Chờ bàn giao từ 00:00 ngày 15 thì tính đến hết ngày 14. Khi ngày mới là 01/03, tháng cuối là tháng 02. Việc trả phòng thực tế và quyết toán tiếp tục theo quy trình bàn giao chung.
-
-| HTTP | code | Ý nghĩa |
-|---|---|---|
-| 400 | early_end_invalid | Thiếu nội dung, mã hoặc ngày không hợp lệ |
-| 401 | early_end_sign_in_required | Cần đăng nhập |
-| 404 | early_end_not_found | Không tìm thấy hoặc không được xem |
-| 409 | early_end_conflict | Trùng mã khác nội dung, đã có đề xuất chờ, trạng thái thay đổi, quá ngày hoặc có phụ lục chưa xử lý |
-
-```json
-{"status":409,"code":"early_end_conflict","title":"Không thể xác nhận đề nghị này. Vui lòng tải lại hợp đồng."}
-```
-
-## Các mục cần nghiệm thu trước khi mở POST Q16
+## Các mục cần nghiệm thu trước khi mở POST Q16 cho vận hành thật
 
 - Kiểm tra lưu bền chứng từ, hóa đơn đã phát hành, quyền quản lý hiện tại, phạm vi giữ chỗ và các lần thanh toán đang chờ.
 - Xác nhận lần lượt và đồng thời, lặp cùng người, sai mã, sai tài khoản, thay nội dung cùng mã. Chỉ đúng hai bên trên một tài liệu mới thay ngày.
