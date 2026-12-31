@@ -63,6 +63,11 @@ internal static partial class ContractEndpoints
             ListAsync(side, status, offset, user, queries, token));
         group.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
             await queries.FindAsync(side, PropertyEndpoints.ActorId(user), id, token) is { } contract ? Results.Ok(contract) : NotFound());
+        group.MapGet("/{id:guid}/early-ends/{proposalId:guid}",
+            async (Guid id, Guid proposalId, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
+                await queries.FindEarlyEndAsync(side, PropertyEndpoints.ActorId(user), id, proposalId, token) is { } view
+                    ? Results.Ok(view)
+                    : IdentityEndpoints.Problem(404, "early_end_not_found", "Không tìm thấy đề nghị kết thúc sớm."));
         group.MapGet("/{id:guid}/signing", async (Guid id, ClaimsPrincipal user, ContractQueries queries, CancellationToken token) =>
             await queries.FindSigningAsync(side, PropertyEndpoints.ActorId(user), id, token) is { } signing ? Results.Ok(signing) : NotFound());
         group.MapGet("/{id:guid}/documents/{documentId:guid}", (Guid id, Guid documentId, ClaimsPrincipal user, ContractQueries queries,

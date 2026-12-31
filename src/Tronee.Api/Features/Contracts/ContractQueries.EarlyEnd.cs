@@ -1,0 +1,42 @@
+using System.Data;
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Contracts.Persistence;
+
+namespace Tronee.Api.Features.Contracts;
+
+internal sealed record EarlyEndView(Guid ProposalId, string Status, DateOnly EndDate, string PaymentPlan,
+    string DepositPlan, DateTimeOffset? LandlordConfirmedAt, DateTimeOffset? TenantConfirmedAt);
+
+internal sealed partial class ContractQueries
+{
+    internal async Task<EarlyEndView?> FindEarlyEndAsync(ContractSide side, Guid actor, Guid id, Guid proposalId,
+        CancellationToken token)
+    {
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+        // A former tenant may still see their original contract, but not these payment arrangements.
+        var record = await VisibleTo(side, actor).Where(x => x.Contract.RentalRequestId == id &&
+            (side == ContractSide.Landlord || x.Contract.PrimaryTenantUserId == actor) &&
+            db.Set<EarlyEndRow>().Any(e => e.RentalContractId == id && e.ProposalId == proposalId &&
+                e.Landlord == x.LandlordId && e.Tenant == x.Contract.PrimaryTenantUserId))
+            .Select(x => new { x.Contract, x.Request, x.LandlordId, x.RoomCapacity }).SingleOrDefaultAsync(token);
+        if (record is null)
+            return null;
+
+        try
+        {
+            var request = record.Request.ToDomain(record.LandlordId, record.RoomCapacity);
+            var (contract, _) = await new ContractHistoryReader(db).ReadAsync(record.Contract, HeldRentalRequest.From(request), token);
+            if (contract.HasDueTransfer(clock.GetUtcNow()) ||
+                contract.ReadEarlyEnd(actor, proposalId).Agreement is not { } agreement)
+                return null;
+
+            var proposal = agreement.Proposal;
+            return new(proposalId, agreement.Status.ToString(), proposal.EndDate, proposal.PaymentPlan,
+                proposal.DepositPlan, agreement.LandlordConfirmedAt, agreement.TenantConfirmedAt);
+        }
+        catch (InvalidOperationException error) when (error is ContractHistoryMismatchException || AppendixChangeCodec.IsUnreadable(error))
+        {
+            return null;
+        }
+    }
+}

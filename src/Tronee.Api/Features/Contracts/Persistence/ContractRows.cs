@@ -27,7 +27,7 @@ internal sealed record RentalContractRow
             string.IsNullOrWhiteSpace(ReturnEvidenceReference) || ReturnEvidenceReference.Length > 128 ||
             Status is not (RentalContractStatus.AwaitingHandover or RentalContractStatus.AwaitingSettlement or RentalContractStatus.Completed) ||
             RentalContract.LocalDate(at) < EndDate)
-            throw new InvalidOperationException("Invalid physical return on the rental contract.");
+            throw new ContractHistoryMismatchException();
 
         return new(at, ReturnEvidenceReference);
     }

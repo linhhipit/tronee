@@ -52,7 +52,7 @@ public sealed partial class RentalContract
         if (byId.Values.Any(x => x.RentalContractId != source.RentalRequestId) ||
             contract.occupants.Any(stay => stay.RentalContractId != source.RentalRequestId ||
                 byId.TryGetValue(stay.Id, out var invite) && (invite.UserId != stay.UserId || invite.MoveInDate != stay.MoveInDate)))
-            throw new InvalidOperationException("Inconsistent occupancy history.");
+            throw new ContractHistoryMismatchException();
         return contract;
     }
 
