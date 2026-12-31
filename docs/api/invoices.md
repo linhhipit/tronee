@@ -142,6 +142,12 @@ Nếu mất phản hồi, giữ nguyên ID, chuỗi chỉ số và thứ tự đ
 
 [Đề nghị Q16](early-end.md) được tạo qua dịch vụ nội bộ trong fixture, chưa có route HTTP. Khi còn `Pending` hoặc đã `Declined`, ngày đề xuất không mở kỳ sớm. Với `Agreed`, máy chủ đối chiếu lịch sử và điều khoản gốc. Chỉ ngày kết thúc được rút ngắn, người trả và giá thuê không đổi. Các điều kiện về phụ lục ở trên vẫn áp dụng.
 
+**Kỳ đã phát hành.** Dịch vụ [kiểm tra lại kỳ](early-end.md#kiểm-tra-kỳ-đã-phát-hành) khi lập đề nghị mới và mỗi khi một bên xác nhận lần đầu. Với mỗi hóa đơn cùng hợp đồng chưa bị hủy (`Cancelled`), ngày mới phải sau ngày đầu tháng của hóa đơn. Trên từng dòng của phiên bản hiện hành, ngày mới phải sau `periodStart` và không sớm hơn `periodEnd`. Hai mốc có thể trùng nhau ở cuối kỳ vì `periodEnd` là cận ngoài kỳ. Nếu hóa đơn vừa phát hành chặn xác nhận tiếp theo, lần xác nhận trước vẫn được giữ và hai bên vẫn có thể từ chối đề nghị đang chờ.
+
+**QR tháng trước chưa tất toán.** Trong [ca giữ chỗ tháng 04/2027](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndReservation.cs), người thuê đứng tên hóa đơn dùng [HTTP giữ chỗ QR mẫu](sample-invoice-qr.md). Fixture ghi báo có `Candidate` qua dịch vụ nội bộ. Kỳ tháng 04 kết thúc trước ngày 15/05 nên hai bên vẫn có thể chốt Q16 đến ngày đó.
+
+Sau `Agreed`, hóa đơn tháng 04 vẫn `Unpaid`, `paidAt` vẫn trống. Người trả, các dòng, mã yêu cầu QR, phiên bản, số tiền và báo có liên kết không đổi. Khi báo có còn chờ xử lý, chủ gửi [`POST /api/landlord/invoices/{id}/sample-cash`](sample-cash.md) với đúng `revision` vẫn nhận 409 `invoice_locked`. Không phát sinh thông báo thanh toán, không thay đổi cọc hay outbox. Cả hai route thanh toán mẫu chỉ có trong `Testing` khi đăng ký dịch vụ tương ứng.
+
 Trong [ca kỳ cuối](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndFinal.cs), hợp đồng từ 01/04 đến trước 01/06/2027 được rút ngắn đến trước 15/04/2027. Với chỉ số điện từ `120` đến `145.5`, xem trước và hóa đơn cùng tính 14 ngày thuê. Riêng dòng `Rent` là 3.000.000 × 14/30 = 1.400.000 đồng.
 
 | Giờ Việt Nam (UTC+7) | Xem trước tháng 04 | Phát hành và việc của chủ hiện tại |

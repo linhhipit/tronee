@@ -7,6 +7,8 @@ namespace Tronee.UnitTests.Contracts;
 internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractStore
 {
     internal Dictionary<Guid, RentalContract> Contracts { get; } = [];
+    internal List<DateOnly> IssuedPeriodChecks { get; } = [];
+    internal bool CutsIssuedPeriod { get; set; }
     internal bool ShiftStoredSigningDeadline { get; set; }
     internal int Saves { get; private set; }
     internal List<ContractEvent> Events { get; } = [];
@@ -33,6 +35,12 @@ internal sealed class ContractStoreFixture(RentalFixture rentals) : IContractSto
         public DateTimeOffset? StoredSigningDeadline => Contract?.Session?.Deadline +
             (store.ShiftStoredSigningDeadline ? TimeSpan.FromHours(1) : TimeSpan.Zero);
         public RentalContract? Contract => store.Contracts.GetValueOrDefault(id);
+
+        public Task<bool> CutsIssuedPeriodAsync(DateOnly end, CancellationToken token)
+        {
+            store.IssuedPeriodChecks.Add(end);
+            return Task.FromResult(store.CutsIssuedPeriod);
+        }
 
         public void Create(RentalContract contract) => store.Contracts.Add(id, contract);
 

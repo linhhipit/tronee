@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Billing.Persistence;
 using Tronee.Api.Features.Communication.Notifications;
 using Tronee.Api.Features.Occupancy;
 using Tronee.Api.Features.Rental.Application;
@@ -124,6 +125,9 @@ internal sealed class PostgresContractStore(TroneeDbContext db, BusinessNotifica
         public IRentalTransaction Rental => rental;
         public DateTimeOffset? StoredSigningDeadline => savedContract?.SigningDeadlineAt;
         public RentalContract? Contract { get; private set; } = contract;
+
+        public Task<bool> CutsIssuedPeriodAsync(DateOnly end, CancellationToken token) =>
+            EarlyEndInvoices.OverlapAsync(db, rentalRequestId, end, token);
 
         public void Create(RentalContract created)
         {

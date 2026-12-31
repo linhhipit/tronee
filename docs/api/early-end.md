@@ -38,6 +38,18 @@ PostgreSQL chỉ lưu thời điểm tạo phụ lục và bản ghi cư trú c�
 
 **Chặn dữ liệu lệch.** Hạn ký lưu trên hợp đồng phải khớp với phiên ký khi đọc và ghi Q16. Trước khi rút ngắn kỳ, ngày cũ phải khớp với điều khoản lúc lập, ngày mới phải sớm hơn và không được kèm thay đổi khác trên hợp đồng, phiên ký hay chữ ký. Mỗi lệnh cập nhật phải khớp đúng một dòng với dữ liệu đã đọc, kể cả phần dư thời gian trên đề nghị. Nếu dữ liệu lệch, hệ thống dừng thao tác. Nếu giao dịch xác nhận cuối thất bại khi commit, cả lần xác nhận cuối lẫn thay đổi ngày đều được hoàn tác. Lần xác nhận đầu và ngày cũ vẫn còn để hai bên có thể thử lại.
 
+## Kiểm tra kỳ đã phát hành
+
+Khi lập đề nghị mới và trước **từng xác nhận mới** trên đề nghị `Pending`, dịch vụ Q16 kiểm tra hóa đơn trong cùng giao dịch, dưới cùng khóa đối tượng thuê và yêu cầu thuê như khi phát hành. Gọi `D` là ngày kết thúc đề xuất. [Truy vấn nội bộ](../../src/Tronee.Api/Features/Billing/Persistence/EarlyEndInvoices.cs) chỉ xét hóa đơn của cùng hợp đồng, bỏ qua `Cancelled`. Chỉ cần một trong hai điều kiện sau để chặn thao tác hợp lệ về mặt ngày và nội dung với kết quả nội bộ `Conflict`.
+
+- Hóa đơn có `BillingMonth >= D`, kể cả khi không có dòng nào.
+- Có ít nhất một dòng cùng `InvoiceId` và cùng `Revision` với bản hiện hành của hóa đơn có `PeriodStart >= D` hoặc `PeriodEnd > D`. Dòng của bản cũ không tham gia. Dòng bắt đầu trước `D` và kết thúc đúng `D` vẫn nằm trọn trong thời gian thuê.
+
+Hai ca kiểm thử sau phát hành hóa đơn tháng 04/2027 qua HTTP rồi lùi đồng hồ riêng của fixture để ngày đề xuất vẫn ở tương lai. Các thao tác Q16 gọi dịch vụ nội bộ.
+
+- [Khi lập đề nghị](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndOverlap.cs), kỳ từ 01/04 đến trước 01/05 chặn ngày 25/04. Hệ thống không lưu đề nghị, giữ nguyên hợp đồng, hóa đơn, phiên bản, các dòng và thông báo. Dùng lại mã chưa lưu với ngày 15/05 thì lập được đề nghị `Pending`.
+- [Khi phát hành giữa hai xác nhận](../../tests/Tronee.IntegrationTests/Billing/InvoicePostgresTests.EarlyEndConfirmBoundary.cs), chủ đã xác nhận ngày kết thúc 25/04. Xác nhận mới của người thuê bị chặn, đề nghị vẫn `Pending` và hợp đồng vẫn kết thúc ngày 01/06. Chủ xác nhận lại nhận `Found` với mốc cũ. Người thuê vẫn có thể từ chối để chuyển sang `Declined`. Dịch vụ không kiểm lại kỳ khi lặp đúng đề nghị đã lưu, lặp xác nhận đã ghi hoặc từ chối.
+
 ## Kỳ hóa đơn sau quyết định Q16
 
 Trong fixture không có phụ lục đã áp dụng, `Pending` (kể cả khi một bên đã xác nhận) và `Declined` giữ nguyên lịch tính tiền và nhắc phát hành. Chỉ `Agreed` có lịch sử hợp lệ mới rút ngắn kỳ. Ngày kết thúc mới phải khớp với hợp đồng và là thay đổi duy nhất so với điều khoản gốc. Người thuê đứng tên hóa đơn và giá thuê vẫn giữ nguyên.
