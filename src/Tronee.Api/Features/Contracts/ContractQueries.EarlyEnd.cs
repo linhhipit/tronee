@@ -6,7 +6,15 @@ using Tronee.Api.Features.Contracts.Persistence;
 namespace Tronee.Api.Features.Contracts;
 
 internal sealed record EarlyEndView(Guid ProposalId, string Status, DateOnly EndDate, string PaymentPlan,
-    string DepositPlan, DateTimeOffset? LandlordConfirmedAt, DateTimeOffset? TenantConfirmedAt);
+    string DepositPlan, DateTimeOffset? LandlordConfirmedAt, DateTimeOffset? TenantConfirmedAt)
+{
+    internal static EarlyEndView From(EarlyEndAgreement agreement)
+    {
+        var proposal = agreement.Proposal;
+        return new(proposal.ProposalId, agreement.Status.ToString(), proposal.EndDate, proposal.PaymentPlan,
+            proposal.DepositPlan, agreement.LandlordConfirmedAt, agreement.TenantConfirmedAt);
+    }
+}
 
 internal sealed partial class ContractQueries
 {
@@ -33,9 +41,7 @@ internal sealed partial class ContractQueries
                 contract.ReadEarlyEnd(actor, proposalId).Agreement is not { } agreement)
                 return null;
 
-            var proposal = agreement.Proposal;
-            return new(proposalId, agreement.Status.ToString(), proposal.EndDate, proposal.PaymentPlan,
-                proposal.DepositPlan, agreement.LandlordConfirmedAt, agreement.TenantConfirmedAt);
+            return EarlyEndView.From(agreement);
         }
         catch (InvalidOperationException error) when (error is ContractHistoryMismatchException || AppendixChangeCodec.IsUnreadable(error))
         {

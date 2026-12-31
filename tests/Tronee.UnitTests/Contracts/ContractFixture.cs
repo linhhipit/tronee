@@ -18,6 +18,10 @@ internal sealed class ContractFixture : ISigningDocumentFixture
     internal ContractSigningService Signing { get; }
     internal ContractTransactions Transactions { get; }
     internal RentalRequestService RentalService { get; }
+    internal Action<Guid, RentalWorkspace>? OnWorkspaceAccess
+    {
+        set => rentals.OnWorkspaceAccess = value;
+    }
     internal HeldRentalRequest Input
     {
         get => input;

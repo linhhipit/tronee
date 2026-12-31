@@ -140,7 +140,7 @@ Nếu mất phản hồi, giữ nguyên ID, chuỗi chỉ số và thứ tự đ
 
 ### Kỳ cuối theo thỏa thuận Q16
 
-[Đề nghị Q16](early-end.md) được tạo qua dịch vụ nội bộ trong fixture, chưa có route HTTP. Khi còn `Pending` hoặc đã `Declined`, ngày đề xuất không mở kỳ sớm. Với `Agreed`, máy chủ đối chiếu lịch sử và điều khoản gốc. Chỉ ngày kết thúc được rút ngắn, người trả và giá thuê không đổi. Các điều kiện về phụ lục ở trên vẫn áp dụng.
+[Đề nghị Q16](early-end.md) có hai GET theo vai. Chỉ môi trường kiểm thử cô lập `Testing` có đăng ký riêng dịch vụ mẫu mới mở các POST lập, xác nhận và từ chối đề nghị. Khi còn `Pending` hoặc đã `Declined`, ngày đề xuất không mở kỳ sớm. Với `Agreed`, máy chủ đối chiếu lịch sử và điều khoản gốc. Chỉ ngày kết thúc được rút ngắn, người trả và giá thuê không đổi. Các điều kiện về phụ lục ở trên vẫn áp dụng.
 
 **Kỳ đã phát hành.** Dịch vụ [kiểm tra lại kỳ](early-end.md#kiểm-tra-kỳ-đã-phát-hành) khi lập đề nghị mới và mỗi khi một bên xác nhận lần đầu. Với mỗi hóa đơn cùng hợp đồng chưa bị hủy (`Cancelled`), ngày mới phải sau ngày đầu tháng của hóa đơn. Trên từng dòng của phiên bản hiện hành, ngày mới phải sau `periodStart` và không sớm hơn `periodEnd`. Hai mốc có thể trùng nhau ở cuối kỳ vì `periodEnd` là cận ngoài kỳ. Nếu hóa đơn vừa phát hành chặn xác nhận tiếp theo, lần xác nhận trước vẫn được giữ và hai bên vẫn có thể từ chối đề nghị đang chờ.
 

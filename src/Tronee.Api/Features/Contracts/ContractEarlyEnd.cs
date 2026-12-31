@@ -1,4 +1,5 @@
 using Tronee.Api.Features.Property;
+using Tronee.Api.Features.Rental.Application;
 
 namespace Tronee.Api.Features.Contracts;
 
@@ -104,16 +105,35 @@ internal sealed class ContractEarlyEndService(ContractTransactions transactions,
     private static readonly EarlyEndResult Missing = new(EarlyEndOutcome.Unavailable);
 
     internal ValueTask<EarlyEndResult> ProposeAsync(Guid contractId, Guid actor, EarlyEndTerms terms,
-        CancellationToken token = default) =>
+        CancellationToken token = default, ContractSide? side = null) =>
         transactions.TransactLockedAsync(contractId, async (tx, _) =>
         {
             if (tx.Contract is not { } contract || !contract.IsCurrentParty(actor))
                 return Missing;
+            if (side is { } route && await CheckRouteAsync(tx, contract, route, actor, token) is { } denied)
+                return denied;
             var overlap = contract.ReadEarlyEnd(actor, terms.ProposalId).Agreement is null &&
                 await tx.CutsIssuedPeriodAsync(terms.EndDate, token);
-            return contract.ProposeEarlyEnd(actor, terms, clock.GetUtcNow(), overlap);
+            var now = clock.GetUtcNow();
+            if (side.HasValue && contract.HasDueTransfer(now))
+                return Missing;
+            return contract.ProposeEarlyEnd(actor, terms, now, overlap);
         }, token, Missing, onHistoryMismatch: _ => Task.FromResult(Missing),
             requireMatchingDeadline: true);
+
+    private async Task<EarlyEndResult?> CheckRouteAsync(IContractTransaction tx, RentalContract contract,
+        ContractSide side, Guid actor, CancellationToken token)
+    {
+        var landlord = side == ContractSide.Landlord;
+        var workspace = landlord ? RentalWorkspace.Landlord : RentalWorkspace.Tenant;
+        if (!(landlord ? contract.IsManager(actor) : contract.PrimaryTenantUserId == actor) ||
+            !await tx.Rental.HasWorkspaceAccessAsync(actor, workspace, token) || contract.HasDueTransfer(clock.GetUtcNow()))
+            return Missing;
+
+        // Billing does not yet reconstruct a shortened period across applied appendices.
+        return contract.Appendices.Any(x => x.Status == AppendixStatus.Applied)
+            ? new EarlyEndResult(EarlyEndOutcome.Conflict) : null;
+    }
 
     internal ValueTask<EarlyEndResult> GetAsync(Guid contractId, Guid actor, Guid id, CancellationToken token = default) =>
         transactions.TransactLockedAsync(contractId,
@@ -122,15 +142,20 @@ internal sealed class ContractEarlyEndService(ContractTransactions transactions,
             requireMatchingDeadline: true, saveContract: false);
 
     internal ValueTask<EarlyEndResult> DecideAsync(Guid contractId, Guid actor, Guid id, bool confirm,
-        CancellationToken token = default) =>
+        CancellationToken token = default, ContractSide? side = null) =>
         transactions.TransactLockedAsync(contractId, async (tx, _) =>
         {
             if (tx.Contract is not { } contract || contract.ReadEarlyEnd(actor, id).Agreement is not { } entry)
                 return Missing;
+            if (side is { } route && await CheckRouteAsync(tx, contract, route, actor, token) is { } denied)
+                return denied;
             var prior = actor == entry.Landlord ? entry.LandlordConfirmedAt : entry.TenantConfirmedAt;
             var overlap = confirm && prior is null && entry.Status == EarlyEndStatus.Pending &&
                 await tx.CutsIssuedPeriodAsync(entry.Proposal.EndDate, token);
-            return contract.DecideEarlyEnd(actor, id, confirm, clock.GetUtcNow(), overlap);
+            var now = clock.GetUtcNow();
+            if (side.HasValue && contract.HasDueTransfer(now))
+                return Missing;
+            return contract.DecideEarlyEnd(actor, id, confirm, now, overlap);
         }, token, Missing, onHistoryMismatch: _ => Task.FromResult(Missing),
             requireMatchingDeadline: true);
 }
