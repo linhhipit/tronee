@@ -111,6 +111,9 @@ public sealed partial class ContractPostgresTests
 
             if (kind == NotificationKind.EarlyEndAgreed && owner)
             {
+                await CheckRevokedAsync(resolve);
+                await CheckRevokedAsync(opened, new { hint });
+
                 var contract = (await test.ContractAsync())!;
                 Assert.NotNull(contract.SigningDeadlineAt);
                 var deadline = contract.SigningDeadlineAt.Value;
@@ -141,6 +144,41 @@ public sealed partial class ContractPostgresTests
             var replay = await SendAsync(HttpMethod.Post, opened, recipient, new { hint });
             Assert.Equal(readAt, replay.GetProperty("readAt").GetDateTimeOffset());
             Assert.Equal(readAt, await ReadAtAsync());
+
+            async Task CheckRevokedAsync(string url, object? body = null)
+            {
+                var verifiedAt = await test.Rentals.QueryAsync(db => db.Set<AuthUser>()
+                    .Where(user => user.Id == test.Landlord.Id && user.Role == AuthRoles.Landlord)
+                    .Select(user => user.VerifiedAt).SingleAsync());
+                Assert.NotNull(verifiedAt);
+                var revoked = false;
+                try
+                {
+                    // Both paths recheck the target in FindEarlyEndAsync after authentication.
+                    using var denied = await test.Rentals.BeforeSnapshotAsync(
+                        () => test.Rentals.SendAsync(url, recipient, body), async () =>
+                        {
+                            Assert.Equal(1, await ChangeVerificationAsync(verifiedAt, null));
+                            revoked = true;
+                        });
+                    Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+                    Assert.True(denied.Headers.CacheControl?.NoStore);
+                    var problem = await denied.Content.ReadFromJsonAsync<JsonElement>();
+                    Assert.Equal("notification_target_unavailable", Text(problem, "code"));
+                    Assert.Null(await ReadAtAsync());
+                }
+                finally
+                {
+                    if (revoked)
+                        Assert.Equal(1, await ChangeVerificationAsync(null, verifiedAt));
+                }
+
+                Task<int> ChangeVerificationAsync(DateTimeOffset? from, DateTimeOffset? to) =>
+                    test.Rentals.QueryAsync(db => db.Set<AuthUser>()
+                        .Where(user => user.Id == test.Landlord.Id && user.Role == AuthRoles.Landlord &&
+                            user.VerifiedAt == from)
+                        .ExecuteUpdateAsync(update => update.SetProperty(user => user.VerifiedAt, to)));
+            }
 
             async Task<DateTimeOffset?> ReadAtAsync() =>
                 Assert.Single(await NoticesAsync(), item => item.Id == row.Id).ReadAt;

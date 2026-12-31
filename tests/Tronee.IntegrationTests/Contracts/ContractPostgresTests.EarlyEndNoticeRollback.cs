@@ -40,6 +40,13 @@ public sealed partial class ContractPostgresTests
         var pendingVersions = await VersionsAsync();
         var outbox = await OutboxIdsAsync();
         var notices = await test.RowsAsync<NotificationRow>();
+        foreach (var kind in new[] { NotificationKind.EarlyEndProposed, NotificationKind.EarlyEndConfirmed })
+        {
+            var notice = Assert.Single(notices, row => row.Type == kind);
+            Assert.Equal(test.Id, notice.TargetId);
+            Assert.Equal(test.Landlord.Id, notice.RecipientUserId);
+            Assert.Equal(NotificationWorkspace.Landlord, notice.Workspace);
+        }
         Assert.DoesNotContain(notices, row => row.Type == NotificationKind.EarlyEndAgreed);
 
         test.Clock.Now = test.Clock.Now.AddMinutes(1);
@@ -56,9 +63,14 @@ public sealed partial class ContractPostgresTests
 
             """;
         await test.Rentals.QueryAsync(db => db.Database.ExecuteSqlRawAsync(guard + """
+            CREATE SEQUENCE early_end_notice_failures;
             CREATE FUNCTION reject_early_end_notice() RETURNS trigger LANGUAGE plpgsql AS $fn$
             BEGIN
                 RAISE EXCEPTION 'early end notice rollback' USING ERRCODE = 'P6264';
+            EXCEPTION WHEN SQLSTATE 'P6264' THEN
+                -- Sequence changes survive rollback. An earlier HTTP failure cannot advance this counter.
+                PERFORM nextval('early_end_notice_failures');
+                RAISE;
             END;
             $fn$;
             CREATE CONSTRAINT TRIGGER reject_early_end_notice
@@ -71,12 +83,16 @@ public sealed partial class ContractPostgresTests
             using var failed = await client.PostAsync($"{Landlords}{confirm}", null);
             Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
             Assert.True(failed.Headers.CacheControl?.NoStore);
+            Assert.Equal(1L, await test.Rentals.QueryAsync(db => db.Database.SqlQueryRaw<long>("""
+                SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS "Value" FROM early_end_notice_failures
+                """).SingleAsync()));
         }
         finally
         {
             await test.Rentals.QueryAsync(db => db.Database.ExecuteSqlRawAsync(guard + """
                 DROP TRIGGER reject_early_end_notice ON "Notifications";
                 DROP FUNCTION reject_early_end_notice();
+                DROP SEQUENCE early_end_notice_failures;
                 """));
         }
 
