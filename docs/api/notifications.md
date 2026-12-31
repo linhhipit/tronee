@@ -52,6 +52,10 @@ Với `hint.type` là `invoice`, dùng `workspace` vừa trả về để chọn
 
 Chỉ dùng hai đường dẫn trên khi loại đích và vai trò khớp. Lấy trạng thái thanh toán từ chi tiết hóa đơn. Mở thông báo không gọi lại `sample-cash`.
 
+### Mở hợp đồng từ thông báo ký
+
+Với đích `contract`, nếu máy chủ không thể khôi phục lịch sử hợp đồng, cả `resolve` và `confirm-opened` trả 404 `notification_target_unavailable`. Ví dụ, chữ ký của người nhận chuyển giao có thời điểm trước khi mở phiên ký. Dù Web đã nhận `hint` trước đó, lần xác nhận bị từ chối vẫn giữ nguyên `readAt`. Xem [kiểm thử khôi phục](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferDuplicate.cs).
+
 ### Mở lời mời ở cùng
 
 **Bước 1.** Tìm mục có `workspace` là `tenant`, `context` là `occupancy` và `kind` là `occupant-invited`. Bản xem trước không có `hint`. Dùng `items[].id` làm `noticeId` cho `GET /api/notifications/{noticeId}/resolve`. Ví dụ phản hồi 200
