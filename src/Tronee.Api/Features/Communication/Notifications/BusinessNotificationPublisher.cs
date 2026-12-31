@@ -44,6 +44,10 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
 
         return source switch
         {
+            EarlyEndChanged change when change.Agreement.Landlord == facts.LandlordUserId &&
+                                        change.Agreement.Tenant == contract.PrimaryTenantUserId &&
+                                        contract.EarlyEnds.Contains(change.Agreement) =>
+                StageEarlyEndAsync(change.Agreement, occurredAt, token),
             OccupancyInvited invited when contract.FindInvitation(invited.InvitationId) is { } invitation &&
                                            invitation.RentalContractId == source.RentalRequestId =>
                 publisher.StageAsync($"occupancy-invited:{invitation.Id:N}", NotificationKind.OccupantInvited,
@@ -171,6 +175,27 @@ internal sealed class BusinessNotificationPublisher(NotificationPublisher publis
         return publisher.StageAsync($"viewing:{source.AppointmentId:N}:{source.Kind}", NotificationKind.ViewingChanged,
             source.AppointmentId, source.RecipientUserId, source.RecipientUserId == listing.OwnerUserId
                 ? NotificationWorkspace.Landlord : NotificationWorkspace.Tenant, source.DeliverAt, null, token);
+    }
+
+    private Task StageEarlyEndAsync(EarlyEndAgreement entry, DateTimeOffset at, CancellationToken token)
+    {
+        var kind = entry.Status switch
+        {
+            EarlyEndStatus.Declined => NotificationKind.EarlyEndDeclined,
+            EarlyEndStatus.Agreed => NotificationKind.EarlyEndAgreed,
+            EarlyEndStatus.Pending when entry.LandlordConfirmedAt is null && entry.TenantConfirmedAt is null =>
+                NotificationKind.EarlyEndProposed,
+            EarlyEndStatus.Pending => NotificationKind.EarlyEndConfirmed,
+            _ => throw new ArgumentOutOfRangeException(nameof(entry))
+        };
+        Guid[] recipients = kind switch
+        {
+            NotificationKind.EarlyEndProposed => [entry.ProposedBy == entry.Landlord ? entry.Tenant : entry.Landlord],
+            NotificationKind.EarlyEndConfirmed => [entry.LandlordConfirmedAt is null ? entry.Landlord : entry.Tenant],
+            _ => [entry.Landlord, entry.Tenant]
+        };
+        var key = EarlyEndTargets.SourceKey(entry.RentalContractId, entry.Proposal.ProposalId, kind);
+        return StageRecipientsAsync(key, kind, entry.RentalContractId, entry.Landlord, recipients, at, null, token);
     }
 
     private Task StagePartiesAsync(string sourceKey, NotificationKind kind, Guid targetId, Guid landlordId,

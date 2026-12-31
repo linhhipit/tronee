@@ -18,6 +18,10 @@ internal sealed record EarlyEndView(Guid ProposalId, string Status, DateOnly End
 
 internal sealed partial class ContractQueries
 {
+    internal Task<Guid[]> EarlyEndIdsAsync(Guid contractId, Guid actor, CancellationToken token) =>
+        db.Set<EarlyEndRow>().Where(row => row.RentalContractId == contractId &&
+            (row.Tenant == actor || row.Landlord == actor)).Select(row => row.ProposalId).ToArrayAsync(token);
+
     internal async Task<EarlyEndView?> FindEarlyEndAsync(ContractSide side, Guid actor, Guid id, Guid proposalId,
         CancellationToken token)
     {

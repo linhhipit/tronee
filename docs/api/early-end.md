@@ -110,6 +110,12 @@ Khi gặp 409, tải lại hợp đồng và đề nghị đã có trước khi 
 {"status":409,"code":"early_end_conflict","title":"Không thể xác nhận đề nghị này. Vui lòng tải lại hợp đồng."}
 ```
 
+## Thông báo và thử lại
+
+Hệ thống chỉ gửi [thông báo Q16](notifications.md#mở-đề-nghị-kết-thúc-sớm-q16) trong ứng dụng, không gửi email. Lập đề nghị báo cho bên còn lại. Xác nhận lần đầu báo cho bên chưa xác nhận. Khi đạt `Agreed` hoặc `Declined`, mỗi bên nhận một mục riêng. [Luồng đạt thỏa thuận](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndInbox.cs) có tổng cộng bốn mục dù gửi mỗi POST hai lần. [Gửi lại từ chối](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndDeclinedInbox.cs) cũng không tạo thêm mục. Khi lập đề nghị mới, thông báo cũ vẫn trỏ tới đúng cặp `contractId` và `proposalId` ban đầu.
+
+**Nếu ghi thông báo thất bại.** Quyết định và thông báo được ghi trong cùng giao dịch. Trong [ca lỗi ghi thông báo cho chủ](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.EarlyEndNoticeRollback.cs), POST xác nhận thứ hai trả 500. Hệ thống hoàn tác xác nhận thứ hai, thay đổi ngày kết thúc và cả hai thông báo `early-end-agreed`. Đề nghị vẫn `Pending`, giữ mốc xác nhận đầu, ngày kết thúc hợp đồng cũ và các thông báo trước đó. Web tải lại GET để kiểm tra trạng thái. Khi lỗi đã được xử lý, bên thứ hai xác nhận lại thành công thì ngày mới có hiệu lực và mỗi bên nhận đúng một thông báo kết quả. Gửi lại cùng xác nhận không tạo thêm mục.
+
 ## Điều kiện và quyền trong miền hợp đồng
 
 - **Hợp đồng gốc.** Khi lập đề nghị, xác nhận hoặc khôi phục lịch sử Q16, phiên ký phải hoàn tất và có tài liệu cuối. Phải có đúng hai chữ ký, một của chủ và một của người thuê gốc, đúng vai trò và mã tài khoản. Mỗi chữ ký phải nằm trong một cửa sổ ký hợp lệ, kể cả đúng lúc mở và đúng hạn chót. Đề nghị có thể lập từ lúc ký đủ, kể cả sau hạn ký nếu các chữ ký hợp lệ.

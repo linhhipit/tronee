@@ -11,6 +11,14 @@ internal sealed record NotificationPolicy(
 
     internal static NotificationPolicy For(NotificationKind kind) => kind switch
     {
+        NotificationKind.EarlyEndProposed => new(NotificationContext.Contract, "early-end",
+            "Có đề nghị kết thúc hợp đồng sớm", "Mở Tronee để xem đề nghị.", false),
+        NotificationKind.EarlyEndConfirmed => new(NotificationContext.Contract, "early-end",
+            "Đề nghị kết thúc sớm đang chờ bạn", "Mở Tronee để xem xét và phản hồi.", false),
+        NotificationKind.EarlyEndAgreed => new(NotificationContext.Contract, "early-end",
+            "Hai bên đã xác nhận kết thúc sớm", "Mở Tronee để xem thỏa thuận.", false),
+        NotificationKind.EarlyEndDeclined => new(NotificationContext.Contract, "early-end",
+            "Đề nghị kết thúc sớm đã bị từ chối", "Mở Tronee để xem kết quả.", false),
         NotificationKind.ContractReady => new(NotificationContext.Contract, "contract",
             "Hợp đồng đã sẵn sàng ký", "Mở Tronee để xem hạn ký và thực hiện ký.", true),
         NotificationKind.ContractSigningRecovered => new(NotificationContext.Contract, "contract",

@@ -135,6 +135,8 @@ Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, A
 
 GET chi tiết Q16 luôn được đăng ký. Ba POST cho mỗi vai chỉ có trong `Testing` khi bộ thử đăng ký riêng `ContractEarlyEndService`. Cả ba không nhận query, trả cùng 7 trường như GET khi thành công và dùng `Cache-Control: no-store` cả khi lỗi. Nếu đã có phụ lục `Applied`, thao tác đúng quyền bị chặn với 409. Khi gặp 429 `auth_rate_limited`, chờ theo `Retry-After` nếu có. Chỉ dùng dữ liệu mẫu, chưa mở ghi Q16 cho vận hành thật.
 
+Web mở [thông báo Q16](notifications.md#mở-đề-nghị-kết-thúc-sớm-q16) từ hộp thư. Hệ thống không gửi email. Gọi `resolve` trước, dùng `hint.type = early-end`, `hint.id` (mã hợp đồng) và `hint.proposalId` để GET đúng đề nghị theo `workspace`. Chỉ gọi `confirm-opened` với nguyên `hint` sau khi hiển thị đúng đề nghị. Xem [cách xử lý lỗi ghi thông báo và gửi lại](early-end.md#thông-báo-và-thử-lại).
+
 Trong môi trường `Testing`, bộ thử có thể đăng ký riêng dịch vụ ký mẫu, [ghi nhận giờ trả phòng mẫu](sample-return.md) và [đề xuất chia cọc mẫu](sample-deposit-proposals.md). Chủ gửi đề xuất, chủ và khách đang đứng tên đọc bản mới nhất. Khi bật [xác nhận đề xuất mẫu](sample-deposit-confirmations.md), mỗi bên được xác nhận bản hiện hành nếu chưa có phản đối.
 
 Chỉ trên `TestServer` riêng trong `Testing` có đủ `ISampleProposalStore`, `ISampleConfirmationStore` và `ISampleObjectionStore` qua DI, hai bên mới có thể [đọc và gửi phản đối mẫu](sample-deposit-objections.md) và [xem tổng hợp phản hồi cùng tình trạng hóa đơn](sample-proposal-review.md). Sau phản đối đầu tiên, cả hai bên vẫn xem được lịch sử xác nhận của bản đó nhưng không thể xác nhận thêm hoặc phát lại xác nhận. Chưa mở ký thật, chuyển giao hay chi cọc qua HTTP.
