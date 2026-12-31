@@ -44,8 +44,9 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
     // An incoming or intermediate tenant can see their own released appendices without
     // gaining access to the original contract, its signing session or its files.
     private async Task<bool> CanBrowseAsync(ContractSide side, Guid actorId, Guid contractId, CancellationToken token) =>
-        await contracts.CanSeeAsync(side, actorId, contractId, token) ||
-        (side == ContractSide.Tenant && await VisibleTo(side, actorId, contractId).AnyAsync(token));
+        await contracts.VerifiedWorkspaceActors(side).ContainsAsync(actorId, token) &&
+        (await contracts.CanSeeAsync(side, actorId, contractId, token) ||
+            side == ContractSide.Tenant && await VisibleTo(side, actorId, contractId).AnyAsync(token));
 
     // A tenant sees an appendix once they were asked to sign it, and only one that names them as a party.
     private IQueryable<ContractAppendixRow> VisibleTo(ContractSide side, Guid actorId, Guid contractId)

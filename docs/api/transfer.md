@@ -9,7 +9,11 @@ Web dùng hai GET phụ lục chung khi đã biết `contractId`. Gửi Bearer t
 
 ## Ai thấy phụ lục nào?
 
+Cả danh sách và chi tiết đều kiểm lại tài khoản trong cùng giao dịch đọc phụ lục. Tài khoản đã xác minh có vai `Landlord` có thể dùng tuyến `Tenant` khi thuê nơi khác. Vai `Tenant` không cấp quyền dùng tuyến `Landlord`. Nếu quyền theo vai hoặc xác minh bị thu hồi sau khi đã qua bước kiểm tra tuyến và trước lúc đọc dữ liệu, cả hai GET trả `404 contract_not_found` và không trả số lượng phụ lục.
+
 Chủ đang quản lý nơi thuê được xem cả `Draft` và `Cancelled` dù chưa có phiên ký. Người thuê không thấy hai trạng thái này. Với các trạng thái còn lại, cả chủ và người thuê chỉ thấy phụ lục có hồ sơ ký hợp lệ. Người thuê còn phải là bên thuê ghi trên chính phụ lục hoặc là người nhận trong thay đổi `PrimaryTenant`. Người đọc chưa cần ký.
+
+Sau khi tạo hoặc hủy nháp, máy chủ cũng đọc lại chi tiết để trả kết quả. Nếu mất quyền ở bước đọc lại, phản hồi `404 contract_not_found` không cho biết thao tác ghi đã được hoàn tác hay chưa. Khi có lại quyền, hãy đọc lại đúng mã phụ lục trước khi gửi lại lệnh.
 
 ### Hồ sơ ký của phụ lục đã phát hành
 

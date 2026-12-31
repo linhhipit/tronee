@@ -89,6 +89,12 @@ internal sealed partial class ContractQueries(TroneeDbContext db, TimeProvider c
                 .SingleOrDefaultAsync(file => file.Id == documentId && file.RentalContractId == id, token)
             : null;
 
+    // Recheck the route's workspace in the same snapshot as the protected details.
+    internal IQueryable<Guid> VerifiedWorkspaceActors(ContractSide side) =>
+        db.Set<AuthUser>().Where(user => user.VerifiedAt != null &&
+            (user.Role == AuthRoles.Landlord || side == ContractSide.Tenant && user.Role == AuthRoles.Tenant))
+            .Select(user => user.Id);
+
     /// <summary>The same right as opening the contract itself.</summary>
     public Task<bool> CanSeeAsync(ContractSide side, Guid actorId, Guid id, CancellationToken token) =>
         VisibleTo(side, actorId).AnyAsync(record => record.Contract.RentalRequestId == id, token);

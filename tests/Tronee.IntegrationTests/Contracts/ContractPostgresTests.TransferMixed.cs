@@ -1,5 +1,8 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Contracts;
 
 namespace Tronee.IntegrationTests.Contracts;
@@ -58,5 +61,40 @@ public sealed partial class ContractPostgresTests
         foreach (var id in new[] { test.Tenant.Id, incoming.Id, test.Landlord.Id, invoice.InvoiceId, previous.Id })
             Assert.DoesNotContain(id.ToString(), page.GetRawText(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal((HttpStatusCode.NotFound, "appendix_not_found"), await ProblemAsync(test, $"{list}/{previous.Id}", token));
+
+        var ownerToken = await test.Rentals.LoginAtAsync(test.Landlord, test.Clock.Now);
+        var ownerPath = $"{test.Drafts}/{transfer.Id}";
+        var before = await test.Rentals.ReadAsync(ownerPath, ownerToken);
+        Assert.Equal(transfer.Id, before.GetProperty("id").GetGuid());
+
+        var verifiedAt = await test.Rentals.QueryAsync(db => db.Set<AuthUser>()
+            .Where(user => user.Id == test.Landlord.Id && user.Role == AuthRoles.Landlord)
+            .Select(user => user.VerifiedAt).SingleAsync());
+        Assert.NotNull(verifiedAt);
+        var changed = false;
+        try
+        {
+            using var denied = await test.Rentals.BeforeSnapshotAsync(
+                () => test.Rentals.SendAsync(ownerPath, ownerToken), async () =>
+                {
+                    Assert.Equal(1, await ChangeRoleAsync(AuthRoles.Landlord, AuthRoles.Tenant));
+                    changed = true;
+                });
+            Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+            Assert.True(denied.Headers.CacheControl?.NoStore);
+            Assert.Equal("contract_not_found", Text(await denied.Content.ReadFromJsonAsync<JsonElement>(), "code"));
+        }
+        finally
+        {
+            if (changed)
+                Assert.Equal(1, await ChangeRoleAsync(AuthRoles.Tenant, AuthRoles.Landlord));
+        }
+
+        var restored = await test.Rentals.ReadAsync(ownerPath, ownerToken);
+        Assert.Equal(transfer.Id, restored.GetProperty("id").GetGuid());
+
+        Task<int> ChangeRoleAsync(string expected, string next) => test.Rentals.QueryAsync(db => db.Set<AuthUser>()
+            .Where(user => user.Id == test.Landlord.Id && user.Role == expected && user.VerifiedAt == verifiedAt)
+            .ExecuteUpdateAsync(update => update.SetProperty(user => user.Role, next)));
     }
 }

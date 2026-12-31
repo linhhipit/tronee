@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Tronee.Api.Features.Auth.Persistence;
 using Tronee.Api.Features.Contracts;
 
 namespace Tronee.IntegrationTests.Contracts;
@@ -57,6 +59,9 @@ public sealed partial class ContractPostgresTests
         await HiddenAsync(list, outsider, "contract_not_found");
         await HiddenAsync(detail, outsider, "contract_not_found");
 
+        await CheckRevokedAsync(list);
+        await CheckRevokedAsync(detail);
+
         foreach (var signer in new[] { incoming, test.Tenant, test.Landlord })
             await test.AppendicesAsync(service => service.SignAsync(test.Id, transfer.Id, signer.Id));
         var signed = await test.Rentals.ReadAsync(detail, invited);
@@ -66,9 +71,44 @@ public sealed partial class ContractPostgresTests
         await HiddenAsync(contract, invited, "contract_not_found");
         await HiddenAsync($"{contract}/signing", invited, "contract_not_found");
 
+        async Task CheckRevokedAsync(string path)
+        {
+            var verifiedAt = await test.Rentals.QueryAsync(db => db.Set<AuthUser>()
+                .Where(user => user.Id == incoming.Id && user.Role == AuthRoles.Tenant)
+                .Select(user => user.VerifiedAt).SingleAsync());
+            Assert.NotNull(verifiedAt);
+            var revoked = false;
+            try
+            {
+                using var denied = await test.Rentals.BeforeSnapshotAsync(
+                    () => test.Rentals.SendAsync(path, invited), async () =>
+                    {
+                        Assert.Equal(1, await ChangeVerificationAsync(verifiedAt, null));
+                        revoked = true;
+                    });
+                await AssertHiddenAsync(denied, "contract_not_found");
+            }
+            finally
+            {
+                if (revoked)
+                    Assert.Equal(1, await ChangeVerificationAsync(null, verifiedAt));
+            }
+
+            Task<int> ChangeVerificationAsync(DateTimeOffset? from, DateTimeOffset? to) =>
+                test.Rentals.QueryAsync(db => db.Set<AuthUser>()
+                    .Where(user => user.Id == incoming.Id && user.Role == AuthRoles.Tenant &&
+                        user.VerifiedAt == from)
+                    .ExecuteUpdateAsync(update => update.SetProperty(user => user.VerifiedAt, to)));
+        }
+
         async Task HiddenAsync(string path, string token, string code)
         {
             using var response = await test.Rentals.SendAsync(path, token);
+            await AssertHiddenAsync(response, code);
+        }
+
+        async Task AssertHiddenAsync(HttpResponseMessage response, string code)
+        {
             Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
             Assert.True(response.Headers.CacheControl?.NoStore);
             var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
