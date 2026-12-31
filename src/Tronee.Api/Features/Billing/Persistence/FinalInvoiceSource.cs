@@ -35,7 +35,7 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
         var id = contract.RentalRequestId;
         var last = contract.Terms.EndDate.AddDays(-1);
         var month = new DateOnly(last.Year, last.Month, 1);
-        var terms = contract.BillingTerms(month, contract.Terms.EndDate);
+        var terms = contract.InvoiceMonthTerms(month);
         var invoices = await db.Set<InvoiceRow>().FromSql($"""
             SELECT * FROM "Invoices"
             WHERE "RentalContractId" = {id} AND "Status" <> 'Cancelled'
@@ -71,20 +71,13 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
         }
 
         var earlier = evidence.Where(x => x.BillingMonth < month).Select(x => x.State).ToArray();
-        // The unique index allows one effective invoice per contract, payer and month. Require a one-to-one
-        // match with explicit contract history. A shortened contract cannot silently drop a later invoice.
+        // A single revision must establish the entire final month. Keep incompatible evidence for review.
         var remaining = evidence.Where(x => x.BillingMonth >= month).ToArray();
-        var unambiguous = remaining.Length == terms.Count && remaining.All(x => x.BillingMonth == month) &&
-            remaining.DistinctBy(x => x.InvoiceId).Count() == terms.Count &&
-            terms.DistinctBy(x => x.BillToUserId).Count() == terms.Count &&
-            terms.Zip(terms.Skip(1)).All(pair => pair.First.EndExclusive == pair.Second.Start);
-        var facts = terms.Select(term =>
-        {
-            var matches = remaining.Where(x => x.BillToUserId == term.BillToUserId).ToArray();
-            return unambiguous && matches is [{ State: not BillingState.Missing } invoice]
-                ? new FinalInvoiceEvidence(term, invoice.State, invoice.Reference)
-                : new FinalInvoiceEvidence(term, BillingState.Missing, string.Empty);
-        }).ToArray();
+        var final = remaining is [var invoice] && invoice.BillingMonth == month && invoice.State != BillingState.Missing
+            ? invoice : null;
+        var facts = terms.Select(term => final is null
+            ? new FinalInvoiceEvidence(term, BillingState.Missing, string.Empty)
+            : new FinalInvoiceEvidence(term, final.State, final.Reference)).ToArray();
         return new(new(facts, earlier), evidence.AsReadOnly(), hasOpenEdit);
     }
 
@@ -112,13 +105,21 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
             if (!allocation.Matches)
                 return BillingState.Missing;
 
-            // A monthly invoice cannot establish multiple responsibilities. Never split a total between tenants.
-            if (terms.Where(t => t.BillToUserId == row.BillToUserId).ToArray() is not [var term] ||
-                rents is not [var rent] ||
-                rent.Start != term.Start || rent.End != term.EndExclusive ||
-                !decimal.TryParse(rent.Details.UnitPrice, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var price) ||
-                price != term.MonthlyRent || lines.Any(x => x.Start < term.Start || x.End > term.EndExclusive))
+            if (terms.Count != rents.Length ||
+                lines.Any(x => x.Start < terms[0].Start || x.End > terms[^1].EndExclusive))
                 return BillingState.Missing;
+
+            Array.Sort(rents, (left, right) => left.Start.CompareTo(right.Start));
+            for (var i = 0; i < terms.Count; i++)
+            {
+                var term = terms[i];
+                var rent = rents[i];
+                if (term.BillToUserId != row.BillToUserId || (i > 0 && terms[i - 1].EndExclusive != term.Start) ||
+                    rent.Start != term.Start || rent.End != term.EndExclusive ||
+                    !decimal.TryParse(rent.Details.UnitPrice, NumberStyles.AllowDecimalPoint,
+                        CultureInfo.InvariantCulture, out var price) || price != term.MonthlyRent)
+                    return BillingState.Missing;
+            }
         }
 
         var total = lines.Sum(x => x.Amount);

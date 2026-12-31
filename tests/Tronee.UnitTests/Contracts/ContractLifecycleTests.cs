@@ -1024,7 +1024,7 @@ public sealed partial class ContractLifecycleTests
             if (Gate is not null) await Gate.Task.WaitAsync(token);
             var last = contract.Terms.EndDate.AddDays(-1);
             LastMonth = new DateOnly(last.Year, last.Month, 1);
-            var finalTerms = contract.BillingTerms(LastMonth, contract.Terms.EndDate);
+            var finalTerms = contract.InvoiceMonthTerms(LastMonth);
             return new(finalTerms.Select(x => new FinalInvoiceEvidence(x, FinalInvoice, Evidence))
                 .ToArray(), [OldInvoice]);
         }

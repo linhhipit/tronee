@@ -413,7 +413,7 @@ public sealed partial class HandoverApprovalTests
         {
             var end = contract.Terms.EndDate;
             var last = end.AddDays(-1);
-            var terms = contract.BillingTerms(new(last.Year, last.Month, 1), end);
+            var terms = contract.InvoiceMonthTerms(new(last.Year, last.Month, 1));
             return Task.FromResult(new FinalInvoiceFacts(terms.Select(x =>
                 new FinalInvoiceEvidence(WrongPeriod ? x with { EndExclusive = end.AddDays(-1) } : x,
                     BillingState.Paid, "fixture/paid")).ToArray(), [OldDebt ? BillingState.Outstanding : BillingState.Paid]));
