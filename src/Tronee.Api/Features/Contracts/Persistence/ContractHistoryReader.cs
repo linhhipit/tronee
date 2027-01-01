@@ -71,9 +71,19 @@ internal sealed class ContractHistoryReader(TroneeDbContext db)
             var (changed, previous) = AppendixChangeCodec.Read(row, changes[row.Id]);
             var appendix = new ContractAppendix(row.Id, row.CreatedByUserId, row.TenantUserId, row.EffectiveDate, changed, previous, row.CreatedAt);
             var session = sessions.GetValueOrDefault(row.Id);
-            if (changed.Transfer is not null && (row.Status is AppendixStatus.Signed or AppendixStatus.Applied) &&
-                session?.Status != SigningStage.Completed)
-                throw new ContractHistoryMismatchException();
+            if (changed.Transfer is not null)
+            {
+                var expected = row.Status switch
+                {
+                    AppendixStatus.PendingSignatures => SigningStage.AwaitingSignatures,
+                    AppendixStatus.AwaitingDocument => SigningStage.Finalizing,
+                    AppendixStatus.Signed or AppendixStatus.Applied or AppendixStatus.Conflict => SigningStage.Completed,
+                    AppendixStatus.Expired => SigningStage.Expired,
+                    _ => session?.Status
+                };
+                if (session?.Status != expected)
+                    throw new ContractHistoryMismatchException();
+            }
             if (session is not null)
             {
                 if (row.Status is AppendixStatus.Draft or AppendixStatus.Cancelled)

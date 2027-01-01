@@ -129,7 +129,9 @@ Phản hồi tạo và GET chi tiết dùng changes dạng mảng. Ví dụ sau 
 {"id":"fbe56848-7349-41d7-bd4b-0b2fd82fdea7","status":"Cancelled"}
 ```
 
-Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined và Conflict. Sai định dạng nội dung có thể trả 415 contract_invalid_content_type.
+Các trạng thái phụ lục gồm Draft, PendingSignatures, AwaitingDocument, Signed, Applied, Cancelled, Withdrawn, Declined, Expired và Conflict. Sai định dạng nội dung có thể trả 415 contract_invalid_content_type.
+
+Với [phụ lục chuyển giao](transfer.md#hạn-ký-chuyển-giao), D là ngày hiệu lực. Từ 00:00 ngày D+1 theo giờ Việt Nam, GET danh sách và chi tiết trả `Expired` nếu phụ lục đang chờ ký còn thiếu chữ ký, kể cả khi chưa quét. Người thuê cũ vẫn đứng tên và các bên không được ký bù. Nếu đã ký đủ đúng hạn và chỉ còn chờ tệp cuối, trạng thái vẫn là `AwaitingDocument`.
 
 Vòng đời hợp đồng gồm Preparing, PendingSignatures, Signed, Active, AwaitingHandover, AwaitingSettlement, Completed và SigningExpired. 401 contract_sign_in_required, 403 contract_action_forbidden.
 

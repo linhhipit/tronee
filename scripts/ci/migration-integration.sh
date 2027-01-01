@@ -34,8 +34,9 @@ instants_migration=20261227055358_PreservePaymentInstants
 conflicts_migration=20261227112315_RetainBankTransactionConflicts
 return_migration=20261229080321_RecordPhysicalReturn
 invitations_migration=20261230010800_AddOccupancyInvitations
-migration=20261230043000_AddContractEarlyEnds
-expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$appendices_migration" "$payments_migration" "$instants_migration" "$conflicts_migration" "$return_migration" "$invitations_migration" "$migration")
+early_migration=20261230043000_AddContractEarlyEnds
+migration=20261230053700_AddTransferExpiry
+expected_history=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$auth_migration" "$notification_migration" "$property_migration" "$listing_media_migration" "$room_publication_migration" "$admin_mfa_migration" "$kyc_migration" "$add_listing_published_at_migration" "$rental_requests_migration" "$chat_migration" "$amenities_migration" "$favorites_migration" "$contracts_migration" "$chat_files_migration" "$invoices_migration" "$support_migration" "$appendices_migration" "$payments_migration" "$instants_migration" "$conflicts_migration" "$return_migration" "$invitations_migration" "$early_migration" "$migration")
 database=tronee_ci_migrations
 
 if [[ -n ${TRONEE_CI_POSTGRES_CONTAINER:-} && -z ${TRONEE_CI_POSTGRES_SOCKET:-} ]]; then
@@ -253,7 +254,7 @@ import xml.etree.ElementTree as ET
 
 groups = (
     ("Chat", "Tronee.IntegrationTests.Communication.ChatPostgresTests", 60),
-    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 99),
+    ("Contracts", "Tronee.IntegrationTests.Contracts.ContractPostgresTests", 101),
     ("Identity", "Tronee.IntegrationTests.Identity.AuthPostgres", 14),
     ("Invoices", "Tronee.IntegrationTests.Billing.InvoicePostgresTests", 93),
     ("Kyc", "Tronee.IntegrationTests.Kyc.KycPostgresTests", 14),

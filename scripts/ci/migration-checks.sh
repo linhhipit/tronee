@@ -51,7 +51,8 @@ BEGIN
             '20261227112315_RetainBankTransactionConflicts',
             '20261229080321_RecordPhysicalReturn',
             '20261230010800_AddOccupancyInvitations',
-            '20261230043000_AddContractEarlyEnds'
+            '20261230043000_AddContractEarlyEnds',
+            '20261230053700_AddTransferExpiry'
         ] THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -197,6 +198,16 @@ BEGIN
     );
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'Missing validated constraints: %', missing;
+    END IF;
+
+    -- SigningClosed can reject Expired before PostgreSQL evaluates the status check.
+    IF NOT EXISTS (
+        SELECT FROM pg_constraint c
+        WHERE c.conrelid = 'public."ContractAppendices"'::regclass
+          AND c.conname = 'CK_ContractAppendices_Status' AND c.contype = 'c' AND c.convalidated
+          AND strpos(pg_get_constraintdef(c.oid), quote_literal('Expired')) > 0
+    ) THEN
+        RAISE EXCEPTION 'Missing Expired in CK_ContractAppendices_Status';
     END IF;
 
     IF (SELECT count(*) FROM pg_constraint
@@ -761,7 +772,7 @@ DECLARE
     closed text;
     violated text;
 BEGIN
-    FOREACH closed IN ARRAY ARRAY['PendingSignatures', 'AwaitingDocument', 'Signed', 'Applied', 'Withdrawn', 'Declined', 'Conflict'] LOOP
+    FOREACH closed IN ARRAY ARRAY['PendingSignatures', 'AwaitingDocument', 'Signed', 'Applied', 'Withdrawn', 'Declined', 'Conflict', 'Expired'] LOOP
         BEGIN
             INSERT INTO "ContractAppendices" ("Id", "RentalContractId", "CreatedByUserId", "TenantUserId", "EffectiveDate", "Status", "CreatedAt")
             VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), '2027-01-01', closed, now());

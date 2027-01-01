@@ -58,7 +58,28 @@ internal sealed class InvoiceWorkItems(TroneeDbContext db) : IWorkItemSource
                                                           (e."TenantConfirmedAt")) AS decision(at_time)
                                WHERE a."RentalContractId" = c."RentalRequestId"
                                  AND a."CreatedAt" < decision.at_time
-                                 AND (a."Status" IN ('Draft', 'PendingSignatures', 'AwaitingDocument', 'Signed', 'Conflict')
+                                 AND (a."Status" IN ('Draft', 'AwaitingDocument', 'Signed', 'Conflict')
+                                      -- A transfer blocks through its effective day, even after the expiry sweep.
+                                      -- Ordinary pending appendices have no automatic expiry.
+                                      OR (a."Status" IN ('PendingSignatures', 'Expired') AND (
+                                          (decision.at_time AT TIME ZONE INTERVAL '+07:00')::date <= a."EffectiveDate"
+                                          OR NOT EXISTS (
+                                              SELECT 1 FROM "ContractAppendixChanges" incoming
+                                              JOIN "ContractAppendixChanges" terms ON terms."ContractAppendixId" = incoming."ContractAppendixId"
+                                              JOIN "ContractFiles" original ON original."ContractAppendixId" = incoming."ContractAppendixId"
+                                              JOIN "ContractSigningSessions" signing ON signing."SigningOriginalFileId" = original."Id"
+                                              WHERE incoming."ContractAppendixId" = a."Id"
+                                                AND incoming."ChangeKey" = 'PrimaryTenant' AND terms."ChangeKey" = 'TransferTerms'
+                                                AND incoming."OldValue" = to_jsonb(a."TenantUserId")
+                                                AND jsonb_typeof(incoming."NewValue") = 'string'
+                                                AND terms."NewValue" -> 'version' = to_jsonb(1)
+                                                AND jsonb_typeof(terms."NewValue" -> 'assumedInvoices') = 'array'
+                                                AND jsonb_typeof(terms."NewValue" -> 'keepHeldAmount') = 'string'
+                                                AND jsonb_typeof(terms."NewValue" -> 'transferToIncomingAmount') = 'string'
+                                                AND jsonb_typeof(terms."NewValue" -> 'refundToOutgoingAmount') = 'string'
+                                                AND signing."CreatedAt" >= a."CreatedAt"
+                                                AND (signing."CreatedAt" AT TIME ZONE INTERVAL '+07:00')::date <= a."EffectiveDate"
+                                                AND signing."Status" = CASE WHEN a."Status" = 'Expired' THEN 'Expired' ELSE 'AwaitingSignatures' END)))
                                       OR (a."Status" IN ('Withdrawn', 'Declined') AND EXISTS (
                                           SELECT 1 FROM "ContractFiles" af
                                           JOIN "ContractSigningSessions" app ON app."SigningOriginalFileId" = af."Id"

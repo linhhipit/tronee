@@ -899,7 +899,7 @@ namespace Tronee.Api.Infrastructure.Migrations.Identity
                         {
                             t.HasCheckConstraint("CK_ContractAppendices_SigningClosed", " \"Status\" IN ('Draft', 'Cancelled') ");
 
-                            t.HasCheckConstraint("CK_ContractAppendices_Status", "\"Status\" IN ('Draft', 'PendingSignatures', 'AwaitingDocument', 'Signed', 'Applied', 'Cancelled', 'Withdrawn',\n    'Declined', 'Conflict')");
+                            t.HasCheckConstraint("CK_ContractAppendices_Status", "\"Status\" IN ('Draft', 'PendingSignatures', 'AwaitingDocument', 'Signed', 'Applied', 'Cancelled', 'Withdrawn',\n    'Declined', 'Conflict', 'Expired')");
                         });
                 });
 

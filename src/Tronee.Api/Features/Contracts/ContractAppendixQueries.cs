@@ -12,13 +12,14 @@ internal sealed record AppendixSignature(string Party, DateTimeOffset SignedAt);
 internal sealed record AppendixDetail(Guid Id, Guid ContractId, string Status, DateOnly EffectiveDate,
     IReadOnlyList<AppendixChangeDetail> Changes, IReadOnlyList<AppendixSignature> Signatures, DateTimeOffset CreatedAt);
 
-internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQueries contracts)
+internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQueries contracts, TimeProvider clock)
 {
     private const int PageSize = 20;
 
     /// <summary>Null when neither the contract nor a released appendix is visible.</summary>
     public async Task<AppendixPage?> ListAsync(ContractSide side, Guid actorId, Guid contractId, int offset, CancellationToken token)
     {
+        var today = RentalContract.LocalDate(clock.GetUtcNow());
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         if (!await CanBrowseAsync(side, actorId, contractId, token))
             return null;
@@ -27,18 +28,19 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
         var total = await appendices.CountAsync(token);
         var page = await appendices.OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
             .Skip(offset).Take(PageSize).ToListAsync(token);
-        return new(await DetailsAsync(page, token), total, offset, PageSize);
+        return new(await DetailsAsync(page, today, token), total, offset, PageSize);
     }
 
     public async Task<(bool ContractFound, AppendixDetail? Appendix)> FindAsync(ContractSide side, Guid actorId, Guid contractId,
         Guid id, CancellationToken token)
     {
+        var today = RentalContract.LocalDate(clock.GetUtcNow());
         await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         if (!await CanBrowseAsync(side, actorId, contractId, token))
             return (false, null);
 
         var rows = await VisibleTo(side, actorId, contractId).Where(row => row.Id == id).ToListAsync(token);
-        return (true, (await DetailsAsync(rows, token)).SingleOrDefault());
+        return (true, (await DetailsAsync(rows, today, token)).SingleOrDefault());
     }
 
     // An incoming or intermediate tenant can see their own released appendices without
@@ -80,6 +82,7 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
               SELECT 1 FROM "ContractFiles" final
               WHERE final."Id" = s."FullySignedFileId" AND final."FileKind" = 'FullySigned'
                 AND final."ContractAppendixId" = a."Id"))
+          AND (a."Status" <> 'Expired' OR t."Id" IS NOT NULL)
           AND (t."Id" IS NOT NULL) = EXISTS (
               SELECT 1 FROM "ContractAppendixChanges" terms
               WHERE terms."ContractAppendixId" = a."Id" AND terms."ChangeKey" = 'TransferTerms')
@@ -87,7 +90,7 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
           AND s."Status" = CASE
               WHEN a."Status" = 'PendingSignatures' THEN 'AwaitingSignatures'
               WHEN a."Status" = 'AwaitingDocument' THEN 'Finalizing'
-              WHEN a."Status" IN ('Withdrawn', 'Declined') THEN 'Expired'
+              WHEN a."Status" IN ('Withdrawn', 'Declined', 'Expired') THEN 'Expired'
               ELSE 'Completed' END
           AND (s."FullySignedFileId" IS NOT NULL) = (s."Status" = 'Completed')
           AND NOT EXISTS (
@@ -102,7 +105,8 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
               = (s."Status" IN ('Finalizing', 'Completed'))
         """);
 
-    private async Task<IReadOnlyList<AppendixDetail>> DetailsAsync(IReadOnlyList<ContractAppendixRow> rows, CancellationToken token)
+    private async Task<IReadOnlyList<AppendixDetail>> DetailsAsync(IReadOnlyList<ContractAppendixRow> rows,
+        DateOnly today, CancellationToken token)
     {
         if (rows.Count == 0)
             return [];
@@ -121,7 +125,8 @@ internal sealed class ContractAppendixQueries(TroneeDbContext db, ContractQuerie
         return [.. rows.Select(row =>
         {
             var (changed, previous) = AppendixChangeCodec.Read(row, changes[row.Id]);
-            return new AppendixDetail(row.Id, row.RentalContractId, row.Status.ToString(), row.EffectiveDate, [.. Terms(changed, previous)],
+            var status = ContractAppendix.StatusOn(row.Status, changed.Transfer is not null, row.EffectiveDate, today);
+            return new AppendixDetail(row.Id, row.RentalContractId, status.ToString(), row.EffectiveDate, [.. Terms(changed, previous)],
                 [.. signatures[row.Id].Select(signature => new AppendixSignature(signature.SignerParty.ToString(), signature.SignedAt))],
                 row.CreatedAt);
         })];

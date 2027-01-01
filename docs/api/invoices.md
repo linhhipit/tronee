@@ -174,6 +174,7 @@ Trích kết quả xem trước lúc mở kỳ với ngày thanh toán là ngày
 Khi đọc từ PostgreSQL, hệ thống chỉ coi trở ngại có trước nếu microgiây tạo phụ lục hoặc bản ghi cư trú sớm hơn microgiây chứa mốc đang xét. Trong cùng microgiây, dữ liệu không đủ để xác định thứ tự.
 
 - Phụ lục đang mở, đang xung đột hoặc được áp dụng sau mốc đó là trở ngại. Phụ lục đã rút hoặc bị từ chối chỉ chặn khi có bằng chứng lúc đó vẫn mở, tức là phiên ký mở hoặc có chữ ký sau mốc đang xét.
+- Phụ lục chuyển giao còn thiếu chữ ký chặn việc lập đề nghị Q16 hoặc xác nhận đồng ý đến hết ngày chuyển giao D. Từ 00:00 ngày D+1 theo giờ Việt Nam, riêng phụ lục này không còn chặn dù cơ sở dữ liệu vẫn ghi `PendingSignatures` hay đã lưu `Expired`. [Lần quét lưu trạng thái hết hạn](../../tests/Tronee.IntegrationTests/Contracts/ContractPostgresTests.TransferExpiredStorage.cs) sau đó không hợp thức hóa đề nghị hoặc xác nhận sai trong ngày D.
 - Bản ghi cư trú của người ở cùng chỉ chặn nếu ngày vào ở từ ngày kết thúc đề xuất trở đi.
 
 Với hợp đồng có lịch sử Q16, [truy vấn lời nhắc phát hành](../../src/Tronee.Api/Features/Billing/InvoiceWorkItems.cs) phải loại hợp đồng trước `LIMIT` nếu có bất kỳ trường hợp nào sau đây.
