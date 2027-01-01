@@ -81,7 +81,7 @@ internal sealed class FinalInvoiceSource(TroneeDbContext db) : IFinalInvoiceSour
         return new(new(facts, earlier), evidence.AsReadOnly(), hasOpenEdit);
     }
 
-    private static BillingState State(InvoiceRow row, InvoiceLineEvidence[] lines, DateOnly month,
+    internal static BillingState State(InvoiceRow row, InvoiceLineEvidence[] lines, DateOnly month,
         IReadOnlyList<BillingTermSlice> terms)
     {
         var start = row.BillingMonth;
