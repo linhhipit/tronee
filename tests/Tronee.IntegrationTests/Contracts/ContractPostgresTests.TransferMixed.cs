@@ -21,8 +21,12 @@ public sealed partial class ContractPostgresTests
         var invoice = new TransferInvoice(Guid.NewGuid(), test.Id, test.Tenant.Id, true, new(2027, 1, 1), 1_234_567m);
         test.Invoices.Add(invoice);
         var day = test.Rentals.Start.AddDays(30);
-        var transfer = (await test.DraftAsync(30, new(OccupantCount: 1, Rules: "Không hút thuốc.",
-            Transfer: new(incoming.Id, day, new(1_000_000m, 6_500_000m, 500_000m), [invoice.InvoiceId]))))!;
+        var changes = new AppendixChanges(OccupantCount: 1, Rules: "Không hút thuốc.",
+            Transfer: new(incoming.Id, day, new(1_000_000m, 6_500_000m, 500_000m), [invoice.InvoiceId]));
+        var historicalId = Guid.NewGuid();
+        test.TransferHistory = new HistoricalTransferFixture(test.Id, historicalId);
+        Assert.Null(await test.DraftAsync(30, changes, Guid.NewGuid()));
+        var transfer = Assert.IsType<ContractAppendixView>(await test.DraftAsync(30, changes, historicalId));
         test.GoTo(day.AddDays(-1));
         await test.SignedAsync(transfer, test.Tenant, incoming, test.Landlord);
 

@@ -17,7 +17,7 @@ public sealed partial class AppendixCatchUpTests
     public async Task Appx02_daily_and_delayed_runs_preserve_the_same_history_and_billing_cutovers(bool delayed)
     {
         var service = await Activate();
-        var transfer = await Sign(service, Late, new(Transfer: new(f.Other, Late, new(2_000_000m, 0, 0), [])));
+        var transfer = await Sign(service, Late, new(Transfer: new(f.Other, Late, new(0, 2_000_000m, 0), [])));
         f.Clock.Now = f.Clock.Now.AddDays(1);
         var rent = await Sign(service, Early, new(MonthlyRent: 4_000_000m));
 
@@ -96,7 +96,7 @@ public sealed partial class AppendixCatchUpTests
     {
         var service = await Activate();
         var transfer = (await service.CreateAsync(f.Id, f.Landlord, Late,
-            new(Transfer: new(f.Other, Late, new(2_000_000m, 0, 0), []))))!;
+            new(Transfer: new(f.Other, Late, new(0, 2_000_000m, 0), []))))!;
         await service.SignAsync(f.Id, transfer.Id, f.Tenant);
         await service.SignAsync(f.Id, transfer.Id, f.Landlord);
         var rent = await Sign(service, Early, new(MonthlyRent: 4_000_000m));
